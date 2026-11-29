@@ -39,6 +39,7 @@ export function mountMapStaffEntryGate(app, requireStaff, {isInlineSessionCurren
       };
       res.json = value => checked(() => json(value));
       res.send = value => checked(() => send(value));
+      res.locals.staffReadResponseGuard = true;
       next();
     });
   });

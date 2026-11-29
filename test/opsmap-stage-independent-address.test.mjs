@@ -5,6 +5,7 @@ import express from 'express';
 import {createStageVerificationApp} from '../src/stageVerificationEntry.js';
 import {STAGE_ORIGIN,STAGE_SERVICE,mountStageAbValidation,STAGE_ADDRESS_BATCH_ROUTE,STAGE_NEARBY_ROUTE} from '../src/stageAbValidation.js';
 import {createStaffPasswordHash} from '../src/opsmap-abc/mapStaffAuth.js';
+import {mountMapStaffEntryGate} from '../src/opsmap-abc/mapStaffEntryGate.js';
 import {createTemporaryOfficialAddressLookup,officialAddressKey} from '../src/opsmapOfficialAddressLookup.js';
 import {createKakaoGeocodeLedger,KAKAO_EXPECTED_APP_ID} from '../src/opsmap-abc/kakaoCoordinateConnection.js';
 import {createStageGeocodeBudgetStore} from '../src/manualPinGithubStore.js';
@@ -202,6 +203,38 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   const expired=await request([[address+'-2']],'resolve');
   assert.equal(expired.status,409);
   assert.equal((await expired.json()).error,'STAGE_BATCH_GENERATION_CHANGED');
+});
+
+test('ready batch uses two durable staff checks and blocks revocation at response time',async t=>{
+  const app=express(),generation='c'.repeat(64),prepared={generation};
+  const snapshot={sourceGeneration:generation,rows:[{customerCode:'S12345',address,...point}]};
+  let checks=0,revoked=false,revokeAtResponse=false;
+  const requireStaff=(_req,res,next)=>{
+    if(++checks===2&&revokeAtResponse)revoked=true;
+    if(revoked)return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
+    res.locals.staffSession={key:'local-test-only'};
+    return next();
+  };
+  const isSessionCurrent=(_req,key)=>!revoked&&key==='local-test-only';
+  mountMapStaffEntryGate(app,requireStaff,{isInlineSessionCurrent:isSessionCurrent});
+  mountStageAbValidation(app,{requireStaff,isSessionCurrent,
+    validation:{active:()=>prepared,addressGenerationError:value=>value===generation?null:'STAGE_BATCH_GENERATION_CHANGED'},
+    readReadySnapshot:()=>snapshot,readSnapshot:()=>assert.fail('ready snapshot should be reused'),
+    readOfficialIndex:()=>({lookup:()=>null})});
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  await new Promise(resolve=>server.once('listening',resolve));
+  const request=()=>fetch(`http://127.0.0.1:${server.address().port}${STAGE_ADDRESS_BATCH_ROUTE}`,{method:'POST',
+    headers:{origin:STAGE_ORIGIN,'content-type':'application/json'},body:JSON.stringify({generation,rows:[[address],[address+'-1']]})});
+  const result=await request();
+  assert.equal(result.status,200);
+  assert.deepEqual((await result.json()).data.map(row=>row.state),['STORED_VERIFIED','SOURCE_NOT_COVERED']);
+  assert.equal(checks,2);
+  checks=0;revokeAtResponse=true;
+  const denied=await request();
+  assert.equal(denied.status,401);
+  assert.deepEqual(await denied.json(),{error:'STAFF_LOGIN_REQUIRED'});
+  assert.equal(checks,2);
 });
 
 test('Stage geocode reservations verify GitHub receipts and fail closed on a stale blob', async () => {

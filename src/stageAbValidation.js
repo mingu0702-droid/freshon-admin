@@ -485,6 +485,11 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
       try{
         const loaded=generation!==null ? prepared?.scheduled?.snapshot||readReadySnapshot?.() : null;
         const immediate=loaded?.sourceGeneration===generation&&Array.isArray(loaded?.rows);
+        const prepareIndexes=!includeCustomers&&rows.some(row=>row.some(query=>!/^[A-Z]\d{1,20}$/i.test(query)));
+        // The in-memory snapshot index can be ready while the current
+        // registration archive is being checked. Match only after both are ready.
+        const savedIndex=immediate&&prepareIndexes?preparePreservedAddressIndex(loaded):null;
+        void savedIndex?.catch(()=>{}); // The request handles this after the current generation check.
         const [saved,master]=await Promise.all([
           immediate?loaded:readSnapshot(),Promise.resolve().then(()=>readAddressMaster?.()).catch(()=>null)
         ]);
@@ -502,9 +507,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const snapshotReady=Array.isArray(saved?.rows);
         if(!snapshotReady&&!official&&!master){failureCode='STAGE_BATCH_UNAVAILABLE';return res.status(503).json({error:failureCode,state:'LOOKUP_FAILED'});}
         const preparing=performance.now();
-        if(!includeCustomers&&rows.some(row=>row.some(query=>!/^[A-Z]\d{1,20}$/i.test(query)))) {
-          await Promise.all([preparePreservedAddressIndex(saved),prepareStageAddressMasterIndex(master)]);
-        }
+        if(prepareIndexes)await Promise.all([savedIndex??preparePreservedAddressIndex(saved),prepareStageAddressMasterIndex(master)]);
         if(res.destroyed||res.writableEnded)return;
         const matching=performance.now();
         const lookupTimings=includeCustomers?{}:null;
@@ -562,8 +565,9 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
             .map(([key,duration])=>key+';dur='+duration.toFixed(2)).join(', '));
           return res.json({ok:true,generation,data});
         };
-        // The entry gate rechecks an external response against the durable session store.
-        return immediate&&includeCustomers?respond():requireStaff(req,res,respond);
+        // The entry gate still checks the durable session before sending a batch response.
+        // A ready snapshot needs no additional route-level durable session read.
+        return immediate&&(includeCustomers||res.locals.staffReadResponseGuard)?respond():requireStaff(req,res,respond);
       }catch(error){
         if(res.destroyed||res.writableEnded)return;
         const code=external&&/^[A-Z_]+$/.test(error.code||'')?error.code:'STAGE_BATCH_UNAVAILABLE';
