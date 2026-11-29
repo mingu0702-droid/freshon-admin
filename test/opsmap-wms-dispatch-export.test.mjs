@@ -663,6 +663,31 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.ok(!(await reader().availableDates()).includes(officialOnlyDay));
   assert.ok((await reader(pairedEnv).availableDates()).includes(officialOnlyDay));
 
+  const zeroDay='2026-12-02', zeroAt='2026-12-01T12:28:00.000Z';
+  const zeroCapture={date:zeroDay,warehouse:'011',observedAt:zeroAt,roundId:'1aaabbcc',rows:[]};
+  const zero = await upPair({round:{plan:zeroCapture,dispatch:zeroCapture},date:zeroDay});
+  const zeroSync=(target,payload={status:200,data:[]},overrides={})=>submit(target,{env:pairedEnv,
+    observedAt:'2026-12-01T21:21:00.000Z',fetchImpl:async()=>Response.json(payload),...overrides});
+  const beforeZero=structuredClone(files);
+  const zeroWrites=events.length;
+  assert.deepEqual(await zeroSync(zeroDay),{state:'VERIFIED_NOOP',date:zeroDay,sha256:zero.sha256});
+  assert.equal((await reader(pairedEnv)(zeroDay)).deliveryCount,0);
+  for(const [target,payload,opts] of [
+    ['2026-12-03',undefined,{}], // No official round for this date.
+    [officialOnlyDay,undefined,{}], // Official round has actual dispatches.
+    [zeroDay,{status:500,data:[]},{}],
+    [zeroDay,{data:[]},{}],
+    [zeroDay,undefined,{observedAt:'2026-12-01T12:27:00.000Z'}],
+    [zeroDay,undefined,{env:nightlyEnv}],
+  ])await assert.rejects(zeroSync(target,payload,opts),{code:'WMS_EXPORT_FRESHON_PAGE'});
+  const zeroPath=[...files.keys()].find(name=>name.startsWith('official-round-'+zeroDay+'-'));
+  const sealedZero=files.get(zeroPath);
+  files.set(zeroPath,{...sealedZero,value:{...sealedZero.value,tag:'0'.repeat(32)}});
+  await assert.rejects(zeroSync(zeroDay),{code:'WMS_EXPORT_ARCHIVE_INTEGRITY'});
+  files.set(zeroPath,sealedZero);
+  assert.deepEqual(files,beforeZero);
+  assert.equal(events.length,zeroWrites);
+
   const jsonIndex=files.get('release-index-v1.json');
   const withoutType=jsonIndex.value.entries.map(({format,...entry})=>entry);
   files.set('release-index-v1.json',{...jsonIndex,value:{...jsonIndex.value,entries:withoutType}});

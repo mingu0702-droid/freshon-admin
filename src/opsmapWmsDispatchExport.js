@@ -363,6 +363,20 @@ function verifyManifestRelease(date,bytes,manifest) {
   throw scopeError('WMS_EXPORT_SCOPE');
 }
 
+export async function readVerifiedEmptyWmsOfficialRound({date,observedAt,previousObservedAt,env,fetchImpl}) {
+  const store=createStageWmsReleaseStore({env,fetchImpl,official:true});
+  if(!store)return null;
+  const {entries}=await store.readIndex();
+  const entry=entries.find(item=>item.date===date);
+  if(!entry||Date.parse(entry.observedAt)>Date.parse(observedAt)||
+    previousObservedAt&&Date.parse(entry.observedAt)<Date.parse(previousObservedAt))return null;
+  const value=await store.readArchive(entry,maxArchiveBytes);
+  const bytes=unpackArchive(value,date,entry,stageWmsArchiveKey(env));
+  const {data}=verifyManifestRelease(date,bytes,entry);
+  return data.sourceComplete===true&&data.total===0&&data.deliveryCount===0&&data.vehicles.length===0
+    ? entry : null;
+}
+
 function matchesExistingWorkbook(date,previous,proof) {
   let lines;
   try{lines=verifiedFreshonWmsWorkbookLines(previous.bytes,date);}catch{return false;}

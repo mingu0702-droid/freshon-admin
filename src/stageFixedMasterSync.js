@@ -50,6 +50,7 @@ const customerCode = /^[A-Z]\d{1,20}$/;
 export const FIXED_MASTER_DAILY_TTL = 26 * 3600000;
 export const FIXED_MASTER_WORKER_LIMIT = 45 * minute;
 const attemptLeaseMs = FIXED_MASTER_WORKER_LIMIT + 5 * minute;
+const headWriteAttempts = 3;
 const attemptExpired = (attempt, now) => attempt?.state==='RUNNING' && now-Date.parse(attempt.startedAt)>=attemptLeaseMs;
 export const FIXED_MASTER_SCOPE_INPUT_LIMIT = 1024 * 1024;
 export const stageFixedMasterSyncEnabled = env => Boolean(opsmapArchiveSite(env)) && env.OPSMAP_STAGE_FIXED_MASTER_SYNC_APPROVED === '1';
@@ -239,9 +240,18 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   try {await store.write(headFile,{...head,attempt},sha);}
   catch (e) {if (e.code==='FIXED_STORE_CONFLICT') return {state:'BUSY',runId};throw e;}
   async function finish(fields) {
-    const current=await readHead(store);
-    if (current.head.attempt?.runId!==runId || current.head.attempt.state!=='RUNNING') throw fail('FIXED_STORE_DAILY_SUPERSEDED');
-    await store.write(headFile,{...current.head,...fields},current.sha);
+    for (let i=0;i<headWriteAttempts;i++) {
+      const {head:latest,sha:latestSha}=await readHead(store);
+      if (latest.attempt?.runId!==runId || latest.attempt.state!=='RUNNING' ||
+          latest.attempt.startedAt!==attempt.startedAt ||
+          JSON.stringify(latest.current)!==JSON.stringify(head.current)) throw fail('FIXED_STORE_DAILY_SUPERSEDED');
+      try {
+        await store.write(headFile,{...latest,...fields(latest)},latestSha);
+        return;
+      } catch (error) {
+        if (error.code!=='FIXED_STORE_CONFLICT' || i===headWriteAttempts-1) throw error;
+      }
+    }
   }
   let phase='BASELINE_READ';
   try {
@@ -282,16 +292,18 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
     // An unchanged day records new evidence without copying the projection.
     const lastSuccess={runId,date:receipt.date,at,version:current.version,
       coverage:{...coverage,sourceObservedAt,registryGeneration:scope.generation}};
-    const previousObservation=observationFromSuccess(head.current,head.lastSuccess);
-    const previousDay=observedDate(previousObservation.observedAt);
-    const observations={...(validObservation(previousDay,previousObservation)?{[previousDay]:previousObservation}:{}),
-      ...head.observations,[observedDay]:observationFromSuccess(current,lastSuccess)};
-    const retainedByDate={...head.retainedByDate};
-    if(retainedCodes.length)retainedByDate[observedDay]={runId,codes:retainedCodes};
-    else delete retainedByDate[observedDay];
     phase='HEAD_PUBLISH';
-    await finish({current,previous:unchanged?head.previous:head.current,attempt:{...attempt,state:'VERIFIED'},
-      observations,lastSuccess,...(head.retainedByDate || retainedCodes.length?{retainedByDate}:{})});
+    await finish(latest=>{
+      const previousObservation=observationFromSuccess(latest.current,latest.lastSuccess);
+      const previousDay=observedDate(previousObservation.observedAt);
+      const observations={...(validObservation(previousDay,previousObservation)?{[previousDay]:previousObservation}:{}),
+        ...latest.observations,[observedDay]:observationFromSuccess(current,lastSuccess)};
+      const retainedByDate={...latest.retainedByDate};
+      if(retainedCodes.length)retainedByDate[observedDay]={runId,codes:retainedCodes};
+      else delete retainedByDate[observedDay];
+      return {current,previous:unchanged?latest.previous:latest.current,attempt:{...attempt,state:'VERIFIED'},
+        observations,lastSuccess,...(latest.retainedByDate || retainedCodes.length?{retainedByDate}:{})};
+    });
     phase='HEAD_READBACK';
     const committed=(await readHead(store)).head;
     if (committed.observations?.[observedDay]?.runId!==runId ||
@@ -299,7 +311,7 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
     return {state:unchanged?'VERIFIED_NOOP':'PUBLISHED',runId,version:current.version,checkedAt:at,...coverage};
   } catch (error) {
     const code=failureCode(error);
-    await finish({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code}}).catch(()=>{});
+    await finish(()=>({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code}})).catch(()=>{});
     throw Object.assign(fail(code),{fixedDiagnostic:{...error.fixedDiagnostic,phase}});
   }
 }

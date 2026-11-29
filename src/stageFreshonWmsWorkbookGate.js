@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {freshonWmsVehicle as vehicle,verifiedFreshonWmsWorkbookLines as verifiedWorkbookLines,collectFreshonWmsDispatch as collect,encodeFreshonWmsDispatch} from './stageFreshonWmsDispatch.js';
-import {createStageWmsDispatchExportReader,parseOpsmapWmsDispatchExport,publishStageWmsDispatchExport} from './opsmapWmsDispatchExport.js';
+import {createStageWmsDispatchExportReader,parseOpsmapWmsDispatchExport,publishStageWmsDispatchExport,
+  readVerifiedEmptyWmsOfficialRound} from './opsmapWmsDispatchExport.js';
 import {FRESHON_JSON_WMS_FORMAT,createStageWmsReleaseStore,isStageWmsDay,stageWmsError,stageWmsReleaseEnabled} from './stageWmsExportIndex.js';
 
 const warehouse='011', pageSize=3000, maxWorkbookBytes=4*1024*1024;
@@ -17,11 +18,15 @@ function requestScope(date,env) {
     cboEndCarSeq:'',cboEndCarSeqNm:''});
 }
 
-export async function readStageFreshonWmsWorkbookEvidence({date,readJson,env=process.env,signal}={}) {
+async function readFreshonWmsPayload({date,readJson,env,signal}) {
   const body=requestScope(date,env);
   if(typeof readJson!=='function')fail('TRANSPORT');
-  const payload=await readJson(sourceUrl,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},
+  return readJson(sourceUrl,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'},
     body:body.toString(),redirect:'error',signal});
+}
+
+export async function readStageFreshonWmsWorkbookEvidence({date,readJson,env=process.env,signal}={}) {
+  const payload=await readFreshonWmsPayload({date,readJson,env,signal});
   const source=collect(payload,date);
   const evidence=Object.freeze({source:'FRESHON_BAECHA_JSON',date,warehouse,detailRows:source.lines.size,
     routes:source.routes.size,total:source.sum,deliveryCount:source.count});
@@ -63,18 +68,18 @@ export async function runStageFreshonWmsWorkbookOnce({
   if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>maxWorkbookBytes||!sha.test(sha256||'')||
     createHash('sha256').update(bytes).digest('hex')!==sha256)fail('WORKBOOK_SCOPE');
   parseOpsmapWmsDispatchExport(bytes,{date,observedAt});
-  const evidence=await readFreshonWmsOnce({date,login,fetchImpl,env});
+  const evidence=await readStageFreshonWmsWorkbookEvidence({date,env,readJson:await freshonWmsTransport({login,fetchImpl})});
   if(publish){
     return publishStageFreshonWmsDispatchWorkbook({evidence,bytes,date,observedAt,sha256,replaceSha256,env,fetchImpl});
   }
   return verifyStageFreshonWmsDispatchWorkbook({evidence,bytes,date,observedAt,sha256,env});
 }
 
-async function readFreshonWmsOnce({date,login,fetchImpl,env}) {
+async function freshonWmsTransport({login,fetchImpl}) {
   if(typeof login!=='function')fail('TRANSPORT');
   const {cookie}=await login();
   if(typeof cookie!=='string'||!cookie||/[\r\n]/.test(cookie))fail('SESSION');
-  return readStageFreshonWmsWorkbookEvidence({date,env,readJson:async (url,options)=>{
+  return async (url,options)=>{
     const origin=new URL(sourceUrl).origin;
     const response=await fetchImpl(url,{...options,signal:AbortSignal.timeout(25000),
       headers:{...options.headers,Accept:'application/json',Origin:origin,
@@ -106,7 +111,7 @@ async function readFreshonWmsOnce({date,login,fetchImpl,env}) {
       try{return JSON.parse(Buffer.concat(chunks,size).toString('utf8'));}
       catch{fail('RESPONSE');}
     }finally{reader.releaseLock();}
-  }});
+  };
 }
 
 export async function syncStageFreshonWmsDispatch({
@@ -139,8 +144,13 @@ export async function syncStageFreshonWmsDispatch({
   }else if(replacement!==undefined)fail('REPLACEMENT');
   const pinnedDate=Object.keys(manifest).filter(isStageWmsDay).sort().at(-1);
   if(!pinnedDate||!await reader(pinnedDate))fail('ARCHIVE_READBACK');
-  const evidence=await readFreshonWmsOnce({date,login,fetchImpl,env});
-  const bytes=encodeFreshonWmsDispatch(date,sourceMetadata.get(evidence));
+  const payload=await readFreshonWmsPayload({date,env,readJson:await freshonWmsTransport({login,fetchImpl})});
+  if((payload?.status===200||payload?.status==='200')&&Array.isArray(payload.data)&&payload.data.length===0){
+    const official=await readVerifiedEmptyWmsOfficialRound({date,observedAt,previousObservedAt:entry?.observedAt,
+      env,fetchImpl:archiveFetchImpl});
+    if(official)return {state:'VERIFIED_NOOP',date,sha256:official.sha256};
+  }
+  const bytes=encodeFreshonWmsDispatch(date,collect(payload,date));
   const sha256=createHash('sha256').update(bytes).digest('hex');
   return publishStageWmsDispatchExport({bytes,date,observedAt,sha256,replaceSha256:replacement,env,
     format:FRESHON_JSON_WMS_FORMAT,fetchImpl:archiveFetchImpl});

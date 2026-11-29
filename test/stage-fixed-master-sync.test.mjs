@@ -58,6 +58,60 @@ function memory() {
 const base=() => fixedEnvelope(source('099').data,new Date(start-hour).toISOString());
 const reader=baseValue=>({load:async()=>baseValue??null});
 
+test('fixed master rereads the head on publish conflict and preserves the prior projection',async()=>{
+  const store=memory();
+  let tick=start,attempts=0,sourceReads=0;
+  const publish=route=>syncStageFixedMaster({store,receipt:receipt(tick),now:()=>tick,scope,
+    readMaster:async()=>{sourceReads++;return source(route);},loadBaseline:reader(base()).load});
+  const before=await publish('122');
+  tick+=24*hour;
+  const write=store.write;
+  store.write=async(name,value,expected)=>{
+    if(name===head&&value.attempt.state==='VERIFIED'&&++attempts===1){
+      const latest=await store.read(head);
+      await write(head,{...latest.value,checkpointAnnotation:true},latest.sha);
+    }
+    return write(name,value,expected);
+  };
+  const result=await publish('205');
+  assert.equal(attempts,2);
+  assert.equal(sourceReads,2);
+  const saved=(await store.read(head)).value;
+  assert.equal(saved.checkpointAnnotation,true);
+  assert.equal(saved.current.version,result.version);
+  assert.equal(saved.previous.version,before.version);
+  assert.equal((await createStageDailyFixedMasterReader({store}).readObservation(receipt(tick).date,codes)).meta.version,result.version);
+});
+
+test('fixed master bounds publish retries and never writes over a changed reservation',async()=>{
+  for(const replaced of [false,true]){
+    const store=memory();
+    const publish=tick=>syncStageFixedMaster({store,receipt:receipt(tick),now:()=>tick,scope,
+      readMaster:async()=>source(tick===start?'122':'205'),loadBaseline:reader(base()).load});
+    const before=await publish(start);
+    let attempts=0;
+    const write=store.write;
+    const otherRun=sha('other run');
+    store.write=async(name,value,expected)=>{
+      if(name===head&&value.attempt.state==='VERIFIED'){
+        attempts++;
+        if(replaced){
+          const latest=await store.read(head);
+          await write(head,{...latest.value,attempt:{...latest.value.attempt,runId:otherRun}},latest.sha);
+        }
+        throw Object.assign(Error('FIXED_STORE_CONFLICT'),{code:'FIXED_STORE_CONFLICT'});
+      }
+      return write(name,value,expected);
+    };
+    await assert.rejects(publish(start+24*hour),{code:replaced?'FIXED_STORE_DAILY_SUPERSEDED':'FIXED_STORE_CONFLICT'});
+    const saved=(await store.read(head)).value;
+    assert.equal(attempts,replaced?1:3);
+    assert.equal(saved.current.version,before.version);
+    assert.equal(saved.attempt.state,replaced?'RUNNING':'FAILED');
+    if(replaced)assert.equal(saved.attempt.runId,otherRun);
+  }
+});
+
 test('published fixed master reuses a verified object for repeated current and dated reads',async()=>{
   const store=memory(), baseline=base();
   let tick=start;
