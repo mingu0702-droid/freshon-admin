@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/map-view-policy.js';
+import '../public/opsmap/new-area-viewport.js';
 import '../public/opsmap/map-period-ui.js';
 import { addressMunicipality } from '../public/opsmap/vehicle-picker-regions.js';
 
@@ -260,7 +261,7 @@ test('loading and unknown pins use readable labels while grouping keeps the stor
   const state = { mode:'BASE_60D' };
   const context = {
     window:{ MapViewPolicy }, document:{ createElement:()=>new Element(), body:{ classList:{ contains:()=>true } } },
-    state, periodBasis:'vehicle', baseVehicleStatus:'LOADING', vehicleLabel:value=>value+'호', vehicleColor:()=>'',
+    state, periodBasis:'vehicle', searchNeighborhood:null, baseVehicleStatus:'LOADING', vehicleLabel:value=>value+'호', vehicleColor:()=>'',
     markerIsSelected:()=>false, bindMapMarkerSelection:()=>{}
   };
   const makeMarker = vm.runInNewContext(runtime.slice(start,end)+'\nmarkerElement',context);
@@ -409,20 +410,21 @@ test('the searched neighborhood includes verified out-of-filter stores without m
   const base=saved('S10001','101',0), colocated=saved('S10002','114',0), inside=saved('S10003','114',499.9);
   const allStores=[base,colocated,inside,saved('S10004','114',500.1),saved('S10005','114',3,{coordinateStatus:'UNVERIFIED'}),
     saved('S10006','114',5,{staffRegistrationOnly:true,coordinateSource:'STAGE_REGISTERED_OFFICIAL'}),saved('S10007','114',6,{customerRegistryStatus:'DELETED'}),
-    saved('S10008','114',7,{currentAddressHash:'b'.repeat(64)}),saved('S10009','114',8,{staffRegistrationOnly:true,coordinateEvidence:undefined})];
+    saved('S10008','114',7,{currentAddressHash:'b'.repeat(64)}),saved('S10009','114',8,{staffRegistrationOnly:true,coordinateEvidence:undefined}),
+    saved('S10010','영남신규',80),saved('S10011','호남신규',90)];
   const pointIndex=MapPeriodUi.spatialIndex([base]);
   const coord=(lat,lng)=>({getLat:()=>lat,getLng:()=>lng});
   const state={selectedVehicles:[],map:{getBounds:()=>({getSouthWest:()=>coord(37.49,126.99),getNorthEast:()=>coord(37.51,127.01)})}};
   const start=runtime.indexOf('  function nearbyVerifiedStores('),end=runtime.indexOf('  function overviewVehicleStores(',start);
   const {registeredAreaIndex,nearbyVerifiedStores,detailedMarkerRows}=vm.runInNewContext(pointChecks+runtime.slice(start,end)+'\n({registeredAreaIndex,nearbyVerifiedStores,detailedMarkerRows})',{
-    allStores,areaViewportIndex:null,searchNeighborhood:{center:null},pointIndex,state,Phase2bUi,MapPeriodUi,window:{MapViewPolicy},
-    coordinateByCode:new Map(),hasVerifiedStageLocations:()=>true,mapShowsNewVehicle:()=>true,optionalNewVehicles:new Set(),baseVehicleKey:String
+    allStores,areaViewportIndex:null,searchNeighborhood:{center:null},pointIndex,state,Phase2bUi,MapPeriodUi,window:{MapViewPolicy,MapNewAreaViewport},
+    coordinateByCode:new Map(),hasVerifiedStageLocations:()=>true
   });
   const areaIndex=registeredAreaIndex();
   const stores=nearbyVerifiedStores(center,areaIndex);
-  assert.deepEqual(Array.from(stores.map(row=>row.customerCode)).sort(),['S10001','S10002','S10003','S10006']);
+  assert.deepEqual(Array.from(stores.map(row=>row.customerCode)).sort(),['S10001','S10002','S10003','S10006','S10010','S10011']);
   const pins=detailedMarkerRows({width:390,height:600},null,'BASE_60D',MapPeriodUi.spatialIndex(stores),true);
-  assert.deepEqual(Array.from(pins.flatMap(pin=>pin.memberCodes||[pin.customerCode])).sort(),['S10001','S10002','S10003','S10006']);
+  assert.deepEqual(Array.from(pins.flatMap(pin=>pin.memberCodes||[pin.customerCode])).sort(),['S10001','S10002','S10003','S10006','S10010','S10011']);
   assert.deepEqual(pointIndex.valid,[base]);
   assert.equal(pins[0].clusterKind,'location');
 });

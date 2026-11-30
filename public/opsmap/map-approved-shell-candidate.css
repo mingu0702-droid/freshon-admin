@@ -243,4 +243,3 @@
 .newAreaTemporaryPanel .areaPanelSecondary { padding: 4px 7px; border: 0; background: transparent; color: var(--area-panel-muted); text-decoration: underline; justify-self: start; }
 .newAreaTemporaryPanel :is(button, summary, select):focus-visible { outline: 2px solid var(--area-panel-accent); outline-offset: 2px; }
 .newAreaTemporaryPanel [hidden] { display: none !important; }
-.newAreaViewportDots { display: block; pointer-events: none; }

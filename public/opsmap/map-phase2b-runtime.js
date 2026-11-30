@@ -21,7 +21,7 @@
     let newAreaPositionControl=null;
   let addressCandidateOverlays=[];
   let temporaryAreaPanel=null, newAreaDatedFlight=null;
-  let areaViewportIndex=null, areaViewportDots=null;
+  let areaViewportIndex=null;
   let clusterPanel=null,drilledBaseVehicle='';
   let routeCameraEpoch=null;
   let operationStops = [], runFilter = "ALL";
@@ -2051,10 +2051,7 @@
       });
       listen('click',event=>{
         if(searchTemporaryClick)return searchTemporaryClick(event);
-        const stores=mapMoving?[]:areaViewportDots?.hit(event?.latLng)||[];
-        if(stores.length>1)showStoreChoices(stores,'가까이 표시된 매장','');
-        else if(stores.length===1)selectStore({...stores[0]},null,false);
-        else clearSelection();
+        clearSelection();
       });
       if(window.ResizeObserver){mapObserver=new ResizeObserver(()=>{if(state.map!==owner)return;markerLayoutVersion++;if(resizeFrame)return;resizeFrame=requestAnimationFrame(()=>{resizeFrame=null;if(state.map!==owner)return;mapCamera?.scheduleRelayout();scheduleDetailPosition();});});for(const node of $$('#map,#leftPanel,#detailSection,#approvedSiteHeader,#mapTopReadout,#mapTopControls,#mobileWorkspace'))mapObserver.observe(node);}
       loadBaseMap();window.dispatchEvent(new CustomEvent('map-sdk-ready'));return state.map;
@@ -2071,7 +2068,6 @@
     cancelViewportRender();lastMarkerViewport=null;
     searchNeighborhood=null;
     areaViewportIndex=null;
-    clearAreaViewportDots();
     delete $('#map').dataset.areaViewport;
     detachedMarkers.clear();
     clearSearchSelectedOverlay();
@@ -2341,7 +2337,7 @@
     const completed = state.mode === "DATE_ROUTE" && row.status === "COMPLETED";
     const pending = state.mode === "DATE_ROUTE" && row.status && !completed;
     const compact = kind === "store" && !index;
-    const assignmentMode = !base || periodBasis === 'driver' ? 'DATE_ROUTE' : 'BASE_60D';
+    const assignmentMode = !base || (!searchNeighborhood && periodBasis === 'driver') ? 'DATE_ROUTE' : 'BASE_60D';
     const assignment = window.MapViewPolicy.pinAssignment(row, assignmentMode);
     const group = row.clusterCount;
     const loading=assignment.loading&&baseVehicleStatus==='LOADING';
@@ -2461,35 +2457,28 @@
 
   function registeredAreaIndex(){
     const center=searchNeighborhood?.center??state.centerFilter, verified=hasVerifiedStageLocations();
-    const enabledNew=state.selectedVehicles.map(baseVehicleKey).filter(value=>optionalNewVehicles.has(value)).sort().join('|');
-    if(areaViewportIndex?.source===allStores&&areaViewportIndex.center===center&&areaViewportIndex.verified===verified&&
-      areaViewportIndex.enabledNew===enabledNew)return areaViewportIndex.index;
-    const enabled=new Set(enabledNew.split('|'));
+    if(areaViewportIndex?.source===allStores&&areaViewportIndex.center===center&&areaViewportIndex.verified===verified)
+      return areaViewportIndex.index;
     const stores=allStores.flatMap(row=>{
-      if(row.customerRegistryStatus==='DELETED'||row.deliveryOnly||row.raw?.deliveryOnly||!mapShowsNewVehicle(row,enabled)||
+      if(row.customerRegistryStatus==='DELETED'||row.deliveryOnly||row.raw?.deliveryOnly||
         center&&registrationCenter(row,verified)!==center)return [];
       const point=verified?(hasVerifiedStageStorePoint(row)?row:null):newAreaCoordinate(row,{fixedOnly:true});
       return point?[point]:[];
     });
     const index=MapPeriodUi.spatialIndex(stores);
-    areaViewportIndex={source:allStores,center,verified,enabledNew,index};
+    areaViewportIndex={source:allStores,center,verified,index};
     return index;
   }
 
-  function clearAreaViewportDots(){
-    areaViewportDots?.clear();
-    areaViewportDots=null;
-  }
-
-  function detailedMarkerRows(viewport,extra,assignmentMode,pinIndex=pointIndex,exactBounds=false) {
+  function detailedMarkerRows(viewport,extra,assignmentMode,pinIndex=pointIndex,groupVisibleOnly=false) {
     const view=state.map.getBounds?.(), sw=view?.getSouthWest(),ne=view?.getNorthEast();
     if(!sw||!ne)return [];
     // Cull in map coordinates with padding for the actual marker footprint.
-    const latitudePerPixel=exactBounds?0:(ne.getLat()-sw.getLat())/Math.max(1,viewport.height);
-    const longitudePadding=exactBounds?0:(ne.getLng()-sw.getLng())/Math.max(1,viewport.width)*24;
+    const latitudePerPixel=(ne.getLat()-sw.getLat())/Math.max(1,viewport.height);
+    const longitudePadding=(ne.getLng()-sw.getLng())/Math.max(1,viewport.width)*24;
     const bounds={south:sw.getLat()-latitudePerPixel*56,north:ne.getLat()+latitudePerPixel*10,
       west:sw.getLng()-longitudePadding,east:ne.getLng()+longitudePadding};
-    const visible=exactBounds
+    const visible=groupVisibleOnly
       ?window.MapNewAreaViewport.visibleLocations(pinIndex,bounds,assignmentMode)
       :(pinIndex.locations ||= MapPeriodUi.spatialIndex(window.MapViewPolicy.exactLocations(pinIndex.valid,assignmentMode))).query(bounds);
     const extras=new Map();
@@ -2508,10 +2497,10 @@
     return [...byPoint.values()];
   }
 
-  function overviewVehicleStores() {
+  function overviewVehicleStores(pinIndex) {
     const bounds=state.map.getBounds(),sw=bounds.getSouthWest(),ne=bounds.getNorthEast();
     const visible=new Map();
-    for(const row of pointIndex.query({south:sw.getLat(),north:ne.getLat(),west:sw.getLng(),east:ne.getLng()})){
+    for(const row of pinIndex.query({south:sw.getLat(),north:ne.getLat(),west:sw.getLng(),east:ne.getLng()})){
       if(!row.baseVehicle)continue;
       if(!visible.has(row.baseVehicle))visible.set(row.baseVehicle,[]);
       visible.get(row.baseVehicle).push(row);
@@ -2611,18 +2600,18 @@
       detachedMarkers.clear();
     }
     if (!options.viewportOnly) { state.lines.forEach(line => line.setMap(null)); state.lines = []; }
-    const {valid,byCode}=pointIndex;
     const areaIndex=base&&searchNeighborhood?registeredAreaIndex():null;
+    const activeIndex=areaIndex||pointIndex;
+    const {valid,byCode}=activeIndex;
     if(areaIndex)state.fitRequested=false;
     const level=state.map.getLevel(),fit=state.fitRequested;
     const mapNode=$('#map');
     const mapViewport={width:mapNode.clientWidth,height:mapNode.clientHeight};
     const viewport=fit?null:mapViewport;
-    const selectedVehicleStores=showSelectedVehicleStores();
+    const selectedVehicleStores=!areaIndex&&showSelectedVehicleStores();
     const closeUp=level<=window.MapViewPolicy.storePinLevel;
     const detailedStores=selectedVehicleStores||closeUp;
-    const showAreaPins=areaIndex&&level<=MapViewPolicy.storeFocusLevel;
-    const neighborhood=showAreaPins&&searchNeighborhood;
+    const neighborhood=areaIndex&&detailedStores&&searchNeighborhood;
     if(neighborhood&&neighborhood.index!==areaIndex){
       neighborhood.stores=nearbyVerifiedStores(neighborhood.point,areaIndex);
       neighborhood.index=areaIndex;
@@ -2656,24 +2645,11 @@
     const clusterOptions={mode:assignmentMode,maxMarkers:innerWidth<=760?120:180,margin:base?44:80,
       grouping:focusedStops?'individual':'territory',protectedCodes:navCodes,sourceVersion:markerSourceVersion,
       nearbyVehicleOnly:!base||assignmentMode==='BASE_60D'};
-    let pins,readyOverview=false,areaCount=0;
-    if(areaIndex){
-      if(showAreaPins){
-        clearAreaViewportDots();
-        pins=detailedMarkerRows(mapViewport,null,'BASE_60D',areaIndex,true);
-        areaCount=pins.reduce((total,row)=>total+(row.clusterRows?.length||1),0);
-      }else{
-        const bounds=state.map.getBounds(),sw=bounds.getSouthWest(),ne=bounds.getNorthEast();
-        const visible=areaIndex.query({south:sw.getLat(),north:ne.getLat(),west:sw.getLng(),east:ne.getLng()});
-        areaViewportDots ||= window.MapNewAreaViewport.createDots(state.map,mapNode);
-        areaCount=areaViewportDots.draw(visible,markerPosition,selectedCode);
-        pins=[];
-      }
-      mapNode.dataset.areaViewport=JSON.stringify({mode:showAreaPins?'pins':'dots',visible:areaCount,located:areaIndex.valid.length,center:searchNeighborhood.center||'all'});
-    }else if(detailedStores){
-      pins=detailedMarkerRows(mapViewport,selectedExtra,assignmentMode);
+    let pins,readyOverview=false;
+    if(detailedStores){
+      pins=detailedMarkerRows(mapViewport,selectedExtra,assignmentMode,activeIndex,Boolean(areaIndex));
     }else if(vehicleOverview){
-      const overview=pointIndex.overview ||= representativeRows(valid);
+      const overview=activeIndex.overview ||= representativeRows(valid);
       readyOverview=overview.representatives.length>0;
       pins=hideUnverified?[]:MapViewPolicy.stableClusters(overview.unassigned,projectPin,level,selectedCode,mapViewport,clusterOptions);
       for(const code of new Set(protectedCodes)){
@@ -2681,7 +2657,7 @@
       }
       let visibleStores;
       const routes=readyOverview?MapViewPolicy.visibleVehicleRepresentatives(overview.representatives,projectPin,mapViewport,{
-        get:vehicle=>(visibleStores??=overviewVehicleStores()).get(vehicle)
+        get:vehicle=>(visibleStores??=overviewVehicleStores(activeIndex)).get(vehicle)
       }):[];
       if(hideUnverified)pins=pins.filter(shouldShow);
       const obstacles=routes.length?overviewPinObstacles(mapNode,selectedExtra?[...pins,selectedExtra]:pins,projectPin):[];
@@ -2689,13 +2665,13 @@
     }else{
       pins=window.MapViewPolicy.stableClusters(valid,projectPin,level,selectedCode,viewport,clusterOptions);
     }
-    if(!areaIndex){
-      clearAreaViewportDots();
-      delete mapNode.dataset.areaViewport;
-    }
-    if(!areaIndex&&!detailedStores&&selectedExtra)pins.push(selectedExtra);
-    if(!areaIndex&&hideUnverified&&!vehicleOverview)pins=pins.filter(shouldShow);
-    const markerMode=areaIndex&&!showAreaPins?'AREA_DOTS':detailedStores?'STORES':readyOverview?'VEHICLES':'GROUPS';
+    if(!detailedStores&&selectedExtra)pins.push(selectedExtra);
+    if(hideUnverified&&!vehicleOverview)pins=pins.filter(shouldShow);
+    const markerMode=detailedStores?'STORES':readyOverview?'VEHICLES':'GROUPS';
+    const representedStores=pins.reduce((count,row)=>count+(row.overviewRoutes?.reduce((total,route)=>total+route.storeCount,0)??row.clusterRows?.length??(row.customerCode?1:0)),0);
+    if(areaIndex)mapNode.dataset.areaViewport=JSON.stringify({mode:{STORES:'pins',VEHICLES:'vehicles',GROUPS:'groups'}[markerMode],
+      visible:representedStores,located:valid.length,center:searchNeighborhood.center||'all'});
+    else delete mapNode.dataset.areaViewport;
     const entries = pins.map(row=>{
       const selected=markerIsSelected(row);
       const assigned=navCodes.some(code=>markerHasStore(row,code));
@@ -2781,7 +2757,7 @@
     }
     mapNode.setAttribute('data-render-metrics',JSON.stringify({...renderMetrics,sourceRows:rows.length,active:markerEntries.size,
       markerMode,planMs:+planMs.toFixed(2),overlayMs:+overlayMs.toFixed(2),detached:detachedMarkers.size,
-      representedStores:areaIndex?areaCount:pins.reduce((count,row)=>count+(row.overviewRoutes?.reduce((total,route)=>total+route.storeCount,0)??row.clusterRows?.length??(row.customerCode?1:0)),0)}));
+      representedStores}));
     lastMarkerViewport=fit?null:viewportKey;
     return true;
   }
@@ -3825,7 +3801,6 @@
     if(!searchNeighborhood)return;
     clearTemporaryRadius();
     searchNeighborhood=null;
-    clearAreaViewportDots();
     delete $('#map').dataset.areaViewport;
     $('#periodCenter').value=$('#mobileCenter').value=state.centerFilter||'all';
     syncRecentOperationsUi();

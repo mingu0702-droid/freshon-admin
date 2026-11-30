@@ -157,15 +157,13 @@ try{
  await page.locator('#nearWrap [data-area-nearest]').waitFor();
  check('a hand-picked location offers closest store and direct distance without a radius list',await page.locator('#nearWrap').innerText().then(x=>x.includes('직선거리')&&!x.includes('30km')));
  check('all fixture stores appear independently of reference overlays',s.viewport?.visible===2&&s.viewport?.located===2&&await page.locator('[data-area-dispatch-pin]').count()===0);
+ await page.evaluate(()=>tempPinTest.zoom(7));
+ await page.waitForFunction(()=>tempPinTest.stats().viewport?.mode==='groups');
+ check('zoom-out uses normal clusters and retains both stores',
+   (await page.evaluate(()=>tempPinTest.stats())).viewport.visible===2&&await page.locator('canvas.newAreaViewportDots').count()===0);
  await page.evaluate(()=>tempPinTest.zoom(6));
- await page.waitForFunction(()=>tempPinTest.stats().viewport?.mode==='dots');
- check('zoom-out preserves the two stores at the dots threshold',(await page.evaluate(()=>tempPinTest.stats())).viewport.visible===2);
- await page.evaluate(()=>tempPinTest.click(37.55,127));
- const choices=page.locator('#mapStoreChoice');
- check('nearby dots offer a choice for both customer codes',await choices.locator('option[data-cluster-code]').count()===2);
- await choices.focus();await page.keyboard.press('End');await choices.dispatchEvent('change');
- check('choosing an overlapping dot exposes the selected customer',await page.evaluate(()=>MapUiLocalBridge.state.selected?.customerCode==='S990002'));
- await page.locator('[data-search-temporary-pin]').evaluate(button=>button.click());
+ await page.waitForFunction(()=>tempPinTest.stats().viewport?.mode==='pins');
+ check('level six still shows individual store pins',(await page.evaluate(()=>tempPinTest.stats())).viewport.visible===2);
  await page.evaluate(()=>tempPinTest.zoom(5));
  await page.waitForFunction(()=>tempPinTest.stats().viewport?.mode==='pins');
  check('zoom-in restores full pins and retains both stores',(await page.evaluate(()=>tempPinTest.stats())).viewport.visible===2);
