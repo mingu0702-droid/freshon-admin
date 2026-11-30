@@ -8,7 +8,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN} from './sta
 import {FIXED_MASTER_WORKER_LIMIT, stageFixedMasterStorage, stageFixedMasterSyncEnabled} from './stageFixedMasterSync.js';
 import {NATIONAL_REGISTRY_WORKER_LIMIT, stageNationalRegistryEnabled} from './stageNationalRegistry.js';
 import {stageRecentOperationsSyncEnabled} from './stageRecentOperations.js';
-import {createStageScheduledJobs,signStageScheduledTask,stageSyncMemory,stageWmsNightWindow} from './stageScheduledJobs.js';
+import {createStageScheduledJobs,signStageScheduledTask,stageSyncMemory,stageSyncMemoryEvents,stageWmsNightWindow} from './stageScheduledJobs.js';
 
 export const OPSMAP_SCHEDULED_ROUTE='/internal/opsmap/scheduled-sync';
 export const OPSMAP_WMS_NIGHT_SCHEDULED_ROUTE=OPSMAP_SCHEDULED_ROUTE+'/wms-night';
@@ -174,10 +174,16 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     (openJobStore||writerConfigured)&&opsmapScheduleConfig(env).secret?.length>=32;
   const nightWms=env.OPSMAP_STAGE_WMS_NIGHT_SLOT_APPROVED==='1';
   const wmsPublish=env.OPSMAP_STAGE_WMS_FRESHON_JSON_PUBLISH_APPROVED==='1';
+  const primaryRecent=recentJob&&opsmapArchiveSite(env)==='primary';
+  const splitRecent=primaryRecent?[
+    ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_DELIVERY_APPROVED==='1'?['recent-delivery']:[]),
+    ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_ORDERS_APPROVED==='1'?['recent-orders']:[]),
+    ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_AUTO_REPAIR_APPROVED==='1'?['recent-repair']:[])
+  ]:[];
   const jobPlan=[...(fullJob?['generation']:[]),...(recentJob?['recent']:[]),
     ...(fixedJob?['fixed']:[]),...(nationalJob?['national']:[]),
     ...(wmsPublish?['wms']:[]),
-    ...(env.OPSMAP_STAGE_CURRENT_POSTAL_REFRESH_APPROVED==='1'&&nationalJob?['postal']:[])];
+    ...(env.OPSMAP_STAGE_CURRENT_POSTAL_REFRESH_APPROVED==='1'&&nationalJob?['postal']:[]),...splitRecent];
   let jobs;
   if(durable){
     const secret=opsmapScheduleConfig(env).secret;
@@ -276,18 +282,26 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
   });
 
   function launchJob(receipt,input,signal) {
+    const monitorMemory=signal&&/^recent(?:-|$)/.test(input.scheduledKind);
+    if(monitorMemory)return stageSyncMemoryEvents().then(events=>startJob(receipt,input,signal,events));
+    return startJob(receipt,input,signal);
+  }
+
+  function startJob(receipt,input,signal,memoryStart) {
+    signal?.throwIfAborted();
     if(child)throw Error('OPSMAP_SCHEDULE_BUSY');
     const args=input.scheduledKind==='fixed' ? [fixedJobFile,'scheduled-task'] :
       fullJob?[jobFile,'scheduled',settings]:[jobFile,'fixed-scheduled'];
     if(signal)args.unshift('--max-old-space-size=144','--max-semi-space-size=8');
     const processHandle=launch(process.execPath,args,{env,stdio:['pipe',sourceJobs?'pipe':'ignore','pipe'],windowsHide:true});
-    let settle, jobResult;
+    let settle, jobResult, stopReason;
     const completion=new Promise(resolve=>{settle=resolve;});
-    const stop=()=>processHandle.kill('SIGKILL');
-    if(signal?.aborted)stop();
-    else signal?.addEventListener('abort',stop,{once:true});
+    const stop=reason=>{stopReason??=reason;processHandle.kill('SIGKILL');};
+    const abort=()=>stop(signal.reason?.code==='OPSMAP_JOBS_MEMORY_GUARD'?'OPSMAP_JOBS_MEMORY_GUARD':'OPSMAP_JOBS_LEASE_LOST');
+    if(signal?.aborted)abort();
+    else signal?.addEventListener('abort',abort,{once:true});
     child=processHandle;
-    let diagnostic='',timedOut=false;
+    let diagnostic='';
     // The child emits aggregate evidence only. Never forward raw output.
     if (sourceJobs && processHandle.stdout) {
       let line='', discarded=false;
@@ -301,7 +315,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
             }
             if(value?.component==='opsmap-stage-job-memory'&&value.runId===receipt.runId&&
                 ['START','AFTER_NIGHT_DISPATCH','AFTER_DELIVERY','AFTER_ORDERS','END'].includes(value.phase)){
-              const memory=Object.fromEntries(['rss','heapUsed','external','arrayBuffers'].map(key=>[key,boundedCount(value[key],1024*1024*1024)]));
+              const memory=Object.fromEntries(['rss','heapUsed','external','arrayBuffers','peakRss']
+                .map(key=>[key,boundedCount(value[key],1024*1024*1024)]));
               log(JSON.stringify({component:value.component,runId:receipt.runId,job:input.scheduledKind||null,phase:value.phase,...memory}));
             }
             if(value?.component==='opsmap-fixed-master-pages' && value.runId===receipt.runId) {
@@ -377,6 +392,15 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
               log(JSON.stringify({component:value.component,runId:receipt.runId,date:value.date,
                 centerKey:value.centerKey,state:value.state}));
             }
+            if(value?.component==='opsmap-freshon-night-dispatch'&&value.runId===receipt.runId&&
+                /^\d{4}-\d{2}-\d{2}$/.test(value.date||'')&&
+                ['ALREADY_ARCHIVED','VERIFIED','ZERO_VERIFIED','SOURCE_UNAVAILABLE','SOURCE_UNCONFIRMED',
+                  'ARCHIVE_UNAVAILABLE','CHECKPOINT_UNAVAILABLE','CHECKPOINT','DEFERRED_BUDGET','PUBLISHED','VERIFIED_NOOP'].includes(value.state)){
+              log(JSON.stringify({component:value.component,runId:receipt.runId,date:value.date,state:value.state,
+                centerKey:fixedCenters.includes(value.centerKey)?value.centerKey:null,
+                customers:boundedCount(value.customers),pendingScopes:boundedCount(value.pendingScopes),
+                error:/^(?:NIGHT_DISPATCH|FRESHON_NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(value.error||'')?value.error:null}));
+            }
           } catch {/* Ignore unrelated stdout and malformed lines. */}
           line='';discarded=false;
         }
@@ -390,20 +414,27 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
       errorTail=combined.slice(-256);
     });
     const limits={generation:maxRuntime,fixed:FIXED_MASTER_WORKER_LIMIT,national:NATIONAL_REGISTRY_WORKER_LIMIT,
-      recent:3*60_000,wms:2*60_000,'wms-night':2*60_000,postal:4*60_000};
-    const timeout=setTimeout(()=>{timedOut=true;stop();},limits[input.scheduledKind]??((fullJob?maxRuntime:0)+
+      recent:3*60_000,'recent-orders':3*60_000,'recent-delivery':3*60_000,'recent-repair':3*60_000,
+      wms:2*60_000,'wms-night':2*60_000,postal:4*60_000};
+    const timeout=setTimeout(()=>stop('OPSMAP_SCHEDULE_TIMEOUT'),limits[input.scheduledKind]??((fullJob?maxRuntime:0)+
       (fixedJob?FIXED_MASTER_WORKER_LIMIT:0)+(nationalJob?NATIONAL_REGISTRY_WORKER_LIMIT:0)+
       (recentJob?3*60_000:0)));
     timeout.unref();
-    const release=(exitCode,error,exitSignal)=>{
+    const release=async(exitCode,error,exitSignal)=>{
       if(child!==processHandle)return;
       child=null;
       clearTimeout(timeout);
-      signal?.removeEventListener('abort',stop);
-      settle(exitCode===0&&jobResult?jobResult:{state:'FAILED',error:timedOut?'OPSMAP_SCHEDULE_TIMEOUT':error||'OPSMAP_SYNC_FAILED'});
-      log(JSON.stringify({component:'opsmap-scheduled-run',runId:receipt.runId,exitCode,
+      signal?.removeEventListener('abort',abort);
+      const memoryEnd=memoryStart?await stageSyncMemoryEvents():null;
+      const memoryEvents=memoryEnd&&Object.fromEntries(Object.keys(memoryStart).map(key=>[
+        key,Math.max(0,memoryEnd[key]-memoryStart[key])
+      ]));
+      const failure=stopReason||(memoryEvents?.oom_kill>0&&exitSignal==='SIGKILL'?'OPSMAP_WORKER_CGROUP_OOM':
+        exitSignal==='SIGKILL'?'OPSMAP_WORKER_UNEXPLAINED_SIGKILL':error);
+      settle(exitCode===0&&jobResult&&!stopReason?jobResult:{state:'FAILED',error:failure||'OPSMAP_SYNC_FAILED'});
+      log(JSON.stringify({component:'opsmap-scheduled-run',runId:receipt.runId,job:input.scheduledKind,exitCode,
         ...(typeof exitSignal==='string'&&/^SIG[A-Z0-9]+$/.test(exitSignal)?{exitSignal}:{}),
-        error:timedOut?'OPSMAP_SCHEDULE_TIMEOUT':error || null}));
+        ...(memoryStart!==undefined?{memoryEvents}:{}),error:failure || null}));
     };
     processHandle.once('error',()=>release(null,'OPSMAP_SCHEDULE_LAUNCH'));
     processHandle.once('close',(code,exitSignal)=>{

@@ -1,6 +1,7 @@
 import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes} from 'node:crypto';
 import {promisify} from 'node:util';
 import {gzip, gunzip} from 'node:zlib';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
 import {freshonWmsVehicle} from './stageFreshonWmsDispatch.js';
 import {datesFor, isDay} from './shadowCoverage/coverageFiles.js';
@@ -181,13 +182,11 @@ function nextHistoricalScope({base, additions, day, receiptDate, sources,journal
     return retryable.has(attempt.state)&&(attempt.attemptCount??1)<maxHistoricalAttempts&&
       (attempt.nextEligibleOn??dayAfter(attempt.attemptedOn,1))<=receiptDate;
   };
-  // Order exports are expensive. Retry only an explicitly failed date and
-  // center, even when an older date has no order observations.
-  if(sources.includes('freshon_orders')) {
-    for(const date of dates) for(const centerKey of priorities) {
-      const scope={date,centerKey,source:'freshon_orders'};
-      if(journal.has(dayKey(scope))&&eligible(scope))return scope;
-    }
+  // A previously failed exact scope has priority over older unobserved dates.
+  // Historical orders are only eligible when an earlier attempt actually failed.
+  for(const date of dates) for(const centerKey of priorities) for(const source of sources) {
+    const scope={date,centerKey,source};
+    if(journal.has(dayKey(scope))&&eligible(scope))return scope;
   }
   sources=sources.filter(source=>source!=='freshon_orders');
   if (dates.includes('2026-11-22')) {
@@ -206,7 +205,8 @@ function nextHistoricalScope({base, additions, day, receiptDate, sources,journal
 export function historicalRecoveryOutcome(state) {
   if (['SOURCE_EMPTY','NO_CONFIRMED_EVIDENCE'].includes(state)) return 'NO_ACCEPTED_EVIDENCE';
   if (['SOURCE_FORBIDDEN','DELIVERY_SOURCE_FORBIDDEN','DELIVERY_SOURCE_READ_ONLY','CARRIER_CENTER_UNVERIFIED',
-    'DELIVERY_SOURCE_SCOPE','ROW_DATE_MISMATCH','ROW_CENTER_MISMATCH','DELIVERY_SOURCE_CUSTOMER_CONFLICT'].includes(state)) return 'SCOPE_BLOCKED';
+    'DELIVERY_SOURCE_SCOPE','ROW_DATE_MISMATCH','ROW_CENTER_MISMATCH','ROW_DISPATCH_SCOPE_MISMATCH',
+    'DELIVERY_SOURCE_CUSTOMER_CONFLICT'].includes(state)) return 'SCOPE_BLOCKED';
   return 'RETRY_LATER';
 }
 
@@ -329,15 +329,33 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
       const url=new URL(input), address=url.origin+url.pathname, method=options.method || 'GET';
       const file=address.startsWith(contents)?address.slice(contents.length):'';
       const daily=file.startsWith(prefix+'day-') && /^day-\d{4}-\d{2}-\d{2}\.json$/.test(file.slice(prefix.length));
+      const sourceScope=file.startsWith(prefix+'source-') &&
+        /^source-\d{4}-\d{2}-\d{2}-(delivery_admin|freshon_orders)-(osan|yeongnam|honam)\.json$/.test(file.slice(prefix.length));
       const recoveryClaim=file.startsWith(prefix+'repair-') && /^repair-\d{4}-\d{2}-\d{2}\.json$/.test(file.slice(prefix.length));
       const blob=address.startsWith(root+'/git/blobs/') && codeRevision.test(address.slice((root+'/git/blobs/').length));
-      const read=method==='GET' && ((file===currentFile || write&&daily) && url.searchParams.size===1 && url.searchParams.get('ref')===branch ||
+      const read=method==='GET' && ((file===currentFile || write&&(daily||sourceScope)) && url.searchParams.size===1 && url.searchParams.get('ref')===branch ||
         !url.search && (address===root || (write||withSha)&&blob));
-      const update=write && method==='PUT' && (file===currentFile || daily || allowRepair&&recoveryClaim) && !url.search &&
+      const update=write && method==='PUT' && (file===currentFile || daily || sourceScope || allowRepair&&recoveryClaim) && !url.search &&
         JSON.parse(options.body).branch===branch;
       if ((!read && !update) || url.username || url.password || url.hash) throw Error('RECENT_OPERATIONS_STORAGE_SCOPE');
       return fetchImpl(input,{...options,redirect:'error'});
     }});
+  const scopeFile=scope=>{
+    if(!isDay(scope.date)||scope.date<RECENT_OPERATIONS_BASELINE_END||
+        !historicalSources.includes(scope.source)||!recentOperationsCenters.includes(scope.centerKey))throw rejected();
+    return prefix+'source-'+scope.date+'-'+scope.source+'-'+scope.centerKey+'.json';
+  };
+  async function readScope(scope){
+    const value=await client.readRaw(scopeFile(scope),128*1024);
+    if(!value)return null;
+    const envelope=await openRecentOperations(value,key);
+    const [outcome]=envelope.recovery??[];
+    const [evidence]=envelope.days;
+    if(envelope.endDate!==scope.date||envelope.recovery?.length!==1||dayKey(outcome)!==dayKey(scope)||
+        outcome.attemptedOn!==dayAfter(scope.date,1)||retryable.has(outcome.state)||
+        envelope.days.length!==(outcome.state==='VERIFIED'?1:0)||evidence&&dayKey(evidence)!==dayKey(scope))throw rejected();
+    return {outcome,evidence};
+  }
   return {
     async read() {
       if (!write && !withSha) {
@@ -348,6 +366,23 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
       return {sha,ledger:value?await openRecentOperations(value,key):null};
     },
     ...(write?{
+      readScope,
+      async saveScope(scope,outcome,evidence){
+        const value=await sealRecentOperations({startDate:datesFor(scope.date,90)[0],endDate:scope.date,
+          days:evidence?[evidence]:[],recovery:[outcome]},key);
+        try{await client.write(scopeFile(scope),value,null);}
+        catch(problem){
+          if(!['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIXED_STORE_WRITE'].includes(problem.code))throw problem;
+          const committed=await readScope(scope);
+          if(committed)return committed;
+          throw problem;
+        }
+        const saved=await readScope(scope);
+        if(!saved||JSON.stringify(saved.outcome)!==JSON.stringify(outcome)||
+            !sameScopes(saved.evidence?[saved.evidence]:[],evidence?[evidence]:[]))
+          throw Error('RECENT_OPERATIONS_STORAGE_READBACK');
+        return saved;
+      },
       ...(allowRepair?{async claimRecovery(date,runId) {
         if (date!==new Date(now()+9*3600000).toISOString().slice(0,10)||!hash.test(runId??'')) throw rejected();
         try {await client.write(prefix+'repair-'+date+'.json',{runId},null);return true;}
@@ -382,6 +417,78 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
       }
     }:{})
   };
+}
+
+const retryRecentCommit = problem => ['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIXED_STORE_READ',
+  'FIXED_STORE_WRITE','RECENT_OPERATIONS_STORAGE_READBACK'].includes(problem.code||problem.message)&&
+  problem.fixedDiagnostic?.retryable!==false;
+
+async function boundedRecentCommit(commit) {
+  let failure;
+  for(const wait of [0,250,750]){
+    if(wait)await delay(wait);
+    try{return await commit();}
+    catch(problem){
+      if(!retryRecentCommit(problem))throw problem;
+      failure=problem;
+    }
+  }
+  throw failure;
+}
+
+// Persist each verified center before reading the next one. Retain only that
+// day's observations while the source is in memory and merge the ledger once.
+export async function syncStageRecentSource({store,receipt,source,readSeed,readScope:readSource,now=Date.now}={}) {
+  const at=now(),day=latestClosedDay(at),date=new Date(at+9*3600000).toISOString().slice(0,10);
+  if(!store?.write||!store?.saveScope||!hash.test(receipt?.runId||'')||receipt.date!==date||
+      !historicalSources.includes(source)||typeof readSource!=='function')throw Error('RECENT_OPERATIONS_RECEIPT');
+  async function observedCenters(){
+    const base=(await store.read()).ledger??await readSeed?.();
+    if(!base||base.endDate>day)throw Error('RECENT_OPERATIONS_BASELINE_UNAVAILABLE');
+    return new Set(base.days.filter(item=>item.date===day&&item.source===source).map(item=>item.centerKey));
+  }
+  const observed=await observedCenters();
+  const verified=[],outcomes=[];
+  for(const centerKey of recentOperationsCenters){
+    const scope={date:day,centerKey,source};
+    if(observed.has(centerKey))continue;
+    let saved=await store.readScope(scope);
+    if(!saved){
+      const {rows=[],state}=await readSource(scope);
+      if(!Array.isArray(rows)||rows.length>1||rows.some(row=>dayKey(row)!==dayKey(scope)))throw rejected();
+      const envelope=normalizeRecentOperations({startDate:datesFor(day,90)[0],endDate:day,days:rows});
+      const [evidence]=envelope.days;
+      if(evidence&&!evidence.rows.length)throw rejected();
+      const assessment=evidence?'VERIFIED':historicalRecoveryOutcome(state);
+      const outcome={...scope,attemptedOn:date,state:assessment,attemptCount:1,
+        ...(retryable.has(assessment)?{nextEligibleOn:dayAfter(date,1)}:{})};
+      saved=retryable.has(assessment)?{outcome}:await boundedRecentCommit(()=>store.saveScope(scope,outcome,evidence));
+    }
+    outcomes.push(saved.outcome);
+    if(saved.evidence)verified.push(saved.evidence);
+  }
+  if(!outcomes.length)return {state:'VERIFIED_NOOP',endDate:day};
+  const failed=outcomes.some(outcome=>retryable.has(outcome.state));
+  const published=await boundedRecentCommit(async()=>{
+    const current=await store.read(), base=current.ledger??await readSeed?.();
+    if(!base||base.endDate>day)throw Error('RECENT_OPERATIONS_BASELINE_UNAVAILABLE');
+    const endDate=verified.length?day:base.endDate;
+    const next=mergeRecentOperations(base,endDate,verified);
+    const journal=new Map((next.recovery??[]).map(entry=>[dayKey(entry),entry]));
+    const incorporated=new Set(next.days.filter(item=>item.date===day&&item.source===source).map(dayKey));
+    for(const outcome of outcomes){
+      const key=dayKey(outcome);
+      if(incorporated.has(key)&&outcome.state!=='VERIFIED')journal.delete(key);
+      else journal.set(key,outcome);
+    }
+    const candidate=normalizeRecentOperations({...next,recovery:[...journal.values()]});
+    if(current.ledger&&sameLedger(candidate,base))return {state:verified.length?'VERIFIED_NOOP':'SOURCE_UNAVAILABLE',endDate};
+    const version=await store.write(candidate,current.sha);
+    await confirmRecentOperationsWrite(store,version,candidate);
+    return {state:verified.length?'PUBLISHED':'RECOVERY_CHECKPOINTED',endDate};
+  });
+  if(failed)return {...published,state:'FAILED',error:'RECENT_OPERATIONS_SCOPE_RETRY'};
+  return published;
 }
 
 export async function syncStageRecentOperations({store,receipt,readSeed,readSource,readLatestDay,readLatestDispatch,
@@ -495,7 +602,7 @@ export async function syncStageRecentOperations({store,receipt,readSeed,readSour
     if (date>endDate) endDate=date;
   }
   const attempts=[];
-  if (historicalRecoveryEnabled && ![...journal.values()].some(row=>row.attemptedOn===kstDate)) {
+  if (historicalRecoveryEnabled && ![...journal.values()].some(row=>row.date<day&&row.attemptedOn===kstDate)) {
     const sources=historicalSources.filter(source=>recoverySources.includes(source));
     const archives=new Map(),unreadableDates=new Set();
     let claimed=false;
@@ -509,17 +616,19 @@ export async function syncStageRecentOperations({store,receipt,readSeed,readSour
       }
       catch {unreadableDates.add(scope.date);continue;}
       if (archive!=null && (!Array.isArray(archive)||archive.some(row=>row?.date!==scope.date))) throw rejected();
-      const sealed=archive?.find(row=>dayKey(row)===dayKey(scope));
+      const saved=await store.readScope?.(scope).catch(()=>null);
+      const sealed=saved?.evidence??archive?.find(row=>dayKey(row)===dayKey(scope));
       let result=[], state='NO_ACCEPTED_EVIDENCE';
-      const verifiedArchive=sealed?.coverage==='complete'||
+      const verifiedArchive=saved?.outcome.state==='VERIFIED'||sealed?.coverage==='complete'||
         scope.source==='freshon_orders'&&sealed?.rows.some(item=>item.nightOrder);
-      if (!claimed && !verifiedArchive && now()-startedAt<recoveryBudgetMs) {
+      if (!claimed && !verifiedArchive && !saved && now()-startedAt<recoveryBudgetMs) {
         try {claimed=await store.claimRecovery(kstDate,receipt.runId);}
         catch { /* Latest evidence can still be published. */ }
       }
       const availableMs=recoveryBudgetMs-(now()-startedAt);
       const providerAdmitted=claimed&&availableMs>0;
       if (verifiedArchive) result=[sealed];
+      else if(saved)state=saved.outcome.state;
       else if (providerAdmitted) {
         try {
           const limit=scope.source==='freshon_orders'?historicalOrderReadMs:historicalReadMs;

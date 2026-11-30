@@ -1,4 +1,5 @@
 import {createCipheriv,createDecipheriv,createHash,hkdfSync,randomBytes} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {gzip,gunzip} from 'node:zlib';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
@@ -206,12 +207,13 @@ export function nightDispatchOperations(scopes){
 }
 
 export async function collectStageNightDispatch({date,archive,read,onCenter=()=>{},centerKeys=nightDispatchCenters,
-  latestDate=date}){
+  latestDate=date,durableScopes=false}){
   if(!isDay(date)||!isDay(latestDate)||date>latestDate||!archive?.readDay||!archive?.saveDay||typeof read!=='function'||
       centerKeys.some(center=>!nightDispatchCenters.includes(center)))throw fail('ARCHIVE_SCOPE');
   if(date<=nightDispatchBaselineEnd)return [];
   const before=await archive.readDay(date);
   const savedCenters=new Set(before.map(row=>row.centerKey));
+  let current=before;
   const fetched=[];
   const neighbors=new Map();
   async function readNeighbor(centerKey){
@@ -234,7 +236,20 @@ export async function collectStageNightDispatch({date,archive,read,onCenter=()=>
     try{
       const row=await read(date,centerKey,{neighbor:()=>readNeighbor(centerKey)});
       if(row&&row.centerKey!==centerKey)throw fail();
-      if(row)fetched.push(normalizeScope(row,date));
+      if(row){
+        const scope=normalizeScope(row,date);
+        if(durableScopes){
+          for(const wait of [0,250,750]){
+            if(wait)await delay(wait);
+            try{current=await archive.saveDay(date,[scope]);break;}
+            catch(error){
+              if(wait===750||!['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']
+                .includes(error.code))throw error;
+            }
+          }
+        }
+        else fetched.push(scope);
+      }
       else onCenter({date,centerKey,state:'SOURCE_UNCONFIRMED'});
     }catch(error){
       const code=error?.code??error?.message;
@@ -242,7 +257,7 @@ export async function collectStageNightDispatch({date,archive,read,onCenter=()=>
         error:/^(?:FRESHON_NIGHT_DISPATCH|NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(code??'')?code:'NIGHT_DISPATCH_READ_FAILED'});
     }
   }
-  const current=fetched.length?await archive.saveDay(date,fetched):before;
+  if(fetched.length)current=await archive.saveDay(date,fetched);
   for(const {centerKey,state,rows,detail} of current){
     const vehicleSet=new Set(rows.flatMap(([,vehicles])=>vehicles.filter(vehicle=>vehicle!=='미배정')));
     onCenter({date,centerKey,state: savedCenters.has(centerKey)?'ALREADY_ARCHIVED':state,
@@ -251,7 +266,7 @@ export async function collectStageNightDispatch({date,archive,read,onCenter=()=>
   return current;
 }
 
-export async function collectStageNightDispatchRun({date,archive,read,onCenter=()=>{}}){
+export async function collectStageNightDispatchRun({date,archive,read,onCenter=()=>{},durableScopes=false}){
   if(!isDay(date)||!archive?.readCheckpoint||!archive?.saveCheckpoint||typeof read!=='function')throw fail('ARCHIVE_SCOPE');
   if(date<=nightDispatchBaselineEnd)return {scopes:[]};
   const {checkpoint,sha}=await archive.readCheckpoint();
@@ -275,7 +290,7 @@ export async function collectStageNightDispatchRun({date,archive,read,onCenter=(
     accept.hasCapacity=read.hasCapacity;
     try{
       const saved=await collectStageNightDispatch({date:target,archive,read:accept,onCenter,
-        centerKeys:requested,latestDate:date});
+        centerKeys:requested,latestDate:date,durableScopes});
       for(const scope of saved){
         const key=scopeKey(scope);
         if(target===date||remaining.has(key))scopes.push(scope);
@@ -291,7 +306,7 @@ export async function collectStageNightDispatchRun({date,archive,read,onCenter=(
     return attempted.length;
   }
   const eligible=scope=>scope.attemptedOn!==date;
-  await collect(date,[...remaining.values()].filter(scope=>scope.date===date&&eligible(scope)).map(scope=>scope.centerKey));
+  await collect(date,[...remaining.values()].filter(scope=>scope.date===date&&(durableScopes||eligible(scope))).map(scope=>scope.centerKey));
   const historical=[...remaining.values()].filter(scope=>scope.date<date&&eligible(scope))
     .sort((a,b)=>(a.attemptedOn??'').localeCompare(b.attemptedOn??'')||scopeKey(a).localeCompare(scopeKey(b)));
   let recoveryAttempts=0;

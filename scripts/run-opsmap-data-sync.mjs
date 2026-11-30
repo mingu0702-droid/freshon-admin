@@ -31,7 +31,7 @@ import {createStageNationalRegistryStorage,createStageNationalRegistrationSource
   readStageNationalRegistryRows,scopedNationalRegistryMembership,
   syncStageNationalRegistry,verifiedNationalRegistryMembership} from '../src/stageNationalRegistry.js';
 import {createStageRecentOperationsSeed,createStageRecentOperationsStore,historicalRecoveryOutcome,stageRecentOperationsSyncEnabled,
-  syncStageRecentOperations} from '../src/stageRecentOperations.js';
+  recentOperationsCenters,syncStageRecentOperations,syncStageRecentSource} from '../src/stageRecentOperations.js';
 import {recentOperationsBaseline} from '../src/stageRecentOperationsManifest.js';
 import {planStageNightOrderExclusions,stageNightOrderScope} from '../src/stageNightOrderScope.js';
 
@@ -262,7 +262,7 @@ async function runScheduled(job,settingsFile){
     const memory=phase=>{
       const {rss,heapUsed,external,arrayBuffers}=process.memoryUsage();
       console.log(JSON.stringify({component:'opsmap-stage-job-memory',runId:receipt.runId,
-        phase,rss,heapUsed,external,arrayBuffers}));
+        phase,rss,heapUsed,external,arrayBuffers,peakRss:process.resourceUsage().maxRSS*1024}));
     };
     const runNationalRegistry = async () => {
       if (!stageNationalRegistryEnabled(env)) return;
@@ -338,15 +338,39 @@ async function runScheduled(job,settingsFile){
       if (!stageRecentOperationsSyncEnabled(env)) return;
       const component='opsmap-recent-operations-sync';
       try {
+        const splitRecent=job.scheduledKind&&opsmapArchiveSite(env)==='primary';
+        const source={ 'recent-delivery':'delivery_admin','recent-orders':'freshon_orders' }[job.scheduledKind];
+        const nightly=splitRecent&&job.scheduledKind==='recent';
+        const store=createStageRecentOperationsStore({env,write:true});
+        const readSeed=createStageRecentOperationsSeed({env,manifest:recentOperationsBaseline});
         const readDelivery=env.OPSMAP_STAGE_RECENT_OPERATIONS_DELIVERY_APPROVED==='1' ?
           createStageDatedDeliveryReader({env,syncCenters:{osan:SYNC_DELIVERY_SOURCES.osan,
             yeongnam:SYNC_DELIVERY_SOURCES.yeongnam,honam:SYNC_DELIVERY_SOURCES.honam}}).readRecentOperations : null;
-        const readOrders=createStageRecentOrdersReader({env,onDiagnostic:value=>console.info(JSON.stringify({
+        const login=splitRecent?async()=>{
+          const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
+          return loginFreshonOverHttp({origin:'https://mis.freshon.co.kr',userId:env.FRESHON_ID,password:env.FRESHON_PASSWORD});
+        }:undefined;
+        const readOrders=createStageRecentOrdersReader({env,login,onDiagnostic:value=>console.info(JSON.stringify({
           component:'opsmap-recent-orders-source',runId:receipt.runId,...value
         }))});
         const deliveryDiagnostics=value=>console.info(JSON.stringify({
           component:'opsmap-recent-delivery-source',runId:receipt.runId,...value
         }));
+        const readCenter=async({date,centerKey,source},signal,allowLogin=true)=>{
+          const skip=new Set(recentOperationsCenters.filter(center=>center!==centerKey));
+          let state;
+          const capture=value=>{if(value.centerKey===centerKey)state=value.state;};
+          const rows=source==='freshon_orders'?await readOrders(date,skip,{signal,allowLogin,onScopeDiagnostic:capture}):
+            await readDelivery(date,skip,value=>{deliveryDiagnostics(value);capture(value);},signal);
+          memory(source==='freshon_orders'?'AFTER_ORDERS':'AFTER_DELIVERY');
+          return {rows,state};
+        };
+        if(splitRecent&&source){
+          if(!(source==='delivery_admin'?readDelivery:readOrders))return {state:'SKIPPED'};
+          const result=await syncStageRecentSource({store,receipt,readSeed,source,readScope:readCenter});
+          console.log(JSON.stringify({component,runId:receipt.runId,...result}));
+          return result;
+        }
         const readLatestDay=readDelivery||readOrders?async(date,deliveryCenters,orderCenters,onScopeDiagnostic)=>{
           const deliveries=readDelivery?await readDelivery(date,deliveryCenters,deliveryDiagnostics).catch(()=>[]):[];
           memory('AFTER_DELIVERY');
@@ -354,29 +378,26 @@ async function runScheduled(job,settingsFile){
           memory('AFTER_ORDERS');
           return [...deliveries,...orders];
         }:null;
-        const autoRepair=env.OPSMAP_STAGE_RECENT_OPERATIONS_AUTO_REPAIR_APPROVED==='1';
+        const autoRepair=!nightly&&env.OPSMAP_STAGE_RECENT_OPERATIONS_AUTO_REPAIR_APPROVED==='1';
         const approvedScopeLimit=env.OPSMAP_STAGE_RECENT_OPERATIONS_REPAIR_SCOPE_LIMIT;
         const recoveryScopeLimit=approvedScopeLimit===undefined?1:/^[1-3]$/.test(approvedScopeLimit)?Number(approvedScopeLimit):0;
         const recoverySources=[
           ...(readOrders?['freshon_orders']:[]),
           ...(readDelivery?['delivery_admin']:[])
         ];
-        const readHistoricalScope=autoRepair?async({date,centerKey,source},signal)=>{
-          const skip=new Set(['osan','yeongnam','honam'].filter(center=>center!==centerKey));
-          let outcome;
-          const capture=value=>{if(value.centerKey===centerKey)outcome=value.state;};
-          const rows=source==='freshon_orders'?await readOrders(date,skip,{signal,allowLogin:false,onScopeDiagnostic:capture}):
-            await readDelivery(date,skip,value=>{deliveryDiagnostics(value);capture(value);},signal);
-          return {rows,state:historicalRecoveryOutcome(outcome)};
+        const readHistoricalScope=autoRepair?async(scope,signal)=>{
+          const {rows,state}=await readCenter(scope,signal,Boolean(splitRecent));
+          return {rows,state:historicalRecoveryOutcome(state)};
         }:undefined;
         const repair=/^(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/.exec(env.OPSMAP_STAGE_RECENT_OPERATIONS_REPAIR_REQUEST||'');
-        const repairDate=repair?.[2]===receipt.date?repair[1]:undefined;
+        const repairDate=!nightly&&repair?.[2]===receipt.date?repair[1]:undefined;
         const retryDates=env.OPSMAP_STAGE_RECENT_OPERATIONS_RETRY_DATES?.split(',').map(date=>date.trim());
         const exportReader=createStageWmsDispatchExportReader({env});
         const noteNightDispatch=value=>console.info(JSON.stringify({
           component:'opsmap-freshon-night-dispatch',runId:receipt.runId,...value
         }));
-        const readNightDispatch=opsmapArchiveSite(env)==='primary'&&opsmapArchiveWriteApproved(env)&&
+        let retryNight=false;
+        const readNightDispatch=(!splitRecent||nightly)&&opsmapArchiveSite(env)==='primary'&&opsmapArchiveWriteApproved(env)&&
           env.OPSMAP_STAGE_WMS_FRESHON_VALIDATION_APPROVED==='1'?async date=>{
             const {createStageNightDispatchArchive,collectStageNightDispatchRun,nightDispatchOperations,nightDispatchBaselineEnd}
               =await import('../src/stageNightDispatchArchive.js');
@@ -393,21 +414,29 @@ async function runScheduled(job,settingsFile){
               const read=createStageFreshonNightDispatchReader({login:({signal})=>
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
-              const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read,onCenter:noteNightDispatch});
+              const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read,durableScopes:Boolean(nightly),
+                onCenter:value=>{
+                  noteNightDispatch(value);
+                  if(nightly&&value.date===date&&['ARCHIVE_UNAVAILABLE','SOURCE_UNAVAILABLE','CHECKPOINT_UNAVAILABLE'].includes(value.state)&&
+                      (!value.error||/(?:NETWORK|CONFLICT|READ|WRITE|TIMEOUT|UNAVAILABLE|TRANSPORT|HTTP)/.test(value.error)))retryNight=true;
+                }});
               memory('AFTER_NIGHT_DISPATCH');
               return {scopes:nightDispatchOperations(scopes),saveProgress};
             }catch(error){
               const code=error?.code??error?.message;
+              if(nightly&&/^FIXED_STORE_(NETWORK|CONFLICT|READ|WRITE)$/.test(code||''))retryNight=true;
               noteNightDispatch({date,state:'SOURCE_UNAVAILABLE',error:
                 /^(?:NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(code??'')?code:'NIGHT_DISPATCH_UNAVAILABLE'});
               return {scopes:[]};
             }
           }:undefined;
-        const result=await syncStageRecentOperations({store:createStageRecentOperationsStore({env,write:true}),receipt,
-          readLatestDay,readLatestDispatch:date=>exportReader?.(date).catch(()=>null),
+        let result=await syncStageRecentOperations({store,receipt,
+          readLatestDay:splitRecent&&!repairDate?null:readLatestDay,
+          readLatestDispatch:!splitRecent||nightly?date=>exportReader?.(date).catch(()=>null):undefined,
           readNightDispatch,onNightDispatch:noteNightDispatch,
-          retryDates,repairDate,readHistoricalScope,recoverySources,recoveryScopeLimit,
-          readSeed:createStageRecentOperationsSeed({env,manifest:recentOperationsBaseline})});
+          retryDates,repairDate,readHistoricalScope,recoverySources,recoveryScopeLimit,readSeed});
+        if(result.state==='BUSY')result={...result,state:'FAILED',error:'FIXED_STORE_CONFLICT'};
+        else if(retryNight)result={...result,state:'FAILED',error:'RECENT_OPERATIONS_SCOPE_RETRY'};
         console.log(JSON.stringify({component,runId:receipt.runId,...result}));
         return result;
       } catch(error) {
@@ -469,7 +498,8 @@ async function runScheduled(job,settingsFile){
       }finally{await durable?.dispose().catch(()=>{});}
     }
     if(job.scheduledKind){
-      const executors={generation:runGeneration,recent:runRecentOperations,fixed:runFixedMaster,national:runNationalRegistry,
+      const executors={generation:runGeneration,recent:runRecentOperations,'recent-delivery':runRecentOperations,
+        'recent-orders':runRecentOperations,'recent-repair':runRecentOperations,fixed:runFixedMaster,national:runNationalRegistry,
         wms:runWms,'wms-night':()=>runWms(true),postal:runPostal};
       memory('START');
       const result=await executors[job.scheduledKind]?.()??{state:'SKIPPED'};

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
 import test from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createStageScheduledJobs,signStageScheduledTask,stageSyncHeadroom,verifyStageScheduledTask,stageWmsNightDate,stageWmsNightWindow} from '../src/stageScheduledJobs.js';
 
 const start=Date.parse('2026-11-23T21:33:00Z');
@@ -25,6 +26,62 @@ function fixture(fileName='fixed-master-daily-v1/jobs-2026-11-24.json'){
   };
   return {store,inspect:()=>value,tamper:()=>{value.jobs[0].state='PUBLISHED';}};
 }
+
+test('a concurrent overnight archive write does not abort the running worker or replay its reads',async()=>{
+  const {store:backing}=fixture(),logs=[];
+  let running=false,conflict=false,calls=0;
+  const store={...backing,async write(file,value,sha){
+    if(running&&value.lease&&!conflict){
+      conflict=true;
+      throw Object.assign(Error('simulated branch contention'),{code:'FIXED_STORE_CONFLICT'});
+    }
+    return backing.write(file,value,sha);
+  }};
+  const jobs=createStageScheduledJobs({store,secret,now:()=>start+Number(running),intervalMs:1,
+    measure:async()=>memory(272),log:line=>logs.push(JSON.parse(line)),async execute({signal}){
+      running=true;
+      calls++;
+      await delay(300,undefined,{signal});
+      assert.equal(signal.aborted,false);
+      return {state:'PUBLISHED'};
+    }});
+  await jobs.accept(receipt,['recent']);
+  await jobs.drain();
+  assert.equal(calls,1);
+  assert.ok(logs.some(row=>row.state==='CHECKPOINT_RETRY'&&row.error==='FIXED_STORE_CONFLICT'));
+  assert.ok(logs.some(row=>row.state==='PUBLISHED'));
+});
+
+test('a lost recent worker restarts once after other work, while a second OOM is terminal',async()=>{
+  const {store,inspect}=fixture();
+  let clock=start,release,entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const options={store,secret,now:()=>clock,measure:async()=>memory(272),log(){}};
+  const first=createStageScheduledJobs({...options,async execute(){
+    entered();
+    await new Promise(resolve=>{release=resolve;});
+    return {state:'PUBLISHED'};
+  }});
+  await first.accept(receipt,['recent-delivery','fixed']);
+  const abandoned=first.drain();
+  await started;
+  clock+=91_000;
+  const opened=[];
+  const resumed=createStageScheduledJobs({...options,async execute({kind}){
+    opened.push(kind);
+    return kind==='fixed'?{state:'PUBLISHED'}:{state:'FAILED',error:'OPSMAP_WORKER_CGROUP_OOM'};
+  }});
+  await resumed.drain();
+  await resumed.drain();
+  assert.deepEqual(opened,['fixed']);
+  clock+=60_000;
+  await resumed.drain();
+  assert.deepEqual(await resumed.drain(),{done:true});
+  assert.deepEqual(opened,['fixed','recent-delivery']);
+  assert.deepEqual(inspect().jobs.map(({state,attempts})=>[state,attempts]),[['FAILED',2],['PUBLISHED',1]]);
+  release();
+  await assert.rejects(abandoned,/LEASE_LOST/);
+});
 
 test('checkpoint acceptance survives restart and resumes pending jobs without replaying a spent source budget',async()=>{
   const {store,inspect}=fixture();

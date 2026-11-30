@@ -7,7 +7,7 @@ import {createStageRecentOrdersReader} from '../src/stageRecentOrders.js';
 import {
   createRecentOperationsReader,createStageRecentOperationsStore,mergeRecentOperations,mountRecentOperations,normalizeRecentOperations,openRecentOperations,
   projectRecentOperations,RECENT_OPERATIONS_ROUTE,recentOperationsKey,recoverArchivedOsanDispatch,recoverSealedRecentOrders,
-  sealRecentOperations,syncStageRecentOperations
+  sealRecentOperations,syncStageRecentOperations,syncStageRecentSource
 } from '../src/stageRecentOperations.js';
 
 const initialStart='2026-08-20', initialEnd='2026-11-17';
@@ -18,6 +18,70 @@ const makeDay=(date,source,coverage,codes=[],centerKey='osan')=>({date,source,ce
 const ledger=(...days)=>normalizeRecentOperations({startDate:initialStart,endDate:initialEnd,days});
 const makeNightOrderDay=(date,centerKey,codes)=>({date,centerKey,source:'freshon_orders',coverage:'partial',
   rows:codes.map(customerCode=>({customerCode,evidence:'order_confirmed',nightOrder:true}))});
+
+test('isolated recent runs keep sealed centers across a worker loss and resolve a ledger CAS conflict without reading suppliers again',async()=>{
+  const date='2026-11-29',source='delivery_admin',sealed=new Map(),reads=[];
+  const existing=makeDay(date,'wms_dispatch','complete',[],'osan');
+  let current=mergeRecentOperations(ledger(),date,[existing]),sha=1,conflict=true,interrupted=true;
+  const store={
+    async read(){return {ledger:current,sha};},
+    async readScope({centerKey}){return sealed.get(centerKey);},
+    async saveScope({centerKey},outcome,evidence){
+      const record={outcome,evidence};
+      sealed.set(centerKey,record);
+      return record;
+    },
+    async write(next,expected){
+      assert.equal(expected,sha);
+      if(conflict){
+        conflict=false;sha++;
+        current=mergeRecentOperations(current,date,[makeNightOrderDay(date,'osan',['A99'])]);
+        throw Object.assign(Error(),{code:'FIXED_STORE_CONFLICT'});
+      }
+      sha++;current=next;
+    }
+  };
+  const options={store,source,receipt:{date:'2026-11-30',runId:'b'.repeat(64)},now:()=>Date.parse('2026-11-30T00:00Z'),
+    async readScope({centerKey}){
+      reads.push(centerKey);
+      if(centerKey==='yeongnam'&&interrupted){interrupted=false;throw Error('mock worker stopped');}
+      if(centerKey==='yeongnam')return {state:'SOURCE_EMPTY'};
+      return {rows:[makeDay(date,source,'partial',[centerKey==='osan'?'A1':'A2'],centerKey)],state:'VERIFIED_PARTIAL'};
+    }};
+  await assert.rejects(syncStageRecentSource(options),/worker stopped/);
+  assert.ok(sealed.has('osan'));
+  assert.deepEqual(current.days,[existing]);
+  assert.equal((await syncStageRecentSource(options)).state,'PUBLISHED');
+  assert.equal((await syncStageRecentSource(options)).state,'SOURCE_UNAVAILABLE');
+  assert.deepEqual(reads,['osan','yeongnam','yeongnam','honam']);
+  assert.deepEqual(current.days.find(row=>row.source==='wms_dispatch'),existing);
+  assert.equal(current.days.filter(row=>row.source===source).length,2);
+  assert.equal(current.days.find(row=>row.source==='freshon_orders').rows[0].customerCode,'A99');
+  assert.equal(current.recovery.find(row=>row.centerKey==='yeongnam').state,'NO_ACCEPTED_EVIDENCE');
+});
+
+test('an unavailable center alone is read again while accepted empty responses are never published as zero deliveries',async()=>{
+  let current=mergeRecentOperations(ledger(),'2026-11-29',[]);
+  const sealed=new Map(),reads=[];
+  const store={async read(){return {ledger:current,sha:1};},async write(next){current=next;},
+    async readScope({centerKey}){return sealed.get(centerKey);},
+    async saveScope({centerKey},outcome,evidence){
+      const saved={outcome,evidence};sealed.set(centerKey,saved);return saved;
+    }};
+  const options={store,source:'freshon_orders',receipt:{date:'2026-11-30',runId:'c'.repeat(64)},
+    now:()=>Date.parse('2026-11-30T00:00Z'),async readScope({date,centerKey}){
+      reads.push(centerKey);
+      if(centerKey!=='osan')return {state:'SOURCE_EMPTY'};
+      if(reads.length===1)return {state:'READ_FAILED'};
+      return {rows:[makeNightOrderDay(date,centerKey,['A1'])],state:'VERIFIED'};
+    }};
+  assert.equal((await syncStageRecentSource(options)).error,'RECENT_OPERATIONS_SCOPE_RETRY');
+  assert.deepEqual(current.days,[]);
+  assert.equal((await syncStageRecentSource(options)).state,'PUBLISHED');
+  assert.deepEqual(reads,['osan','yeongnam','honam','osan']);
+  assert.equal(current.days.length,1);
+  assert.equal(current.recovery.find(row=>row.centerKey==='osan').state,'VERIFIED');
+});
 
 test('sealed order recovery adds only exact partial orders and verifies the CAS readback',async()=>{
   const date='2026-11-19', sha='b'.repeat(40), latest='2026-11-23';

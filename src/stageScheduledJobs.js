@@ -9,9 +9,15 @@ const memorySampleMs=2000;
 const retentionMs=3*3600_000;
 const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
 const hash=/^[a-f0-9]{64}$/;
-const kinds=['generation','recent','fixed','national','wms','postal','wms-night'];
+const recentKinds=['recent','recent-delivery','recent-orders','recent-repair'];
+const kinds=['generation',...recentKinds,'fixed','national','wms','postal','wms-night'];
 const finished=new Set(['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED','SOURCE_UNAVAILABLE',
   'RECOVERY_CHECKPOINTED','ALREADY_ATTEMPTED','RETRY_HELD','BUSY','FAILED','INTERRUPTED','SKIPPED']);
+const checkpointRetry=new Set(['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
+const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_JOBS_MEMORY_GUARD',
+  'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_UNEXPLAINED_SIGKILL','OPSMAP_WORKER_HEAP_EXHAUSTED',
+  'OPSMAP_SCHEDULE_TIMEOUT','RECENT_OPERATIONS_SCOPE_RETRY','RECENT_OPERATIONS_STORAGE_READBACK']);
+const retryDelayMs=60_000;
 const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
 const error=code=>Object.assign(Error(code),{code});
 
@@ -71,6 +77,16 @@ export function stageSyncHeadroom({bytes,limit,measured},running=false) {
   return limit-bytes >= (running?56:180)*MiB;
 }
 
+export async function stageSyncMemoryEvents() {
+  try {
+    const events=await readFile('/sys/fs/cgroup/memory.events','utf8');
+    const counts=Object.fromEntries([...events.matchAll(/^(oom|oom_kill|max) (\d+)$/gm)]
+      .map(([,key,value])=>[key,Number(value)]));
+    if(!['oom','oom_kill','max'].every(key=>Number.isSafeInteger(counts[key])))return null;
+    return counts;
+  }catch{return null;}
+}
+
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
   log=console.log,intervalMs=heartbeatMs,namespace='jobs'}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
@@ -125,9 +141,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         const saved=(await read(date,night)).record;
         if(saved&&saved.receipt.runId!==runId)throw error('OPSMAP_JOBS_RESULT_READBACK');
         const job=saved?.jobs.find(job=>job.kind===kind);
-        if(job&&finished.has(job.state)){
+        if(job&&(finished.has(job.state)||job.state==='PENDING'&&result.state==='PENDING')){
           if(job.state===result.state&&job.error===result.error&&job.finishedAt===result.finishedAt&&
-             JSON.stringify(job.memory)===JSON.stringify(result.memory))return;
+             job.retryAt===result.retryAt&&JSON.stringify(job.memory)===JSON.stringify(result.memory))return;
           throw error('OPSMAP_JOBS_RESULT_READBACK');
         }
         failure=error('OPSMAP_JOBS_RESULT_READBACK');
@@ -139,6 +155,10 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     throw failure;
   }
   const output=(runId,kind,state,fields={})=>log(JSON.stringify({component:'opsmap-stage-jobs',runId,job:kind,state,...fields}));
+  function nextAttempt(job,reason,expiresAt) {
+    const retryAt=now()+retryDelayMs;
+    return recentKinds.includes(job.kind)&&recentRetry.has(reason)&&(job.attempts??1)<2&&retryAt<expiresAt?retryAt:null;
+  }
 
   async function accept(receipt,plan,{night=false}={}) {
     const date=receipt?.date;
@@ -181,15 +201,16 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     if(oldLease?.until>now())return {nextAt:oldLease.until+1000};
     if(oldLease){
       const old=record.jobs.find(job=>job.kind===oldLease.kind);
-      old.state='INTERRUPTED';
-      old.error='OPSMAP_JOBS_WORKER_LOST';
+      const reason='OPSMAP_JOBS_WORKER_LOST',retryAt=nextAttempt(old,reason,record.expiresAt);
+      Object.assign(old,{state:retryAt?'PENDING':'INTERRUPTED',error:reason,finishedAt:now(),retryAt});
       record.lease=null;
       await write(record,sha,night);
-      output(record.receipt.runId,old.kind,old.state);
+      output(record.receipt.runId,old.kind,retryAt?'RETRY_QUEUED':old.state,{error:reason});
       return {nextAt:now()};
     }
-    const next=record.jobs.find(job=>job.state==='PENDING');
-    if(!next)return {done:true};
+    const pending=record.jobs.filter(job=>job.state==='PENDING');
+    const next=pending.find(job=>(job.retryAt??0)<=now());
+    if(!next)return pending.length?{nextAt:Math.min(...pending.map(job=>job.retryAt))}:{done:true};
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
@@ -198,6 +219,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs};
     record.lease=lease;
     next.state='RUNNING';
+    next.attempts=(next.attempts??0)+1;
     try{await write(record,sha,night);}
     catch(problem){
       // A failed write response can arrive after the CAS was applied. Confirm
@@ -228,13 +250,30 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       return usage;
     }
     output(receipt.runId,lease.kind,'RUNNING',memory);
-    async function mutate(change) {
-      const {record,sha}=await read(date,night);
-      if(record?.lease?.id!==lease.id||record.lease.until<=now())throw error('OPSMAP_JOBS_LEASE_LOST');
-      change(record);
-      await write(record,sha,night);
+    async function mutate(change,applied) {
+      let failure;
+      for(const wait of [0,250,750]){
+        if(wait)await delay(wait);
+        try{
+          const {record,sha}=await read(date,night);
+          if(applied?.(record))return;
+          if(record?.lease?.id!==lease.id||record.lease.until<=now())throw error('OPSMAP_JOBS_LEASE_LOST');
+          change(record);
+          await write(record,sha,night);
+          return;
+        }catch(problem){
+          if(!checkpointRetry.has(problem.code)||problem.fixedDiagnostic?.retryable===false)throw problem;
+          failure=problem;
+          output(receipt.runId,lease.kind,'CHECKPOINT_RETRY',{error:problem.code});
+        }
+      }
+      throw failure;
     }
-    const lose=()=>controller.abort(error('OPSMAP_JOBS_LEASE_LOST'));
+    const lose=problem=>{
+      output(receipt.runId,lease.kind,'LEASE_RENEW_FAILED',
+        {error:checkpointRetry.has(problem?.code)?problem.code:'OPSMAP_JOBS_LEASE_LOST'});
+      controller.abort(error('OPSMAP_JOBS_LEASE_LOST'));
+    };
     function renew() {
       if(!alive)return;
       renewing=(async()=>{
@@ -245,8 +284,11 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
             controller.abort(error('OPSMAP_JOBS_MEMORY_GUARD'));
             return;
           }
-          await mutate(record=>{record.lease.until=now()+leaseMs;});
-        } catch {lose();}
+          const until=now()+leaseMs;
+          await mutate(record=>{record.lease.until=until;},
+            record=>record?.lease?.id===lease.id&&record.lease.until===until&&until>now());
+          lease.until=until;
+        } catch(problem) {lose(problem);}
         finally {if(alive&&!controller.signal.aborted){heartbeat=setTimeout(renew,intervalMs);heartbeat.unref?.();}}
       })();
     }
@@ -290,16 +332,22 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     try{
       await mutate(record=>{
         const job=record.jobs.find(value=>value.kind===lease.kind);
-        completion={state,error:failure,finishedAt:now(),memory:memorySummary};
+        const retryAt=nextAttempt(job,failure,record.expiresAt);
+        completion={state:retryAt?'PENDING':state,error:failure,finishedAt:now(),memory:memorySummary,retryAt};
         Object.assign(job,completion);
         record.lease=null;
+      },record=>{
+        const saved=record?.jobs.find(job=>job.kind===lease.kind);
+        return Boolean(completion&&record?.receipt.runId===receipt.runId&&!record.lease&&
+          saved?.finishedAt===completion.finishedAt&&saved.state===completion.state&&saved.error===completion.error&&
+          saved.retryAt===completion.retryAt);
       });
     }catch(problem){
       // A lost CAS response may still have committed the result. Never repeat the write or the source read.
       if(!completion||!['FIXED_STORE_WRITE','FIXED_STORE_NETWORK'].includes(problem.code))throw problem;
     }
     await confirmResult(date,night,receipt.runId,lease.kind,completion);
-    output(receipt.runId,lease.kind,state,{error:failure,memory:memorySummary});
+    output(receipt.runId,lease.kind,completion.retryAt?'RETRY_QUEUED':state,{error:failure,memory:memorySummary});
     return {nextAt:now()};
   }
 
