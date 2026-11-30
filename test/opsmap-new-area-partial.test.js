@@ -174,7 +174,8 @@ test('national registration is unfiltered and an incomplete coordinate scope can
   f.publishNationwide([osan,yeongnam,honam,unverified,removed],'first');
   f.state.centerFilter='osan';
   f.state.selectedVehicles=['101'];
-  f.assign([{...assigned,customerCode:yeongnam.customerCode,baseVehicle:'307',weekdays:{Mon:'307',Wed:'307'}}]);
+  f.assign([{...assigned,customerCode:yeongnam.customerCode,baseVehicle:'307',weekdays:{Mon:'307',Wed:'307'}},
+    {...assigned,customerCode:honam.customerCode,baseVehicle:'호남신규',baseVehicleGroup:'honam'}]);
   const points=()=>f.newAreaEvidence().locationRows;
   assert.deepEqual(Array.from(points(),row=>row.customerCode),['S990101','S990102','S990103']);
   const nearYeongnam=f.judgeNewAreaPoint({address:'경남 진주시 합성로 2'},{lat:35.201,lng:127});
@@ -184,6 +185,8 @@ test('national registration is unfiltered and an incomplete coordinate scope can
   assert.deepEqual(Array.from(nearYeongnam.nearestDispatch[0].weekdays),['월','수']);
   const outside=f.judgeNewAreaPoint({address:'전남 광양시 합성로 2'},{lat:35.107,lng:127});
   assert.equal(outside.nearestStoreCode,honam.customerCode);
+  assert.equal(outside.nearestBaseVehicle,'호남신규');
+  assert.equal(outside.nearestDispatch.length,0);
   assert.equal(outside.decision,'검토');
   assert.match(outside.evidence,/500m 밖/);
   assert.equal(f.newAreaEvidence().centers.honam.registered,2);

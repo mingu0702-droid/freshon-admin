@@ -5181,7 +5181,7 @@
       for(const [vehicle,mask] of byVehicle){
         assignments.push({vehicle,weekdays:Phase2bUi.observedWeekdays(mask)});
       }
-      dispatchByCode.set(code,{assignments,baseVehicle:/^(?:(?:용|척)?\d+)$/.test(primary)?primary:'',state:assignment.baseVehicleState});
+      dispatchByCode.set(code,{assignments,baseVehicle:primary,state:assignment.baseVehicleState});
     }
     const evidence={...locations,assignments:baseVehicles,source,dispatchByCode,
       dispatchCheckedAt:source?.checkedAt||'',dispatchStale:source?.stale!==false||!!source?.lastError,dispatchFacts:new Map()};
