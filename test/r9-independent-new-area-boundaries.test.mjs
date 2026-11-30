@@ -15,7 +15,7 @@ const exposure = `
     setup(saved, rows) {
       state.rangeStart = '2026-09-01'; state.rangeEnd = '2026-11-02'; dateReady = true;
       periodMeta = {startDate:state.rangeStart,endDate:state.rangeEnd,complete:true,coverageComplete:true,missingCoordinate:0};
-      latestSnapshotRows = saved; periodRows = rows;
+      latestSnapshotRows = saved; periodRows = rows; snapshotMeta={sourceGeneration:'a'.repeat(64)};
       coordinateByCode.clear(); baseVehicles.clear();
       for (const row of saved) coordinateByCode.set(row.customerCode, row);
       for (const row of rows) baseVehicles.set(row.customerCode, {baseVehicle:'101'});

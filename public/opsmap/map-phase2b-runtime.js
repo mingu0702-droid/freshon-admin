@@ -4414,7 +4414,9 @@
     if(!point?.searchTemporary||point!==state.virtual||temporaryDetailPoint!==point)return;
     const panel=$('#nearWrap');
     if(!panel)return;
-    const index=registeredAreaIndex();
+    const index=stageRegistrationOnly()
+      ?newAreaLocations(newAreaSourceVersion(),snapshotMeta?.sourceGeneration).locationIndex
+      :registeredAreaIndex();
     if(temporaryAreaPanel?.point!==point||temporaryAreaPanel.index!==index||temporaryAreaPanel.master!==baseVehicleMeta){
       const ranked=window.MapNewAreaDetailPanel.rankNearby(point,index.valid,Phase2bUi.distanceKm);
       const {nearest}=ranked;
@@ -4838,11 +4840,12 @@
   function storeSearchAddresses(store) {
     const primary=store.address||store.customerAddress||store.basicAddress||store.latestAddress;
     if(store.addressChanged===true||store.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED')return [primary];
-    return [primary,store.customerAddress,store.roadAddress,store.roadNameAddress,store.jibunAddress];
+    return [primary,store.customerAddress,store.roadAddress||store.raw?.roadAddress,
+      store.roadNameAddress||store.raw?.roadNameAddress,store.jibunAddress||store.raw?.jibunAddress];
   }
 
   function newAreaStoredCustomers(batch) {
-    return batch.registered ||= new Map(newAreaRegistryRows().filter(row=>!row.deliveryOnly&&row.customerRegistryStatus!=='DELETED')
+    return batch.registered ||= new Map(newAreaRegistryRows().filter(newAreaRegistered)
       .map(row=>[row.customerCode||row.code,row]));
   }
 
@@ -5093,11 +5096,18 @@
       lookupError:failed,lookupHttpStatus:http,officialRoad:evidence?.officialRoad,officialLot:evidence?.officialLot};
   }
   let newAreaRegistryMemo=null,newAreaLocationsMemo=null,newAreaEvidenceMemo=null;
+  function newAreaRegistered(row) {
+    return row.customerRegistryStatus!=='DELETED'&&!row.deliveryOnly&&!row.raw?.deliveryOnly;
+  }
+
   function newAreaRegistryRows() {
     const version=customerRegistry?.currentVersion();
-    if(!version||stageRegistrationOnly())return latestSnapshotRows;
-    if(newAreaRegistryMemo?.version!==version||newAreaRegistryMemo.source!==latestSnapshotRows){
-      newAreaRegistryMemo={version,source:latestSnapshotRows,rows:customerRegistry.merge(latestSnapshotRows)};
+    if(!version)return latestSnapshotRows;
+    // Reuse the unfiltered map registration projection, including verified
+    // current coordinates and its address-change safeguards.
+    const current=stageRegistrationOnly(),source=current?generalRegistryRows:latestSnapshotRows;
+    if(newAreaRegistryMemo?.version!==version||newAreaRegistryMemo.source!==source){
+      newAreaRegistryMemo={version,source,rows:current?[...source.values()]:customerRegistry.merge(source)};
     }
     return newAreaRegistryMemo.rows;
   }
@@ -5120,24 +5130,32 @@
   function newAreaLocations(version,generation) {
     const registry=newAreaRegistryRows();
     if(generation&&newAreaLocationsMemo?.version===version&&newAreaLocationsMemo.registry===registry)return newAreaLocationsMemo.locations;
-    const registeredRows=registry.filter(row=>!row.deliveryOnly&&row.customerRegistryStatus!=='DELETED');
+    const current=stageRegistrationOnly(),registeredRows=registry.filter(newAreaRegistered);
     const locationRows=[];
     const exactSites=new Map();
+    const centers=Object.create(null);
     for(const store of registeredRows){
       const code=store.customerCode||store.code;
       if(!code)continue;
+      const center=registrationCenter(store,current)||'unknown';
+      const counts=centers[center]||={registered:0,verifiedCoordinates:0,compared:0};
+      counts.registered++;
       const registered=store.customerCode===code&&store.customerName
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
-      const point=newAreaCoordinate(registered,{fixedOnly:true});
+      const point=current?(hasVerifiedStageStorePoint(registered)?registered:null):
+        newAreaCoordinate(registered,{fixedOnly:true});
       if(!point)continue;
+      counts.verifiedCoordinates++;
+      counts.compared++;
       locationRows.push(point);
       const coordinateKey=point.lat+'|'+point.lng;
       const nearest=exactSites.get(coordinateKey);
       if(!nearest||point.customerCode<nearest.customerCode)exactSites.set(coordinateKey,{...point,distance:0});
     }
     const locationIndex=MapPeriodUi.spatialIndex(locationRows);
-    const locationCoverageComplete=Boolean(generation&&locationRows.length&&locationIndex.byCode.size===registeredRows.length);
-    const locations={locationRows,locationIndex,locationCoverageComplete,exactSites};
+    const locationCoverageComplete=Boolean(generation&&(!archiveView||nationalRegistryPublished())&&
+      locationRows.length&&locationIndex.byCode.size===registeredRows.length);
+    const locations={locationRows,locationIndex,locationCoverageComplete,exactSites,centers};
     if(generation)newAreaLocationsMemo={version,registry,locations};
     return locations;
   }
@@ -5145,8 +5163,9 @@
   function newAreaEvidence() {
     const generation=snapshotMeta?.sourceGeneration,version=newAreaSourceVersion();
     const source=baseVehicleMeta, memo=newAreaEvidenceMemo;
-    if(generation&&memo?.version===version&&memo.rows===latestSnapshotRows&&memo.source===source&&memo.assignments===baseVehicles)return memo.evidence;
-    const locations=newAreaLocations(version,generation),dispatchByCode=new Map();
+    const locations=newAreaLocations(version,generation);
+    if(generation&&memo?.locations===locations&&memo.source===source&&memo.assignments===baseVehicles)return memo.evidence;
+    const dispatchByCode=new Map();
     for(const point of locations.locationRows){
       const code=point.customerCode;
       const assignment=baseVehicles.get(code);
@@ -5166,7 +5185,7 @@
     }
     const evidence={...locations,assignments:baseVehicles,source,dispatchByCode,
       dispatchCheckedAt:source?.checkedAt||'',dispatchStale:source?.stale!==false||!!source?.lastError,dispatchFacts:new Map()};
-    if(generation)newAreaEvidenceMemo={version,rows:latestSnapshotRows,source,assignments:baseVehicles,evidence};
+    if(generation)newAreaEvidenceMemo={locations,source,assignments:baseVehicles,evidence};
     return evidence;
   }
 
@@ -5219,6 +5238,8 @@
     if(!nearest)return {...facts,reason:'등록 매장 위치 미확인',evidence:'검증된 고정 등록 매장 좌표를 확인해 주세요.'};
     if(nearest.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:'FIXED_REGISTRY_500M',
       evidence:'최근접 고정 등록 매장까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
+    if(!evidence.locationCoverageComplete)return {...facts,reason:'등록 매장 좌표 확인 필요',
+      evidence:'좌표가 확인된 등록 매장은 500m 밖에 있습니다. 미확인 매장이 있어 배송 불가를 확정할 수 없습니다.'};
     return {...facts,decision:'X',reason:'배송동선 맞지않음',
       evidence:'최근접 고정 등록 매장까지 반올림 전 직선거리 500m 초과'};
   }
@@ -5340,7 +5361,7 @@
 
   function newAreaSourceVersion() {
     return JSON.stringify([snapshotMeta?.sourceGeneration,snapshotMeta?.preservation?.version,snapshotMeta?.version,
-      snapshotMeta?.generatedAt,stageRegistrationOnly()?'':customerRegistry?.currentVersion()||'']);
+      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'']);
   }
 
   function reviewNewAreaPosition(row,index,dialog) {
@@ -5659,6 +5680,7 @@
             list.setAttribute('data-batch-timing',JSON.stringify({rows:rows.length,completed:counts.done,located:counts.located,addressMs,
               candidate:counts.candidate,outside:counts.outside,blocked:counts.blocked,failed:counts.failed,assigned:counts.assigned,
               setupMs:Math.round(setupMs),prepareMs:Math.round(prepareMs),decisionMs:Math.round(decisionMs),renderMs:Math.round(renderMs),
+              ...(batch.evidence&&{registryCenters:batch.evidence.centers}),
               ...(rows.length>1&&{addressRequests:addressTiming.requests,storedAddressHits:addressTiming.storedHits,server:addressTiming.server}),
               totalMs:Math.round(performance.now()-started)}));
             if(!document.hidden&&typeof requestAnimationFrame==='function')requestAnimationFrame(()=>requestAnimationFrame(()=>{

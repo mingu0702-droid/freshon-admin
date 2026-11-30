@@ -11,7 +11,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
       periodRows=rows;periodMeta={startDate:state.rangeStart,endDate:state.rangeEnd,complete:false,...meta};
       latestSnapshotRows=snapshot;allStores=rows;storesByCode.clear();coordinateByCode.clear();
@@ -20,6 +20,8 @@ const exposure = `
     assign(rows){baseVehicles=new Map(rows.map(row=>[row.customerCode,row]));baseVehicleMeta={checkedAt:'2026-09-24T04:37:59.102Z',stale:true};},
     waitForAssignment(result){baseVehicleRequest=result.then(rows=>{window.test.assign(rows);baseVehicleRequest=null;});return baseVehicleRequest;},
     ready(){dateReady=true;},generation(value){snapshotMeta={source:'STAGE_VERIFIED_REGISTRY',sourceGeneration:value};},manual:point=>manualDraft.add(point),
+    publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
+      generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
     setJudge:fn=>judgeNewAreaRow=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
@@ -36,6 +38,7 @@ function fixture({location,fetch} = {}) {
   const node=id=>{if(!nodes.has(id))nodes.set(id,batchDomNode());return nodes.get(id);};
   let calls=0;
   const window={addEventListener(){},VEHICLE_AREA_DATA:{vehicles:[]},ManualWaypoints:globalThis.ManualWaypoints,KAKAO_MAP_CONFIG:{allowExternalAddressLookup:false},kakaoGeocoder:{addressSearch(){calls++;throw Error('EXTERNAL_LOOKUP_FORBIDDEN');}}};
+  window.MapCustomerRegistry={create:()=>({currentVersion:()=>window.registryVersion})};
   window.MapFixedDeliveryWeekdays=fixedWeekdays;
   window.location=location;
   const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,Date,Intl,Number,performance,setTimeout,clearTimeout,innerWidth:1440});
@@ -84,14 +87,15 @@ test('temporary, invalid, deleted and delivery-only coordinates cannot provide 5
     {...near,customerCode:'S990002',lat:37.21,coordinateSource:'ADDRESS_REPRESENTATIVE'}]);
   const row=f.judgeNewAreaPoint({address:near.address},{lat:37.2,lng:127});
   assert.equal(row.nearestStoreCode,'S990002');
-  assert.equal(row.decision,'X');
-  assert.equal(row.reason,'배송동선 맞지않음');
+  assert.equal(row.decision,'검토');
+  assert.equal(row.reason,'등록 매장 좌표 확인 필요');
   assert.equal(f.judgeNewAreaPoint({address:near.address},{lat:NaN,lng:127}).reason,'주소 확인 필요');
 });
 test('completed visits, archive coverage, and nearby dispatch vehicles cannot decide O/X',()=>{
   const f=fixture(), request={address:'경기도 화성시 합성로 2'};
   const fixed={...near,lastDeliveryDate:'',lat:37.2};
   const point={lat:37.207,lng:127};
+  f.generation('a'.repeat(64));
   f.setup([],{},[fixed]);f.state.rangeStart='2026-08-05';
   const before=f.judgeNewAreaPoint(request,point);
   assert.equal(before.decision,'X');
@@ -129,6 +133,7 @@ test('a distant assignment and missing delivery history leave the 500 m decision
   const f=fixture();
   const distant={...near,customerCode:'S990002',lat:37.59};
   const request={address:'경기도 화성시 합성로 2'};
+  f.generation('a'.repeat(64));
   const scenarios=[
     [request,{lat:37.201,lng:127}],
     [{...request,customer:'동선외'},{lat:37.201,lng:127}],
@@ -153,6 +158,38 @@ test('nearest registered store comes from the fixed registry even when a period 
   const row=f.judgeNewAreaPoint({address:'경기도 화성시 합성로 2'},{lat:37.2016,lng:127});
   assert.equal(row.nearestStore,'배송 이력 없는 매장');
   assert.equal(row.nearestStoreCode,'S990002');assert.equal(row.nearestDistanceMeters,11);
+});
+test('national registration is unfiltered and an incomplete coordinate scope cannot prove an out-of-range delivery',()=>{
+  const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'}});
+  f.setup([near]);f.generation('a'.repeat(64));
+  const hash='b'.repeat(64);
+  const registered=(code,lat,center,extra={})=>({...near,customerCode:code,lat,
+    currentAddressHash:hash,originalAddressHash:hash,coordinateStatus:'CONFIRMED',coordinateEvidence:'STAGE_REGISTRY_POINT',
+    raw:{nationalRegistry:true,centerGroup:center},...extra});
+  const osan=registered('S990101',37.2,'osan');
+  const yeongnam=registered('S990102',35.2,'yeongnam');
+  const honam=registered('S990103',35.1,'honam');
+  const unverified=registered('S990104',35.101,'honam',{coordinateStatus:'CONFLICT'});
+  const removed=registered('S990105',35.102,'honam',{raw:{deliveryOnly:true}});
+  f.publishNationwide([osan,yeongnam,honam,unverified,removed],'first');
+  f.state.centerFilter='osan';
+  f.state.selectedVehicles=['101'];
+  f.assign([{...assigned,customerCode:yeongnam.customerCode,baseVehicle:'307',weekdays:{Mon:'307',Wed:'307'}}]);
+  const points=()=>f.newAreaEvidence().locationRows;
+  assert.deepEqual(Array.from(points(),row=>row.customerCode),['S990101','S990102','S990103']);
+  const nearYeongnam=f.judgeNewAreaPoint({address:'경남 진주시 합성로 2'},{lat:35.201,lng:127});
+  assert.equal(nearYeongnam.decision,'O');
+  assert.equal(nearYeongnam.nearestStoreCode,yeongnam.customerCode);
+  assert.equal(nearYeongnam.nearestBaseVehicle,'307');
+  assert.deepEqual(Array.from(nearYeongnam.nearestDispatch[0].weekdays),['월','수']);
+  const outside=f.judgeNewAreaPoint({address:'전남 광양시 합성로 2'},{lat:35.107,lng:127});
+  assert.equal(outside.nearestStoreCode,honam.customerCode);
+  assert.equal(outside.decision,'검토');
+  assert.match(outside.evidence,/500m 밖/);
+  assert.equal(f.newAreaEvidence().centers.honam.registered,2);
+  assert.equal(f.newAreaEvidence().centers.honam.compared,1);
+  f.publishNationwide([osan,yeongnam,honam,registered(unverified.customerCode,35.107,'honam')],'second');
+  assert.equal(f.judgeNewAreaPoint({address:'전남 광양시 합성로 2'},{lat:35.107,lng:127}).decision,'O');
 });
 test('staff weekday formatting expands ranges and keeps the order and unknown values',()=>{
   for(const [input, expected] of [
