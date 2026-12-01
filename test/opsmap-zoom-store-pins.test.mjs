@@ -77,7 +77,7 @@ test('both maps show every visible store at level six and keep their own route a
       window:{MapViewPolicy}, MapViewPolicy, MapPeriodUi, performance, state, innerWidth:700, baseVehicleStatus:'VERIFIED',
       indexedRows:null,indexedAssignmentMode:null,pointIndex:null,markerSourceVersion:0,markerLayoutVersion:0,
       markerSignatures:null,detachedMarkers:new Map(),searchNeighborhood:null,lastMarkerViewport:null,
-      $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,
+      $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>false,
       recentOperationsOnly:()=>false,markerPosition:row=>row,clearAreaViewportDots:()=>{},
     });
   const codes = pins => Array.from(pins.flatMap(pin=>pin.memberCodes||[pin.customerCode])).sort();
@@ -196,7 +196,7 @@ test('verified Stage store locations survive a missing fixed route without chang
   let verifiedStage = false;
   const coordinateByCode = new Map();
   const build = vm.runInNewContext(pointChecks + runtime.slice(start, end) + '\nbuildMapPinIndex',
-    { MapPeriodUi, coordinateByCode, hasVerifiedStageLocations:()=>verifiedStage });
+    { MapPeriodUi, coordinateByCode, hasVerifiedStageLocations:()=>verifiedStage,usesNightDispatchOperating:()=>false });
   const rows = [
     { customerCode:'S10001', lat:37.5, lng:127, baseVehicle:'101', baseVehicleState:'VERIFIED_MASTER' },
     { customerCode:'S10002', lat:37.5, lng:127, vehicle:'202', baseVehicleState:'NOT_IN_MASTER', ...verifiedPoint },
@@ -238,7 +238,7 @@ test('Stage counts bound verified points independently of populated coordinates'
   ];
   const count = vm.runInNewContext(pointChecks + runtime.slice(start,end) + '\nstaffRegistrationScope', {
     registrationCounts:null, searchNeighborhood:null, coordinateByCode:new Map(), allStores:rows, state, dateReady:true, registrationCenter:row=>row.center,
-    hasVerifiedStageLocations:()=>true, stageRegistrationOnly:()=>true,
+    hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>false, stageRegistrationOnly:()=>true,
   });
   assert.deepEqual({...count()}, {registered:4,coordinates:3,located:1,source:'AVAILABLE'});
   state.centerFilter = 'yeongnam';
@@ -418,7 +418,7 @@ test('the searched neighborhood includes verified out-of-filter stores without m
   const start=runtime.indexOf('  function nearbyVerifiedStores('),end=runtime.indexOf('  function overviewVehicleStores(',start);
   const {registeredAreaIndex,nearbyVerifiedStores,detailedMarkerRows}=vm.runInNewContext(pointChecks+runtime.slice(start,end)+'\n({registeredAreaIndex,nearbyVerifiedStores,detailedMarkerRows})',{
     allStores,areaViewportIndex:null,searchNeighborhood:{center:null},pointIndex,state,Phase2bUi,MapPeriodUi,window:{MapViewPolicy,MapNewAreaViewport},
-    coordinateByCode:new Map(),hasVerifiedStageLocations:()=>true
+    coordinateByCode:new Map(),hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>false
   });
   const areaIndex=registeredAreaIndex();
   const stores=nearbyVerifiedStores(center,areaIndex);

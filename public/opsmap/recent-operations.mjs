@@ -94,6 +94,34 @@ export function recentDetail(report, center, customerCode, loading = false, allo
   return { date: '미확인', evidence: '이력 미확인' };
 }
 
+export function readNightDispatchOperations(value) {
+  const start=day(value?.startDate),end=day(value?.endDate),expected=day(value?.expectedEndDate);
+  if(value?.ok!==true||!/^[a-f0-9]{64}$/.test(value.version||'')||end-start!==(daysInWindow-1)*dayMilliseconds||
+      !(expected>=end)||typeof value.complete!=='boolean'||!Number.isInteger(value.verifiedScopes)||
+      value.verifiedScopes<1||value.verifiedScopes>270||value.complete!==(value.verifiedScopes===270)||!Array.isArray(value.rows)||
+      value.rows.length>30000||!centers.every(center=>Number.isInteger(value.centers?.[center])&&value.centers[center]>=0))
+    throw Error('NIGHT_DISPATCH_OPERATING_UNAVAILABLE');
+  const latest=new Map();
+  for(const [code,date] of value.rows){
+    const time=day(date);
+    if(!customerCodePattern.test(code)||latest.has(code)||!(time>=start&&time<=end))
+      throw Error('NIGHT_DISPATCH_OPERATING_UNAVAILABLE');
+    latest.set(code,date);
+  }
+  return {version:value.version,startDate:value.startDate,endDate:value.endDate,
+    complete:value.complete,staleWindow:expected>end,latest,centers:value.centers};
+}
+
+export function nightDispatchDetail(report,code,loading){
+  const date=report?.latest.get(code);
+  if(date)return {date:date.replaceAll('-','.'),evidence:'야간 확정배차'};
+  if(loading)return {date:'확인 중',evidence:'확인 중'};
+  return report?.complete&&!report.staleWindow
+    ?{date:'최근 90일',evidence:'야간 확정배차 없음'}
+    :{date:'미확인',evidence:'야간 확정배차 확인 필요'};
+}
+
 if (typeof window !== 'undefined') window.MapRecentOperations = Object.freeze({
   readRecentOperations, recentRecord, recentCoverage, recentDetail, recentOperationStatus,
+  readNightDispatchOperations, nightDispatchDetail,
 });

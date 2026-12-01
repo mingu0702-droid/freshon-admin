@@ -917,9 +917,18 @@ export function createRecentOperationsReader({readSeed,store,now=Date.now}={}) {
   return read;
 }
 
-export function mountRecentOperations(app,{requireStaff,read,now=Date.now}) {
+export function mountRecentOperations(app,{requireStaff,read,readOperating,now=Date.now}) {
   app.get(RECENT_OPERATIONS_ROUTE,requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie');
+    if(req.query.operating==='1'&&Object.keys(req.query).length===1){
+      if(!readOperating)return res.status(503).json({error:'NIGHT_DISPATCH_OPERATING_UNAVAILABLE'});
+      try {
+        const result=await readOperating(req.get('X-Opsmap-Known-Operating'));
+        return requireStaff(req,res,()=>res.json(result));
+      } catch {
+        return res.status(503).json({error:'NIGHT_DISPATCH_OPERATING_UNAVAILABLE'});
+      }
+    }
     const {days,summary}=req.query;
     if (Object.keys(req.query).some(key=>key!=='days'&&key!=='summary') ||
         days!==undefined&&!reportPeriods.has(days) || summary!==undefined&&(days===undefined||summary!=='1')) {

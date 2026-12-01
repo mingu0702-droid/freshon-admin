@@ -3,7 +3,9 @@ import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {PRIMARY_ORIGIN,PRIMARY_SERVICE} from '../src/stageScope.js';
 import {collectStageNightDispatch,collectStageNightDispatchRun,createStageNightDispatchArchive,
-  nightDispatchOperations} from '../src/stageNightDispatchArchive.js';
+  createNightDispatchOperatingReader,nightDispatchCenters,nightDispatchOperations} from '../src/stageNightDispatchArchive.js';
+import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
+import {readNightDispatchOperations} from '../public/opsmap/recent-operations.mjs';
 import {syncStageRecentOperations,projectRecentOperations} from '../src/stageRecentOperations.js';
 
 const date='2026-11-26',now=()=>Date.parse('2026-11-26T21:05:00Z');
@@ -223,3 +225,64 @@ test('an older scope merges with previously confirmed evidence before acknowledg
   assert.equal(run.state,'PUBLISHED');
 });
 
+
+
+test('the 90-day map uses the archived official scopes and retains the full window until all centers arrive',async()=>{
+  let clock=Date.parse('2026-11-26T20:59:00Z'), ready=false, baselineReads=0;
+  const prior='2026-11-25',next='2026-11-26';
+  const theDays=datesFor(prior,90);
+  const scope=(date,centerKey,rows=[])=>({...result(centerKey,rows,date),rows});
+  const baseline=theDays.flatMap(date=>nightDispatchCenters.map(center=>{
+    if(date===theDays[0]&&center==='osan')return scope(date,center,[['S1',['101']]]);
+    if(date===prior&&center==='osan')return scope(date,center,[['S2',['102']],['S4',['미배정']]]);
+    if(date===prior&&center==='honam')return scope(date,center,[['S2',['103']]]);
+    return scope(date,center);
+  }));
+  const readCalls=[];
+  const archive={
+    readOperatingBaseline:async()=>{baselineReads++;return baseline;},
+    readDay:async date=>{
+      readCalls.push(date);
+      if(date!==next)throw Error('unexpected date');
+      return [scope(next,'osan',[['S3',['101']]]),scope(next,'honam'),...(ready?[scope(next,'yeongnam')]:[])];
+    }
+  };
+  const read=createNightDispatchOperatingReader({archive,now:()=>clock});
+  const [first,parallel]=await Promise.all([read(),read()]);
+  assert.equal(first.version,parallel.version);
+  assert.deepEqual([first.startDate,first.endDate,first.expectedEndDate,first.verifiedScopes],['2026-08-28',prior,prior,270]);
+  assert.deepEqual(first.rows,[['S1',theDays[0]],['S2',prior]]);
+  assert.deepEqual(first.centers,{osan:2,yeongnam:0,honam:1});
+  assert.equal(readNightDispatchOperations(first).staleWindow,false);
+  assert.equal(baselineReads,1);
+  assert.deepEqual(readCalls,[]);
+  clock=Date.parse('2026-11-26T22:01:00Z');
+  assert.deepEqual(await read(first.version),{ok:true,notModified:true,version:first.version,expectedEndDate:next});
+  assert.equal((await read()).endDate,prior);
+  ready=true;
+  clock+=61_000;
+  const updated=await read(first.version);
+  assert.equal(updated.endDate,next);
+  assert.equal(updated.startDate,'2026-08-29');
+  assert.deepEqual(updated.rows,[['S2',prior],['S3',next]]);
+  assert.equal(updated.complete,true);
+  assert.equal(readNightDispatchOperations(updated).latest.get('S3'),next);
+  assert.deepEqual(readCalls,[next,next]);
+  clock+=61_000;
+  assert.equal((await read(updated.version)).notModified,true);
+  assert.deepEqual(readCalls,[next,next]);
+});
+
+test('cold fallback retains a verified 90-day window and missing archive is never treated as no dispatch',async()=>{
+  const now=()=>Date.parse('2026-11-26T22:01:00Z');
+  const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));
+  const read=createNightDispatchOperatingReader({archive:{readOperatingBaseline:async()=>baseline,
+    readDay:async()=>{throw Error('TEMPORARILY_UNAVAILABLE');}},now});
+  const last=await read();
+  assert.equal(last.endDate,'2026-11-25');
+  assert.equal(last.complete,true);
+  assert.equal(readNightDispatchOperations(last).staleWindow,true);
+  const missing=createNightDispatchOperatingReader({archive:{readOperatingBaseline:async()=>{throw Error('MISSING');},
+    readDay:async()=>[]},now});
+  await assert.rejects(missing,/NIGHT_DISPATCH_OPERATING_UNAVAILABLE/);
+});

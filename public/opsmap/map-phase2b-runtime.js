@@ -71,7 +71,7 @@
     hybridUi?.cancel();requestControllers.forEach(v=>v.controller.abort());requestControllers.clear();memoryResponses.clear();apiDiagnostics.clear();
     rosterTiming=null;delete $('#map').dataset.rosterTiming;
     storeDetailFlights.clear();storeDetailMemory.clear();storeDetailLatest=Promise.resolve();newAreaRegistryMemo=newAreaLocationsMemo=newAreaEvidenceMemo=null;deferredBatchMapRefresh=null;
-    latestSnapshotRows=[];periodRows=[];allStores=[];generalRegistryRows.clear();operationStops=[];coordinateByCode.clear();baseVehicles.clear();baseVehicleExtraCodes.clear();baseVehicleRequest=null;periodSelectionCache=null;registrationCounts=null;dateReady=false;datedSourceDate='';dailyMeta=null;closeClusterPanel();
+    latestSnapshotRows=[];periodRows=[];allStores=[];generalRegistryRows.clear();operationStops=[];coordinateByCode.clear();baseVehicles.clear();baseVehicleExtraCodes.clear();baseVehicleRequest=null;periodSelectionCache=null;registrationCounts=operatingMapProjection=null;dateReady=false;datedSourceDate='';dailyMeta=null;closeClusterPanel();
     snapshotTransferVersion=null;baseVehicleTransfers.clear();
     primaryStartupVersion=null;primaryMapFlight=null;
     storeByVehicleAndCode.clear();storesByCode.clear();resetDriverMaster();geocodeCache.clear();
@@ -223,7 +223,7 @@
   const apiDiagnostics = new Map();
   let geocodeDiagnostic = "미조회", lastRefreshedAt = "", sheetTab = "detail";
   const panelHomes = new Map();
-  let allStores = [], registrationCounts=null;
+  let allStores = [], registrationCounts=null, operatingMapProjection=null;
   window.addEventListener('map-coordinate-updated', () => { registrationCounts = null; });
   const storeByVehicleAndCode = new Map();
   const storesByCode = new Map();
@@ -465,6 +465,9 @@
     return stageAddressBatchEnabled() && Boolean(window.MapRecentOperations) && generalMap &&
       state.mode === 'BASE_60D' && periodBasis === 'vehicle';
   }
+  function usesNightDispatchOperating() {
+    return primaryStartup && Boolean(window.MapRecentOperations?.readNightDispatchOperations);
+  }
   function recentOperationsOnly() {
     return usesRecentOperations() && recentOperationsScope === 'recent';
   }
@@ -473,6 +476,7 @@
     return registrationCenter(registered, true);
   }
   function recentOperationsRows(rows) {
+    if(usesNightDispatchOperating())return rows;
     if (!recentOperationsOnly() || recentOperationsState !== 'ready' ||
         !recentOperationsReport?.absenceEligibleCenters.size) return rows;
     if (recentOperationsSelection?.source === rows && recentOperationsSelection.report === recentOperationsReport) {
@@ -483,7 +487,28 @@
     recentOperationsSelection = { source: rows, report: recentOperationsReport, rows: selected };
     return selected;
   }
+  function nightOperatingRows(rows) {
+    const report=recentOperationsReport;
+    if(!report)return [];
+    if(recentOperationsSelection?.source===rows&&recentOperationsSelection.latest===report.latest)
+      return recentOperationsSelection.rows;
+    const selected=rows.filter(row=>report.latest.has(row.customerCode)&&newAreaRegistered(row));
+    recentOperationsSelection={source:rows,latest:report.latest,rows:selected};
+    return selected;
+  }
+  function currentOperationDetail(row) {
+    if(usesNightDispatchOperating())return window.MapRecentOperations.nightDispatchDetail(recentOperationsReport,
+      row.customerCode,recentOperationsState==='loading');
+    return window.MapRecentOperations.recentDetail(recentOperationsReport,recentOperationsCenter(row),
+      row.customerCode,recentOperationsState==='loading',recentOperationsState==='ready');
+  }
   function recentOperationsNotice() {
+    if(usesNightDispatchOperating()){
+      if(!recentOperationsReport)return recentOperationsState==='loading'?'야간 확정배차 확인 중':'야간 확정배차 확인 필요';
+      const date='배차 기준일 '+recentOperationsReport.endDate.replaceAll('-','.');
+      return recentOperationsState==='stale'||recentOperationsReport.staleWindow||!recentOperationsReport.complete
+        ?date+' · 최신 야간 확정배차 확인 필요':date;
+    }
     if (!recentOperationsOnly()) return '';
     const {state:coverage}=window.MapRecentOperations.recentCoverage(recentOperationsReport,state.centerFilter);
     return recentOperationsState==='ready'&&coverage==='complete'?'':'배송이력 확인 필요';
@@ -495,10 +520,10 @@
     controls.hidden = !enabled;
     if (!enabled) return;
     for (const button of controls.querySelectorAll('[data-recent-operations-scope]')) {
-      button.setAttribute('aria-pressed', String(button.dataset.recentOperationsScope === (searchNeighborhood?'all':recentOperationsScope)));
+      button.setAttribute('aria-pressed', String(button.dataset.recentOperationsScope === (searchNeighborhood&&!usesNightDispatchOperating()?'all':recentOperationsScope)));
     }
     const status = $('#recentOperationsStatus');
-    const notice=searchNeighborhood?'':recentOperationsNotice();
+    const notice=searchNeighborhood&&!usesNightDispatchOperating()?'':recentOperationsNotice();
     status.textContent=notice;
     status.hidden=!notice;
   }
@@ -507,8 +532,7 @@
     const date = $('#detailRecentOperationDate');
     const evidence = $('#detailRecentOperationEvidence');
     if (!date || !evidence) return;
-    const recent = window.MapRecentOperations.recentDetail(recentOperationsReport, recentOperationsCenter(state.selected),
-      state.selected.customerCode, recentOperationsState === 'loading', recentOperationsState === 'ready');
+    const recent = currentOperationDetail(state.selected);
     date.textContent = recent.date==='90일 전수 확인'?'최근 90일':recent.date;
     evidence.textContent = recent.evidence==='이력 미확인'?'배송이력 확인 필요':recent.evidence;
   }
@@ -522,13 +546,30 @@
     if (!recentOperationsReport) recentOperationsState = 'loading';
     syncRecentOperationsUi();
     refreshRecentOperationDetail();
-    void fetchJson('/api/map-phase2b/private/recent-operations', { channel:'recent-operations', timeout:10000 })
+    const dispatchOnly=usesNightDispatchOperating();
+    const url='/api/map-phase2b/private/recent-operations'+(dispatchOnly?'?operating=1':'');
+    const headers=dispatchOnly&&previous?.version?{'X-Opsmap-Known-Operating':previous.version}:undefined;
+    void fetchJson(url,{channel:'recent-operations',timeout:dispatchOnly?22000:10000,headers})
       .then(value => {
         if (recentOperationsFlight !== flight) return;
         if (value?.sourceUnavailable === true) throw Error('RECENT_OPERATIONS_UNAVAILABLE');
-        recentOperationsReport = window.MapRecentOperations.readRecentOperations(value);
+        if(dispatchOnly&&value.notModified){
+          if(value.version!==previous?.version||!OpsmapDaily.day(value.expectedEndDate)||value.expectedEndDate<previous.endDate)
+            throw Error('NIGHT_DISPATCH_OPERATING_UNAVAILABLE');
+          const staleWindow=value.expectedEndDate>previous.endDate;
+          if(staleWindow!==previous.staleWindow)recentOperationsReport={...previous,staleWindow};
+        }else {
+          const next=dispatchOnly?window.MapRecentOperations.readNightDispatchOperations(value):
+            window.MapRecentOperations.readRecentOperations(value);
+          if(dispatchOnly&&previous?.complete&&(!next.complete||next.endDate<previous.endDate)){
+            recentOperationsState='stale';
+            recentOperationsNextRead=Date.now()+60_000;
+            return;
+          }
+          recentOperationsReport=next;
+        }
         recentOperationsState = 'ready';
-        recentOperationsNextRead = Date.now() + 300000;
+        recentOperationsNextRead = Date.now() + (dispatchOnly?60000:300000);
       })
       .catch(error => {
         if (recentOperationsFlight !== flight) return;
@@ -541,8 +582,17 @@
         recentOperationsFlight = null;
         syncRecentOperationsUi();
         refreshRecentOperationDetail();
-        if (recentOperationsOnly() && dateReady && (recentOperationsReport !== previous ||
-            recentOperationsState !== previousState)) void loadBaseMap();
+        if(dateReady&&(recentOperationsReport!==previous||recentOperationsState!==previousState)){
+          if(recentOperationsOnly())void loadBaseMap();
+          if(dispatchOnly){
+            if(newAreaBatch&&!newAreaBusy&&newAreaBatch.sourceVersion!==newAreaSourceVersion()){
+              clearNewAreaBatch(false);
+              $('#newAreaBatchStatus').textContent='야간 확정배차 자료가 갱신됐습니다. 다시 판단해 주세요.';
+            }
+            if(temporaryDetailPoint)renderSearchTemporaryNearby(temporaryDetailPoint);
+            window.dispatchEvent(new Event('map-area-scope-changed'));
+          }
+        }
       });
   }
   function hasMapCoordinates(row) {
@@ -578,20 +628,29 @@
     }
     const center=searchNeighborhood?.center??state.centerFilter;
     const count=center?(registrationCounts.centers.get(center)||{registered:0,coordinates:0,located:0}):registrationCounts.total;
+    if(usesNightDispatchOperating()){
+      const locations=newAreaLocations();
+      const scope=center?locations.centers[center]:locations.totals;
+      return {...count,nightDispatch:true,operating:recentOperationsReport?(scope?.registered??0):null,
+        operatingLocated:recentOperationsReport?(scope?.verifiedCoordinates??0):null,
+        registeredView:recentOperationsScope!=='recent',source:'AVAILABLE'};
+    }
     return {...count,source:stageRegistrationOnly()?(center==='yeongnam'||center==='honam'?'REGISTERED':center?'PUBLISHED':'AVAILABLE'):'PUBLISHED'};
   }
   function filteredPeriodStores() {
     if (!dateReady || state.mode !== "BASE_60D") return [];
     if (periodBasis === "vehicle" && periodVehicleScope === "selected" && !selectedVehicles().length) return [];
-    const key = [generalMap,generalAllStores,periodBasis,periodVehicleScope,selectedVehicles().join(','),selectedDriverKeys.join(','),state.driverKey,state.centerFilter].join('|');
-    if (periodSelectionCache?.source === allStores && periodSelectionCache.key === key) return periodSelectionCache.rows;
+    const center=usesNightDispatchOperating()&&searchNeighborhood?searchNeighborhood.center:state.centerFilter;
+    const key = [generalMap,generalAllStores,periodBasis,periodVehicleScope,selectedVehicles().join(','),selectedDriverKeys.join(','),state.driverKey,center].join('|');
+    const source=usesNightDispatchOperating()&&recentOperationsOnly()?nightOperatingRows(allStores):allStores;
+    if (periodSelectionCache?.source === source && periodSelectionCache.key === key) return periodSelectionCache.rows;
     const driverKeys=selectedDriverKeys.length?selectedDriverKeys:[state.driverKey];
-    const candidates=periodBasis==='driver'&&driverKeys.length>1?[...new Map(driverKeys.flatMap(key=>MapPeriodUi.select(allStores,[],key,{vehicleBasis:'actual'})).map(row=>[row.customerCode,row])).values()]:MapPeriodUi.select(allStores, periodBasis === "vehicle" ? selectedVehicles() : [], periodBasis === "driver" ? state.driverKey : "", {vehicleBasis:periodBasis === "vehicle" ? "base" : "actual", includeUnvisited:generalAllStores && periodBasis === 'vehicle',useResidentSummary:generalMap&&window.MAP_ROLLING_DATE_INDEX_ENABLED===true&&periodBasis==='vehicle',periodComplete:generalMap||periodMeta?.segmented!==true||periodMeta.aggregateComplete===true});
+    const candidates=periodBasis==='driver'&&driverKeys.length>1?[...new Map(driverKeys.flatMap(key=>MapPeriodUi.select(allStores,[],key,{vehicleBasis:'actual'})).map(row=>[row.customerCode,row])).values()]:MapPeriodUi.select(source, periodBasis === "vehicle" ? selectedVehicles() : [], periodBasis === "driver" ? state.driverKey : "", {vehicleBasis:periodBasis === "vehicle" ? "base" : "actual", includeUnvisited:generalAllStores && periodBasis === 'vehicle',useResidentSummary:generalMap&&window.MAP_ROLLING_DATE_INDEX_ENABLED===true&&periodBasis==='vehicle',periodComplete:generalMap||periodMeta?.segmented!==true||periodMeta.aggregateComplete===true});
     const savedCenters = hasVerifiedStageLocations();
     const rows = candidates
-      .filter(row => (!generalMap||row.customerRegistryStatus!=='DELETED')&&(!state.centerFilter || periodBasis === "driver" ||
-        registrationCenter(row,savedCenters) === state.centerFilter));
-    periodSelectionCache = {source:allStores,key,rows}; return rows;
+      .filter(row => (!generalMap||row.customerRegistryStatus!=='DELETED')&&(!center || periodBasis === "driver" ||
+        registrationCenter(row,savedCenters) === center));
+    periodSelectionCache = {source,key,rows}; return rows;
   }
   let snapshotFlight, snapshotRecoveryTimer, snapshotRetryAfter=0, snapshotFailure;
   async function refreshStoreSnapshot() {
@@ -2220,7 +2279,7 @@
     // Let that real pin expose the complete customer-code group as well.
     if(state.mode==='BASE_60D'&&row.customerCode&&Number.isFinite(row.lat)&&Math.abs(row.lat)<=90&&Number.isFinite(row.lng)&&Math.abs(row.lng)<=180){
       const members=[],codes=new Set();
-      const candidates=(searchNeighborhood?registeredAreaIndex():pointIndex)?.query({south:row.lat,north:row.lat,west:row.lng,east:row.lng})??state.currentRows;
+      const candidates=(searchNeighborhood&&!usesNightDispatchOperating()?registeredAreaIndex():pointIndex)?.query({south:row.lat,north:row.lat,west:row.lng,east:row.lng})??state.currentRows;
       for(const item of [row,...candidates]){
         if(!item.customerCode||item.virtual||item.representative||item.nearbyVehicle||item.clusterCount||item.lat!==row.lat||item.lng!==row.lng)continue;
         const code=String(item.customerCode);if(codes.has(code))continue;codes.add(code);members.push(item);
@@ -2581,6 +2640,7 @@
 
   function buildMapPinIndex(rows, assignmentMode) {
     if (assignmentMode !== 'BASE_60D') return MapPeriodUi.spatialIndex(rows);
+    if(usesNightDispatchOperating()&&recentOperationsOnly())return MapPeriodUi.spatialIndex(rows.filter(hasVerifiedStageStorePoint));
     const verifiedStage = hasVerifiedStageLocations();
     const pinRows = rows.filter(row => row.baseVehicleState !== 'NOT_IN_MASTER' ||
       (verifiedStage && (!row.staffRegistrationOnly||row.coordinateSource==='STAGE_REGISTERED_OFFICIAL')&&hasVerifiedStageStorePoint(row)));
@@ -2600,7 +2660,7 @@
       detachedMarkers.clear();
     }
     if (!options.viewportOnly) { state.lines.forEach(line => line.setMap(null)); state.lines = []; }
-    const areaIndex=base&&searchNeighborhood?registeredAreaIndex():null;
+    const areaIndex=base&&searchNeighborhood&&!usesNightDispatchOperating()?registeredAreaIndex():null;
     const activeIndex=areaIndex||pointIndex;
     const {valid,byCode}=activeIndex;
     if(areaIndex)state.fitRequested=false;
@@ -2611,10 +2671,10 @@
     const selectedVehicleStores=!areaIndex&&showSelectedVehicleStores();
     const closeUp=level<=window.MapViewPolicy.storePinLevel;
     const detailedStores=selectedVehicleStores||closeUp;
-    const neighborhood=areaIndex&&detailedStores&&searchNeighborhood;
-    if(neighborhood&&neighborhood.index!==areaIndex){
-      neighborhood.stores=nearbyVerifiedStores(neighborhood.point,areaIndex);
-      neighborhood.index=areaIndex;
+    const neighborhood=base&&detailedStores&&searchNeighborhood;
+    if(neighborhood&&neighborhood.index!==activeIndex){
+      neighborhood.stores=nearbyVerifiedStores(neighborhood.point,activeIndex);
+      neighborhood.index=activeIndex;
     }
     const vehicleOverview=base&&!selectedVehicleStores&&level>=10&&periodBasis==='vehicle'&&
       (!drilledBaseVehicle||Boolean(state.virtual?.searchTemporary));
@@ -3806,7 +3866,8 @@
     syncRecentOperationsUi();
     window.dispatchEvent(new Event('map-area-scope-changed'));
     if(dateReady&&state.map&&state.mode==='BASE_60D'){
-      renderStops(state.currentRows,{viewportOnly:true});
+      if(usesNightDispatchOperating())void loadBaseMap({viewportOnly:true});
+      else renderStops(state.currentRows,{viewportOnly:true});
     }
   }
 
@@ -4328,7 +4389,8 @@
     }:undefined});
     positionTemporaryRemoveButtons();
     if(neighborhood&&dateReady){
-      renderStops(state.currentRows,{viewportOnly:true,fromIdle:true});
+      if(usesNightDispatchOperating())void loadBaseMap({viewportOnly:true});
+      else renderStops(state.currentRows,{viewportOnly:true,fromIdle:true});
       if(trace)requestAnimationFrame(()=>{
         if(searchNeighborhood===neighborhood&&visibleSearchPin(row))trace.record('visiblePin');
       });
@@ -4389,11 +4451,11 @@
     if(!point?.searchTemporary||point!==state.virtual||temporaryDetailPoint!==point)return;
     const panel=$('#nearWrap');
     if(!panel)return;
-    const index=stageRegistrationOnly()
-      ?newAreaLocations(newAreaSourceVersion(),snapshotMeta?.sourceGeneration).locationIndex
-      :registeredAreaIndex();
+    const locations=usesNightDispatchOperating()?newAreaLocations():null;
+    const index=locations?.locationIndex??(stageRegistrationOnly()?newAreaLocations().locationIndex:registeredAreaIndex());
     if(temporaryAreaPanel?.point!==point||temporaryAreaPanel.index!==index||temporaryAreaPanel.master!==baseVehicleMeta){
-      const ranked=window.MapNewAreaDetailPanel.rankNearby(point,index.valid,Phase2bUi.distanceKm);
+      const ranked=window.MapNewAreaDetailPanel.rankNearby(point,index.valid,Phase2bUi.distanceKm,
+        locations?nearbyVerifiedStores(point,index):null);
       const {nearest}=ranked;
       if(nearest) {
         const schedule=storeDeliveryWeekdays(index.byCode.get(nearest.customerCode));
@@ -4404,7 +4466,9 @@
     const {nearest,stores,storeCount,readPage}=temporaryAreaPanel;
     if(temporaryDistancePending&&nearest)measureTemporaryDistance(point,index.byCode.get(nearest.customerCode));
     const expanded=panel.querySelector('[data-nearby-stores]')?.open;
-    panel.innerHTML=window.MapNewAreaDetailPanel.nearby({nearest,stores,storeCount,expanded});
+    panel.innerHTML=!nearest&&locations&&!locations.locationCoverageComplete
+      ?'<p class="areaPanelHint">최근 90일 확정배차 매장 위치 확인 필요</p>'
+      :window.MapNewAreaDetailPanel.nearby({nearest,stores,storeCount,expanded,operating:!!locations});
     window.MapNewAreaDetailPanel.bindMore(panel,stores,{storeCount,readPage});
     if(trace&&nearest)requestAnimationFrame(()=>{
       if(temporaryDetailPoint===point&&visibleSearchPin(point))trace.record('completeResult');
@@ -4524,7 +4588,7 @@
     if(periodBasis==='vehicle'&&periodVehicleScope==='selected'&&!selected.length)return [];
     return rows.filter(row=>(periodBasis==='driver'||!selected.length||selected.includes(row.vehicle))&&(periodBasis==='driver'||!state.centerFilter||row.vehicleGroup===state.centerFilter)&&matchesDatedDriver(row));
   }
-  async function loadBaseMap() {
+  async function loadBaseMap({viewportOnly=false}={}) {
     if (!dateReady || state.mode==='DATE_ROUTE'&&!isDailyDataReady()) return;
     const selected = selectedVehicles();
     const daily=state.mode==='DATE_ROUTE';
@@ -4552,11 +4616,21 @@
       $('#map').dataset.dailyLocated=String(state.routeRows.length);
     }else {
       const enabled=new Set(selected.map(baseVehicleKey));
-      stores=recentOperationsRows(filteredPeriodStores()).filter(row=>mapShowsNewVehicle(row,enabled))
-        .map(row=>({...row,color:vehicleColor(row.vehicle)}));
+      const candidates=recentOperationsRows(filteredPeriodStores());
+      const nearby=usesNightDispatchOperating()&&searchNeighborhood&&periodVehicleScope==='all'
+        ?nearbyVerifiedStores(searchNeighborhood.point,newAreaLocations().locationIndex):[];
+      const matchingNew=new Set(nearby.filter(row=>optionalNewVehicle(row.baseVehicle||row.vehicle)).map(row=>row.customerCode));
+      const projectionKey=[...enabled].join(',')+'|'+[...matchingNew].sort().join(',');
+      if(usesNightDispatchOperating()&&operatingMapProjection?.source===candidates&&operatingMapProjection.key===projectionKey)
+        stores=operatingMapProjection.rows;
+      else {
+        stores=candidates.filter(row=>mapShowsNewVehicle(row,enabled)||matchingNew.has(row.customerCode))
+          .map(row=>({...row,color:vehicleColor(row.vehicle)}));
+        if(usesNightDispatchOperating())operatingMapProjection={source:candidates,key:projectionKey,rows:stores};
+      }
     }
     stores.forEach(row=>{if(!daily||!archivedDatedAssignments(dailyMeta)){window.MapManualPins?.apply(row);liveAddressLocations?.apply(row);}});
-    renderStops(stores,{numbered:daily,vehicles:selected});
+    renderStops(stores,{numbered:daily,vehicles:selected,viewportOnly});
     if(daily){drawRoute();void loadDailyCompletionEvidence();}
     deferMapAddressWork();
 
@@ -4570,7 +4644,12 @@
       $("#periodIdentity").textContent = `${subject} · ${generalAllStores && periodBasis === 'vehicle' ? '저장된 전체 매장' : range} · ${stores.length}개 매장`;
       if (generalAllStores && snapshotReadState === 'error') $('#periodIdentity').textContent = '매장정보를 불러오지 못했습니다.';
       if(recentPeriodNotice)$('#periodIdentity').textContent=recentPeriodNotice;
-      if(recentOperationsOnly() && snapshotReadState!=='error'){
+      if(usesNightDispatchOperating()&&snapshotReadState!=='error'){
+        const range=recentOperationsScope==='recent'?'최근 90일 확정배차':'전체 등록 매장';
+        $('#periodIdentity').textContent=recentOperationsOnly()&&!recentOperationsReport?recentOperationsNotice():
+          range+' · '+subject+' · 표시 '+stores.length.toLocaleString('ko-KR')+'곳 · 위치 확인 '+
+          stores.filter(recentOperationsOnly()?hasVerifiedStageStorePoint:hasMapCoordinates).length.toLocaleString('ko-KR')+'곳';
+      }else if(recentOperationsOnly() && snapshotReadState!=='error'){
         $('#periodIdentity').textContent=stores.length
           ? (subject + ' · 표시 ' + stores.length.toLocaleString('ko-KR') + '곳 · 위치 확인 ' +
             stores.filter(hasMapCoordinates).length.toLocaleString('ko-KR') + '곳')
@@ -4739,8 +4818,8 @@
   }
 
   function comparisonStores() {
-    const {locationRows,dispatchByCode}=newAreaEvidence();
-    return locationRows.map(row=>({...row,vehicle:dispatchByCode.get(row.customerCode)?.baseVehicle||''}));
+    const {locationRows,dispatchFor}=newAreaEvidence();
+    return locationRows.map(row=>({...row,vehicle:dispatchFor(row.customerCode)?.baseVehicle||''}));
   }
 
   function facilityReview(text) { return /(백화점|대형마트|쇼핑몰|복합몰|아울렛|몰\b|지하\s*(주차장|하역장|하역)|차량\s*(높이|진입)|탑차)/i.test(String(text || "")); }
@@ -5070,7 +5149,7 @@
         (candidates||['STORED_COORDINATE_UNVERIFIED','OFFICIAL_COORDINATE_UNVERIFIED','INVALID_ADDRESS'].includes(status)?'CANDIDATE_REVIEW':'SOURCE_NOT_COVERED'),
       lookupError:failed,lookupHttpStatus:http,officialRoad:evidence?.officialRoad,officialLot:evidence?.officialLot};
   }
-  let newAreaRegistryMemo=null,newAreaLocationsMemo=null,newAreaEvidenceMemo=null;
+  let newAreaRegistryMemo=null,newAreaLocationsMemo=null,newAreaEvidenceMemo=null,areaCoordinateRevision=0;
   function newAreaRegistered(row) {
     return row.customerRegistryStatus!=='DELETED'&&!row.deliveryOnly&&!row.raw?.deliveryOnly;
   }
@@ -5078,6 +5157,7 @@
   function newAreaRegistryRows() {
     const version=customerRegistry?.currentVersion();
     if(!version)return latestSnapshotRows;
+    if(usesNightDispatchOperating()&&stageRegistrationOnly()&&state.mode==='BASE_60D')return allStores;
     // Reuse the unfiltered map registration projection, including verified
     // current coordinates and its address-change safeguards.
     const current=stageRegistrationOnly(),source=current?generalRegistryRows:latestSnapshotRows;
@@ -5090,31 +5170,35 @@
   function prepareNewAreaDispatch() {
     if(baseVehicleRequest)return baseVehicleRequest;
     if(document.body.dataset.mapStaffState!=='authenticated')return null;
-    const codes=newAreaRegistryRows().map(row=>row.customerCode||row.code)
+    const codes=(usesNightDispatchOperating()?newAreaLocations().locationRows:newAreaRegistryRows()).map(row=>row.customerCode||row.code)
       .filter(code=>/^[A-Z]\d+$/.test(code)&&!baseVehicles.has(code)&&!baseVehicleExtraCodes.has(code));
     return codes.length?loadBaseVehicles(codes):null;
   }
 
   window.addEventListener('map-coordinate-updated',()=>{
     newAreaLocationsMemo=newAreaEvidenceMemo=areaViewportIndex=null;
+    areaCoordinateRevision++;
     if(searchNeighborhood&&state.map&&dateReady){
-      renderStops(state.currentRows,{viewportOnly:true});
+      if(usesNightDispatchOperating())void loadBaseMap({viewportOnly:true});
+      else renderStops(state.currentRows,{viewportOnly:true});
       if(temporaryDetailPoint)renderSearchTemporaryNearby(temporaryDetailPoint);
     }
   });
-  function newAreaLocations(version,generation) {
+  function newAreaLocations() {
     const registry=newAreaRegistryRows();
-    if(generation&&newAreaLocationsMemo?.version===version&&newAreaLocationsMemo.registry===registry)return newAreaLocationsMemo.locations;
-    const current=stageRegistrationOnly(),registeredRows=registry.filter(newAreaRegistered);
+    const version=newAreaSourceVersion(),generation=snapshotMeta?.sourceGeneration;
+    if((generation||usesNightDispatchOperating())&&newAreaLocationsMemo?.version===version&&newAreaLocationsMemo.registry===registry)return newAreaLocationsMemo.locations;
+    const current=stageRegistrationOnly(),operating=usesNightDispatchOperating();
+    const registeredRows=operating?nightOperatingRows(registry):registry.filter(newAreaRegistered);
     const locationRows=[];
-    const exactSites=new Map();
-    const centers=Object.create(null);
+    const centers=Object.create(null),totals={registered:0,verifiedCoordinates:0,compared:0};
     for(const store of registeredRows){
       const code=store.customerCode||store.code;
       if(!code)continue;
       const center=registrationCenter(store,current)||'unknown';
       const counts=centers[center]||={registered:0,verifiedCoordinates:0,compared:0};
       counts.registered++;
+      totals.registered++;
       const registered=store.customerCode===code&&store.customerName
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
       const point=current?(hasVerifiedStageStorePoint(registered)?registered:null):
@@ -5122,29 +5206,33 @@
       if(!point)continue;
       counts.verifiedCoordinates++;
       counts.compared++;
+      totals.verifiedCoordinates++;
+      totals.compared++;
       locationRows.push(point);
-      const coordinateKey=point.lat+'|'+point.lng;
-      const nearest=exactSites.get(coordinateKey);
-      if(!nearest||point.customerCode<nearest.customerCode)exactSites.set(coordinateKey,{...point,distance:0});
     }
     const locationIndex=MapPeriodUi.spatialIndex(locationRows);
-    const locationCoverageComplete=Boolean(generation&&(!archiveView||nationalRegistryPublished())&&
-      locationRows.length&&locationIndex.byCode.size===registeredRows.length);
-    const locations={locationRows,locationIndex,locationCoverageComplete,exactSites,centers};
-    if(generation)newAreaLocationsMemo={version,registry,locations};
+    const dispatchCoverageComplete=!operating||recentOperationsState==='ready'&&recentOperationsReport?.complete&&
+      !recentOperationsReport.staleWindow&&(recentOperationsReport.latest.size===registeredRows.length||
+        [...recentOperationsReport.latest.keys()].every(code=>generalRegistryRows.has(code)||customerRegistry?.isRetired(code)));
+    const locationCoverageComplete=Boolean(generation&&(!archiveView||nationalRegistryPublished())&&dispatchCoverageComplete&&
+      (operating||locationRows.length)&&locationIndex.byCode.size===registeredRows.length);
+    const locations={locationRows:locationIndex.valid,locationIndex,locationCoverageComplete,centers,totals};
+    if(generation||operating)newAreaLocationsMemo={version,registry,locations};
     return locations;
   }
 
   function newAreaEvidence() {
-    const generation=snapshotMeta?.sourceGeneration,version=newAreaSourceVersion();
+    const generation=snapshotMeta?.sourceGeneration;
     const source=baseVehicleMeta, memo=newAreaEvidenceMemo;
-    const locations=newAreaLocations(version,generation);
+    const locations=newAreaLocations();
     if(generation&&memo?.locations===locations&&memo.source===source&&memo.assignments===baseVehicles)return memo.evidence;
     const dispatchByCode=new Map();
-    for(const point of locations.locationRows){
-      const code=point.customerCode;
-      const assignment=baseVehicles.get(code);
-      if(assignment?.baseVehicleSource!=='FIXED_DISPATCH_PRIMARY'||!['VERIFIED_MASTER','UNASSIGNED'].includes(assignment.baseVehicleState))continue;
+    const lookup=baseVehicles;
+    const dispatchFor=code=>{
+      if(dispatchByCode.has(code))return dispatchByCode.get(code);
+      const assignment=lookup.get(code);
+      if(assignment?.baseVehicleSource!=='FIXED_DISPATCH_PRIMARY'||!['VERIFIED_MASTER','UNASSIGNED'].includes(assignment.baseVehicleState))
+        return null;
       const byVehicle=new Map();
       const primary=normalizeVehicle(assignment.baseVehicle);
       if(/^(?:(?:용|척)?\d+)$/.test(primary))byVehicle.set(primary,0);
@@ -5156,20 +5244,22 @@
       for(const [vehicle,mask] of byVehicle){
         assignments.push({vehicle,weekdays:Phase2bUi.observedWeekdays(mask)});
       }
-      dispatchByCode.set(code,{assignments,baseVehicle:primary,state:assignment.baseVehicleState});
-    }
-    const evidence={...locations,assignments:baseVehicles,source,dispatchByCode,
+      const result={assignments,baseVehicle:primary,state:assignment.baseVehicleState};
+      dispatchByCode.set(code,result);
+      return result;
+    };
+    const evidence={...locations,assignments:lookup,source,dispatchFor,
       dispatchCheckedAt:source?.checkedAt||'',dispatchStale:source?.stale!==false||!!source?.lastError,dispatchFacts:new Map()};
     if(generation)newAreaEvidenceMemo={locations,source,assignments:baseVehicles,evidence};
     return evidence;
   }
 
   function newAreaDispatchFacts(point,nearestCode,evidence) {
-    const {dispatchByCode,dispatchCheckedAt,dispatchStale,locationIndex,assignments,source,locationCoverageComplete,dispatchFacts}=evidence;
+    const {dispatchFor,dispatchCheckedAt,dispatchStale,locationIndex,assignments,source,locationCoverageComplete,dispatchFacts}=evidence;
     const key=point.lat+'|'+point.lng+'|'+(nearestCode||'');
     const saved=dispatchFacts.get(key);
     if(saved)return saved;
-    const assigned=dispatchByCode.get(nearestCode);
+    const assigned=dispatchFor(nearestCode);
     const nearby=window.MapFixedDeliveryWeekdays?.nearbyFixedDeliveryWeekdays(point,locationIndex,assignments,{source,locationCoverageComplete});
     const latitudePadding=0.5/109;
     const longitudePadding=latitudePadding/Math.cos((Math.abs(point.lat)+latitudePadding)*Math.PI/180);
@@ -5178,7 +5268,7 @@
     const nearbyRegistered=locationIndex.query(bounds).flatMap(row=>{
       const distance=distanceKm(point,row);
       return distance<=0.5?[{customerCode:row.customerCode,customerName:row.customerName,
-        baseVehicle:dispatchByCode.get(row.customerCode)?.baseVehicle,distance}]:[];
+        baseVehicle:dispatchFor(row.customerCode)?.baseVehicle,distance}]:[];
     }).sort((a,b)=>a.distance-b.distance||a.customerCode.localeCompare(b.customerCode));
     const facts={nearestDispatch:assigned?.assignments||[],nearestBaseVehicle:assigned?.baseVehicle||'',
       nearestDispatchLabel:assigned?.state==='UNASSIGNED'?'미배정':'미확인',
@@ -5204,19 +5294,23 @@
     if(!checked||point.candidates)return {...base,...(exception?{decision:'X',reason:exception,evidence:'기존 배송 제외 규칙 · 위치 미확인'}:
       {reason:point?.candidates?'주소 복수 후보':'주소 확인 필요',evidence:point?.candidates?'주소 후보를 먼저 확정해 주세요.':'검증된 주소 위치 미확인'})};
     const evidence=batch?(batch.evidence ||= newAreaEvidence()):newAreaEvidence();
-    const nearest=evidence.exactSites.get(checked.lat+'|'+checked.lng)||Phase2bUi.nearestRegisteredStore(checked,evidence.locationRows);
+    const operating=usesNightDispatchOperating();
+    const local=operating?nearbyVerifiedStores(checked,evidence.locationIndex):[];
+    const nearest=Phase2bUi.nearestRegisteredStore(checked,local.length?local:evidence.locationRows);
     const nearestDistanceMeters=nearest?Math.round(nearest.distance*1000):null;
     const facts={...base,nearestStore:nearest?.customerName||'',nearestStoreCode:nearest?.customerCode||'',
       nearestDistance:nearest?.distance??null,nearestDistanceMeters,...newAreaDispatchFacts(checked,nearest?.customerCode,evidence)};
     if(exception)return {...facts,decision:'X',reason:exception,evidence:'기존 지역·시설·배송동선 제외 규칙'};
     if(facts.lookupState==='USER_SELECTED_LOCATION')return {...facts,reason:'임시 위치 선택 · 배송판정 검토',evidence:'직접 선택한 위치의 실제 주소를 확인해 주세요.'};
-    if(!nearest)return {...facts,reason:'등록 매장 위치 미확인',evidence:'검증된 고정 등록 매장 좌표를 확인해 주세요.'};
-    if(nearest.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:'FIXED_REGISTRY_500M',
-      evidence:'최근접 고정 등록 매장까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
-    if(!evidence.locationCoverageComplete)return {...facts,reason:'등록 매장 좌표 확인 필요',
-      evidence:'좌표가 확인된 등록 매장은 500m 밖에 있습니다. 미확인 매장이 있어 배송 불가를 확정할 수 없습니다.'};
+    const basis=operating?'최근 90일 야간 확정배차 매장':'고정 등록 매장';
+    if(!nearest&&!evidence.locationCoverageComplete)return {...facts,reason:basis+' 위치 확인 필요',
+      evidence:'검증된 비교 대상 좌표를 확인해 주세요.'};
+    if(nearest?.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:operating?'NIGHT_DISPATCH_90D_500M':'FIXED_REGISTRY_500M',
+      evidence:'최근접 '+basis+'까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
+    if(!evidence.locationCoverageComplete)return {...facts,reason:operating?'야간 확정배차 또는 매장 좌표 확인 필요':'등록 매장 좌표 확인 필요',
+      evidence:'좌표가 확인된 '+basis+'은 500m 밖에 있습니다. 확인되지 않은 '+(operating?'배차 자료 또는 매장 좌표':'매장 좌표')+'가 있어 배송 불가를 확정할 수 없습니다.'};
     return {...facts,decision:'X',reason:'배송동선 맞지않음',
-      evidence:'최근접 고정 등록 매장까지 반올림 전 직선거리 500m 초과'};
+      evidence:nearest?'최근접 '+basis+'까지 반올림 전 직선거리 500m 초과':'500m 이내 '+basis+' 없음'};
   }
 
   function areaLocationState({coordinateSource:source,userSelectedLocation}){
@@ -5336,7 +5430,8 @@
 
   function newAreaSourceVersion() {
     return JSON.stringify([snapshotMeta?.sourceGeneration,snapshotMeta?.preservation?.version,snapshotMeta?.version,
-      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'']);
+      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'',
+      ...(usesNightDispatchOperating()?[recentOperationsReport?.version,recentOperationsReport?.staleWindow,recentOperationsState,areaCoordinateRevision]:[])]);
   }
 
   function reviewNewAreaPosition(row,index,dialog) {
@@ -5604,7 +5699,7 @@
           :stageBatchAddressEvidence(requested.map(index=>rows[index]),signal,requestId,addressTiming);
         const prepareStarted=performance.now();
         // Prepare the fixed registry while the one protected address request is in flight.
-        if(requested.length>1&&snapshotMeta?.sourceGeneration)newAreaLocations(sourceVersion,snapshotMeta.sourceGeneration);
+        if(requested.length>1&&snapshotMeta?.sourceGeneration)newAreaLocations();
         prepareMs=performance.now()-prepareStarted;
         const results=await evidence;
         addressMs=Math.round(performance.now()-addressStarted);
@@ -5889,8 +5984,8 @@
       panel.textContent = '매장정보를 불러오지 못했습니다. 최근 90일 버튼으로 다시 조회해 주세요.';
       $('#periodListMore').hidden = true; return;
     }
-    if (!stores.length && recentOperationsOnly() &&
-        (recentOperationsState === 'loading' || window.MapRecentOperations.recentCoverage(recentOperationsReport, state.centerFilter).state !== 'complete')) {
+    if (!stores.length && recentOperationsOnly() && (usesNightDispatchOperating()? !recentOperationsReport:
+        recentOperationsState === 'loading' || window.MapRecentOperations.recentCoverage(recentOperationsReport, state.centerFilter).state !== 'complete')) {
       $('#periodStoreListCount').textContent = recentOperationsState === 'loading' ? '확인 중' : '이력 미확인';
       panel.textContent = recentOperationsNotice();
       $('#periodListMore').hidden = true;
@@ -5909,8 +6004,7 @@
     $("#periodStoreListCount").textContent = stores.length + "개 매장";
     const operationList=usesRecentOperations();
     panel.innerHTML = visibleStores.map(row => {
-      const activity=operationList ? window.MapRecentOperations.recentDetail(recentOperationsReport,recentOperationsCenter(row),
-        row.customerCode,recentOperationsState==='loading',recentOperationsState==='ready').evidence :
+      const activity=operationList ? currentOperationDetail(row).evidence :
         row.visitCount===null?'방문횟수 미확인':(row.visitCount??row.history?.length??0)+'회';
       return `<button class="resultItem periodStore${state.selected?.customerCode === row.customerCode ? " selected" : ""}" aria-pressed="${state.selected?.customerCode === row.customerCode}" data-period-store="${esc(row.customerCode)}"><span class="periodCode">${esc(row.customerCode)}</span><b>${esc(row.customerName || row.customerCode)}</b><span>${esc(row.lastDeliveryDate || "")} · ${esc(vehicleLabel(row.vehicle))}</span><span>${esc(row.driverName || "기사 미등록")} · ${esc(activity)}</span></button>`;
     }).join("") || `<p class="hint">${stores.length ? '검색하거나 지도 핀을 선택하세요. 전체 목록은 요청할 때만 표시합니다.' : '조회 조건에 맞는 매장이 없습니다.'}</p>`;

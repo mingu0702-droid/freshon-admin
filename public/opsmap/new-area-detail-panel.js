@@ -25,26 +25,29 @@
 
   const nearbyVisibleCount=5;
   const compareNearby=(a,b)=>a.distance-b.distance||a.store.customerCode.localeCompare(b.store.customerCode);
-  function rankNearby(point,registered,distanceKm){
-    const head=[],remainder=[];
-    for(const store of registered){
+  function rankNearby(point,registered,distanceKm,within500m){
+    const localHead=within500m?.length>=nearbyVisibleCount+1;
+    const head=[];
+    for(const store of localHead?within500m:registered){
       const item={store,distance:distanceKm(point,store)};
       if(head.length===nearbyVisibleCount+1&&compareNearby(item,head.at(-1))>=0){
-        remainder.push(item);
         continue;
       }
       const position=head.findIndex(entry=>compareNearby(item,entry)<0);
       head.splice(position<0?head.length:position,0,item);
-      if(head.length>nearbyVisibleCount+1)remainder.push(head.pop());
+      if(head.length>nearbyVisibleCount+1)head.pop();
     }
     const project=({store,distance})=>({
       customerCode:store.customerCode,customerName:store.customerName,baseVehicle:store.baseVehicle,
       unassigned:store.baseVehicleState==='UNASSIGNED',stale:store.baseVehicleStale,distance
     });
     const [nearest,...stores]=head.map(project);
-    let sorted=false;
+    let remainder;
     return {nearest,stores,storeCount:Math.max(0,registered.length-1),readPage(start,end){
-      if(!sorted){remainder.sort(compareNearby);sorted=true;}
+      if(!remainder){
+        const first=new Set(head.map(item=>item.store));
+        remainder=registered.filter(store=>!first.has(store)).map(store=>({store,distance:distanceKm(point,store)})).sort(compareNearby);
+      }
       return remainder.slice(start-nearbyVisibleCount,end-nearbyVisibleCount).map(project);
     }};
   }
@@ -63,15 +66,16 @@
       <b>${distance(store.distance)}</b></button></li>`;
   }
 
-  function nearby({nearest,stores,storeCount=stores.length,expanded}){
+  function nearby({nearest,stores,storeCount=stores.length,expanded,operating=false}){
     if(!nearest)return '<p class="areaPanelHint">등록 매장 위치 미확인</p>';
+    const description=operating?'90일 확정배차 매장':'등록 매장';
     const fixed=nearest.baseVehicle?vehicle(nearest.baseVehicle)+(nearest.stale?' (이전 배차표)':''):nearest.unassigned?'미배정':'미확인';
     return `<section class="areaPanelSection" aria-label="가장 가까운 매장" data-area-nearest>
-      <div class="areaPanelHeading">가장 가까운 등록 매장 <small>직선거리</small></div>
+      <div class="areaPanelHeading">가장 가까운 ${description} <small>직선거리</small></div>
       <div class="areaPanelClosest"><button type="button" data-area-nearby-code="${escape(nearest.customerCode)}"><strong>${escape(nearest.customerName||nearest.customerCode)}</strong><small>${escape(nearest.customerCode)}</small></button><b>${distance(nearest.distance)}</b></div>
       <dl class="areaPanelFacts"><div><dt>기준호차</dt><dd>${escape(fixed)}</dd></div><div><dt>배송요일</dt><dd>${escape(nearest.weekdays||'배송이력 확인 필요')}</dd></div></dl>
-    </section>${stores.length?`<section class="areaPanelSection" aria-label="주변 등록 매장">
-      <div class="areaPanelHeading">주변 등록 매장 <small>직선거리순</small></div>
+    </section>${stores.length?`<section class="areaPanelSection" aria-label="주변 ${description}">
+      <div class="areaPanelHeading">주변 ${description} <small>직선거리순</small></div>
       ${limitedList(stores,storeCount,expanded)}
     </section>`:''}`;
   }

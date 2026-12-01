@@ -152,7 +152,11 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
     const file=archiveFile(date),value=await read.readRaw(file,maxDayPack);
     return value?(await decode(value,key,file,date,maxDayPack)).scopes:[];
   }
-  return {readDay:get,...(write?{
+  return {readDay:get,readOperatingBaseline:async()=>{
+    const value=await read.readRaw(baselineFile,maxPack);
+    if(!value)throw fail();
+    return (await decode(value,key,baselineFile,nightDispatchBaselineEnd,maxPack)).scopes;
+  },...(write?{
     async readCheckpoint(){
       const {value,sha}=await read.read(checkpointFile);
       const checkpoint=value===null?null:normalizeCheckpoint(value);
@@ -196,6 +200,99 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
       return {state:'PUBLISHED',scopes:next.scopes.length,sha256:value.sha256,bytes:value.packed.length};
     }
   }:{})};
+}
+
+// Only the sealed FreshOn night-dispatch archive can establish membership or verified zero.
+export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
+  if(!archive)return null;
+  const scopes=new Map();
+  let baselineLoaded=false, saved, nextRead=0, flight, projectedThrough;
+  const localDay=offset=>new Date(now()+9*3_600_000-offset).toISOString().slice(0,10);
+  const remember=({date,centerKey,rows,sourceSha256})=>{
+    const centers=scopes.get(date)??new Map();
+    if(centers.get(centerKey)?.sourceSha256===sourceSha256)return false;
+    centers.set(centerKey,{sourceSha256,codes:rows.filter(([,vehicles])=>
+      vehicles.some(vehicle=>vehicle!=='미배정')).map(([code])=>code)});
+    scopes.set(date,centers);
+    return true;
+  };
+
+  function project(calendar){
+    const startDate=calendar[0],endDate=calendar.at(-1);
+    const present=new Map(nightDispatchCenters.map(center=>[center,new Set()]));
+    const latest=new Map(), signatures=[];
+    let verifiedScopes=0;
+    for(const date of calendar)for(const center of nightDispatchCenters){
+      const source=scopes.get(date)?.get(center);
+      if(!source)continue;
+      verifiedScopes++;
+      signatures.push([date,center,source.sourceSha256]);
+      for(const code of source.codes){
+        present.get(center).add(code);
+        latest.set(code,date);
+      }
+    }
+    if(!verifiedScopes)return null;
+    const version=digest(JSON.stringify([endDate,signatures]));
+    if(saved?.version===version)return saved;
+    return {ok:true,version,startDate,endDate,complete:verifiedScopes===calendar.length*nightDispatchCenters.length,
+      verifiedScopes,centers:Object.fromEntries([...present].map(([center,codes])=>[center,codes.size])),
+      rows:[...latest]};
+  }
+
+  async function refresh(expectedEndDate){
+    // Most runs need one new archive file. Retain verified scopes and revisit
+    // only absent centers, including a short lookback for a cold-start fallback.
+    const days=datesFor(expectedEndDate,90);
+    const lookback=datesFor(days[0],90).slice(-8);
+    const oldest=lookback[0];
+    let changed=projectedThrough!==expectedEndDate;
+    if(!baselineLoaded&&oldest<=nightDispatchBaselineEnd){
+      try {
+        for(const scope of await archive.readOperatingBaseline())if(scope.date>=oldest&&remember(scope))changed=true;
+        baselineLoaded=true;
+      } catch {}
+    }
+    const missing=[...lookback.slice(0,-1),...days].filter(date=>
+      date>nightDispatchBaselineEnd&&scopes.get(date)?.size!==nightDispatchCenters.length);
+    for(let index=0;index<missing.length;index+=3){
+      const results=await Promise.allSettled(missing.slice(index,index+3).map(date=>archive.readDay(date)));
+      for(const result of results)if(result.status==='fulfilled')
+        for(const scope of result.value)if(remember(scope))changed=true;
+    }
+    nextRead=now()+60_000;
+    if(!changed)return;
+    projectedThrough=expectedEndDate;
+    for(const date of scopes.keys())if(date<oldest)scopes.delete(date);
+    let candidate=project(days);
+    if(!candidate?.complete){
+      for(const endDate of days.slice(-8,-1).reverse()){
+        const calendar=datesFor(endDate,90);
+        if(calendar.every(date=>scopes.get(date)?.size===nightDispatchCenters.length)){
+          candidate=project(calendar);
+          break;
+        }
+      }
+    }
+    if(!candidate)return;
+    if(!saved||candidate.complete&&!saved.complete||candidate.complete===saved.complete&&candidate.endDate>=saved.endDate)
+      saved=candidate;
+  }
+
+  return async function read(knownVersion){
+    const latestClosed=localDay(dayMs+6*3_600_000);
+    if(now()>=nextRead){
+      flight??=refresh(latestClosed).finally(()=>{flight=null;});
+      await flight;
+    }
+    if(!saved)throw fail('OPERATING_UNAVAILABLE');
+    // The existing morning collection has through 07:00 KST to finish.
+    const due=localDay(dayMs+7*3_600_000);
+    const expectedEndDate=saved.endDate>due?saved.endDate:due;
+    return knownVersion===saved.version
+      ?{ok:true,notModified:true,version:saved.version,expectedEndDate}
+      :{...saved,expectedEndDate};
+  };
 }
 
 export function nightDispatchOperations(scopes){

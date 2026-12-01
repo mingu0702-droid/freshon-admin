@@ -30,6 +30,7 @@ import {createStageNationalRegistryReader,createStageNationalRegistryStorage,sta
 import {createRecentOperationsReader,createStageRecentOperationsSeed,createStageRecentOperationsStore,
   mountRecentOperations} from './stageRecentOperations.js';
 import {recentOperationsBaseline} from './stageRecentOperationsManifest.js';
+import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from './stageNightDispatchArchive.js';
 import {createStageStoreDetails} from './stageStoreDetails.js';
 import {redactPublicData} from './publicDataSecurity.js';
 import {createStageOperationalPhotoExtension} from './opsmapStagePhotos.js';
@@ -216,6 +217,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     approvedRelease:currentPostalRegistrationFallback,
     readRegistry:()=>nationalRegistry.read(),
     readRegistryVersion:async()=> (await syncStorage.nationalRegistry.readHead()).value?.current?.version}) : null;
+  const readNightOperating=primary?createNightDispatchOperatingReader({
+    archive:createStageNightDispatchArchive({env:stage,fetchImpl,now}),now
+  }):undefined;
   const readRecentOperations = createRecentOperationsReader({now,
     readSeed:createStageRecentOperationsSeed({env:stage,fetchImpl,manifest:recentOperationsBaseline,
       log:value=>console.info(JSON.stringify({component:'stage-recent-operations-baseline',...value}))}),
@@ -601,7 +605,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {
-        mountRecentOperations(router,{requireStaff,read:readRecentOperations,now});
+        mountRecentOperations(router,{requireStaff,read:readRecentOperations,readOperating:readNightOperating,now});
         driverContacts.mount(binding,{readBaseVehicles:codes=>base.get(codes),
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
