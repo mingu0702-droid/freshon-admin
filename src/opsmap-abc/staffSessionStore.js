@@ -29,7 +29,7 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     return /^[a-f0-9]{64}$/.test(signature||'')&&crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(expected))&&Number.isFinite(entry.expiresAt)&&Number.isFinite(entry.idleExpiresAt)&&entry.idleExpiresAt<=entry.expiresAt;
   }
   let pendingRead=null,writeTail=Promise.resolve(),identityWriteTail=writeTail;
-  function sharedRead({parallelValidation=false}={}){
+  function sharedRead({parallelValidation=false,parallelContents=false}={}){
     if(!pendingRead){
       let contents;
       const startContents=()=>{
@@ -46,7 +46,7 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     }
     // A fast read joining an ordinary read can overlap its file request with
     // that same in-flight private-repository proof. Both are still required.
-    if(parallelValidation)pendingRead.startContents();
+    if(parallelValidation||parallelContents)pendingRead.startContents();
     return pendingRead.ready;
   }
   async function write(key,entry,requireExisting=false){

@@ -86,7 +86,8 @@
     const merged=new Map();
     for(let i=0;i<list.length;i++){
       const root=find(i),g=list[i];let target=merged.get(root);
-      if(!target){target=makeGroup(list[root].key,g.route);merged.set(root,target);}
+      // Keep the original bucket when possible. Only neighbours need merging.
+      if(!target){merged.set(root,g);continue;}
       target.rows.push(...g.rows);target.lat+=g.lat;target.lng+=g.lng;target.x+=g.x;target.y+=g.y;
       target.south=Math.min(target.south,g.south);target.north=Math.max(target.north,g.north);
       target.west=Math.min(target.west,g.west);target.east=Math.max(target.east,g.east);

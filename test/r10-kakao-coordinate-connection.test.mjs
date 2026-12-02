@@ -177,15 +177,17 @@ test('keyword lookup requires separate proof, rejects sensitive queries, and pro
 });
 function permitFixture({limit=6,reply}={}){
  let ledger={...createKakaoGeocodeLedger(),diagnosticPassed:true},version=0,clock=stamp,writes=0;
- const calls=[],env={...fixture({enabled:'1',dailyLimit:String(limit)}).env};
+ const calls=[],reads=[],env={...fixture({enabled:'1',dailyLimit:String(limit)}).env};
  const instance=()=>createKakaoCoordinateConnection({
   env,now:()=>clock,enableAddressPermits:true,
-  store:{durable:true,supportsAddressPermits:true,async transaction(work){
+  store:{durable:true,supportsAddressPermits:true,async transaction(work,options){
+   reads.push(Boolean(options?.forceFresh));
    const revision=version;
    return work(structuredClone(ledger),async next=>{
     if(revision!==version)throw Error('MANUAL_PIN_GITHUB_CONFLICT');
     ledger=structuredClone(next);version++;writes++;
-   });
+    return String(version);
+   },String(revision));
   }},
   fetchImpl:async url=>{
    const query=url.searchParams.get('query');
@@ -193,7 +195,8 @@ function permitFixture({limit=6,reply}={}){
    return reply?reply():Response.json(body(query));
   },
  });
- return {instance,calls,usage:()=>({ledger,writes}),env,advance:ms=>clock+=ms};
+ return {instance,calls,reads,usage:()=>({ledger,writes}),env,advance:ms=>clock+=ms,
+  update:fn=>{fn(ledger);version++;}};
 }
 const addressFor=index=>'경기도 오산시 원동 '+(100+index);
 const interactive=(service,index,auth={})=>service.lookup(addressFor(index),{mode:'address',...auth});
@@ -246,4 +249,33 @@ test('prepaid permits still require current staff, key proof and the provider ci
  await assert.rejects(interactive(service,4),/GEOCODE_AUTOMATICALLY_BLOCKED/);
  assert.equal(f.calls.length,1);
  assert.equal(f.usage().ledger.used,3);
+});
+
+test('expired unused permits can be reused only after proving the same ledger; concurrent calls spend each once',async()=>{
+ const f=permitFixture({limit:3}),service=f.instance();
+ await service.warmAddressPermits(()=>{});
+ await interactive(service,10);
+ await service.prepareReservation(()=>assert.fail('unused live permits need no precheck'));
+ assert.deepEqual(f.reads,[false]);
+ f.advance(5*60_000+1);
+ const results=await Promise.allSettled([11,12,13].map(index=>interactive(service,index)));
+ assert.equal(results.filter(result=>result.status==='fulfilled').length,2);
+ assert.equal(results.find(result=>result.status==='rejected').reason.code,'GEOCODE_DAILY_LIMIT');
+ assert.deepEqual(f.reads,[false,true,false]);
+ assert.equal(f.usage().writes,1);
+ assert.equal(f.calls.length,3);
+ assert.equal(f.usage().ledger.used,3);
+});
+
+test('changed or blocked ledgers cannot renew expired permits',async()=>{
+ const f=permitFixture({limit:3}),service=f.instance();
+ await service.warmAddressPermits(()=>{});
+ f.advance(5*60_000+1);
+ f.update(ledger=>{ledger.lastAttempt={code:'KAKAO_NETWORK_FAILED'};});
+ await assert.rejects(interactive(service,14),/GEOCODE_DAILY_LIMIT/);
+ f.update(ledger=>{ledger.blocked=true;});
+ await assert.rejects(interactive(service,15),/GEOCODE_AUTOMATICALLY_BLOCKED/);
+ assert.deepEqual(f.reads,[false,true,true]);
+ assert.equal(f.calls.length,0);
+ assert.equal(f.usage().writes,1);
 });

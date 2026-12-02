@@ -88,3 +88,41 @@ test('an address check starts a shared file read without waiting on the live pri
   }
  }
 });
+
+test('passive startup overlaps repository and session reads without passing a pending write',async()=>{
+ const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'fixture',
+  OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43)};
+ const key='b'.repeat(64),fp='c'.repeat(64),entry={expiresAt:Date.now()+60_000,idleExpiresAt:Date.now()+30_000};
+ let permission,write,readEvents=[];
+ const store=createProductionStaffSessionStore({env,fetchImpl:async(url,options)=>{
+  const contents=url.includes('/contents/');
+  if(options.method==='PUT'){if(write)await write.promise;}
+  else {
+   readEvents.push(contents?'contents':'permission');
+   if(!contents&&permission&&!await permission.promise)return Response.json({private:false,permissions:{push:true}});
+  }
+  return g.fetch(url,options);
+ }});
+ await store.set(key,entry,fp);
+ readEvents=[];
+ permission=Promise.withResolvers();
+ const session=store.get(key,fp,{parallelContents:true});
+ const denied=assert.rejects(session,/STAFF_SESSION_STORE_UNAVAILABLE/);
+ try{
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(readEvents,['permission','contents']);
+ }finally{permission.resolve(false);}
+ await denied;
+ permission=null;
+ write=Promise.withResolvers();
+ const revoked=store.delete(key);
+ await new Promise(resolve=>setImmediate(resolve));
+ const before=readEvents.length;
+ const startup=store.get(key,fp,{parallelContents:true});
+ try{
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(readEvents.length,before);
+ }finally{write.resolve();}
+ await revoked;
+ assert.equal(await startup,null);
+});

@@ -41,10 +41,10 @@ export function createProductionManualPinGithubStore({repo,token,branch,producti
   const b=Buffer.from(m.content,'base64');if(b.length>512000)fail('MANUAL_PIN_GITHUB_SIZE');let value;try{value=JSON.parse(b.toString('utf8'));}catch{fail('MANUAL_PIN_GITHUB_FORMAT');}
   return {sha:m.sha,value};
  }
- async function read({reservation=false,status=false,onRequest}={}){
+ async function read({reservation=false,status=false,forceFresh=false,onRequest}={}){
   if(!geocode){await verifyPermission(false,onRequest);return readFile(onRequest);}
-  const started=clock(),cached=committedLedger&&(reservation||status&&started<ledgerUntil);
-  const [,saved]=await Promise.all([verifyPermission(reservation||status,onRequest),cached?committedLedger:readFile(onRequest)]);
+  const started=clock(),cached=!forceFresh&&committedLedger&&(reservation||status&&started<ledgerUntil);
+  const [,saved]=await Promise.all([verifyPermission(!forceFresh&&(reservation||status),onRequest),cached?committedLedger:readFile(onRequest)]);
   committedLedger=saved;
   if(!cached)ledgerUntil=started+geocodeReadLeaseMs;
   return saved;
@@ -85,11 +85,11 @@ export function createProductionManualPinGithubStore({repo,token,branch,producti
      try{saved=geocode?await readFile(onRequest):await read(options);}catch{fail('MANUAL_PIN_GITHUB_READBACK_UNKNOWN');}
      if(hash(Buffer.from(JSON.stringify(saved.value),'utf8'))!==hash(bytes))fail('MANUAL_PIN_GITHUB_READBACK_UNKNOWN');
     }
-    if(geocode){committedLedger=saved;ledgerUntil=clock()+geocodeReadLeaseMs;}
+    if(geocode){committedLedger=saved;ledgerUntil=clock()+geocodeReadLeaseMs;return saved.sha;}
    }catch(error){
     if(geocode)repositoryUntil=ledgerUntil=0;
     throw error;
    }finally{onTiming?.('geocodeLedgerWrite',performance.now()-writeStarted);}
-  });
+  },old.sha);
  }};
 }

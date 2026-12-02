@@ -56,7 +56,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    !state.days||!state.queries||typeof state.diagnosticUsed!=='boolean'||typeof state.diagnosticPassed!=='boolean'||typeof state.blocked!=='boolean')fail('GEOCODE_LEDGER_INVALID');
   return state;
  };
- const transaction=(work,options)=>{if(!store?.durable||typeof store.transaction!=='function')fail('GEOCODE_DURABLE_LEDGER_REQUIRED');return store.transaction((state,commit)=>work(validate(state),commit),options);};
+ const transaction=(work,options)=>{if(!store?.durable||typeof store.transaction!=='function')fail('GEOCODE_DURABLE_LEDGER_REQUIRED');return store.transaction((state,commit,revision)=>work(validate(state),commit,revision),options);};
  const keywordProof=()=>env.OPSMAP_KAKAO_KEYWORD_FREE_QUOTA_VERIFIED==='1';
  const permitOpen=batch=>batch?.day===day(now())&&now()<batch.expiresAt;
  const availablePermits=()=>!blocked&&permitOpen(addressPermits)?addressPermits.remaining:0;
@@ -68,7 +68,9 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
  }
  function fillAddressPermits(assertCurrent,options,warming=false){
   if(permitFill)return permitFill;
-  const fill=transaction(async(state,commit)=>{
+  const expired=addressPermits;
+  const recoverable=!warming&&expired?.revision&&expired.remaining>0&&expired.day===day(now());
+  const fill=transaction(async(state,commit,revision)=>{
    requireAddressApproval();
    if(state.blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
    if(!state.diagnosticPassed)fail('GEOCODING_DISABLED');
@@ -79,6 +81,12 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    if(!Number.isSafeInteger(charged)||charged<0||
      typeof permitDays!=='object'||Array.isArray(permitDays)||
      !Number.isSafeInteger(previouslyReserved)||previouslyReserved<0||previouslyReserved>charged)fail('GEOCODE_LEDGER_INVALID');
+   // The five-minute lease may be renewed only in the same process, on the
+   // same day, after a fresh read proves the exact prepaid ledger is intact.
+   if(recoverable&&expired.day===today&&expired.revision===revision){
+    addressPermits={...expired,expiresAt:stamp+addressPermitLifetimeMs};
+    return;
+   }
    const remaining=Math.min(addressPermitCount,dailyLimit-charged);
    if(warming&&remaining<addressPermitCount)return;
    if(remaining<=0)fail('GEOCODE_DAILY_LIMIT',429);
@@ -88,9 +96,9 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    state.used+=remaining;
    state.days[today]=charged+remaining;
    state.addressPermitDays={...permitDays,[today]:previouslyReserved+remaining};
-   await commit(state);
-   addressPermits={day:today,expiresAt:stamp+addressPermitLifetimeMs,remaining};
-  },{reservation:true,...options}).finally(()=>{if(permitFill===fill)permitFill=null;});
+   const savedRevision=await commit(state);
+   addressPermits={day:today,expiresAt:stamp+addressPermitLifetimeMs,remaining,revision:savedRevision};
+  },{reservation:true,...options,forceFresh:Boolean(recoverable)}).finally(()=>{if(permitFill===fill)permitFill=null;});
   return permitFill=fill;
  }
  async function warmAddressPermits(assertCurrent){
@@ -129,7 +137,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
  // An address evidence miss may prepare the private CAS read while the
  // browser is receiving the evidence. This step does not reserve a slot.
  const prepareReservation=async onRequest=>{
-  if(externalDisabled||!proof()||blocked||now()<cooldownUntil||env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1')return;
+  if(externalDisabled||!proof()||blocked||now()<cooldownUntil||env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1'||availablePermits()||permitFill)return;
   await transaction(()=>{}, {reservation:true,onRequest});
  };
  const lookup=async(query,{diagnostic=false,mode='exact',assertCurrent=async()=>{}}={})=>{

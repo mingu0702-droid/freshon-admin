@@ -127,32 +127,53 @@
       throw error;
     }finally{clearTimeout(timer);requests.delete(controller);}
   }
-  function primeMapStartup(owner) {
+  function primeMapStartup(owner, beforeSession = false) {
+    if (initialSnapshot?.owner === owner) return;
     const controller = new AbortController(), started = performance.now();
-    const request = { owner, controller };
+    const request = { owner, controller, beforeSession, started };
     initialSnapshot = request;
-    setTimeout(() => {
+    requests.add(controller);
+    request.timer = setTimeout(() => {
       if (initialSnapshot === request) initialSnapshot = null;
       controller.abort();
     }, 22000);
-    request.result = window.fetch('/api/map-phase2b/private/map-startup', { cache: 'no-store', priority: 'high', signal: controller.signal })
-      .then(async response => ({ response, json: await response.json().catch(error => {
-        if (response.ok) throw error;
-        return {};
-      }), ms: Math.round(performance.now() - started) })).catch(() => null);
-    return request.result;
+    controller.signal.addEventListener('abort', () => {
+      clearTimeout(request.timer);
+      requests.delete(controller);
+    }, { once: true });
+    // The startup endpoint still verifies the employee session before reading or returning data.
+    const fetchStartup = beforeSession ? rawFetch : window.fetch;
+    request.response = fetchStartup('/api/map-phase2b/private/map-startup', {
+      cache: 'no-store', credentials: 'same-origin', priority: 'high', signal: controller.signal
+    }).catch(() => null);
   }
   async function takeInitialSnapshot(signal) {
     const request = initialSnapshot;
-    if (!request || request.owner !== epoch) return null;
+    if (!request || request.owner !== epoch || !session) return null;
     initialSnapshot = null;
     const cancel = () => request.controller.abort();
     if (signal.aborted) cancel();
     else signal.addEventListener('abort', cancel, { once: true });
     try {
-      const result = await request.result;
-      return !signal.aborted && request.owner === epoch && session ? result : null;
-    } finally { signal.removeEventListener('abort', cancel); }
+      const response = await request.response;
+      if (!response || request.owner !== epoch || !session || signal.aborted ||
+          (request.beforeSession && !response.ok)) {
+        cancel();
+        return null;
+      }
+      const json = await response.json().catch(error => {
+        if (response.ok) throw error;
+        return {};
+      });
+      return !signal.aborted && request.owner === epoch && session
+        ? { response, json, ms: Math.round(performance.now() - request.started) } : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(request.timer);
+      requests.delete(request.controller);
+      signal.removeEventListener('abort', cancel);
+    }
   }
   async function bootstrap(owner) {
     if (stage) primeMapStartup(owner);
@@ -322,5 +343,9 @@
   window.addEventListener('pageshow', event => { if (event.persisted) void check(); });
   window.MapStaffEntry = Object.freeze({ check, logout, expire, observe, status, takeInitialSnapshot,
     session: () => session && { ...session }, registerPurge: purge => { purges.add(purge); return () => purges.delete(purge); } });
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => void check(), { once: true }); else void check();
+  function start() {
+    if (primary && !session && !logoutRequired) primeMapStartup(epoch, true);
+    void check();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
 })();

@@ -131,14 +131,14 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     if (revoked.has(key) || !session || time >= session.expiresAt || time >= session.idleExpiresAt) { sessions.delete(key); return null; }
     return { key, ...session };
   }
-  async function readSession(req,touch=false){
+  async function readSession(req,touch=false,parallelContents=false){
     const config=configuration(),key=sessionKey(req,config),revision=fingerprint;
     if(!config.ready||!key||revoked.has(key)||req.get('origin')&&req.get('origin')!==config.origin||req.get('sec-fetch-site')&&!['same-origin','none'].includes(req.get('sec-fetch-site')))return null;
     if(sessionStore){
       const parallelValidation=(req.method==='POST'&&['/api/map-phase2b/private/stage-address-evidence',
         '/api/map-phase2b/private/address-lookup'].includes(req.path))||
         (req.method==='GET'&&/^\/api\/map-phase2b\/private\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search)$/.test(req.path));
-      const saved=await sessionStore.get(key,revision,{parallelValidation});
+      const saved=await sessionStore.get(key,revision,{parallelValidation,parallelContents});
       if(revoked.has(key)||configuration().secret!==config.secret||fingerprint!==revision)return null;
       if(saved)sessions.set(key,saved);else sessions.delete(key);
     }
@@ -150,7 +150,8 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const started = performance.now();
     // Ordinary/background map reads do not manufacture employee activity.
     // Only the explicit same-origin activity check below renews the idle lease.
-    let session;try{session=await readSession(req,false);}catch(error){return storeUnavailable(res,error);}
+    const mapStartup=req.method==='GET'&&req.path==='/api/map-phase2b/private/map-startup';
+    let session;try{session=await readSession(req,false,mapStartup);}catch(error){return storeUnavailable(res,error);}
     addStaffTiming(res, 'session', performance.now() - started);
     if (!session) return res.status(401).json({ error: 'STAFF_LOGIN_REQUIRED' });
     res.locals.sensitiveAuthenticated = true;
@@ -181,7 +182,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       && (req.get('sec-fetch-site') === 'same-origin' || req.get('origin') === configuration().origin);
     const prior = sessions.get(sessionKey(req, configuration()));
     const expired = Boolean(prior && (now() >= prior.expiresAt || now() >= prior.idleExpiresAt));
-    let session;try{session=await readSession(req,activity);}catch(error){return storeUnavailable(res,error);}
+    let session;try{session=await readSession(req,activity,!activity);}catch(error){return storeUnavailable(res,error);}
     addStaffTiming(res, 'session', performance.now() - started);
     return res.json({ authenticated: Boolean(session), configured: configuration().ready,
       expiresAt: session?.expiresAt || null, idleExpiresAt: session?.idleExpiresAt || null,
