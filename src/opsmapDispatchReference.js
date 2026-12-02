@@ -1,5 +1,6 @@
 import { archivedDatedDispatch } from './datedDeliveryContract.js';
-import { projectOpsmapWmsDispatch } from './opsmapWmsDispatchExport.js';
+import { projectOpsmapWmsDispatch, withVerifiedWmsAddresses } from './opsmapWmsDispatchExport.js';
+import { WMS_OFFICIAL_ROUND_SOURCE } from './stageWmsOfficialRound.js';
 import { DISPATCH_PERIODS, dispatchPeriodDates, projectDispatchPeriodDay } from './opsmapDispatchPeriod.js';
 import { assertDeliverySourceObservation } from './snapshotRefreshEvidence.js';
 import { coordinateAddressHash } from './opsmap-abc/opsmapAutoCoordinates.js';
@@ -100,7 +101,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
 
   async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false) {
     let wmsFailure = null;
-    const wms = await Promise.resolve().then(()=>readWmsExport?.(date)).catch(error=>{
+    let wms = await Promise.resolve().then(()=>readWmsExport?.(date)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;
     });
@@ -110,6 +111,11 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     }
     let projectionFailure = null;
     if (wms?.date===date && wms.center===CENTER) try {
+      if (publication?.registry && wms.source===WMS_OFFICIAL_ROUND_SOURCE && readWmsExport.addressEvidence &&
+          wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash))) {
+        const evidence=await readWmsExport.addressEvidence(date).catch(()=>null);
+        wms=withVerifiedWmsAddresses(wms,evidence);
+      }
       const codes = [...new Set(wms.vehicles.flatMap(({details})=>details.filter(row=>
         row.addressHash && publication?.registry?.get(row.customerCode)?.addressHash===row.addressHash).map(row=>row.customerCode)))];
       const postcodes = codes.length && readPostcodes

@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import XLSX from 'xlsx';
 import { createStageWmsDispatchExportReader, parseOpsmapWmsDispatchExport, projectOpsmapWmsDispatch,
-  sealOpsmapWmsDispatchExport, publishStageWmsDispatchExport, publishStageWmsOfficialRound } from '../src/opsmapWmsDispatchExport.js';
+  sealOpsmapWmsDispatchExport, publishStageWmsDispatchExport, publishStageWmsOfficialRound,
+  withVerifiedWmsAddresses } from '../src/opsmapWmsDispatchExport.js';
 import { decodeWmsOfficialRound, encodeWmsOfficialRound, WMS_OFFICIAL_ROUND_SOURCE } from '../src/stageWmsOfficialRound.js';
+import { FRESHON_JSON_WMS_SOURCE } from '../src/stageFreshonWmsDispatch.js';
 import { syncStageFreshonWmsDispatch } from '../src/stageFreshonWmsWorkbookGate.js';
 import { createOpsmapDispatchReferenceReader } from '../src/opsmapDispatchReference.js';
 import { coordinateAddressHash } from '../src/opsmap-abc/opsmapAutoCoordinates.js';
@@ -85,6 +87,43 @@ test('a paired GAS round rejects mismatched captures, dispatch and economic evid
     edit(round);
     assert.throws(()=>encodeWmsOfficialRound(round,date),{code:'WMS_EXPORT_OFFICIAL_'+error});
   }
+});
+
+test('only a matching signed stop supplies a missing address while the official round keeps its amounts and counts',async()=>{
+  const round=officialRound(date,observedAt);
+  for(const row of [...round.plan.rows,...round.dispatch.rows])delete row.addressHash;
+  const data=decodeWmsOfficialRound(encodeWmsOfficialRound(round,date),{date,observedAt}).data;
+  const [route]=data.vehicles;
+  const [stop]=route.details;
+  const addressHash=coordinateAddressHash(address);
+  const row={customerCode:stop.customerCode,amount:stop.amount,addressHash};
+  const evidence={source:FRESHON_JSON_WMS_SOURCE,sourceComplete:true,date,center:data.center,observedAt,
+    vehicles:[{vehicle:route.vehicle,details:[row]}]};
+  const merged=withVerifiedWmsAddresses(data,evidence);
+  assert.equal(merged.vehicles[0].details[0].addressHash,addressHash);
+  assert.equal(data.vehicles[0].details[0].addressHash,null);
+  assert.deepEqual(projectOpsmapWmsDispatch(merged).amounts,projectOpsmapWmsDispatch(data).amounts);
+  for(const alternate of [
+    {...evidence,date:'2026-11-24'},
+    {...evidence,observedAt:'2026-11-23T16:00:00.000Z'},
+    {...evidence,sourceComplete:false},
+    {...evidence,vehicles:[{vehicle:'102',details:[row]}]},
+    {...evidence,vehicles:[{vehicle:route.vehicle,details:[{...row,amount:row.amount+1}]}]},
+    {...evidence,vehicles:[{vehicle:route.vehicle,details:[row,row]}]}
+  ]) assert.equal(withVerifiedWmsAddresses(data,alternate).vehicles[0].details[0].addressHash,null);
+  const publication={generation:'fixture-generation',registry:new Map([
+    [row.customerCode,{center:'osan',hasPoint:true,lat:37.1,lng:127.1,address,addressHash}]
+  ])};
+  const readWmsExport=Object.assign(async()=>data,{addressEvidence:async()=>evidence});
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>publication,readWmsExport});
+  const result=await read(date);
+  assert.equal(result.route.rows[0].coordinateVerified,true);
+  assert.equal(result.route.projectionFailure,undefined);
+  assert.equal(result.amounts.source,WMS_OFFICIAL_ROUND_SOURCE);
+  readWmsExport.addressEvidence=async()=>{throw Error('archive unavailable');};
+  const fallback=await read(date);
+  assert.equal(fallback.route.projectionFailure,'PROJECTION_NO_VERIFIED_COORDINATES');
+  assert.equal(fallback.amounts.total,result.amounts.total);
 });
 
 test('the same-day export reconciles published totals and preserves per-vehicle differences',()=>{

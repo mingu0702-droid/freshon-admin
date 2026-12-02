@@ -20,7 +20,7 @@ import {stageFixedMasterStorage} from '../src/stageFixedMasterSync.js';
 import {syncDigest, syncSha256, verifyOpsmapGeneration} from '../src/opsmapSyncGeneration.js';
 import {archiveAddressHash} from '../src/stageArchivedDelivery.js';
 import {createStageDatedDeliveryReader} from '../src/stageDatedDelivery.js';
-import {STAGE_ORIGIN, STAGE_SERVICE} from '../src/stageScope.js';
+import {PRIMARY_ORIGIN, PRIMARY_SERVICE, STAGE_ORIGIN, STAGE_SERVICE} from '../src/stageScope.js';
 import {createStageVerificationApp} from '../src/stageVerificationEntry.js';
 import {opsmapDispatchDate} from '../src/snapshotRefreshEvidence.js';
 import {createShadowCoverageStore} from '../src/shadowCoverage/store.js';
@@ -42,12 +42,13 @@ const code='T99111', address='경기도 오산시 검증로 91';
 const ledgerBody={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
 const ledger={...ledgerBody,sha256:syncDigest(ledgerBody)};
 
-function signed(at,origin='APPS_SCRIPT_TIME_TRIGGER') {
+function signed(at,origin='APPS_SCRIPT_TIME_TRIGGER',audience) {
   const slot=Math.floor(at/3600000), issuedAt=new Date(at).toISOString();
   const day=new Date(at+9*3600000).toISOString().slice(0,10);
-  const runId=syncDigest([1,origin,triggerId,principal,slot]);
-  const signature=createHmac('sha256',secret).update(JSON.stringify([1,origin,triggerId,principal,issuedAt,slot,day,runId])).digest('hex');
-  return {version:1,origin,triggerId,principal,issuedAt,slot,date:day,runId,signature};
+  const version=audience?2:1,audienceFields=audience?[audience]:[];
+  const runId=syncDigest([version,origin,triggerId,principal,slot,...audienceFields]);
+  const signature=createHmac('sha256',secret).update(JSON.stringify([version,origin,triggerId,principal,issuedAt,slot,day,runId,...audienceFields])).digest('hex');
+  return {version,origin,triggerId,principal,issuedAt,slot,date:day,runId,signature,...(audience?{audience}:{})};
 }
 
 async function listen(t,app) {
@@ -831,6 +832,31 @@ test('an accepted receipt wakes the durable worker when startup raced an initial
   try{await seen;}finally{clearTimeout(timer);}
   assert.deepEqual(current.jobs.map(job=>job.state),['VERIFIED_NOOP','FAILED']);
   assert.equal(logs.filter(item=>item.state==='RUNNING'&&item.job==='recent').length,1);
+});
+
+test('the primary daily receipt queues fixed vehicle publication ahead of the recent scan',async t=>{
+  const app=express(),files=new Map(),at=Date.parse(date+'T06:10:00+09:00');
+  const preservation={schema:1,destination:PRIMARY_ORIGIN,
+    legacyRegistryVerified:true,legacyRegistryUnconfirmed:0,legacyFixedUnconfirmed:0,stagePinsUnconfirmed:0,
+    legacyRegistryChecked:1,legacyFixedChecked:1,stagePinsChecked:1};
+  for(const key of ['operationsArchive','wmsArchive','legacySnapshotArchive','legacyAuthArchive','legacyPinsArchive','stagePinsArchive'])
+    preservation[key]='a'.repeat(40);
+  const proof=JSON.stringify(preservation);
+  const env={...storageEnv,RENDER_EXTERNAL_URL:PRIMARY_ORIGIN,RENDER_SERVICE_ID:PRIMARY_SERVICE,
+    OPSMAP_PRIMARY_CUTOVER_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN:'fixture-reader',
+    OPSMAP_PRIMARY_SYNC_OWNER:'1',OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:'fixture-writer',
+    OPSMAP_PRIMARY_PRESERVATION_JSON:proof,OPSMAP_PRIMARY_PRESERVATION_SHA256:syncSha256(proof),
+    OPSMAP_STAGE_SYNC_SCHEDULER_APPROVED:'1',OPSMAP_STAGE_FIXED_MASTER_SYNC_APPROVED:'1',OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED:'1',
+    OPSMAP_PRIMARY_CLOCK_TRIGGER_ID:triggerId,OPSMAP_PRIMARY_CLOCK_EXECUTOR_SHA256:principal,OPSMAP_PRIMARY_CLOCK_SECRET:secret};
+  mountOpsmapScheduledRun(app,{env,now:()=>at,log(){},readFixedScope:async()=>null,openJobStore:()=>({
+    async read(file){return files.has(file)?{value:structuredClone(files.get(file)),sha:'a'.repeat(40)}:{value:null,sha:null};},
+    async write(file,value){files.set(file,structuredClone(value));}
+  }),measureMemory:async()=>({bytes:400*1024*1024,limit:512*1024*1024,measured:'fixture'})});
+  const url=await listen(t,app);
+  const response=await fetch(url+OPSMAP_SCHEDULED_ROUTE,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(signed(at,'APPS_SCRIPT_TIME_TRIGGER',PRIMARY_ORIGIN))});
+  assert.equal(response.status,202);
+  assert.deepEqual(files.get('fixed-master-daily-v1/primary-jobs-'+date+'.json').jobs.map(job=>job.kind),['fixed','recent']);
 });
 
 test('the signed Stage route schedules only nighttime WMS from the existing hourly receipt',async t=>{

@@ -180,8 +180,11 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_ORDERS_APPROVED==='1'?['recent-orders']:[]),
     ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_AUTO_REPAIR_APPROVED==='1'?['recent-repair']:[])
   ]:[];
-  const jobPlan=[...(fullJob?['generation']:[]),...(recentJob?['recent']:[]),
-    ...(fixedJob?['fixed']:[]),...(nationalJob?['national']:[]),
+  // The published fixed roster gates dispatch overlaps. On the primary
+  // instance, give its worker the memory available before the recent scan.
+  const primaryFixed=fixedJob&&opsmapArchiveSite(env)==='primary';
+  const jobPlan=[...(fullJob?['generation']:[]),...(primaryFixed?['fixed']:[]),...(recentJob?['recent']:[]),
+    ...(fixedJob&&!primaryFixed?['fixed']:[]),...(nationalJob?['national']:[]),
     ...(wmsPublish?['wms']:[]),
     ...(env.OPSMAP_STAGE_CURRENT_POSTAL_REFRESH_APPROVED==='1'&&nationalJob?['postal']:[]),...splitRecent];
   let jobs;

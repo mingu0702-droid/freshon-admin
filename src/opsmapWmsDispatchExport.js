@@ -152,6 +152,27 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
         ?{sourceTotals:{amount:exported.total,deliveryCount:exported.deliveryCount}}:{}),vehicles}};
 }
 
+// The paired round verifies stops and amounts. A separately signed FreshOn
+// release can supply a missing address only for the same dated route and stop.
+export function withVerifiedWmsAddresses(primary, evidence) {
+  if (primary?.source!==WMS_OFFICIAL_ROUND_SOURCE || evidence?.source!==FRESHON_JSON_WMS_SOURCE ||
+      !evidence.sourceComplete || primary.date!==evidence.date || primary.center!==evidence.center) return primary;
+  const observationDay=value=>Math.floor((Date.parse(value)+9*3600_000)/86400_000);
+  if(observationDay(primary.observedAt)!==observationDay(evidence.observedAt)) return primary;
+  const routes=new Map(evidence.vehicles.map(row=>[row.vehicle,row]));
+  return {...primary,vehicles:primary.vehicles.map(vehicle=>{
+    const alternate=routes.get(vehicle.vehicle);
+    if(vehicle.vehicle==='미배정'||!alternate) return vehicle;
+    const stops=new Map(alternate.details.map(row=>[row.customerCode,row]));
+    if (stops.size!==alternate.details.length) return vehicle;
+    return {...vehicle,details:vehicle.details.map(row=>{
+      const stop=stops.get(row.customerCode);
+      return !row.addressHash&&stop&&stop.amount===row.amount&&/^[a-f0-9]{64}$/.test(stop.addressHash||'')
+        ?{...row,addressHash:stop.addressHash}:row;
+    })};
+  })};
+}
+
 export function sealOpsmapWmsDispatchExport(bytes, {date,observedAt,key}) {
   const verified = parseOpsmapWmsDispatchExport(bytes,{date,observedAt});
   const manifest = {warehouse:'011',sha256:digest(bytes),observedAt:verified.observedAt};
@@ -327,6 +348,10 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
   };
   read.dates=Object.keys(manifest??{}).filter(date=>dayKey.test(date));
   read.verifyWorkbook=verifyWorkbook;
+  read.addressEvidence=async date=>{
+    const candidate=(await seek(date)).find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
+    return candidate?readEntry(date,candidate.entry,candidate.store):null;
+  };
   read.availableDates=async()=>{
     const list=await releases();
     const dates=list.flatMap(result=>result.status==='fulfilled'?result.value.entries.map(entry=>entry.date):[]);
