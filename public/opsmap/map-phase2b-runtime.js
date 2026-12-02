@@ -502,7 +502,8 @@
   function recentOperationsNotice() {
     if(usesNightDispatchOperating()){
       if(!recentOperationsReport)return recentOperationsState==='loading'?'야간 확정배차 확인 중':'야간 확정배차 확인 필요';
-      const date='배차 기준일 '+recentOperationsReport.endDate.replaceAll('-','.');
+      const {startDate,endDate}=recentOperationsReport;
+      const date='배차 기준 기간 '+startDate.replaceAll('-','.')+' ~ '+endDate.replaceAll('-','.');
       return recentOperationsState==='stale'||recentOperationsReport.staleWindow||!recentOperationsReport.complete
         ?date+' · 최신 야간 확정배차 확인 필요':date;
     }

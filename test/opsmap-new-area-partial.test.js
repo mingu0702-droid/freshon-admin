@@ -94,7 +94,7 @@ test('production fixes the map and area checks to verified dispatch customers',a
   const input={address:'경기도 화성시 합성로 2'};
   f.operating(report);
   assert.deepEqual(Array.from(f.filteredPeriodStores(),row=>row.customerCode),['S990002']);
-  assert.equal(f.recentOperationsNotice(),'배차 기준일 2026.11.02');
+  assert.equal(f.recentOperationsNotice(),'배차 기준 기간 2026.08.05 ~ 2026.11.02');
   assert.equal(f.judgeNewAreaPoint(input,registry[1]).eligibilityBasis,'NIGHT_DISPATCH_90D_500M');
   const outside=f.judgeNewAreaPoint(input,registry[0]);
   assert.equal(outside.decision,'X');
@@ -103,6 +103,7 @@ test('production fixes the map and area checks to verified dispatch customers',a
   assert.equal(f.state.rangeStart,'2026-09-01');
   assert.deepEqual(Array.from(f.filteredPeriodStores(),row=>row.customerCode),['S990002']);
   f.operating({...report,staleWindow:true});
+  assert.equal(f.recentOperationsNotice(),'배차 기준 기간 2026.08.05 ~ 2026.11.02 · 최신 야간 확정배차 확인 필요');
   assert.equal(f.judgeNewAreaPoint(input,registry[0]).decision,'검토');
   assert.equal(f.nightOperatingRows(registry).length,1);
   assert.equal(f.judgeNewAreaPoint({address:'제주특별자치도 합성로 2'},registry[0]).decision,'X');
