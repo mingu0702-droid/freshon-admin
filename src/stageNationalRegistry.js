@@ -9,6 +9,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH,FRESHON_NIGHT_DISPATCH_LABEL,SYNC_CENTERS} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
+import {nationalRegistryCanRetry} from './stageScheduledJobs.js';
 
 const repository = 'mingu0702-droid/freshon-cache';
 const branch = 'stage/opsmap-snapshots';
@@ -33,6 +34,10 @@ const time = value => typeof value === 'string' && Number.isFinite(Date.parse(va
 const kstDay = stamp => new Date(stamp+9*3600000).toISOString().slice(0,10);
 const zip = promisify(gzip), unzip = promisify(gunzip);
 const failure = code => Object.assign(Error(code), {code});
+function registryIncomplete(center,status,page,reason,counts) {
+  const code=reason==='TOTAL_CHANGED'?'NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT':'NATIONAL_REGISTRY_CENTER_INCOMPLETE';
+  return Object.assign(failure(code),{registryDiagnostic:{center,status,page,reason,...counts}});
+}
 const privateText = /[\x00-\x1f\x7f]|(?:\+?82[- ]?)?01[016789][-. ]?\d{3,4}[-. ]?\d{4}|비밀번호|비번|보안키|출입코드|공동현관|도어락|패스워드|password|passcode|bearer\s|https?:\/\//i;
 const validText = (value,max) => typeof value === 'string' && value.length <= max && !privateText.test(value.normalize('NFKC'));
 const stage = env => Boolean(opsmapArchiveSite(env));
@@ -138,13 +143,15 @@ export async function collectStageNationalRegistry(readCenter) {
     const response=await readCenter(center);
     if (response?.center!==center || response.complete!==true || !Array.isArray(response.rows) ||
         !Number.isSafeInteger(response.total) || response.total<1 || response.rows.length!==response.total ||
-        response.rows.some(row=>row?.centerGroup!==center)) throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+        response.rows.some(row=>row?.centerGroup!==center)) throw registryIncomplete(center,null,null,'CENTER_RESULT',{
+      expectedTotal:response?.total,collectedRows:response?.rows?.length});
     if(response.activeCustomers!==undefined){
       if(!Array.isArray(response.activeCustomers)||response.activeCustomers.length>limit)
-        throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+        throw registryIncomplete(center,null,null,'ACTIVE_SCOPE',{collectedRows:response.rows.length});
       const centerCustomers=new Set(response.activeCustomers);
       if(response.rows.some(row=>!centerCustomers.has(row.customerCode)))
-        throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+        throw registryIncomplete(center,null,null,'ACTIVE_SCOPE',{
+          expectedTotal:response.activeCustomers.length,collectedRows:response.rows.length});
       for(const code of response.activeCustomers){
         if(!customerCode(code)||activeCustomers.has(code))throw failure('NATIONAL_REGISTRY_DUPLICATE_CUSTOMER');
         activeCustomers.add(code);
@@ -171,7 +178,7 @@ export function verifiedNationalRegistryMembership(approved,previous,{orderCusto
 }
 
 export function createStageNationalRegistrationSource({env=process.env,fetchImpl=fetch,login,membership,
-  excludedCustomers,orderCustomersByCenter,skipRefresh}={}) {
+  excludedCustomers,orderCustomersByCenter,skipRefresh,onScan}={}) {
   if (!stageNationalRegistryEnabled(env) || (env.FRESHON_BASE_URL && new URL(env.FRESHON_BASE_URL).origin!==freshonOrigin))
     throw failure('NATIONAL_REGISTRY_SOURCE_APPROVAL');
   let contract;
@@ -207,7 +214,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     cookie=result.cookie;
   }
   const readField=(value,key)=>value&&Object.hasOwn(value,key)?value[key]:undefined;
-  async function readPage(center,status,page) {
+  async function readPage(center,status,page,expectedTotal,collectedRows) {
     await ensureSession();
     const params=new URLSearchParams({logCd:centerCodes[center],useYn:status,sort:membership?'est_cd,ASC':'ASC',page:String(page),
       size:contract.mode==='PAGED'?'1000':'100',isPaging:contract.mode==='PAGED'?'true':'false',isCount:'true'});
@@ -243,7 +250,8 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       const slab=new Uint8Array(64*1024);
       let bytes=0,filled=0,firstRowTotal;
       const envelope=nationalRegistryEnvelope(contract.rowsKey,contract.totalField,(row,index)=>{
-        if(contract.mode==='PAGED'&&index>=1000)throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+        if(contract.mode==='PAGED'&&index>=1000)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
+          expectedTotal,collectedRows,pageRows:index+1});
         if(index===0 && contract.totalLocation==='FIRST_ROW')firstRowTotal=readField(row,contract.totalField);
         const projected=Object.create(null);
         for(const key of fields)if(row&&Object.hasOwn(row,key))projected[key]=row[key];
@@ -285,19 +293,23 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     const rows=[];
     let total=0;
     for (const status of (membership?['Y']:['Y','N'])) {
-      let expected=null, collected=0;
+      let expected=null, collected=0, pages=0;
       const pageHashes=new Set(), captured=membership&&!verifiedChanges?new Set():null;
       for (let page=0;page<Math.ceil((membership?scanLimit:limit)/1000);page++) {
-        const response=await readPage(center,status,page);
+        const response=await readPage(center,status,page,expected,collected);
+        pages=page+1;
         expected??=response.total;
-        if (response.total!==expected || contract.mode==='PAGED'&&response.rows.length>1000 ||
-            collected+response.rows.length>expected || !response.rows.length&&collected<expected)
-          throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+        const counts={expectedTotal:expected,reportedTotal:response.total,collectedRows:collected,
+          pageRows:response.rows.length};
+        if(response.total!==expected)throw registryIncomplete(center,status,pages,'TOTAL_CHANGED',counts);
+        if(collected+response.rows.length>expected)throw registryIncomplete(center,status,pages,'COUNT_EXCEEDED',counts);
+        if(!response.rows.length&&collected<expected)throw registryIncomplete(center,status,pages,'EMPTY_PAGE',counts);
         if (membership) {
           const size=Math.min(1000,expected-collected);
           const pageHash=sha(JSON.stringify(response.rows.map(row=>readField(row,'estCd'))));
-          if (contract.mode==='PAGED' && response.rows.length!==size || pageHashes.has(pageHash))
-            throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+          if(contract.mode==='PAGED'&&response.rows.length!==size)
+            throw registryIncomplete(center,status,pages,'PAGE_SIZE',counts);
+          if(pageHashes.has(pageHash))throw registryIncomplete(center,status,pages,'REPEATED_PAGE',counts);
           pageHashes.add(pageHash);
         }
         for (const row of response.rows) {
@@ -339,9 +351,11 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         }
         collected+=response.rows.length;
         if (collected===expected) break;
-        if (contract.mode==='FULL') throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+        if(contract.mode==='FULL')throw registryIncomplete(center,status,pages,'FULL_SHORT',counts);
       }
-      if (collected!==expected) throw failure('NATIONAL_REGISTRY_CENTER_INCOMPLETE');
+      if(collected!==expected)throw registryIncomplete(center,status,pages,'SCAN_LIMIT',{
+        expectedTotal:expected,collectedRows:collected});
+      onScan?.({center,status,pages,expectedTotal:expected,collectedRows:collected});
       total+=collected;
     }
     return {center,rows,total:membership?rows.length:total,complete:true,
@@ -518,7 +532,8 @@ async function readHead(store) {
   if (value?.schema!==1 || !/^[a-f0-9]{40}$/.test(etag||'') ||
       value.current!==null&&!goodRef(value.current) || value.previous!==null&&!goodRef(value.previous) ||
       value.lastSuccessAt!==null&&!time(value.lastSuccessAt) || value.attempt!==null&&
-      (!hash(value.attempt?.id) || !time(value.attempt?.at) || !['RUNNING','FAILED','VERIFIED'].includes(value.attempt?.state)))
+        (!hash(value.attempt?.id) || !time(value.attempt?.at) || !['RUNNING','FAILED','VERIFIED'].includes(value.attempt?.state)||
+          value.attempt.nationalRetry!==undefined&&value.attempt.nationalRetry!==true))
     throw failure('NATIONAL_REGISTRY_STORAGE_HEAD');
   return {head:value,etag};
 }
@@ -557,18 +572,23 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
   }};
 }
 
-export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,now=Date.now}) {
+export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
+  nationalRetry=false,now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
   const {head,etag}=await readHead(store);
   if (head.lastSuccessAt && kstDay(Date.parse(head.lastSuccessAt))===receipt.date) return {state:'ALREADY_VERIFIED'};
   if (head.attempt?.state==='RUNNING' && now()-Date.parse(head.attempt.at)<leaseMs) return {state:'BUSY'};
-  if (head.attempt?.id===receipt.runId && now()-Date.parse(head.attempt.at)<dayMs) return {state:'ALREADY_ATTEMPTED'};
-  const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING'};
+  const sameRun=head.attempt?.id===receipt.runId&&now()-Date.parse(head.attempt.at)<dayMs;
+  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||
+      !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
+  if(sameRun&&!nationalRetry)return {state:'ALREADY_ATTEMPTED'};
+  const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...(nationalRetry?{nationalRetry}:{})};
   try {await store.writeHead({...head,attempt},etag);}
   catch(error) {if(error.code==='FIXED_STORE_CONFLICT') return {state:'BUSY'};throw error;}
   async function finish(next) {
     const {head:latest,etag}=await readHead(store);
-    if (latest.attempt?.id!==attempt.id || latest.attempt.state!=='RUNNING') throw failure('NATIONAL_REGISTRY_SUPERSEDED');
+    if(latest.attempt?.id!==attempt.id||latest.attempt.at!==attempt.at||latest.attempt.nationalRetry!==attempt.nationalRetry||
+        latest.attempt.state!=='RUNNING')throw failure('NATIONAL_REGISTRY_SUPERSEDED');
     await store.writeHead({...latest,...next},etag);
   }
   try {
@@ -624,6 +644,6 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
   } catch(error) {
     const lastError=/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(error?.code||'')?error.code:'NATIONAL_REGISTRY_SOURCE_FAILED';
     await finish({attempt:{...attempt,state:'FAILED'},lastError}).catch(()=>{});
-    throw failure(lastError);
+    throw Object.assign(failure(lastError),{registryDiagnostic:error?.registryDiagnostic});
   }
 }

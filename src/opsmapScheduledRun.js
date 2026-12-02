@@ -192,13 +192,14 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     const secret=opsmapScheduleConfig(env).secret;
     jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:measureMemory,
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
-      async execute({receipt,kind,signal}) {
+      async execute({receipt,kind,signal,nationalRetry}) {
         const scope=kind==='fixed'?await readFixedScope():null;
         const registryScope=kind==='national'&&scopedRegistry?await readNationalScope():null;
         signal.throwIfAborted();
         if(kind==='fixed'&&!scope)return {state:'FAILED',error:'FIXED_MASTER_DAILY_SCOPE_UNAVAILABLE'};
         return launchJob(receipt,{receipt,fixedScope:scope,registryScope,scheduledKind:kind,
-          taskProof:signStageScheduledTask(receipt,kind,secret)},signal);
+          ...(nationalRetry?{nationalRetry}:{}),
+          taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry)},signal);
       }});
     app.once('opsmap-stage-listening',()=>scheduleJobs(0));
   }
@@ -362,6 +363,16 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
                   Number.isSafeInteger(value.matchedByCenter[center])?value.matchedByCenter[center]:null])):null,
                 ...(changes&&Object.values(changes).every(count=>count!==null)?{changes}:{}),
                 error:/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(value.error||'')?value.error:null}));
+            }
+            if(value?.component==='opsmap-national-registry-source'&&value.runId===receipt.runId&&
+               ['osan','yeongnam','honam'].includes(value.center)&&
+               (['Y','N'].includes(value.status)&&(value.state==='VERIFIED'||value.state==='FAILED'&&
+                ['TOTAL_CHANGED','PAGE_LIMIT','COUNT_EXCEEDED','EMPTY_PAGE','PAGE_SIZE','REPEATED_PAGE','FULL_SHORT','SCAN_LIMIT'].includes(value.reason))||
+                value.state==='FAILED'&&value.status===null&&['CENTER_RESULT','ACTIVE_SCOPE'].includes(value.reason))) {
+              const counts=Object.fromEntries(['page','pages','expectedTotal','reportedTotal','collectedRows','pageRows']
+                .map(key=>[key,boundedCount(value[key])]));
+              log(JSON.stringify({component:value.component,runId:receipt.runId,state:value.state,
+                center:value.center,status:value.status,reason:value.state==='FAILED'?value.reason:null,...counts}));
             }
             if(value?.component==='opsmap-night-order-review'&&value.runId===receipt.runId&&
                boundedCount(value.proposed,30_000)>0&&syncHash(value.sha256)) {

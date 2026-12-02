@@ -267,6 +267,8 @@ async function runScheduled(job,settingsFile){
     const runNationalRegistry = async () => {
       if (!stageNationalRegistryEnabled(env)) return;
       const component='opsmap-national-registry-sync';
+      const onScan=evidence=>console.log(JSON.stringify({component:'opsmap-national-registry-source',
+        runId:receipt.runId,state:'VERIFIED',...evidence}));
       try {
         const staff=createStageStaffRegistryAsset({env});
         if (!staff) throw Error('NATIONAL_REGISTRY_SCOPE_UNAVAILABLE');
@@ -286,7 +288,7 @@ async function runScheduled(job,settingsFile){
             const selection=verifiedNationalRegistryMembership(membership,previous,{
               orderCustomersByCenter:orderScope.byCenter});
             selection.skipRefresh=await refreshExclusions(orderScope,[...selection.membership.keys()]);
-            const readCenter=createStageNationalRegistrationSource({env,...selection});
+            const readCenter=createStageNationalRegistrationSource({env,...selection,onScan});
             return {...selection,async readCenter(center){
               memory('REGISTRY_'+center.toUpperCase()+'_START');
               const result=await readCenter(center);
@@ -305,17 +307,19 @@ async function runScheduled(job,settingsFile){
                 row.baseVehicleEmptyVerified===true).map(row=>[row.customerCode,row.baseVehicleGroup]));
             }catch{return new Map();}
           }
-        }:{readCenter:createStageNationalRegistrationSource({env,membership:await membershipFor(()=>{
+        }:{readCenter:createStageNationalRegistrationSource({env,onScan,membership:await membershipFor(()=>{
           const store=createStageNationalRegistryStorage({env});
           return createStageNationalRegistryReader({store})?.read();
         })})};
         const value=await syncStageNationalRegistry({store:createStageNationalRegistryStorage({env,write:true}),receipt,
-          ...source,readOfficial:async()=>snapshot.rows});
+          ...source,nationalRetry:job.nationalRetry===true,readOfficial:async()=>snapshot.rows});
         console.log(JSON.stringify({component,runId:receipt.runId,state:value.state,count:value.count,
           checkedAt:value.checkedAt,matchedByCenter:value.counts,...(value.changes?{changes:value.changes}:{})}));
         return value;
       } catch(error) {
         const code=error.code || error.message || '';
+        if(error.registryDiagnostic)console.log(JSON.stringify({component:'opsmap-national-registry-source',
+          runId:receipt.runId,state:'FAILED',...error.registryDiagnostic}));
         console.log(JSON.stringify({component,runId:receipt.runId,state:'FAILED',
           error:/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(code)?code:'NATIONAL_REGISTRY_SOURCE_FAILED'}));
         if (job.scheduledKind||mode==='fixed-scheduled'&&!stageFixedMasterSyncEnabled(env)) throw error;

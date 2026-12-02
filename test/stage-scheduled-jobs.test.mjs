@@ -27,6 +27,51 @@ function fixture(fileName='fixed-master-daily-v1/jobs-2026-11-24.json'){
   return {store,inspect:()=>value,tamper:()=>{value.jobs[0].state='PUBLISHED';}};
 }
 
+test('the signed incident reopens only national once after the completed production plan',async()=>{
+  const time=Date.parse('2026-12-02T21:13:00Z');
+  const original={date:'2026-12-03',runId:receipt.runId,issuedAt:new Date(time).toISOString()};
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-12-03.json'), calls=[];
+  let highMemory=false;
+  const jobs=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>time,
+    measure:async()=>memory(highMemory?340:260),log(){},async execute({receipt,kind,nationalRetry}){
+      assert.deepEqual(receipt,original);
+      calls.push([kind,nationalRetry]);
+      return kind==='national'&&!nationalRetry?{state:'FAILED',error:'NATIONAL_REGISTRY_CENTER_INCOMPLETE'}:{state:'VERIFIED_NOOP'};
+    }});
+  await jobs.accept(original,['fixed','national','wms']);
+  for(let i=0;i<3;i++)await jobs.drain();
+  highMemory=true;
+  assert.equal((await jobs.drain()).nextAt,time+60_000);
+  assert.equal(calls.length,3);
+  highMemory=false;
+  await jobs.drain();
+  assert.deepEqual(await jobs.drain(),{done:true});
+  assert.deepEqual(calls,[['fixed',false],['national',false],['wms',false],['national',true]]);
+  assert.deepEqual(inspect().jobs.map(job=>job.attempts),[1,2,1]);
+  const intent={receipt:original,scheduledKind:'national',nationalRetry:true};
+  assert.throws(()=>verifyStageScheduledTask({...intent,taskProof:signStageScheduledTask(original,'national',secret)},secret,()=>time),/TASK_AUTH/);
+  assert.deepEqual(verifyStageScheduledTask({...intent,taskProof:signStageScheduledTask(original,'national',secret,true)},secret,()=>time),original);
+});
+
+test('observed national source count drift gets one delayed retry without delaying another job',async()=>{
+  const {store,inspect}=fixture(),calls=[];
+  let time=start;
+  const jobs=createStageScheduledJobs({store,secret,now:()=>time,measure:async()=>memory(260),log(){},
+    async execute({kind,nationalRetry}){
+      calls.push([kind,nationalRetry]);
+      return kind==='national'?{state:'FAILED',error:'NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT'}:{state:'PUBLISHED'};
+    }});
+  await jobs.accept(receipt,['national','postal']);
+  await jobs.drain();
+  await jobs.drain();
+  assert.equal((await jobs.drain()).nextAt,start+60_000);
+  time+=60_000;
+  await jobs.drain();
+  assert.deepEqual(await jobs.drain(),{done:true});
+  assert.deepEqual(calls,[['national',false],['postal',false],['national',true]]);
+  assert.deepEqual(inspect().jobs.map(job=>[job.state,job.attempts]),[['FAILED',2],['PUBLISHED',1]]);
+});
+
 test('a concurrent overnight archive write does not abort the running worker or replay its reads',async()=>{
   const {store:backing}=fixture(),logs=[];
   let running=false,conflict=false,calls=0;

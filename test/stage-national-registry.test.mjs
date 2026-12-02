@@ -15,6 +15,23 @@ const centerIds={osan:'011',yeongnam:'012',honam:'013'};
 const row=(center,overrides={})=>({customerCode:codes[center],customerName:'합성 매장',basicAddress:'경기 합성시 합성로 10',
   centerGroup:center,lifecycle:'ACTIVE',...overrides});
 
+test('a changed declared total identifies the failed center and page without exposing rows',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const read=createStageNationalRegistrationSource({env,membership:new Map(),fetchImpl:async(_url,request)=>{
+    const page=Number(new URLSearchParams(request.body).get('page'));
+    return Response.json({totalCnt:1001+page,data:Array.from({length:page?2:1000},(_,i)=>({
+      estCd:'S'+(10000+page*1000+i),logCd:'012',useYn:'Y',address:'합성 주소'}))});
+  }});
+  await assert.rejects(()=>read('yeongnam'),error=>{
+    assert.equal(error.code,'NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT');
+    assert.deepEqual(error.registryDiagnostic,{center:'yeongnam',status:'Y',page:2,reason:'TOTAL_CHANGED',
+      expectedTotal:1001,reportedTotal:1002,collectedRows:1000,pageRows:2});
+    return true;
+  });
+});
+
 test('Stage can read all three sync stores when its archive token is excluded from the app environment',async()=>{
   const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,
     OPSMAP_STAGE_SYNC_REMOTE_APPROVED:'1',OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
@@ -53,9 +70,13 @@ test('a signed daily candidate preserves missing rows, updates new or revised ro
   const known={...original,verifiedLocation:location};
   let rows={osan:[row('osan')],yeongnam:[row('yeongnam')],honam:[row('honam')]};
   let broken=null;
-  const readCenter=async center=>({center,rows:rows[center],total:rows[center].length+(broken===center?1:0),complete:true});
-  const publish=id=>syncStageNationalRegistry({store,receipt:{date:new Date(tick).toISOString().slice(0,10),runId:id.repeat(64)},
-    readCenter,readOfficial:async()=>[known],now:()=>tick});
+  const readCenter=async center=>{
+    if(broken==='count'&&center==='honam')throw Object.assign(Error('NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT'),{
+      code:'NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT'});
+    return {center,rows:rows[center],total:rows[center].length+(broken===center?1:0),complete:true};
+  };
+  const publish=(id,nationalRetry=false)=>syncStageNationalRegistry({store,receipt:{date:new Date(tick).toISOString().slice(0,10),runId:id.repeat(64)},
+    readCenter,readOfficial:async()=>[known],nationalRetry,now:()=>tick});
   const first=await publish('a');
   assert.equal(first.state,'PUBLISHED');
   assert.equal((await publish('b')).state,'ALREADY_VERIFIED');
@@ -66,6 +87,7 @@ test('a signed daily candidate preserves missing rows, updates new or revised ro
   await assert.rejects(publish('b'),{code:'NATIONAL_REGISTRY_CENTER_INCOMPLETE'});
   assert.equal((await createStageNationalRegistryReader({store,now:()=>tick}).read()).ref.version,first.version);
   assert.equal((await publish('b')).state,'ALREADY_ATTEMPTED');
+  assert.equal((await publish('b',true)).state,'ALREADY_ATTEMPTED');
   broken=null;
   rows={osan:[row('osan',{lifecycle:'DELETED'})],yeongnam:[row('yeongnam',{basicAddress:'경기 합성시 새로 20'})],
     honam:[row('honam',{customerCode:'S10004',customerName:'합성 신규'})]};
@@ -83,6 +105,15 @@ test('a signed daily candidate preserves missing rows, updates new or revised ro
   assert.equal(repeated.state,'VERIFIED_NOOP');
   assert.deepEqual(head.current,reference);
   assert.notEqual(head.lastSuccessAt,reference.checkedAt);
+  assert.equal(objects.size,2);
+  tick+=day;broken='count';
+  await assert.rejects(publish('e'),{code:'NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT'});
+  assert.deepEqual(head.current,reference);
+  assert.equal((await publish('e')).state,'ALREADY_ATTEMPTED');
+  broken=null;
+  assert.equal((await publish('e',true)).state,'VERIFIED_NOOP');
+  assert.equal(head.attempt.nationalRetry,true);
+  assert.deepEqual(head.current,reference);
   assert.equal(objects.size,2);
 });
 
