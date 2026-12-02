@@ -142,6 +142,11 @@
       (!selection.deliveryId || row.deliveryId === selection.deliveryId));
     return matches.length === 1 ? matches[0] : null;
   }
+  function freshRosterScope(scope, now) {
+    if (scope?.currentReadComplete !== true || scope.scopeComplete !== true || scope.vehicle !== null || !iso(scope.lastSuccessAt)) return false;
+    const age = now - Date.parse(scope.lastSuccessAt);
+    return age >= 0 && age < 30_000;
+  }
   function sameRosterScope(a, b) {
     return a.date === b.date && a.center === b.center && a.generation === b.generation &&
       a.lastSuccessAt === b.lastSuccessAt && a.source.sha256 === b.source.sha256;
@@ -194,5 +199,5 @@
         Number.isFinite(row.lng) && Math.abs(row.lng) <= 180 && row.coordinateStatus !== 'CONFLICT' ? [{row, at}] : [];
     });
   }
-  root.OpsmapDaily = Object.freeze({archive, calendar, day, dispatch, errorLabel, validate, projection, actualPoints, centers, verifyRoster, rosterRows, selectVisit, sameRosterScope, chronology, rosterPoints, datedDriver, datedDriverOptions});
+  root.OpsmapDaily = Object.freeze({archive, calendar, day, dispatch, errorLabel, validate, projection, actualPoints, centers, verifyRoster, rosterRows, selectVisit, freshRosterScope, sameRosterScope, chronology, rosterPoints, datedDriver, datedDriverOptions});
 })(globalThis);

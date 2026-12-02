@@ -42,6 +42,15 @@ test('partial pages and mismatched dates or duplicated assignments never validat
   assert.throws(()=>daily.validate({ok:true,data:[visit('A',null,{deliveryDate:'2026-11-10'})],meta:{date,complete:true,rowCount:1}},date),/INCOMPLETE/);
   assert.throws(()=>daily.validate({ok:true,data:[visit('A',null,{confirmedVehicle:'122'})],meta:{date,complete:true,rowCount:1}},date),/INCOMPLETE/);
 });
+test('a full verified roster is reusable only within the source freshness window',()=>{
+  const now=Date.parse('2026-11-11T03:00:00.000Z');
+  const scope={currentReadComplete:true,scopeComplete:true,vehicle:null,lastSuccessAt:'2026-11-11T02:59:40.000Z'};
+  assert.equal(daily.freshRosterScope(scope,now),true);
+  assert.equal(daily.freshRosterScope(scope,now+10000),false);
+  assert.equal(daily.freshRosterScope(scope,now-21000),false);
+  for(const changed of [{currentReadComplete:false},{scopeComplete:false},{vehicle:'105'}])
+    assert.equal(daily.freshRosterScope({...scope,...changed},now),false);
+});
 test('HTTP 401/403/429/500/502/503, timeout, partial and cancellation have distinct labels',()=>{
   for(const status of [401,403,429,500,502,503]){
     const failure=datedSourceFailure({upstreamStatus:status}); assert.equal(failure.status,status);

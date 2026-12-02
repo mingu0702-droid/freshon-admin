@@ -25,10 +25,12 @@
 
   const nearbyVisibleCount=5;
   const compareNearby=(a,b)=>a.distance-b.distance||a.store.customerCode.localeCompare(b.store.customerCode);
-  function rankNearby(point,registered,distanceKm,within500m){
-    const localHead=within500m?.length>=nearbyVisibleCount+1;
+  function rankNearby(point,registered,distanceKm,within500m,index){
+    const count=nearbyVisibleCount+1;
+    const candidates=within500m?.length>=count?within500m:
+      index?.valid===registered&&distanceKm===root.Phase2bUi.distanceKm?root.Phase2bUi.indexedNearbyStores(point,index,count):null;
     const head=[];
-    for(const store of localHead?within500m:registered){
+    for(const store of candidates??registered){
       const item={store,distance:distanceKm(point,store)};
       if(head.length===nearbyVisibleCount+1&&compareNearby(item,head.at(-1))>=0){
         continue;

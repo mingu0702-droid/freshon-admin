@@ -226,8 +226,10 @@
     const limit = Math.max(40, Math.min(300, Number(options.maxMarkers) || 180));
     const protectedCodes = new Set([selectedCode, ...(options.protectedCodes || [])].filter(Boolean));
     const margin=options.margin??80;
+    const bounds=viewport?options.viewportBounds:null;
     const visible = row => {
       if (!viewport || protectedCodes.has(row.customerCode) || row.memberCodes?.some(code=>protectedCodes.has(code))) return true;
+      if(bounds&&(row.lat<bounds.south||row.lat>bounds.north||row.lng<bounds.west||row.lng>bounds.east))return false;
       const p = project(row);
       return Number.isFinite(p?.x) && Number.isFinite(p?.y) && p.x >= -margin && p.y >= -margin && p.x <= viewport.width + margin && p.y <= viewport.height + margin;
     };

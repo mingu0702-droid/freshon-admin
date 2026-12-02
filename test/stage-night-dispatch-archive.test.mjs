@@ -273,6 +273,41 @@ test('the 90-day map uses the archived official scopes and retains the full wind
   assert.deepEqual(readCalls,[next,next]);
 });
 
+test('the cold archive reads recent days while the sealed baseline is pending within the read budget',async()=>{
+  const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));
+  const now=()=>Date.parse('2026-12-03T00:00:00Z');
+  let finishBaseline,finishDays,active=0,peak=0;
+  const readyBaseline=new Promise(resolve=>{finishBaseline=resolve;});
+  const readyDays=new Promise(resolve=>{finishDays=resolve;});
+  const protectedRead=async fn=>{
+    peak=Math.max(peak,++active);
+    try{return await fn();}finally{active--;}
+  };
+  const readDates=[];
+  const archive={
+    readOperatingBaseline:()=>protectedRead(async()=>{await readyBaseline;return baseline;}),
+    readDay:date=>protectedRead(async()=>{
+      readDates.push(date);
+      await readyDays;
+      return nightDispatchCenters.map(center=>result(center,[],date));
+    })
+  };
+  const read=createNightDispatchOperatingReader({archive,now});
+  const report=read();
+  assert.deepEqual(readDates,['2026-11-26','2026-11-27']);
+  assert.equal(active,3);
+  finishDays();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(active,1);
+  assert.equal(readDates.length,7);
+  finishBaseline();
+  const ready=await report;
+  assert.equal(ready.complete,true);
+  assert.equal(ready.verifiedScopes,270);
+  assert.equal(ready.endDate,'2026-12-02');
+  assert.equal(peak,3);
+});
+
 test('cold fallback retains a verified 90-day window and missing archive is never treated as no dispatch',async()=>{
   const now=()=>Date.parse('2026-11-26T22:01:00Z');
   const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));

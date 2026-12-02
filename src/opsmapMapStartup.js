@@ -1,14 +1,19 @@
 import {promisify} from 'node:util';
-import {gzip} from 'node:zlib';
+import {gzip,gunzip} from 'node:zlib';
 import {transferVersion} from './opsmapTransferVersion.js';
 
-const zip = promisify(gzip);
+const zip = promisify(gzip), unzip = promisify(gunzip);
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const code = value => typeof value === 'string' && /^[A-Z]\d{1,20}$/.test(value);
 const maxRows = 30_000;
 const maxClearBytes = 18 * 1024 * 1024;
 const source = 'STAGE_FRESHON_NATIONAL_REGISTRY';
 const basis = 'FIXED_DISPATCH_PRIMARY';
+
+function startupIdentity(compressed, byteLength) {
+  let decoding;
+  return () => decoding ??= unzip(compressed,{maxOutputLength:byteLength}).finally(()=>{decoding=null;});
+}
 
 export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses}) {
   let saved, pending;
@@ -71,7 +76,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     }}));
     if (body.length > maxClearBytes) return null;
     const compressed = await zip(body,{level:4});
-    saved = {snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,body,compressed};
+    saved = {snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,compressed,
+      identity:startupIdentity(compressed,body.length)};
     if (prepareAddresses) setImmediate(async()=>{
       try { await prepareAddresses(snapshot,national); }
       catch { /* Foreground lookup can still use the verified source rows. */ }
@@ -88,9 +94,13 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs}) {
   app.get('/api/map-phase2b/private/map-startup',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
     const started=recovery?performance.now():null;
-    let result;
-    try { if (!Object.keys(req.query).length) result=await read(); }
-    catch { /* Keep the initial view unpopulated until both archives are verified. */ }
+    const acceptsGzip=req.acceptsEncodings('gzip','identity')==='gzip';
+    const known=req.get('X-Opsmap-Known-Startup');
+    let result, identity;
+    try {
+      if (!Object.keys(req.query).length) result=await read();
+      if (result && !acceptsGzip && known!==result.version) identity=await result.identity();
+    } catch { result=null; }
     const prepareMs=started===null?null:performance.now()-started;
     return requireStaff(req,res,()=>{
       if (prepareMs!==null) res.set('Server-Timing',`opsmap-startup-prepare;dur=${prepareMs.toFixed(2)}`);
@@ -102,12 +112,12 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs}) {
         return res.status(503).json({error:restoring?'OPSMAP_STARTUP_NOT_READY':'OPSMAP_STARTUP_UNAVAILABLE'});
       }
       res.set('X-Opsmap-Startup-Version',result.version);
-      if (req.get('X-Opsmap-Known-Startup')===result.version)
+      if (known===result.version)
         return res.json({ok:true,notModified:true,meta:result.meta});
       res.type('application/json');
-      if (req.acceptsEncodings('gzip','identity')==='gzip')
+      if (acceptsGzip)
         return res.set('Content-Encoding','gzip').send(result.compressed);
-      return res.send(result.body);
+      return res.send(identity);
     });
   });
 }

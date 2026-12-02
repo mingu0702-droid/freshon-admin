@@ -51,6 +51,58 @@ test('detailed map keeps all visible stores and groups only exact co-locations',
   assert.deepEqual(markers.find(marker => marker.clusterKind === 'location').memberCodes.sort(), ['S0', 'S305']);
 });
 
+test('geographic viewport culling preserves padded territory pins, order and offscreen selections', () => {
+  const rows=Array.from({length:700},(_,i)=>({
+    customerCode:'A'+i,baseVehicle:String(101+i%9),lat:34+i*.005,lng:126+(i%80)*.011,
+  }));
+  rows.push({customerCode:'EDGE',baseVehicle:'900',lat:37.096,lng:126.51});
+  rows.push({customerCode:'VISIBLE',baseVehicle:'901',lat:37.08,lng:126.522});
+  const {stableClusters}=globalThis.MapViewPolicy;
+  const viewport={width:600,height:400};
+  const margin=44,scale=10000;
+  const options={sourceVersion:1,nearbyVehicleOnly:true,margin,protectedCodes:['A699']};
+  let calls=0;
+  const west=126.50,north=37.093;
+  const project=row=>{calls++;return {x:(row.lng-west)*scale,y:(north-row.lat)*scale};};
+  const all=stableClusters(rows,project,7,'A0',viewport,options),baselineCalls=calls;
+  const viewportBounds={west:west-margin/scale,east:west+(viewport.width+margin)/scale,
+    north:north+margin/scale,south:north-(viewport.height+margin)/scale};
+  calls=0;
+  const bounded=stableClusters(rows,project,7,'A0',viewport,{...options,viewportBounds});
+  assert.deepEqual(bounded,all);
+  assert(bounded.includes(rows[0]));
+  assert(bounded.includes(rows[699]));
+  assert(bounded.some(marker=>marker.customerCode==='EDGE'),'marker still appears in the padded viewport');
+  assert(bounded.some(marker=>marker.customerCode==='VISIBLE'));
+  assert(calls<baselineCalls/10,'do not project national anchors on each regional map movement');
+});
+
+test('initial auto-fit preserves the nationwide envelope and the protected Osan center with three SDK points', () => {
+  const start=runtime.indexOf('  function extendStoreBounds('),end=runtime.indexOf('  function renderStops(',start);
+  let sdkPoints=0;
+  class LatLng{constructor(lat,lng){this.lat=lat;this.lng=lng;sdkPoints++;}}
+  const extend=vm.runInNewContext(runtime.slice(start,end)+'\nextendStoreBounds',{kakao:{maps:{LatLng}}});
+  const points=Array.from({length:7162},(_,i)=>({lat:34+i%255/100,lng:126+i%221/100}));
+  const warehouse={lat:36.49,lng:129.3};
+  const collect=()=>{
+    const box={south:Infinity,north:-Infinity,west:Infinity,east:-Infinity};
+    return {box,extend({lat,lng}){
+      box.south=Math.min(box.south,lat);box.north=Math.max(box.north,lat);
+      box.west=Math.min(box.west,lng);box.east=Math.max(box.east,lng);
+    }};
+  };
+  const expected=collect(),observed=collect();
+  for(const point of [warehouse,...points])expected.extend(point);
+  observed.extend(new LatLng(warehouse.lat,warehouse.lng));
+  extend(observed,points);
+  assert.deepEqual(observed.box,expected.box);
+  assert.equal(observed.box.east,warehouse.lng);
+  assert.equal(sdkPoints,3);
+  assert.match(runtime,/if\(osanCenter\)bounds\.extend\(markerPosition\(osanCenter\)\);\s+extendStoreBounds\(bounds,valid\);/);
+  extend(observed,[]);
+  assert.equal(sdkPoints,3);
+});
+
 test('both maps show every visible store at level six and keep their own route assignments', () => {
   const first = runtime.indexOf('  function buildMapPinIndex(');
   const last = runtime.indexOf('    const entries = pins.map(', first);

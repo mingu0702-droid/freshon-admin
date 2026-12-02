@@ -247,19 +247,27 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     const lookback=datesFor(days[0],90).slice(-8);
     const oldest=lookback[0];
     let changed=projectedThrough!==expectedEndDate;
-    if(!baselineLoaded&&oldest<=nightDispatchBaselineEnd){
+    const loadBaseline=async()=>{
+      if(baselineLoaded||oldest>nightDispatchBaselineEnd)return;
       try {
         for(const scope of await archive.readOperatingBaseline())if(scope.date>=oldest&&remember(scope))changed=true;
         baselineLoaded=true;
       } catch {}
-    }
+    };
     const missing=[...lookback.slice(0,-1),...days].filter(date=>
       date>nightDispatchBaselineEnd&&scopes.get(date)?.size!==nightDispatchCenters.length);
-    for(let index=0;index<missing.length;index+=3){
-      const results=await Promise.allSettled(missing.slice(index,index+3).map(date=>archive.readDay(date)));
-      for(const result of results)if(result.status==='fulfilled')
-        for(const scope of result.value)if(remember(scope))changed=true;
-    }
+    let index=0;
+    const loadDays=async()=>{
+      while(index<missing.length){
+        const date=missing[index++];
+        let results;
+        try{results=await archive.readDay(date);}catch{continue;}
+        for(const scope of results)if(remember(scope))changed=true;
+      }
+    };
+    // Baseline plus daily archives share the existing three-read budget.
+    // Fold each completed day into the projection without retaining a batch.
+    await Promise.all([loadBaseline().then(loadDays),loadDays(),loadDays()]);
     nextRead=now()+60_000;
     if(!changed)return;
     projectedThrough=expectedEndDate;

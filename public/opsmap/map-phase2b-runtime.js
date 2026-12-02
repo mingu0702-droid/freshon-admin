@@ -1350,10 +1350,21 @@
     ensureRosterCoordinates();
     // A checked, unsupported auxiliary center remains unknown. Reuse that exact-date
     // decision briefly during navigation and honor staff-initiated refresh immediately.
-    const requested=rosterCenters().filter(center=>center!=='osanColdStorage'||refresh||!(saved.coldStorageRetryAt>Date.now()));
+    const now=Date.now();
+    const session=window.MapStaffEntry?.session?.();
+    const staffCurrent=document.body.dataset.mapStaffState==='authenticated'&&
+      (!window.MapStaffEntry||session&&Math.min(session.expiresAt,session.idleExpiresAt)>now);
+    const requested=rosterCenters().filter(center=>refresh||(
+      (center!=='osanColdStorage'||!(saved.coldStorageRetryAt>now))&&
+      (!staffCurrent||saved.errors.has(center)||!OpsmapDaily.freshRosterScope(saved.scopes.get(center),now))));
     if (dailyRead?.date===date) {
       for (const center of requested) if (!dailyRead.visited.has(center)) dailyRead.pending.add(center);
       return dailyRead.promise;
+    }
+    if(!requested.length){
+      if(isDailyDataReady())await loadBaseMap();
+      else renderRosterReadState();
+      return;
     }
     const timing=routeAuditEnabled()?{requests:[]}:null;
     rosterTiming=timing;
@@ -1388,17 +1399,22 @@
               saved.errors.set(center,Error(scope.error||'DELIVERY_SOURCE_REGRESSION'));
               continue;
             }
-            const updated=new Map(saved.scopes);
-            updated.set(center,scope);
-            const verifiedRows=OpsmapDaily.rosterRows(updated.values());
+            const sameSource=prior&&OpsmapDaily.sameRosterScope(prior,scope);
+            const changed=!sameSource||prior.sha256!==scope.sha256;
+            let verifiedRows;
+            if(changed){
+              const updated=new Map(saved.scopes);
+              updated.set(center,scope);
+              verifiedRows=OpsmapDaily.rosterRows(updated.values());
+              saved.scopes=updated;
+            }else saved.scopes.set(center,scope);
             if(span)span.verifiedMs=elapsed();
-            if(prior&&!OpsmapDaily.sameRosterScope(prior,scope)){
+            if(prior&&!sameSource){
               for(const key of saved.chronologies.keys())if(key.startsWith(center+'|'))saved.chronologies.delete(key);
             }
-            saved.scopes=updated;
             saved.errors.delete(center);
             if(center==='osanColdStorage')delete saved.coldStorageRetryAt;
-            if (!prior||prior.sha256!==scope.sha256||!OpsmapDaily.sameRosterScope(prior,scope)) {
+            if (changed) {
               installRoster(saved,verifiedRows);
               if(span)span.renderedMs=elapsed();
               if(timing&&timing.firstListMs===undefined&&operationStops.length){
@@ -2643,6 +2659,29 @@
     return MapPeriodUi.spatialIndex(pinRows);
   }
 
+  function markerViewportBounds(projection,{width,height},margin) {
+    const Point=window.kakao?.maps?.Point;
+    if(!Point||typeof projection?.coordsFromContainerPoint!=='function'||!width||!height)return;
+    // Leave room for the SDK's integer pixel rounding, then verify pixels as usual.
+    const pad=margin+2;
+    const nw=projection.coordsFromContainerPoint(new Point(-pad,-pad));
+    const se=projection.coordsFromContainerPoint(new Point(width+pad,height+pad));
+    const bounds={south:se?.getLat(),north:nw?.getLat(),west:nw?.getLng(),east:se?.getLng()};
+    if(Object.values(bounds).every(Number.isFinite)&&bounds.south<=bounds.north&&bounds.west<=bounds.east)return bounds;
+  }
+
+  function extendStoreBounds(bounds,rows) {
+    if(!rows.length)return;
+    let south=Infinity,north=-Infinity,west=Infinity,east=-Infinity;
+    for(const {lat,lng} of rows){
+      south=Math.min(south,lat);north=Math.max(north,lat);
+      west=Math.min(west,lng);east=Math.max(east,lng);
+    }
+    // Only the two extrema change the fit. Offscreen stores need no SDK point.
+    bounds.extend(new kakao.maps.LatLng(south,west));
+    bounds.extend(new kakao.maps.LatLng(north,east));
+  }
+
   function renderStops(rows, options = {}) {
     const started = performance.now();
     const base = state.mode === 'BASE_60D';
@@ -2699,7 +2738,9 @@
       if(!projectedPins.has(row))projectedPins.set(row,projection.containerPointFromCoords(markerPosition(row)));
       return projectedPins.get(row);
     };
-    const clusterOptions={mode:assignmentMode,maxMarkers:innerWidth<=760?120:180,margin:base?44:80,
+    const margin=base?44:80;
+    const clusterOptions={mode:assignmentMode,maxMarkers:innerWidth<=760?120:180,margin,
+      viewportBounds:innerWidth<=760&&!detailedStores&&(viewport||vehicleOverview)?markerViewportBounds(projection,mapViewport,margin):undefined,
       grouping:focusedStops?'individual':'territory',protectedCodes:navCodes,sourceVersion:markerSourceVersion,
       nearbyVehicleOnly:!base||assignmentMode==='BASE_60D'};
     let pins,readyOverview=false;
@@ -2787,7 +2828,7 @@
     if((valid.length||osanCenter)&&fit&&!state.userMovedMap){
       const bounds=new kakao.maps.LatLngBounds(),mobileRoute=innerWidth<=760&&options.numbered;
       if(osanCenter)bounds.extend(markerPosition(osanCenter));
-      for(const row of valid)bounds.extend(markerPosition(row));
+      extendStoreBounds(bounds,valid);
       state.suppressMapEventsUntil = Date.now() + 700;
       mapCamera?.relayout();
       state.map.setBounds(bounds, mobileRoute ? 130 : 55, 40, mobileRoute ? 260 : 55, 40);
@@ -4452,7 +4493,7 @@
     const index=locations?.locationIndex??(stageRegistrationOnly()?newAreaLocations().locationIndex:registeredAreaIndex());
     if(temporaryAreaPanel?.point!==point||temporaryAreaPanel.index!==index||temporaryAreaPanel.master!==baseVehicleMeta){
       const ranked=window.MapNewAreaDetailPanel.rankNearby(point,index.valid,Phase2bUi.distanceKm,
-        locations?nearbyVerifiedStores(point,index):null);
+        null,locations?index:null);
       const {nearest}=ranked;
       if(nearest) {
         const schedule=storeDeliveryWeekdays(index.byCode.get(nearest.customerCode));
@@ -5291,8 +5332,8 @@
       {reason:point?.candidates?'주소 복수 후보':'주소 확인 필요',evidence:point?.candidates?'주소 후보를 먼저 확정해 주세요.':'검증된 주소 위치 미확인'})};
     const evidence=batch?(batch.evidence ||= newAreaEvidence()):newAreaEvidence();
     const operating=usesNightDispatchOperating();
-    const local=operating?nearbyVerifiedStores(checked,evidence.locationIndex):[];
-    const nearest=Phase2bUi.nearestRegisteredStore(checked,local.length?local:evidence.locationRows);
+    const local=operating?Phase2bUi.indexedNearbyStores(checked,evidence.locationIndex,1):null;
+    const nearest=Phase2bUi.nearestRegisteredStore(checked,local??evidence.locationRows);
     const nearestDistanceMeters=nearest?Math.round(nearest.distance*1000):null;
     const facts={...base,nearestStore:nearest?.customerName||'',nearestStoreCode:nearest?.customerCode||'',
       nearestDistance:nearest?.distance??null,nearestDistanceMeters,...newAreaDispatchFacts(checked,nearest?.customerCode,evidence)};

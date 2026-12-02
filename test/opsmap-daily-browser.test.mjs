@@ -175,7 +175,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
   const coordinates=makeRows(date).map((row,i)=>({customerCode:row.customerCode,customerName:'매장 '+i,
     address:'Fixture address',lat:37+i/1000,lng:127}));
   let mode='fail',revision=0,authLoss=false,published=false,rosterFailure=false,reads=0,chronologyReads=0,legacyReads=0;
-  let finishDenseRead, denseColdReads=0;
+  let finishDenseRead, denseColdReads=0, freshSourceStamp=false;
   const html=(await readFile(new URL('../public/opsmap/map-phase2b-preview.html',import.meta.url),'utf8'))
     .replace(/<script[^>]+src="(?:https:\/\/cdn[^"]+|map-staff-entry\.js[^"]+)"[^>]*><\/script>/g,'')
     .replace(/<script type="application\/x-map-staff" data-src="([^"]+)"[^>]*><\/script>/g,'<script src="$1"></script>')
@@ -195,7 +195,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
       return r.status(503).json({rows:null,error:'DELIVERY_SOURCE_CENTER_UNVERIFIED'});
     }
     if(center!=='osan'||rosterFailure&&!vehicle)return r.status(503).json({rows:null,error:'DELIVERY_SOURCE_READ_UNAVAILABLE'});
-    const stamp=day+'T00:00:'+String(revision).padStart(2,'0')+'.000Z';
+    const stamp=day+(freshSourceStamp?'T03:00:':'T00:00:')+String(revision).padStart(2,'0')+'.000Z';
     const roster=makeRows(day), data=vehicle?roster.filter(row=>row.vehicle===vehicle):roster;
     const selected=roster.filter(row=>row.vehicle==='105');
     const state=published?'PUBLISHED_VERIFIED':'LIVE_VERIFIED';
@@ -237,7 +237,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
   try {
     browser=await chromium.launch({channel:'chrome',headless:true});
     for(const width of [1440,390])await t.test(width+'px',async()=>{
-      mode='fail';revision=0;authLoss=false;published=false;rosterFailure=false;denseColdReads=0;
+      mode='fail';revision=0;authLoss=false;published=false;rosterFailure=false;denseColdReads=0;freshSourceStamp=false;
       const page=await browser.newPage({viewport:{width,height:900}});
       const errors=[];page.on('pageerror',error=>errors.push(error.message));
       await page.clock.install({time:new Date('2026-11-11T03:00:00Z')});
@@ -349,6 +349,16 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
       assert.match((await summary()).status,/일부 센터 미확인/);
       await sync();await ready();
       assert.equal(denseColdReads,2);
+      // The synthetic server does not load the production staff-entry script.
+      await page.evaluate(()=>{document.body.dataset.mapStaffState='authenticated';});
+      freshSourceStamp=true;
+      await dateTo(date);await ready();
+      const priorFreshReads=reads;
+      await dateTo(date);await ready();
+      assert.equal(reads,priorFreshReads,'same date and center should reuse the still-current roster');
+      await sync();await ready();
+      assert.equal(reads,priorFreshReads+1,'an explicit refresh checks the source');
+      freshSourceStamp=false;
       published=true;
       await page.reload();
       await page.waitForFunction(()=>window.MapUiLocalBridge?.state.map);

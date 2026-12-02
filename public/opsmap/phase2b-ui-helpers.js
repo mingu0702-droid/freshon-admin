@@ -148,6 +148,25 @@
     }
     return nearest;
   }
+  // Return candidates only when the searched circle contains enough stores to
+  // prove the requested nearest results. A caller can otherwise scan the index.
+  function indexedNearbyStores(point, index, count) {
+    if (!Number.isFinite(point?.lat) || !Number.isFinite(point?.lng) ||
+        point.lat < 33 || point.lat > 39.5 || point.lng < 124 || point.lng > 132 ||
+        typeof index?.query !== 'function') return null;
+    const radians = Math.PI / 180;
+    for (const radiusKm of [0.5, 2, 8, 32]) {
+      const angle = radiusKm / 6371;
+      const latDelta = angle / radians + 1e-9;
+      const lngDelta = Math.asin(Math.sin(angle) / Math.cos(point.lat * radians)) / radians + 1e-9;
+      const rows = index.query({south:point.lat-latDelta,north:point.lat+latDelta,
+        west:point.lng-lngDelta,east:point.lng+lngDelta});
+      if (rows.length < count) continue;
+      const within = rows.filter(row => distanceKm(point,row) <= radiusKm);
+      if (within.length >= count) return within;
+    }
+    return null;
+  }
   const WEEKDAYS = ['일','월','화','수','목','금','토'];
   let compareVehicleNumber;
   function observedWeekdays(mask) {
@@ -203,6 +222,6 @@
     return error;
   }
   root.Phase2bUi = Object.freeze({ storeDetailMatches, normalizeVehicleLabel, vehicleColorKey, vehicleMatches, vehicleColor, parseAddress, addressLookupText, addressVariants, addressMatches, distanceKm, nearbyVehicles,
-    nearestRegisteredStore, observedWeekdays, nearbyVehicleWeekdays, vehiclesAtRadius, deliveryBoundary, requestError });
+    nearestRegisteredStore, indexedNearbyStores, observedWeekdays, nearbyVehicleWeekdays, vehiclesAtRadius, deliveryBoundary, requestError });
 })(typeof window === "undefined" ? globalThis : window);
 
