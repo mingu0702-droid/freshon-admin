@@ -41,11 +41,12 @@ const samePoint=(prior,next)=>prior?.lifecycle==='ACTIVE'&&isCurrentPostalPoint(
   ['lat','lng','kind'].every(key=>prior.verifiedLocation[key]===next.verifiedLocation[key]);
 
 export async function refreshStageCurrentPostalRegistration({store,readRegistry,readRegistryVersion,readRegistryRows,
-  readLegacyRegistration,readDetailTiles,binding,fallback}) {
+  readLegacyRegistration,readDetailTiles,binding,fallback,rebind}) {
   if(!store?.writeHead||!store.createObject||!hex.test(binding?.boundary||'')||!hex.test(binding?.release||''))throw fail('SCOPE');
   const registry=await readRegistry();
   const version=registry?.ref?.version;
   if(!hex.test(version||'')||!Array.isArray(registry?.rows))throw fail('REGISTRY');
+  if(rebind&&version!==rebind.current)throw fail('REPAIR_BINDING');
   const assertVersion=async()=>{if(await readRegistryVersion()!==version)throw fail('REGISTRY_CHANGED');};
   await assertVersion();
   const head=await store.readHead();
@@ -62,6 +63,7 @@ export async function refreshStageCurrentPostalRegistration({store,readRegistry,
     await assertVersion();
     return {state:'VERIFIED_NOOP',registry:version,matchedCount:old.rows.length};
   }
+  if(rebind&&oldRef.registry!==rebind.previous)throw fail('REPAIR_BINDING');
   const previousRows=await readRegistryRows(oldRef.registry);
   if(!Array.isArray(previousRows))throw fail('PREVIOUS_REGISTRY');
   const previous=new Map(previousRows.map(row=>[row.customerCode,row]));
@@ -85,6 +87,7 @@ export async function refreshStageCurrentPostalRegistration({store,readRegistry,
     changed.length?await readDetailTiles(changed):[]);
   const assignments=new Map([...same,...projection.assignments]);
   const lost=old.rows.filter(([code])=>!assignments.has(code)).length;
+  if(rebind&&old.rows.some(([code,area])=>assignments.get(code)?.area!==area))throw fail('REPAIR_ASSIGNMENT');
   if(lost>=Math.max(10,Math.ceil(old.rows.length*0.005)))throw fail('BULK_LOSS');
   const nextBinding={...binding,registry:version};
   const {bytes,sha256}=sealCurrentPostalRegistration({binding:nextBinding,assignments},store.key);

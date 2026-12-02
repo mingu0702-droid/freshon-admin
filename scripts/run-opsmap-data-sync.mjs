@@ -483,12 +483,21 @@ async function runScheduled(job,settingsFile){
       const nationalStorage=createStageNationalRegistryStorage({env});
       if(!store||!nationalStorage)return {state:'SKIPPED'};
       const nationalReader=createStageNationalRegistryReader({store:nationalStorage});
+      let rebind;
+      if(job.postalRebind){
+        const head=(await nationalStorage.readHead()).value;
+        if(head?.attempt?.id!==receipt.runId||head.attempt.nationalRetry!==true||head.attempt.state!=='VERIFIED'||
+            !head.current?.version||!head.previous?.version)throw Error('POSTAL_REGISTRATION_REFRESH_REPAIR_BINDING');
+        rebind={current:head.current.version,previous:head.previous.version};
+      }
       const inputs=await createStageCurrentPostalProjectInputs({env});
       try{
-        return await refreshStageCurrentPostalRegistration({store,...inputs,readRegistry:()=>nationalReader.read(),
+        const result=await refreshStageCurrentPostalRegistration({store,...inputs,rebind,readRegistry:()=>nationalReader.read(),
           readRegistryVersion:async()=> (await nationalStorage.readHead()).value?.current?.version,
           readRegistryRows:version=>readStageNationalRegistryRows(nationalStorage,version),
           fallback:()=>readStageCurrentPostalFallback({env})});
+        if(rebind)console.log(JSON.stringify({component:'opsmap-postal-registration-rebind',runId:receipt.runId,...result}));
+        return result;
       }finally{await inputs.dispose();}
     }
     async function runGeneration(){

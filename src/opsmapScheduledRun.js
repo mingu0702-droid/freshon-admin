@@ -192,14 +192,15 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     const secret=opsmapScheduleConfig(env).secret;
     jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:measureMemory,
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
-      async execute({receipt,kind,signal,nationalRetry}) {
+      async execute({receipt,kind,signal,nationalRetry,postalRebind}) {
         const scope=kind==='fixed'?await readFixedScope():null;
         const registryScope=kind==='national'&&scopedRegistry?await readNationalScope():null;
         signal.throwIfAborted();
         if(kind==='fixed'&&!scope)return {state:'FAILED',error:'FIXED_MASTER_DAILY_SCOPE_UNAVAILABLE'};
         return launchJob(receipt,{receipt,fixedScope:scope,registryScope,scheduledKind:kind,
           ...(nationalRetry?{nationalRetry}:{}),
-          taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry)},signal);
+          ...(postalRebind?{postalRebind}:{}),
+          taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind)},signal);
       }});
     app.once('opsmap-stage-listening',()=>scheduleJobs(0));
   }
@@ -373,6 +374,11 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
                 .map(key=>[key,boundedCount(value[key])]));
               log(JSON.stringify({component:value.component,runId:receipt.runId,state:value.state,
                 center:value.center,status:value.status,reason:value.state==='FAILED'?value.reason:null,...counts}));
+            }
+            if(input.postalRebind&&value?.component==='opsmap-postal-registration-rebind'&&value.runId===receipt.runId&&
+                ['PUBLISHED','VERIFIED_NOOP'].includes(value.state)&&syncHash(value.registry)){
+              const counts=Object.fromEntries(['matchedCount','reusedCount','changedCount'].map(key=>[key,boundedCount(value[key],30_000)]));
+              log(JSON.stringify({component:value.component,state:value.state,registry:value.registry,...counts}));
             }
             if(value?.component==='opsmap-night-order-review'&&value.runId===receipt.runId&&
                boundedCount(value.proposed,30_000)>0&&syncHash(value.sha256)) {

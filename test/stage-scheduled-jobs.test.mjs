@@ -73,6 +73,28 @@ test('observed national source count drift delays its postal dependency while WM
   assert.deepEqual(inspect().jobs.map(job=>[job.state,job.attempts]),[['FAILED',2],['PUBLISHED',1],['PUBLISHED',1]]);
 });
 
+test('incident postal rebind is signed, follows a published national retry and only runs once',async()=>{
+  const time=Date.parse('2026-12-02T21:13:00Z');
+  const original={date:'2026-12-03',runId:receipt.runId,issuedAt:new Date(time).toISOString()};
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-12-03.json'), calls=[];
+  const jobs=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>time,
+    measure:async()=>memory(260),log(){},async execute({kind,nationalRetry,postalRebind}){
+      calls.push([kind,nationalRetry,postalRebind]);
+      if(kind==='national'&&!nationalRetry)return {state:'FAILED',error:'NATIONAL_REGISTRY_CENTER_INCOMPLETE'};
+      return {state:nationalRetry||postalRebind?'PUBLISHED':'VERIFIED_NOOP'};
+    }});
+  await jobs.accept(original,['national','postal','wms']);
+  for(let i=0;i<5;i++)await jobs.drain();
+  assert.deepEqual(await jobs.drain(),{done:true});
+  assert.deepEqual(calls,[['national',false,false],['postal',false,false],['wms',false,false],
+    ['national',true,false],['postal',false,true]]);
+  assert.deepEqual(inspect().jobs.map(job=>job.attempts),[2,2,1]);
+  const intent={receipt:original,scheduledKind:'postal',postalRebind:true};
+  assert.throws(()=>verifyStageScheduledTask({...intent,taskProof:signStageScheduledTask(original,'postal',secret)},secret,()=>time),/TASK_AUTH/);
+  assert.deepEqual(verifyStageScheduledTask({...intent,taskProof:signStageScheduledTask(original,'postal',secret,true)},secret,()=>time),original);
+  assert.throws(()=>verifyStageScheduledTask({...intent,receipt,taskProof:signStageScheduledTask(receipt,'postal',secret,true)},secret,()=>start),/TASK_AUTH/);
+});
+
 test('a concurrent overnight archive write does not abort the running worker or replay its reads',async()=>{
   const {store:backing}=fixture(),logs=[];
   let running=false,conflict=false,calls=0;

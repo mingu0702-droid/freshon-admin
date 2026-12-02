@@ -103,6 +103,23 @@ test('a bulk postal loss leaves both the previous asset and pointer intact',asyn
   assert.deepEqual(f.actions,[]);
 });
 
+test('the one-time rebind requires the approved versions and all prior code-to-area links',async()=>{
+  const f=fixture();
+  const rebind={previous:before,current:after};
+  await assert.rejects(refreshStageCurrentPostalRegistration({...f.args,rebind:{...rebind,previous:after}}),/REPAIR_BINDING/);
+  await assert.rejects(refreshStageCurrentPostalRegistration({...f.args,rebind}),/REPAIR_ASSIGNMENT/);
+  assert.equal((await f.args.store.readHead()).current,null);
+  const result=await refreshStageCurrentPostalRegistration({...f.args,rebind,
+    readRegistry:async()=>({ref:{version:after},rows:await f.args.readRegistryRows(before)}),
+    readDetailTiles:()=>assert.fail('unchanged coordinates require no tile reads')});
+  assert.equal(result.state,'PUBLISHED');
+  assert.equal(result.reusedCount,3);
+  const head=await f.args.store.readHead();
+  assert.equal(head.previous.sha256,f.seed.sha256);
+  assert.deepEqual(verifyCurrentPostalRegistration(f.objects.get(head.current.sha256),head.current.sha256,key).rows,
+    [['S1',22222],['S2',11111],['S3',22222]]);
+});
+
 test('Stage store gates write separately, confines paths and rejects a tampered signed head',async()=>{
   const archiveEnv={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,
     OPSMAP_STAGE_SYNC_REMOTE_APPROVED:'1',OPSMAP_STAGE_SYNC_PUBLISH_APPROVED:'1',
