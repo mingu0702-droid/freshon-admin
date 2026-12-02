@@ -53,7 +53,7 @@ test('the signed incident reopens only national once after the completed product
   assert.deepEqual(verifyStageScheduledTask({...intent,taskProof:signStageScheduledTask(original,'national',secret,true)},secret,()=>time),original);
 });
 
-test('observed national source count drift gets one delayed retry without delaying another job',async()=>{
+test('observed national source count drift delays its postal dependency while WMS proceeds',async()=>{
   const {store,inspect}=fixture(),calls=[];
   let time=start;
   const jobs=createStageScheduledJobs({store,secret,now:()=>time,measure:async()=>memory(260),log(){},
@@ -61,15 +61,16 @@ test('observed national source count drift gets one delayed retry without delayi
       calls.push([kind,nationalRetry]);
       return kind==='national'?{state:'FAILED',error:'NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT'}:{state:'PUBLISHED'};
     }});
-  await jobs.accept(receipt,['national','postal']);
+  await jobs.accept(receipt,['national','wms','postal']);
   await jobs.drain();
   await jobs.drain();
   assert.equal((await jobs.drain()).nextAt,start+60_000);
   time+=60_000;
   await jobs.drain();
+  await jobs.drain();
   assert.deepEqual(await jobs.drain(),{done:true});
-  assert.deepEqual(calls,[['national',false],['postal',false],['national',true]]);
-  assert.deepEqual(inspect().jobs.map(job=>[job.state,job.attempts]),[['FAILED',2],['PUBLISHED',1]]);
+  assert.deepEqual(calls,[['national',false],['wms',false],['national',true],['postal',false]]);
+  assert.deepEqual(inspect().jobs.map(job=>[job.state,job.attempts]),[['FAILED',2],['PUBLISHED',1],['PUBLISHED',1]]);
 });
 
 test('a concurrent overnight archive write does not abort the running worker or replay its reads',async()=>{

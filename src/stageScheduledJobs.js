@@ -220,8 +220,10 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const recovery=!night&&namespace==='primary-jobs'&&date===registryIncidentDate&&
       record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>
         job.kind==='national'&&job.state==='FAILED'&&job.attempts===1&&job.error==='NATIONAL_REGISTRY_CENTER_INCOMPLETE');
-    const next=pending.find(job=>(job.retryAt??0)<=now())||recovery;
-    if(!next)return pending.length?{nextAt:Math.min(...pending.map(job=>job.retryAt))}:{done:true};
+    // Postal publication binds to the exact registration version produced by national.
+    const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
+    const next=readyPlan.find(job=>(job.retryAt??0)<=now())||recovery;
+    if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
