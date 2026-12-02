@@ -144,7 +144,8 @@
     // The startup endpoint still verifies the employee session before reading or returning data.
     const fetchStartup = beforeSession ? rawFetch : window.fetch;
     request.response = fetchStartup('/api/map-phase2b/private/map-startup', {
-      cache: 'no-store', credentials: 'same-origin', priority: 'high', signal: controller.signal
+      cache: 'no-store', credentials: 'same-origin', priority: 'high', signal: controller.signal,
+      headers: primary ? {'X-Opsmap-Operating-Startup':'1'} : undefined
     }).catch(() => null);
   }
   async function takeInitialSnapshot(signal) {

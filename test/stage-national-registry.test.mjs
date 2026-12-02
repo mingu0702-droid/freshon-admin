@@ -313,3 +313,29 @@ test('duplicate detection remembers a code that can qualify by order in a later 
   assert.deepEqual((await read('osan')).rows,[]);
   await assert.rejects(read('yeongnam'),{code:'NATIONAL_REGISTRY_DUPLICATE_CUSTOMER'});
 });
+
+test('same national registry version retains its verified rows and only rereads the head',async()=>{
+  let now=Date.parse('2026-11-18T02:00:00Z'),head=null,revision=0,objectReads=0,headReads=0;
+  const objects=new Map();
+  const etag=()=>revision?revision.toString(16).padStart(40,'0'):null;
+  const store={key:Buffer.alloc(32,9),
+    async readHead(){headReads++;return {value:structuredClone(head),sha:etag()};},
+    async writeHead(value,before){assert.equal(before,etag());head=structuredClone(value);revision++;},
+    async readObject(version){objectReads++;return objects.get(version);},
+    async writeObject(version,value){objects.set(version,value);}
+  };
+  await syncStageNationalRegistry({store,now:()=>now,receipt:{runId:'a'.repeat(64),date:'2026-11-18'},
+    readCenter:async center=>({center,rows:[row(center)],total:1,complete:true})});
+  objectReads=0;headReads=0;
+  const reader=createStageNationalRegistryReader({store,now:()=>now});
+  const first=await reader.read();
+  assert.deepEqual([headReads,objectReads],[1,1]);
+  assert.equal(await reader.read(),first);
+  now+=60_001;
+  head.current.checkedAt=new Date(now).toISOString();head.lastSuccessAt=head.current.checkedAt;revision++;
+  const checked=await reader.read();
+  assert.equal(checked.ref.checkedAt,head.current.checkedAt);
+  assert.equal(checked.rows,first.rows);
+  assert.equal(reader.lastVerified(),checked);
+  assert.deepEqual([headReads,objectReads],[2,1]);
+});

@@ -15,14 +15,26 @@ function startupIdentity(compressed, byteLength) {
   return () => decoding ??= unzip(compressed,{maxOutputLength:byteLength}).finally(()=>{decoding=null;});
 }
 
-export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses}) {
-  let saved, pending;
-  async function build() {
-    const [snapshot, national] = await Promise.all([readSnapshot(), readRegistry()]);
+export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses, readOperating}) {
+  const full = {}, operating = {};
+  let preparedAddresses;
+  async function build(cache, operatingOnly) {
+    const [snapshot, national, report] = await Promise.all([
+      readSnapshot(), readRegistry(), operatingOnly ? readOperating() : null
+    ]);
+    const saved = cache.saved;
     if (!digest(snapshot?.sourceGeneration) || !snapshot.rows?.length ||
         !digest(national?.ref?.version) || !Number.isFinite(Date.parse(national.ref.checkedAt)) ||
         !national.rows?.length || national.rows.length !== national.ref.count ||
         snapshot.rows.length > maxRows || national.rows.length > maxRows) return null;
+
+    let operatingCodes;
+    if (operatingOnly) {
+      if (report?.ok !== true || !digest(report.version) || !Array.isArray(report.rows) ||
+          !report.rows.length || report.rows.length > maxRows) return null;
+      operatingCodes = new Set(report.rows.map(row => row[0]));
+      if (operatingCodes.size !== report.rows.length || [...operatingCodes].some(value => !code(value))) return null;
+    }
 
     // A newer registry may use the same fixed object. Only materialize that
     // object's rows when building a new representation.
@@ -34,25 +46,35 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     const registryVersion = national.ref.version;
     const checkedAt = national.ref.checkedAt;
     const mapMeta = snapshotMeta(snapshot);
-    const stamp = transferVersion([mapMeta, registryVersion, checkedAt, fixed.transferVersion]);
+    const stamp = transferVersion(operatingOnly
+      ? [mapMeta, registryVersion, checkedAt, fixed.transferVersion, report.version, report.expectedEndDate]
+      : [mapMeta, registryVersion, checkedAt, fixed.transferVersion]);
     if (fixed.notModified && saved?.snapshot === snapshot && saved.version === stamp) return saved;
     const fullFixed = fixed.notModified ? await readFixed() : fixed;
     if (!fullFixed?.ok || fullFixed.transferVersion !== fixed.transferVersion ||
         !Array.isArray(fullFixed.data) || fullFixed.data.length !== fm.total || !fm.total || fm.total > maxRows) return null;
 
     const codes = new Set();
+    const registryCodes = new Set();
     const registryRows = [];
     for (const row of national.rows) {
-      if (!code(row.customerCode) || codes.has(row.customerCode)) return null;
+      if (!code(row.customerCode) || registryCodes.has(row.customerCode)) return null;
+      registryCodes.add(row.customerCode);
+      if (operatingCodes && !operatingCodes.has(row.customerCode)) continue;
       codes.add(row.customerCode);
       const {customerCode, customerName, basicAddress, addressHash, sourceUpdatedAt, lifecycle, centerGroup, verifiedLocation} = row;
       registryRows.push({customerCode, customerName, basicAddress, addressHash, sourceUpdatedAt, lifecycle,
         centerGroup, ...(verifiedLocation ? {verifiedLocation} : {}), nationalRegistry:true});
     }
+    const sourceRows = [];
     for (const row of snapshot.rows) {
       if (!code(row.customerCode)) return null;
-      codes.add(row.customerCode);
+      if (!operatingCodes || operatingCodes.has(row.customerCode)) {
+        codes.add(row.customerCode);
+        sourceRows.push(row);
+      }
     }
+    if (operatingOnly && !registryRows.length) return null;
     if (codes.size > maxRows) return null;
     const byCode = new Map();
     for (const row of fullFixed.data) {
@@ -67,43 +89,57 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     const fixedRows = [...codes].map(customerCode=>byCode.get(customerCode) ?? {
       customerCode,baseVehicle:'',baseVehicleGroup:'',baseVehicleState:'NOT_IN_MASTER',baseVehicleStale:fm.stale
     });
-    const meta = {registryVersion,checkedAt,source,fixedVersion:fm.version};
+    const scope = operatingOnly ? 'OPERATING' : undefined;
+    const meta = {registryVersion,checkedAt,source,fixedVersion:fm.version,...(scope ? {scope} : {})};
     const body = Buffer.from(JSON.stringify({ok:true,meta,data:{
-      snapshot:{rows:projectSnapshot(snapshot),meta:mapMeta},
+      snapshot:{rows:projectSnapshot(operatingOnly ? {...snapshot,rows:sourceRows} : snapshot),meta:mapMeta},
       registry:{contract:'customer-registry-v1',version:registryVersion,sourceVersion:registryVersion,
-        mode:'FULL',complete:true,deletionPolicy:'EXPLICIT_ONLY',afterCursor:null,nextCursor:null,total:registryRows.length,rows:registryRows},
-      fixed:{rows:fixedRows,meta:fm}
+        mode:'FULL',complete:true,deletionPolicy:'EXPLICIT_ONLY',afterCursor:null,nextCursor:null,total:registryRows.length,rows:registryRows,
+        ...(scope ? {scope} : {})},
+      fixed:{rows:fixedRows,meta:fm},
+      ...(operatingOnly ? {operating:report} : {})
     }}));
     if (body.length > maxClearBytes) return null;
     const compressed = await zip(body,{level:4});
-    saved = {snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,compressed,
+    cache.saved = {snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,compressed,
       identity:startupIdentity(compressed,body.length)};
-    if (prepareAddresses) setImmediate(async()=>{
-      try { await prepareAddresses(snapshot,national); }
-      catch { /* Foreground lookup can still use the verified source rows. */ }
-    });
-    return saved;
+    if (prepareAddresses && (preparedAddresses?.snapshot !== snapshot || preparedAddresses?.rows !== national.rows)) {
+      const preparation = {snapshot,rows:national.rows};
+      preparedAddresses = preparation;
+      setImmediate(async () => {
+        try { await prepareAddresses(snapshot,national); }
+        catch { if (preparedAddresses === preparation) preparedAddresses = undefined; }
+      });
+    }
+    return cache.saved;
   }
-  return function read() {
-    pending ??= build().finally(()=>{pending=null;});
-    return pending;
+  function readScope(cache, operatingOnly) {
+    cache.pending ??= build(cache, operatingOnly).finally(() => {cache.pending=null;});
+    return cache.pending;
+  }
+  return async function read(operatingOnly = false) {
+    if (operatingOnly && readOperating) {
+      const scoped = await readScope(operating, true).catch(() => null);
+      if (scoped) return scoped;
+    }
+    return readScope(full, false);
   };
 }
 
 export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs}) {
   app.get('/api/map-phase2b/private/map-startup',requireStaff,async(req,res)=>{
-    res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
-    const started=recovery?performance.now():null;
+    res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
+    const started=performance.now();
     const acceptsGzip=req.acceptsEncodings('gzip','identity')==='gzip';
     const known=req.get('X-Opsmap-Known-Startup');
     let result, identity;
     try {
-      if (!Object.keys(req.query).length) result=await read();
+      if (!Object.keys(req.query).length) result=await read(req.get('X-Opsmap-Operating-Startup')==='1');
       if (result && !acceptsGzip && known!==result.version) identity=await result.identity();
     } catch { result=null; }
-    const prepareMs=started===null?null:performance.now()-started;
+    const prepareMs=performance.now()-started;
     return requireStaff(req,res,()=>{
-      if (prepareMs!==null) res.set('Server-Timing',`opsmap-startup-prepare;dur=${prepareMs.toFixed(2)}`);
+      res.set('Server-Timing',`opsmap-startup-prepare;dur=${prepareMs.toFixed(2)}`);
       const restored=restoreMs?.();
       if (Number.isFinite(restored)) res.set('X-Opsmap-Restore-Ms',String(restored));
       if (!result) {

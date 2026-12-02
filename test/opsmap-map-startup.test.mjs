@@ -21,8 +21,8 @@ const fixedMeta=total=>({basis:'FIXED_DISPATCH_PRIMARY',version:fixedVersion,che
 const fixedRow=index=>({customerCode:customerCode(index),baseVehicle:'101',baseVehicleGroup:'osan',
   baseVehicleState:'VERIFIED_MASTER',baseVehicleCheckedAt:checkedAt,baseVehicleVersion:fixedVersion,
   baseVehicleStale:false,baseVehicleSource:'FIXED_DISPATCH_PRIMARY'});
-function reader({snapshot,registry,fixed,prepareAddresses}) {
-  return createMapStartupReader({readSnapshot:snapshot,readRegistry:registry,readFixed:fixed,prepareAddresses,
+function reader({snapshot,registry,fixed,prepareAddresses,readOperating}) {
+  return createMapStartupReader({readSnapshot:snapshot,readRegistry:registry,readFixed:fixed,prepareAddresses,readOperating,
     snapshotMeta:map=>({sourceGeneration:map.sourceGeneration,latestDate:map.latestDate}),projectSnapshot:map=>map.rows});
 }
 const base={sourceGeneration:sha('map'),latestDate:'2026-11-07',rows:[{customerCode:customerCode(0),lat:37.5,lng:127}]};
@@ -160,4 +160,61 @@ test('the browser associates a bulk registry atomically, refuses a partial bundl
   assert.equal(api.summary().count,0);
   assert.equal((await api.installVerifiedComplete(full,()=>true)).count,1001);
   assert.equal(api.merge([]).length,1001);
+});
+
+test('operating startup uses the verified 90-day scope with a distinct transfer version',async(t)=>{
+  const rows=Array.from({length:17533},(_,index)=>registryRow(index));
+  const snapshots={...base,rows:rows.slice(0,6043).map((row,index)=>({customerCode:row.customerCode,
+    lat:37.5+index/10000,lng:127,address:row.basicAddress}))};
+  const approved=rows.filter((_row,index)=>index%9<4);
+  const report={ok:true,version:sha('dispatch'),startDate:'2026-09-03',endDate:'2026-12-01',
+    expectedEndDate:'2026-12-01',complete:true,verifiedScopes:270,
+    centers:{osan:approved.length,yeongnam:0,honam:0},rows:approved.map(row=>[row.customerCode,'2026-12-01'])};
+  let reportUnavailable=false,preparations=0;
+  const scoped=reader({snapshot:()=>snapshots,registry:()=>({ref:{version,count:rows.length,checkedAt},rows}),
+    fixed:known=>{const meta=fixedMeta(rows.length-1),transferVersion=sha('fixed-transfer');
+      return known===transferVersion?{ok:true,notModified:true,meta,transferVersion}:
+        {ok:true,meta,data:rows.slice(1).map((_,index)=>fixedRow(index+1)),transferVersion};},
+    readOperating:()=>{if(reportUnavailable)throw Error('OPERATING_UNAVAILABLE');return report;},
+    prepareAddresses:()=>{preparations++;}});
+  const [map,shared]=await Promise.all([scoped(true),scoped(true)]);
+  assert.equal(map,shared);
+  const nationwide=await scoped();
+  assert.notEqual(map.version,nationwide.version);
+  const [projection,full]=[map,nationwide].map(result=>JSON.parse(gunzipSync(result.compressed)));
+  assert.equal(projection.meta.scope,'OPERATING');
+  assert.equal(full.meta.scope,undefined);
+  assert.equal(projection.data.registry.version,full.data.registry.version);
+  assert.deepEqual(projection.data.registry.rows.map(row=>row.customerCode),approved.map(row=>row.customerCode));
+  const byCode=new Set(approved.map(row=>row.customerCode));
+  assert.deepEqual(projection.data.snapshot.rows,full.data.snapshot.rows.filter(row=>byCode.has(row.customerCode)));
+  assert.deepEqual(projection.data.fixed.rows,full.data.fixed.rows.filter(row=>byCode.has(row.customerCode)));
+  assert.equal(projection.data.operating.rows.length,approved.length);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(preparations,1);
+  reportUnavailable=true;
+  assert.equal(await scoped(true),nationwide);
+  t.diagnostic(JSON.stringify({fullBytes:nationwide.compressed.length,operatingBytes:map.compressed.length,
+    fullRows:rows.length,operatingRows:approved.length}));
+});
+
+test('an operating registry upgrades to the full same-version registry and never downgrades',async()=>{
+  const context={window:{crypto:webcrypto},TextEncoder,AbortController};
+  vm.runInNewContext(readFileSync(new URL('../public/opsmap/customer-registry.js',import.meta.url),'utf8'),context);
+  const api=context.window.MapCustomerRegistry.create();
+  const rows=[0,1,2].map(index=>({...registryRow(index),nationalRegistry:true}));
+  const full={contract:'customer-registry-v1',version,complete:true,mode:'FULL',deletionPolicy:'EXPLICIT_ONLY',total:rows.length,rows};
+  const operating={...full,scope:'OPERATING',total:1,rows:rows.slice(0,1)};
+  await assert.rejects(api.installVerifiedComplete(operating,()=>true),/CUSTOMER_REGISTRY_PAGE_INVALID/);
+  await api.installVerifiedComplete(operating,()=>true,{scope:'OPERATING'});
+  assert.equal(api.summary().complete,false);
+  assert.equal(api.summary().count,1);
+  assert.equal(api.operatingOnly(),true);
+  await api.installVerifiedComplete(full,()=>true);
+  assert.equal(api.summary().count,3);
+  assert.equal(api.summary().complete,true);
+  assert.equal(api.operatingOnly(),false);
+  await assert.rejects(api.installVerifiedComplete(operating,()=>true,{scope:'OPERATING'}),/CUSTOMER_REGISTRY_PAGE_INVALID/);
+  api.purge();
+  assert.equal(api.summary().count,0);
 });

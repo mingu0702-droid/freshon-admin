@@ -575,7 +575,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
-    readSnapshot,readRegistry:()=>nationalRegistry?.read(),
+    readSnapshot,readRegistry:()=>nationalRegistry?.read(),readOperating:readNightOperating,
     readFixed:knownVersion=>fixed.get(null,{knownVersion}),projectSnapshot,
     prepareAddresses:primary?async(saved,registry)=>{
       await Promise.all([preparePreservedAddressIndex(saved),prepareStageAddressMasterIndex(registry)]);
@@ -609,7 +609,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         driverContacts.mount(binding,{readBaseVehicles:codes=>base.get(codes),
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
-          readAddressMaster:()=>nationalRegistry?.read(),
+          readAddressMaster:()=>nationalRegistry?.read(),readReadyAddressMaster:primary?()=>nationalRegistry?.lastVerified():undefined,
           readBaseVehicles:codes=>base.get(codes),
           externalAddressLookup:stageAddressApproved||primaryBatchAddressApproved ? addressLookupService : null});
         if (dailyMaster) router.get('/api/map-phase2b/private/fixed-master-observation',requireStaff,async(req,res)=>{

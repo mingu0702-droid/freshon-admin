@@ -52,7 +52,7 @@
     let sourceInitialized = false, generationNewCodes = new Set();
     const locationScopes = new Map(), liveNewCodes = new Set();
     let epoch = 0, controller = new AbortController(), pending = null, pendingOwner = -1, active = true;
-    let status = 'idle', errorCode = '', complete = false;
+    let status = 'idle', errorCode = '', complete = false, operatingOnly = false;
 
     function summary() {
       return Object.freeze({status, version, sourceVersion, cursor, complete, count: records.size,
@@ -66,7 +66,7 @@
       epoch++; controller.abort(); controller = new AbortController();
       records.clear(); stage = null; cursor = null; version = ''; sourceVersion = '';
       locationScopes.clear(); liveNewCodes.clear(); generationNewCodes.clear(); sourceInitialized = false;
-      active = false; status = 'logged-out'; errorCode = ''; complete = false; notify();
+      active = false; status = 'logged-out'; errorCode = ''; complete = false; operatingOnly = false; notify();
     }
 
     function assertCurrent(owner, signal) {
@@ -74,7 +74,7 @@
       if (owner !== epoch || signal.aborted || !active) throw cancelled();
     }
 
-    async function validate(payload, requestedCursor, bulk = false) {
+    async function validate(payload, requestedCursor, bulk = false, reuseVerifiedAddress = false) {
       if (payload?.ok === false) throw failure('CUSTOMER_REGISTRY_SOURCE_UNAVAILABLE');
       const page = payload?.data && !Array.isArray(payload.data) ? payload.data : payload;
       if (!page || page.contract !== 'customer-registry-v1' || !['FULL', 'DELTA', 'NOOP'].includes(page.mode) ||
@@ -94,7 +94,10 @@
           row.sourceUpdatedAt != null && !validText(row.sourceUpdatedAt, 100) ||
           row.addressHash != null && !hash(row.addressHash)) throw failure('CUSTOMER_REGISTRY_ROW_INVALID');
         seen.add(row.customerCode);
-        const currentHash = row.lifecycle === 'ACTIVE' ? await addressHash(row.basicAddress) : '';
+        const verified = reuseVerifiedAddress ? records.get(row.customerCode) : null;
+        const currentHash = row.lifecycle !== 'ACTIVE' ? '' :
+          verified?.lifecycle === 'ACTIVE' && verified.basicAddress === row.basicAddress && verified.addressHash === row.addressHash
+            ? verified.addressHash : await addressHash(row.basicAddress);
         if (row.lifecycle === 'ACTIVE' && row.addressHash != null && row.addressHash !== currentHash) throw failure('CUSTOMER_REGISTRY_ADDRESS_HASH_INVALID');
         const search = row.lifecycle === 'ACTIVE' ? await coordinateSearch(row.coordinateSearch ?? row.raw?.coordinateSearch, row.customerCode, currentHash) : undefined;
         const location = row.verifiedLocation;
@@ -117,20 +120,21 @@
       return {...page, rows};
     }
 
-    async function installVerifiedComplete(payload, isCurrent) {
+    async function installVerifiedComplete(payload, isCurrent, {scope} = {}) {
       const owner = epoch, signal = controller.signal;
       if (!authenticated() || !isCurrent()) throw cancelled();
-      const page = await validate(payload, null, true);
+      const scoped = scope === 'OPERATING';
+      const page = await validate(payload, null, true, operatingOnly && !scoped);
       if (!authenticated() || !isCurrent() || owner !== epoch || signal.aborted) throw cancelled();
-      if (page.mode !== 'FULL' || !page.complete || page.nextCursor || !hash(page.version) ||
+      if (page.scope !== scope || scoped && complete || page.mode !== 'FULL' || !page.complete || page.nextCursor || !hash(page.version) ||
           !page.rows.length || page.rows.length !== page.total || page.rows.some(row=>row.nationalRegistry!==true))
         throw failure('CUSTOMER_REGISTRY_PAGE_INVALID');
-      if (page.version !== version) {
-        generationNewCodes = new Set(sourceInitialized ? page.rows.filter(row=>row.lifecycle==='ACTIVE'&&!records.has(row.customerCode)).map(row=>row.customerCode) : []);
+      if (page.version !== version || operatingOnly && !scoped) {
+        generationNewCodes = new Set(sourceInitialized && !operatingOnly ? page.rows.filter(row=>row.lifecycle==='ACTIVE'&&!records.has(row.customerCode)).map(row=>row.customerCode) : []);
         for (const customerCode of generationNewCodes) liveNewCodes.add(customerCode);
         for (const row of page.rows) records.set(row.customerCode,row);
       }
-      active=true; sourceInitialized=true; complete=true; stage=null; cursor=null;
+      active=true; sourceInitialized=true; operatingOnly=scoped; complete=!scoped; stage=null; cursor=null;
       version=page.version; sourceVersion=page.sourceVersion||''; status='ready'; errorCode='';
       notify();
       return summary();
@@ -294,7 +298,7 @@
     }
 
     return Object.freeze({sync, reconnect, installVerifiedComplete, purge, merge, summary, currentVersion:()=>version, priorityRows, locationRows,
-      isRetired:code=>active&&records.get(code)?.lifecycle==='DELETED'});
+      operatingOnly:()=>operatingOnly, isRetired:code=>active&&records.get(code)?.lifecycle==='DELETED'});
   }
   root.MapCustomerRegistry = Object.freeze({create, priorityRows, addressHash});
 })(typeof window === 'object' ? window : globalThis);

@@ -528,13 +528,19 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
   let saved,pending,checkAt=0;
   const reportReadFailure=error=>log({state:'READ_FAILED',error:/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(error?.code||'')?
     error.code:'NATIONAL_REGISTRY_STORAGE_READ_FAILED',usingPrevious:!!saved});
-  return {read() {
+  return {lastVerified:()=>saved,read() {
     if (now()<checkAt) return Promise.resolve(saved);
     pending ??= (async()=>{
       try {
         const {head}=await readHead(store);
         if (!head.current) return saved;
-        if (saved?.ref.version===head.current.version && saved.ref.checkedAt===head.current.checkedAt) return saved;
+        // The version hashes the sealed object's clear bytes. A refreshed
+        // receipt for those same bytes must keep the verified row identity.
+        if (saved?.ref.version===head.current.version && saved.rows.length===head.current.count) {
+          if (saved.ref.checkedAt!==head.current.checkedAt || saved.lastSuccessAt!==head.lastSuccessAt)
+            saved={...saved,ref:head.current,lastSuccessAt:head.lastSuccessAt};
+          return saved;
+        }
         try {
           saved={ref:head.current,rows:await decode(store,head.current),lastSuccessAt:head.lastSuccessAt};
           log({state:'VERIFIED',version:saved.ref.version,count:saved.rows.length,checkedAt:saved.ref.checkedAt});

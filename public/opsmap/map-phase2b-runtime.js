@@ -99,7 +99,7 @@
   let periodSelectionCache = null;
   let baseVehicles = new Map(), baseVehicleRequest = null, baseVehicleTimer = null, baseVehicleTries = 0;
   let baseVehicleTransfers=new Map(),snapshotTransferVersion=null;
-  let primaryStartupVersion=null,primaryMapFlight=null;
+  let primaryStartupVersion=null,primaryMapFlight=null,fullRegistryScheduledFor=null;
   let deferredBatchMapRefresh=null;
   let recentPeriodMode = true;
   let recentPeriodDays = 90;
@@ -626,7 +626,7 @@
     if(usesNightDispatchOperating()){
       const locations=newAreaLocations();
       const scope=center?locations.centers[center]:locations.totals;
-      return {...count,nightDispatch:true,operating:recentOperationsReport?(scope?.registered??0):null,
+      return {...count,registered:customerRegistry?.operatingOnly()?null:count.registered,nightDispatch:true,operating:recentOperationsReport?(scope?.registered??0):null,
         operatingLocated:recentOperationsReport?(scope?.verifiedCoordinates??0):null,source:'AVAILABLE'};
     }
     return {...count,source:stageRegistrationOnly()?(center==='yeongnam'||center==='honam'?'REGISTERED':center?'PUBLISHED':'AVAILABLE'):'PUBLISHED'};
@@ -742,7 +742,7 @@
     state.rangeStart=start;state.rangeEnd=end;
     $('#rangeStart').value=start;$('#rangeEnd').value=end;
   }
-  function loadVerifiedRegisteredMap(owner, attempt=0) {
+  function loadVerifiedRegisteredMap(owner, attempt=0, {full=false}={}) {
     const current=()=>owner===initialRequestId&&generalMap&&state.mode==='BASE_60D'&&
       document.body.dataset.mapStaffState==='authenticated';
     if(!current())return Promise.resolve({ok:false,skipped:true});
@@ -753,11 +753,12 @@
       const dateWasReady=dateReady;
       try{
         let version;
+        const scopedRequest=primaryStartup&&!known&&!full;
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
-          headers:known?{'X-Opsmap-Known-Startup':known}:undefined,
+          headers:known?{'X-Opsmap-Known-Startup':known}:scopedRequest?{'X-Opsmap-Operating-Startup':'1'}:undefined,
           onHeaders:headers=>{version=headers.get('X-Opsmap-Startup-Version');},
-          prefetch:known?undefined:window.MapStaffEntry?.takeInitialSnapshot
+          prefetch:!known&&!full?window.MapStaffEntry?.takeInitialSnapshot:undefined
         });
         if(!current())return {ok:false,skipped:true};
         if(!reply.ok||!/^[a-f0-9]{64}$/.test(version||''))throw Error('OPSMAP_STARTUP_VERSION');
@@ -765,8 +766,11 @@
           if(!known||version!==known)throw Error('OPSMAP_STARTUP_VERSION');
           if(dateWasReady)return {ok:true,changed:false};
         }else{
-          const {snapshot,registry,fixed}=reply.data||{};
-          if(!Array.isArray(snapshot?.rows)||!snapshot.rows.length||
+          const {snapshot,registry,fixed,operating}=reply.data||{};
+          const scope=reply.meta?.scope;
+          if(scope!==undefined&&(!scopedRequest||scope!=='OPERATING'))throw Error('OPSMAP_STARTUP_SCOPE');
+          const report=scope==='OPERATING'?window.MapRecentOperations.readNightDispatchOperations(operating):null;
+          if(!Array.isArray(snapshot?.rows)||!report&&!snapshot.rows.length||
               !/^[a-f0-9]{64}$/.test(snapshot.meta?.sourceGeneration||'')||
               !Array.isArray(registry?.rows)||registry.version!==reply.meta?.registryVersion||
               reply.meta?.source!=='STAGE_FRESHON_NATIONAL_REGISTRY'||!Number.isFinite(Date.parse(reply.meta.checkedAt))||
@@ -774,13 +778,19 @@
               !MapPeriodUi.acceptsBaseVersion(baseVehicleMeta,fixed.meta))
             throw Error('OPSMAP_STARTUP_PROJECTION');
           const codes=[...new Set([...snapshot.rows,...registry.rows].map(row=>row.customerCode))];
-          if(codes.length>30000||snapshot.rows.length>30000||registry.rows.length>30000||fixed.rows.length!==codes.length)
+          if(codes.length>30000||snapshot.rows.length>30000||registry.rows.length>30000||fixed.rows.length!==codes.length||
+              report&&codes.some(code=>!report.latest.has(code)))
             throw Error('OPSMAP_STARTUP_SCOPE');
           const rows=fixed.rows.map(row=>({...row,baseVehicleCheckedAt:fixed.meta.checkedAt,baseVehicleVersion:fixed.meta.version,
             baseVehicleSource:fixed.meta.basis}));
           await collectBaseVehicleBatches([codes],async()=>({ok:true,data:rows,meta:fixed.meta}));
-          await customerRegistry.installVerifiedComplete(registry,current);
+          await customerRegistry.installVerifiedComplete(registry,current,{scope});
           if(!current())return {ok:false,skipped:true};
+          if(report){
+            recentOperationsReport=report;
+            recentOperationsState='ready';
+            recentOperationsNextRead=Date.now()+60000;
+          }else if(primaryStartup&&!recentOperationsReport)refreshRecentOperations();
           latestSnapshotRows=snapshot.rows; snapshotMeta=snapshot.meta;
           coordinateByCode.clear();
           for(const row of snapshot.rows) coordinateByCode.set(row.customerCode,row);
@@ -829,7 +839,7 @@
           if(attempt<2){
             clearTimeout(snapshotRecoveryTimer);
             const delay=Math.min(7000,Math.max(2000,error.retryAfterMs||2000));
-            snapshotRecoveryTimer=setTimeout(()=>void loadVerifiedRegisteredMap(owner,attempt+1),delay);
+            snapshotRecoveryTimer=setTimeout(()=>void loadVerifiedRegisteredMap(owner,attempt+1,{full:primaryStartup}),delay);
           }else window.MapDataSync?.setChecking?.(false);
         }
         return {ok:false,changed:false};
@@ -906,7 +916,7 @@
     generalMap=true;generalAllStores=true;periodBasis='vehicle';state.driverKey='';
     switchMode('BASE_60D');refreshVehicleUi(false);syncModeUi();syncPeriodBasis();
     $('#includeUnvisitedStores').checked=true;dateReady=false;setPeriodViewState('loading');
-    refreshRecentOperations();
+    if(!primaryStartup||recentOperationsReport)refreshRecentOperations();
     if(archiveView){
       clearMap();
       window.MapDataSync?.setChecking?.(true);
@@ -2784,8 +2794,9 @@
         key:row.representative?'vehicle:'+row.vehicle:row.clusterKey||[row.virtual?'virtual':'store',runVisitId(row),row.lat,row.lng].join('|')};
     });
     const planMs=performance.now()-started;
-    const preserveDetached=base&&innerWidth>760&&options.viewportOnly&&!dataChanged;
-    const detachedLimit=180;
+    const mobilePins=innerWidth<=760;
+    const preserveDetached=base&&(!mobilePins||detailedStores)&&options.viewportOnly&&!dataChanged;
+    const detachedLimit=mobilePins?32:180;
     let restored=0;
     const reconciled = MapPeriodUi.reconcile(markerEntries, entries, entry => {
       const {row,zIndex}=entry;
@@ -2838,6 +2849,12 @@
     renderMetrics.renders++; renderMetrics.created+=reconciled.created-restored; renderMetrics.removed+=reconciled.removed; renderMetrics.reused+=reconciled.reused+restored;
     renderMetrics.restored=(renderMetrics.restored||0)+restored;
     renderMetrics.lastMs=+(performance.now()-started).toFixed(2);
+    if(base&&markerEntries.size&&primaryStartup&&customerRegistry?.operatingOnly()&&fullRegistryScheduledFor!==initialRequestId){
+      const owner=fullRegistryScheduledFor=initialRequestId;
+      afterSearchPaint(()=>{
+        if(owner===initialRequestId&&customerRegistry.operatingOnly())void loadVerifiedRegisteredMap(owner,0,{full:true});
+      });
+    }
     if(markerEntries.size&&renderMetrics.firstMs===undefined){
       renderMetrics.firstMs=renderMetrics.lastMs;
       performance.mark('opsmap-first-markers');
@@ -2848,7 +2865,10 @@
         $('#map').dataset.bootMetrics=JSON.stringify({serverResponse:Math.round(nav?.responseStart)||null,
           authentication:mark('staff-verified'),uiReady:mark('staff-ready'),snapshot:mark('snapshot-ready'),snapshotRequest:apiDiagnostics.get('snapshot')?.ms??null,
           restore:apiDiagnostics.get('snapshot')?.restoreMs??null,sdkRequest:mark('sdk-request'),sdkStart:mark('sdk-start'),sdk:mark('sdk-ready'),
-          storeData:mark('stores-prepared'),masterPending:awaitingMaster,
+          storeData:mark('stores-prepared'),verifiedStartup:mark('verified-startup'),
+          startupRequest:apiDiagnostics.get('map-startup')?.ms??null,
+          startupServer:apiDiagnostics.get('map-startup')?.prepareMs??null,
+          startupScope:customerRegistry?.operatingOnly()?'OPERATING':'FULL',masterPending:awaitingMaster,
           firstPin:Math.round(performance.now()),pinRender:renderMetrics.firstMs,
           active:markerEntries.size,sourceRows:state.currentRows.length});
       });
@@ -3834,7 +3854,11 @@
     if(signal?.aborted)return [];
     const code=/^[A-Z]\d{3,}$/i.test(query)?query.toUpperCase():null;
     if(code)return [currentSearchStore(code)].filter(Boolean);
-    if(!address)return rankSearchRows(query);
+    if(!address){
+      if(customerRegistry?.operatingOnly()&&document.body.dataset.mapStaffState==='authenticated')
+        await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
+      return !signal?.aborted&&(!customerRegistry?.operatingOnly()||!primaryStartup)?rankSearchRows(query):[];
+    }
     const rows=latestSnapshotRows, registryVersion=customerRegistry?.currentVersion();
     const indexed = searchIndexCurrent(searchIndex);
     if(indexed||!stageAddressBatchEnabled()||registryVersion){
@@ -4096,7 +4120,7 @@
     const local=await findStoredSearchRows(text,{signal,address});
     if(!active())return;
     trace.mark('matching');
-    if(showMatches(local)){if(evidenceFlight)controller.abort('stored-match');return;}
+    if((!address||!customerRegistry?.operatingOnly())&&showMatches(local)){if(evidenceFlight)controller.abort('stored-match');return;}
     if(stageAddressBatchEnabled()&&snapshotRetryAfter&&(!address||!snapshotMeta?.sourceGeneration)){
       setSearchState('저장 매장 자료 복원 중',true);
       await waitForSearchSnapshot(signal);
@@ -4128,6 +4152,10 @@
       if(!active())return;
       const evidence=(snapshotMeta?.sourceGeneration??null)===generation ? reply : null;
       const evidenceCodes=evidence?.customerCodes||[];
+      if(evidenceCodes.length&&customerRegistry?.operatingOnly()&&currentStageSearchCustomers(evidenceCodes).length!==evidenceCodes.length){
+        await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
+        if(!active())return;
+      }
       const codes=evidenceCodes.filter(code=>!customerRegistry?.isRetired?.(code)), stored=currentStageSearchCustomers(codes);
       if(evidenceCodes.length&&!codes.length){setSearchState('현재 등록된 매장이 없습니다.');trace.finish('unresolved');return;}
       if(codes.length&&stored.length!==codes.length){setSearchState('매장 주소가 변경되었습니다 · 현재 주소를 확인해 주세요.');trace.finish('unresolved');return;}
@@ -5850,7 +5878,11 @@
       const prefetched = options.prefetch ? await options.prefetch(controller.signal) : null;
       const response = prefetched?.response || await fetch(url, { cache: "no-store", signal: controller.signal, headers: options.headers, method:options.method,body:options.body });
       options.onHeaders?.(response.headers);
-      apiDiagnostics.set(new URL(url, location.href).pathname.split("/").pop(), { ms: prefetched?.ms ?? Math.round(performance.now() - started), status: response.status, cache: response.headers.get("X-Phase2B-Cache") || "미제공",restoreMs:Number(response.headers.get('X-Opsmap-Restore-Ms'))||null });
+      const apiName=new URL(url,location.href).pathname.split('/').pop();
+      const timings=apiName==='map-startup'?response.headers.get('Server-Timing')?.match(/opsmap-startup-prepare;dur=(\d+(?:\.\d+)?)/):null;
+      apiDiagnostics.set(apiName, {ms:prefetched?.ms??Math.round(performance.now()-started),status:response.status,
+        cache:response.headers.get('X-Phase2B-Cache')||'미제공',restoreMs:Number(response.headers.get('X-Opsmap-Restore-Ms'))||null,
+        ...(timings?{prepareMs:Number(timings[1])}:{})});
       const json = prefetched ? prefetched.json : await response.json().catch(error=>{if(response.ok)throw error;return {};});
       if (requestControllers.get(channel)?.token !== token) { const stale = new Error("STALE_RESPONSE"); stale.silent = true; throw stale; }
       if (!response.ok || json.error && !options.allowSourceError) {
