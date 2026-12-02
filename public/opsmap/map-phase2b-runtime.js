@@ -2664,7 +2664,8 @@
     const activeIndex=areaIndex||pointIndex;
     const {valid,byCode}=activeIndex;
     if(areaIndex)state.fitRequested=false;
-    const level=state.map.getLevel(),fit=state.fitRequested;
+    const waitingForOperatingStores=base&&usesNightDispatchOperating()&&recentOperationsOnly()&&!recentOperationsReport;
+    const level=state.map.getLevel(),fit=state.fitRequested&&!waitingForOperatingStores;
     const mapNode=$('#map');
     const mapViewport={width:mapNode.clientWidth,height:mapNode.clientHeight};
     const viewport=fit?null:mapViewport;

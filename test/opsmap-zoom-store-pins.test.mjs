@@ -72,14 +72,18 @@ test('both maps show every visible store at level six and keep their own route a
   };
   const mapNode = {clientWidth:700, clientHeight:550, dataset:{}, classList:{toggle(){}}};
   const state = {mode:'DATE_ROUTE', map, selectedVehicles:[], lines:[]};
-  const render = vm.runInNewContext(runtime.slice(start,end)+runtime.slice(first,last)+
-    '    return {pins,markerMode};\n  }\nrenderStops', {
+  let operatingScope=false, operatingReport=null;
+  const scope={
       window:{MapViewPolicy}, MapViewPolicy, MapPeriodUi, performance, state, innerWidth:700, baseVehicleStatus:'VERIFIED',
       indexedRows:null,indexedAssignmentMode:null,pointIndex:null,markerSourceVersion:0,markerLayoutVersion:0,
       markerSignatures:null,detachedMarkers:new Map(),searchNeighborhood:null,lastMarkerViewport:null,
-      $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>false,
-      recentOperationsOnly:()=>false,markerPosition:row=>row,clearAreaViewportDots:()=>{},
-    });
+      $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>operatingScope,
+      recentOperationsOnly:()=>operatingScope,recentOperationsSearchCode:null,
+      get recentOperationsReport(){return operatingReport;},hasVerifiedStageStorePoint:()=>true,
+      markerPosition:row=>row,clearAreaViewportDots:()=>{},
+    };
+  const render = vm.runInNewContext(runtime.slice(start,end)+runtime.slice(first,last)+
+    '    return {pins,markerMode,fit};\n  }\nrenderStops', scope);
   const codes = pins => Array.from(pins.flatMap(pin=>pin.memberCodes||[pin.customerCode])).sort();
   for (level of [9,7]) {
     const daily = render(rows);
@@ -105,6 +109,13 @@ test('both maps show every visible store at level six and keep their own route a
   level=7;
   assert.equal(render(rows).markerMode,'GROUPS');
   assert.notEqual(Phase2bUi.vehicleColor('101'),Phase2bUi.vehicleColor('251'));
+
+  operatingScope=true;
+  state.fitRequested=true;
+  assert.equal(render([]).fit,false,'empty startup must not fit to the warehouse before the dispatch scope loads');
+  assert.equal(state.fitRequested,true);
+  operatingReport={};
+  assert.equal(render(rows).fit,true,'verified dispatch stores take the first fit');
 });
 
 test('close-up viewport preserves exact positions and does not retain an extra selection in the index', () => {
