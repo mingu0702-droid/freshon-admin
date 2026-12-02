@@ -12,8 +12,8 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,
-    operating(report,scope='recent'){recentOperationsReport=report;recentOperationsState=report?'ready':'error';recentOperationsScope=scope;},
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,
+    operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
       periodRows=rows;periodMeta={startDate:state.rangeStart,endDate:state.rangeEnd,complete:false,...meta};
       latestSnapshotRows=snapshot;allStores=rows;storesByCode.clear();coordinateByCode.clear();
@@ -80,7 +80,7 @@ test('500 m includes an undelivered fixed registration and preserves legacy excl
   assert.equal(outsideFacility.decision,'X');
   assert.equal(outsideFacility.reason,'배송동선 맞지않음');
 });
-test('production shares verified dispatch customers and never widens assessment in the full registry view',()=>{
+test('production fixes the map and area checks to verified dispatch customers',async()=>{
   const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true});
   const registry=[
     {...near,raw:{nationalRegistry:true,centerGroup:'osan'},coordinateSource:'STAGE_REGISTERED_OFFICIAL',coordinateStatus:'CONFIRMED',originalAddressHash:'b'.repeat(64),coordinateEvidence:'STAGE_REGISTRY_POINT',staffRegistrationOnly:true},
@@ -93,20 +93,21 @@ test('production shares verified dispatch customers and never widens assessment 
     rows:[['S990002','2026-11-02']],centers:{osan:0,yeongnam:0,honam:1}})};
   const input={address:'경기도 화성시 합성로 2'};
   f.operating(report);
-  assert.equal(f.nightOperatingRows(registry).length,1);
+  assert.deepEqual(Array.from(f.filteredPeriodStores(),row=>row.customerCode),['S990002']);
   assert.equal(f.recentOperationsNotice(),'배차 기준일 2026.11.02');
   assert.equal(f.judgeNewAreaPoint(input,registry[1]).eligibilityBasis,'NIGHT_DISPATCH_90D_500M');
   const outside=f.judgeNewAreaPoint(input,registry[0]);
   assert.equal(outside.decision,'X');
   assert.equal(outside.nearestStoreCode,'S990002','order-only closer customer is excluded');
-  f.operating(report,'registered');
-  assert.equal(f.judgeNewAreaPoint(input,registry[0]).nearestStoreCode,'S990002');
+  await f.changePeriod('2026-11-01','2026-11-02');
+  assert.equal(f.state.rangeStart,'2026-09-01');
+  assert.deepEqual(Array.from(f.filteredPeriodStores(),row=>row.customerCode),['S990002']);
   f.operating({...report,staleWindow:true});
   assert.equal(f.judgeNewAreaPoint(input,registry[0]).decision,'검토');
   assert.equal(f.nightOperatingRows(registry).length,1);
   assert.equal(f.judgeNewAreaPoint({address:'제주특별자치도 합성로 2'},registry[0]).decision,'X');
   f.operating(null);
-  assert.equal(f.nightOperatingRows(registry).length,0);
+  assert.equal(f.filteredPeriodStores().length,0);
   assert.equal(f.judgeNewAreaPoint(input,registry[0]).decision,'검토');
 });
 

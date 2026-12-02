@@ -233,7 +233,7 @@
   $('#sourceRoutePicker').hidden=true;document.body.append(routeDialog);$('#closeRoutes').onclick=()=>routeDialog.close();
   $('#chooseRoutes').onclick=()=>{if(bridge.state.mode!=='DATE_ROUTE')return;syncModeControls(true);routeDialog.showModal();syncRouteDialogFilters();};
   const periodButton=document.createElement('button');periodButton.id='openPeriodQuery';periodButton.textContent='기간별 조회';context.append(periodButton);
-  periodButton.onclick=()=>{if(bridge.state.mode!=='BASE_60D')return;dataDialog.close();dailyForm.hidden=false;syncModeControls(false,true);routeDialog.showModal();};
+  periodButton.onclick=()=>{if(bridge.fixedNightDispatchScope||bridge.state.mode!=='BASE_60D')return;dataDialog.close();dailyForm.hidden=false;syncModeControls(false,true);routeDialog.showModal();};
   for(const button of periodActions){const run=button.onclick;button.onclick=event=>{routeDialog.close();return run?.(event);};}
   // Keep the existing controller's deferred-page action reachable after closing
   // the query dialog. The page itself remains bounded to seven complete dates.
@@ -248,7 +248,7 @@
   let controlsMode=null;
   function syncModeControls(daily,historyDialog=false){
     for(const node of [search,address,filters,stores,$('#sourceBatch'),$('#sourceAreaShortcut'),$('#sourceManualShortcut')])modeVisible(node,!daily&&node!==address&&node.id!=='sourceManualShortcut');
-    modeVisible(planner,true);modeVisible(periodButton,!daily);modeVisible(context,false);modeVisible(centers,!daily);
+    modeVisible(planner,true);modeVisible(periodButton,!daily&&!bridge.fixedNightDispatchScope);modeVisible(context,false);modeVisible(centers,!daily);
     const host=daily?dailyForm:basePicker,actions=daily?dailyVehicleActions:pickerActions;
     const before=daily?dailyVehicleActions:$('#baseVehicleCount');
     if(routeChecks.parentNode!==host)host.insertBefore(routeChecks,before);
@@ -262,7 +262,7 @@
     modeVisible(routeChecks,!byDriver);modeVisible(vehicleQuery,!byDriver);modeVisible(dailyVehicleActions,!byDriver);
     modeVisible(queryRoutes,daily);modeVisible(routeHelp,daily);modeVisible(advancedRoutes,daily&&!byDriver);
     for(const label of dailyForm.querySelectorAll(':scope>label'))modeVisible(label,!daily);
-    if(controlsMode!==daily&&routeDialog.open)routeDialog.close();if(daily&&batchDialog.open)batchDialog.close();controlsMode=daily;modeVisible($('#allStoresControl'),!daily);modeVisible($('#manualRouteTool'),false);
+    if(controlsMode!==daily&&routeDialog.open)routeDialog.close();if(daily&&batchDialog.open)batchDialog.close();controlsMode=daily;modeVisible($('#allStoresControl'),!daily&&!bridge.fixedNightDispatchScope);modeVisible($('#manualRouteTool'),false);
   }
   $('#openOperations').onclick=()=>{advanced.open=true;if(!dataDialog.open)dataDialog.showModal();};
   const visibleStatus=document.createElement('div');visibleStatus.id='mapSourceStatus';visibleStatus.className='mapSourceStatus';visibleStatus.setAttribute('aria-label','지도 조회 상태');visibleStatus.append($('#packageReadState'),$('#freshnessState'));maparea.append(visibleStatus);
@@ -325,8 +325,7 @@
       const text=scope.nightDispatch?[
         '전체 등록 '+format(scope.registered)+'곳',
         scope.operating===null?'90일 확정배차 확인 중':'90일 확정배차 '+format(scope.operating)+'곳',
-        '위치 확인 '+(scope.registeredView?format(scope.located)+'곳':
-          scope.operatingLocated===null?'중':format(scope.operatingLocated)+'곳')
+        '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+'곳')
       ].join(' · '):`${label} ${format(scope.registered)}곳 · 위치 확인 ${format(scope.located)}곳`;
       if(registrationScope.textContent!==text)registrationScope.textContent=text;
     }

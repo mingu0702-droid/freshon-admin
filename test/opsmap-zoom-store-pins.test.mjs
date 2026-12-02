@@ -78,7 +78,7 @@ test('both maps show every visible store at level six and keep their own route a
       indexedRows:null,indexedAssignmentMode:null,pointIndex:null,markerSourceVersion:0,markerLayoutVersion:0,
       markerSignatures:null,detachedMarkers:new Map(),searchNeighborhood:null,lastMarkerViewport:null,
       $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>operatingScope,
-      recentOperationsOnly:()=>operatingScope,recentOperationsSearchCode:null,
+      usesRecentOperations:()=>operatingScope,recentOperationsSearchCode:null,
       get recentOperationsReport(){return operatingReport;},hasVerifiedStageStorePoint:()=>true,
       markerPosition:row=>row,clearAreaViewportDots:()=>{},
     };
