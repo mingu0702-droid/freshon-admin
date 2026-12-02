@@ -340,6 +340,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
       const timing=await page.locator('#map').evaluate(node=>JSON.parse(node.dataset.rosterTiming));
       const osan=timing.requests.find(request=>request.center==='osan');
       const other=timing.requests.find(request=>request.center==='osanColdStorage');
+      assert.ok(other.startedMs<=osan.headersMs,JSON.stringify(timing));
       assert.ok(osan.headersMs<=osan.parsedMs&&osan.parsedMs<=osan.verifiedMs);
       assert.ok(osan.verifiedMs<=timing.firstListMs&&timing.firstListMs<=timing.firstFrameMs);
       assert.ok(timing.firstFrameMs<=other.failedMs&&other.failedMs<=timing.finishedMs,JSON.stringify(timing));

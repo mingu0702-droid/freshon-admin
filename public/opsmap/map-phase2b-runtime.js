@@ -1353,19 +1353,19 @@
       $(selector).value=date;
       $(selector).max=maxDailyDate();
     }
-    const saved=dailyRosters.get(date)||{date,scopes:new Map(),errors:new Map(),chronologies:new Map()};
+    const saved=dailyRosters.get(date)||{date,scopes:new Map(),errors:new Map(),chronologies:new Map(),retryAt:new Map()};
     dailyRosters.delete(date); dailyRosters.set(date,saved);
     while (dailyRosters.size>4) dailyRosters.delete(dailyRosters.keys().next().value);
     if (!isDailyDataReady()) installRoster(saved);
     ensureRosterCoordinates();
-    // A checked, unsupported auxiliary center remains unknown. Reuse that exact-date
-    // decision briefly during navigation and honor staff-initiated refresh immediately.
+    // A verified lack of source coverage is scoped to this date and center.
+    // Staff-initiated refresh can still check whether support became available.
     const now=Date.now();
     const session=window.MapStaffEntry?.session?.();
     const staffCurrent=document.body.dataset.mapStaffState==='authenticated'&&
       (!window.MapStaffEntry||session&&Math.min(session.expiresAt,session.idleExpiresAt)>now);
     const requested=rosterCenters().filter(center=>refresh||(
-      (center!=='osanColdStorage'||!(saved.coldStorageRetryAt>now))&&
+      !(saved.retryAt.get(center)>now)&&
       (!staffCurrent||saved.errors.has(center)||!OpsmapDaily.freshRosterScope(saved.scopes.get(center),now))));
     if (dailyRead?.date===date) {
       for (const center of requested) if (!dailyRead.visited.has(center)) dailyRead.pending.add(center);
@@ -1389,10 +1389,10 @@
     dailyRead=read;
     const active=()=>rosterAuthorized&&read===dailyRead&&!read.controller.signal.aborted&&state.mode==='DATE_ROUTE'&&state.selectedDate===date;
     renderRosterReadState();
-    read.promise=(async()=>{
-      try {
-        for (const center of read.pending) {
-          if (!active()) return;
+    async function readCenter() {
+        while (active()) {
+          const center=rosterCenters().find(candidate=>read.pending.has(candidate)&&!read.visited.has(candidate));
+          if (!center) return;
           read.visited.add(center);
           const span=timing?{center,startedMs:elapsed()}:null;
           if(span)timing.requests.push(span);
@@ -1423,7 +1423,7 @@
               for(const key of saved.chronologies.keys())if(key.startsWith(center+'|'))saved.chronologies.delete(key);
             }
             saved.errors.delete(center);
-            if(center==='osanColdStorage')delete saved.coldStorageRetryAt;
+            saved.retryAt.delete(center);
             if (changed) {
               installRoster(saved,verifiedRows);
               if(span)span.renderedMs=elapsed();
@@ -1439,16 +1439,20 @@
             if (!active()) return;
             if (isStaffAccessError(error)) {purgeStaffData();return;}
             saved.errors.set(center,error);
-            if(center==='osanColdStorage'){
-              if(error.status===503&&error.code==='DELIVERY_SOURCE_CENTER_UNVERIFIED')saved.coldStorageRetryAt=Date.now()+60000;
-              else delete saved.coldStorageRetryAt;
-            }
+            if(error.status===503&&error.code==='DELIVERY_SOURCE_CENTER_UNVERIFIED')saved.retryAt.set(center,Date.now()+5*60000);
+            else saved.retryAt.delete(center);
             if(span)span.failedMs=elapsed();
           } finally {
             read.pending.delete(center);
             if (active()) renderRosterReadState();
           }
         }
+    }
+    read.promise=(async()=>{
+      try {
+        // Render each verified center as it arrives. Keep the same two-read
+        // limit as the server and pick queued scopes from the current selection.
+        await Promise.all([readCenter(),readCenter()]);
         if(active()&&!saved.scopes.size&&date<localDate()&&!isDailyDataReady()){
           const archive=await fetchJson('/api/map-phase2b/preview/assignments?date='+date,
             {channel:'dated-legacy-archive',signal:read.controller.signal,timeout:12000})
