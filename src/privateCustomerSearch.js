@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import {createPrivateDetailReadScope} from './opsmap-abc/privateDetailRequest.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {officialAddressKey} from './opsmapOfficialAddressLookup.js';
+import '../public/opsmap/phase2b-ui-helpers.js';
+const {rankSearchRow}=globalThis.Phase2bUi;
 const code=v=>typeof v==='string'&&/^[A-Z]\d{1,20}$/.test(v);
 const text=v=>String(v??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,'');
 const sha=v=>crypto.createHash('sha256').update(v).digest('hex');
@@ -199,13 +201,47 @@ export async function searchCustomerSummaries({query,snapshot,searchMaster,signa
   combined.set(row.customerCode,projection({...old,customerCode:row.customerCode,customerName:row.customerName,lat:changed?null:old?.lat??null,lng:changed?null:old?.lng??null,matchedBy:row.matchedBy,addressChanged:changed,coordinateStatus:changed?'CONFLICT':old?.coordinateStatus,sourceUpdatedAt:row.sourceUpdatedAt}));}
  return {ok:true,data:[...combined.values()].slice(0,50),meta:{source:'CUSTOMER_CURRENT_METADATA',customerMatchVerified:value.complete===true,complete:value.complete,truncated:value.truncated||combined.size>50,totalMatches:value.totalMatches,sourceRows:value.sourceRows,currentness:'CURRENT_CUSTOMER_LOOKUP'}};
 }
-export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false}){
+export function verifiedKeywordCustomerCodes(query,registry,snapshot,version){
+ const digest=/^[a-f0-9]{64}$/;
+ if(!digest.test(version||'')||registry?.ref?.version!==version||registry.lastSuccessAt==null||
+    !Array.isArray(registry.rows)||registry.rows.length>30000||
+    !Array.isArray(snapshot?.rows)||snapshot.rows.length>30000)return null;
+ const rank=rankSearchRow(query),matches=new Set();
+ const retired=new Set();
+ const check=row=>{
+  if(rank(row)>=99)return true;
+  matches.add(row.customerCode);
+  return matches.size<=40;
+ };
+ for(const row of registry.rows){
+  if(!code(row.customerCode))continue;
+  if(row.lifecycle==='DELETED'){retired.add(row.customerCode);continue;}
+  if(row.lifecycle!=='ACTIVE')continue;
+  if(!check({customerCode:row.customerCode,customerName:row.customerName,address:row.basicAddress}))return null;
+ }
+ for(const row of snapshot.rows){
+  if(!code(row.customerCode)||retired.has(row.customerCode))continue;
+  if(!check({...row,address:row.address||row.customerAddress||row.basicAddress||row.latestAddress,
+      roadAddress:row.roadAddress||row.raw?.roadAddress,roadNameAddress:row.roadNameAddress||row.raw?.roadNameAddress,
+      jibunAddress:row.jibunAddress||row.raw?.jibunAddress}))return null;
+ }
+ return {version,customerCodes:[...matches]};
+}
+
+export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry}){
  app.get('/api/map-phase2b/private/customer-search',requireStaff,async(req,res)=>{
   res.set('Cache-Control','private, no-store');let query;
   try{query=decodeURIComponent(req.get('x-map-customer-query')||'').normalize('NFKC').trim();}catch{return res.status(400).json({error:'INVALID_QUERY'});}
   if(query.length<2||query.length>200)return res.status(400).json({error:'INVALID_QUERY'});
   const scope=createPrivateDetailReadScope(req,res,{deadline:Date.now()+17000});
   try{
+   if(readKeywordRegistry&&req.get('x-map-search-scope')==='verified-keyword'){
+    const {registry,snapshot}=await readKeywordRegistry();
+    const result=verifiedKeywordCustomerCodes(query,registry,snapshot,req.get('x-map-known-registry'));
+    if(!scope.canRespond())return;
+    return await requireStaff(req,res,()=>scope.canRespond()&&(result?
+      res.json({ok:true,data:result}):res.status(409).json({error:'KEYWORD_REGISTRY_UNAVAILABLE'})));
+   }
    const snapshot=await readSnapshot();
    const fromPreserved=allowPreservedBatch&&req.get('x-map-search-scope')==='new-area'&&snapshot?.source==='STAGE_VERIFIED_REGISTRY'&&Array.isArray(snapshot.rows);
    const value=fromPreserved?searchPreservedRegistry(query,snapshot):await searchCustomerSummaries({query,snapshot,searchMaster,signal:scope.signal,deadline:scope.deadline});

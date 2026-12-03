@@ -217,6 +217,22 @@ test('warm reserves three atomically and many staff lookups cannot reuse a permi
  assert(!JSON.stringify(f.usage().ledger).includes('원동'));
 });
 
+test('approved place and address calls spend the same prepaid cap without extra reservations',async()=>{
+ const f=permitFixture({limit:3,reply:()=>Response.json({documents:[],meta:{is_end:true}})});
+ const service=f.instance();
+ await service.warmAddressPermits(()=>{});
+ await assert.rejects(service.lookup('합성역',{mode:'place'}),/TARGET_APP_KEYWORD_FREE_QUOTA_UNVERIFIED/);
+ f.env.OPSMAP_KAKAO_KEYWORD_FREE_QUOTA_VERIFIED='1';
+ const results=await Promise.all([
+  service.lookup('합성역',{mode:'place'}),interactive(service,1),service.lookup('합성시장',{mode:'place'})
+ ]);
+ assert(results.every(value=>value.githubRequests.writes===0&&value.serverTimings.geocodePermitReady===1));
+ await assert.rejects(service.lookup('합성빌딩',{mode:'place'}),/GEOCODE_DAILY_LIMIT/);
+ assert.equal(f.calls.length,3);
+ assert.equal(f.usage().ledger.used,3);
+ assert.equal(f.usage().writes,1);
+});
+
 test('separate instances, restart, and KST rollover honor the same charged budget',async()=>{
  const f=permitFixture({limit:4}),first=f.instance(),second=f.instance();
  const settled=await Promise.allSettled([first.warmAddressPermits(()=>{}),second.warmAddressPermits(()=>{})]);

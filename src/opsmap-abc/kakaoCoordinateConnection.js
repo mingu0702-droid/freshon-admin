@@ -181,11 +181,11 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    const budgetOptions={reservation:!diagnostic,onRequest:method=>githubRequests[method==='GET'?'reads':'writes']++,
     onTiming:(phase,ms)=>{serverTimings[phase]=ms;}};
    let permit;
-   if(permitsEnabled&&!diagnostic&&mode==='address'){
+   if(permitsEnabled&&!diagnostic&&(mode==='address'||place)){
     const ready=availablePermits()>0;
     permit=await takeAddressPermit(assertCurrent,budgetOptions);
     serverTimings.geocodePermitReady=Number(ready);
-    console.info(JSON.stringify({component:'opsmap-geocode-permit',date:permit.day,ready}));
+    console.info(JSON.stringify({component:'opsmap-geocode-permit',date:permit.day,mode,ready}));
    }else await transaction(async(state,commit)=>{
     if(state.blocked||blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
     if(diagnostic){if(env.OPSMAP_KAKAO_DIAGNOSTIC_ENABLED!=='1'||state.diagnosticUsed)fail('DIAGNOSTIC_ALREADY_USED',429);}
@@ -214,6 +214,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      if(now()<cooldownUntil)fail('GEOCODE_RETRY_COOLDOWN');
      if(permit){
       requireAddressApproval();
+      if(place&&!keywordProof())fail('TARGET_APP_KEYWORD_FREE_QUOTA_UNVERIFIED');
       if(!permitOpen(permit))fail('GEOCODE_RETRY_COOLDOWN');
      }
      providerStarted=performance.now();

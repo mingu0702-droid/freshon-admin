@@ -823,7 +823,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         readPreservedMap:()=>{const saved=selectSnapshot(snapshot);return saved && {count:saved.rows.length,asOf:saved.latestDate};}});
       manual.mount(binding);
       photos.mount(binding);
-      mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,searchMaster:(q,options)=>callHub('customerSearch',{q,limit:50},{...options,useCache:false,privateRead:true,maxResponseBytes:65536})});
+      mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,
+        readKeywordRegistry:primary?async()=>({registry:await nationalRegistry?.read(),snapshot:selectSnapshot(snapshot)}):undefined,
+        searchMaster:(q,options)=>callHub('customerSearch',{q,limit:50},{...options,useCache:false,privateRead:true,maxResponseBytes:65536})});
       const snapshotTransfer=createSnapshotTransfer();
       router.get('/api/map-phase2b/preview/snapshot',requireStageRead,async(req,res)=>{
         try {

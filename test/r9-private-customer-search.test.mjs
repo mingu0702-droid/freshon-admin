@@ -1,6 +1,22 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import fs from 'node:fs';import crypto from 'node:crypto';
 import express from 'express';
-import {mountPrivateCustomerSearch,preparePreservedAddressIndex,searchCustomerSummaries,searchPreservedRegistry} from '../src/privateCustomerSearch.js';
+import {mountPrivateCustomerSearch,preparePreservedAddressIndex,searchCustomerSummaries,searchPreservedRegistry,verifiedKeywordCustomerCodes} from '../src/privateCustomerSearch.js';
+
+test('a scoped keyword proof includes verified names and preserved address aliases without leaking rows',()=>{
+ const version='a'.repeat(64);
+ const registry={ref:{version},lastSuccessAt:'2026-12-03T22:00:00Z',rows:[
+  {customerCode:'S1000',customerName:'합성역 매장',basicAddress:'경기도 오산시 합성로 1',lifecycle:'ACTIVE'},
+  {customerCode:'S1001',customerName:'다른 매장',basicAddress:'경기도 평택시 합성로 2',lifecycle:'ACTIVE'},
+  {customerCode:'S1002',customerName:'합성역 폐점',lifecycle:'DELETED'}
+ ]};
+ const snapshot={rows:[{customerCode:'S1001',customerName:'다른 매장',raw:{roadAddress:'경기도 오산시 합성역길 9'}},
+  {customerCode:'S1002',customerName:'합성역 폐점'},
+  {customerCode:'S1003',customerName:'합성역 건물'}]};
+ assert.deepEqual(verifiedKeywordCustomerCodes('합성역',registry,snapshot,version),
+  {version,customerCodes:['S1000','S1001','S1003']});
+ assert.equal(verifiedKeywordCustomerCodes('합성역',registry,snapshot,'b'.repeat(64)),null);
+ assert.equal(verifiedKeywordCustomerCodes('합성역',registry,null,version),null);
+});
 const source=fs.readFileSync(new URL('../integrations/hub/protected-reader/CustomerSearch.js',import.meta.url),'utf8');
 const now='2026-11-03T00:00:00Z';
 function fixture(extra=[],mutate=false){

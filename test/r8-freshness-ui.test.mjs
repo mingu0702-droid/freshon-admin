@@ -33,6 +33,13 @@ test('the staff header keeps the last applied date through delayed or failed rea
       assert.equal(await page.evaluate(() => window.fetchCount), 0);
       await page.evaluate(() => MapDataSync.applied('2026-11-15'));
       assert.equal(await status.innerText(), '매장정보 2026.11.15까지 반영');
+      const period = '배차 기준 기간 2026.09.04 ~ 2026.12.02';
+      await page.evaluate(value => MapDataSync.setOperatingNotice(value), period);
+      await page.evaluate(() => MapDataSync.applied('2026-12-03'));
+      assert.equal(await status.innerText(), period);
+      await page.evaluate(() => MapDataSync.setOperatingNotice(null));
+      assert.equal(await status.innerText(), '매장정보 2026.12.03까지 반영');
+      await page.evaluate(value => MapDataSync.setOperatingNotice(value), period);
       await page.evaluate(() => window.dispatchEvent(new Event('map-staff-signed-out')));
       assert.equal(await status.innerText(), '매장정보 확인 중');
       await page.close();

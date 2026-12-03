@@ -513,12 +513,14 @@
   }
   function syncRecentOperationsUi() {
     const controls = $('#recentOperationsControls');
-    if (!controls) return;
     const enabled = usesRecentOperations() && document.body.dataset.mapStaffState === 'authenticated';
+    const operating=usesNightDispatchOperating();
+    const notice=enabled&&(!searchNeighborhood||operating)?recentOperationsNotice():'';
+    window.MapDataSync?.setOperatingNotice?.(enabled&&operating?notice:null);
+    if (!controls) return;
     controls.hidden = !enabled;
     if (!enabled) return;
     const status = $('#recentOperationsStatus');
-    const notice=searchNeighborhood&&!usesNightDispatchOperating()?'':recentOperationsNotice();
     status.textContent=notice;
     status.hidden=!notice;
   }
@@ -3513,47 +3515,9 @@
     $("#nearWrap details")?.setAttribute("open", "");
   }
 
-  function normalizeSearchText(value) {
-    return String(value || "").normalize("NFKC").trim().toLowerCase().replace(/[\s\-_()[\]{}.,/\\]+/g, " ").replace(/\s+/g, " ").trim();
-  }
-
-  function normalizeSearchAddress(value) {
-    return Phase2bUi.addressLookupText(value).toLowerCase()
-      .replace(/서울특별시|서울시/g,'서울').replace(/부산광역시|부산시/g,'부산')
-      .replace(/대구광역시|대구시/g,'대구').replace(/인천광역시|인천시/g,'인천')
-      .replace(/광주광역시|광주시/g,'광주').replace(/대전광역시|대전시/g,'대전')
-      .replace(/울산광역시|울산시/g,'울산').replace(/세종특별자치시|세종시/g,'세종')
-      .replace(/경기도/g,'경기').replace(/강원특별자치도|강원도/g,'강원')
-      .replace(/충청북도/g,'충북').replace(/충청남도/g,'충남')
-      .replace(/전북특별자치도|전라북도/g,'전북').replace(/전라남도/g,'전남')
-      .replace(/경상북도/g,'경북').replace(/경상남도/g,'경남')
-      .replace(/제주특별자치도|제주도/g,'제주').replace(/[\s,·.]+/g,'');
-  }
-
-  function searchTokens(value) { return normalizeSearchText(value).split(" ").filter(Boolean); }
-
-  function rankSearchRow(query) {
-    const compact = value => normalizeSearchText(value).replace(/\s/g, '');
-    const target = compact(query);
-    const tokens = searchTokens(query).map(compact);
-    const address = normalizeSearchAddress(query);
-    const addressEndsInNumber = /\d$/.test(address);
-    return (row, indexed) => {
-      if(!target)return 99;
-      const code = indexed?.code ?? compact(row.customerCode), name = indexed?.name ?? compact(row.customerName);
-      if(code === target)return 0;
-      if(name === target)return 1;
-      if(name.includes(target))return 2;
-      if(code.includes(target))return 3;
-      if(tokens.every(token => name.includes(token)))return 4;
-      if(address && (indexed?.addresses ?? [row.address,row.customerAddress,row.roadAddress,row.roadNameAddress,row.jibunAddress].filter(Boolean).map(normalizeSearchAddress))
-        .some(normalized => {
-          const at=normalized.indexOf(address);
-          return at>=0&&(!addressEndsInNumber||!/[\d-]/.test(normalized.charAt(at+address.length)));
-        }))return 5;
-      return 99;
-    };
-  }
+  function normalizeSearchText(value) { return Phase2bUi.normalizeSearchText(value); }
+  function normalizeSearchAddress(value) { return Phase2bUi.normalizeSearchAddress(value); }
+  function rankSearchRow(query) { return Phase2bUi.rankSearchRow(query); }
 
   function searchIndexCurrent(index) {
     return index?.period===periodRows&&index.snapshot===latestSnapshotRows&&
@@ -4101,6 +4065,8 @@
     const controller=unifiedSearchController=new AbortController(),signal=controller.signal;
     const code=/^[A-Z]\d{3,}$/i.test(text)?text.toUpperCase():null;
     const address=unifiedAddressQuery(text)||/^\d{19}$/.test(text);
+    const keywordCandidatesAllowed=()=>!code&&!address&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
+      window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup===true;
     const lookupText=address?(NewAreaRequests.addressQuery(text,Phase2bUi.addressVariants)||Phase2bUi.addressLookupText(text)):text;
     const stageLookup=address&&stageAddressBatchEnabled();
     const showMatches=rows=>{
@@ -4138,16 +4104,36 @@
     trace.count('localIndexReady',Boolean(registryVersion&&!coldIndex));
     const evidenceFlight=stageLookup&&initialGeneration&&!snapshotRetryAfter&&coldIndex&&!coldRegistration&&completeAddressRegion(lookupText)
       ?resolveEvidence(initialGeneration,canPrepare?'prepare':undefined):null;
-    let local=await findStoredSearchRows(text,{signal,address});
+    let local, verifiedScopedMatches=false;
+    if(keywordCandidatesAllowed()&&primaryStartup&&customerRegistry?.operatingOnly()&&nationalRegistryPublished()&&!snapshotRetryAfter){
+      trace.mark('apiStart');
+      try{
+        const {data}=await fetchJson('/api/map-phase2b/private/customer-search',{
+          channel:'unified-verified-keyword',timeout:4500,signal,headers:{
+            'x-map-customer-query':encodeURIComponent(text),'x-map-search-scope':'verified-keyword',
+            'x-map-known-registry':registryVersion
+          }
+        });
+        if(!active())return;
+        if(data?.version===registryVersion&&data.version===customerRegistry.currentVersion()&&
+            Array.isArray(data.customerCodes)&&data.customerCodes.every(code=>generalRegistryRows.has(code))){
+          local=rankSearchRows(text);
+          verifiedScopedMatches=true;
+        }
+      }catch(error){
+        if(!active())return;
+        if([401,403].includes(error.status)){setSearchState(NewAreaRequests.message(error));trace.finish('error');return;}
+      }finally{trace.mark('apiEnd');}
+    }
+    if(local===undefined)local=await findStoredSearchRows(text,{signal,address});
     if(!active())return;
     trace.mark('matching');
-    const keywordCandidatesAllowed=()=>!code&&!address&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
-      window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup===true;
     const nameQuery=normalizeSearchText(text).replace(/\s/g,'');
     const isExactName=row=>normalizeSearchText(row.customerName).replace(/\s/g,'')===nameQuery;
     if((!address||!customerRegistry?.operatingOnly())&&(!keywordCandidatesAllowed()||local.some(isExactName))&&showMatches(local)){
       if(evidenceFlight)controller.abort('stored-match');return;
     }
+    if(verifiedScopedMatches)return searchExternalAddress(text,{owner,signal,trace,registeredMatches:local});
     if(stageAddressBatchEnabled()&&snapshotRetryAfter&&(!address||!snapshotMeta?.sourceGeneration)){
       setSearchState('저장 매장 자료 복원 중',true);
       await waitForSearchSnapshot(signal);

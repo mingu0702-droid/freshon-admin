@@ -323,7 +323,6 @@
       const label={REGISTERED:'등록',AVAILABLE:'등록 자료',PUBLISHED:'게시본 등록'}[scope.source];
       const format=count=>count.toLocaleString('ko-KR');
       const text=scope.nightDispatch?[
-        scope.registered===null?'전체 등록 확인 중':'전체 등록 '+format(scope.registered)+'곳',
         scope.operating===null?'90일 확정배차 확인 중':'90일 확정배차 '+format(scope.operating)+'곳',
         '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+'곳')
       ].join(' · '):`${label} ${format(scope.registered)}곳 · 위치 확인 ${format(scope.located)}곳`;

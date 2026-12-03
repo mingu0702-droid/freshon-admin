@@ -23,19 +23,21 @@
     @media(min-width:901px){.dotRestored .workspace{height:calc(100dvh - var(--r11-header-height,96px))}}
     @media(max-width:900px){.mapFreshnessStrip{text-align:left;font-size:10px}}
   `;
-  let appliedDate = null, checking = true, osanDelivery = false;
+  let appliedDate = null, checking = true, osanDelivery = false, operatingNotice = null;
   const render = () => {
-    const text = staffStatus(appliedDate, checking, osanDelivery);
+    const text = operatingNotice ?? staffStatus(appliedDate, checking, osanDelivery);
     if (strip.textContent !== text) strip.textContent = text;
   };
   window.MapDataSync = {
     onPublished: null,
     applied(date, osanThrough) { appliedDate = osanThrough || date; osanDelivery = Boolean(osanThrough); render(); },
-    setChecking(value) { checking = value; render(); }
+    setChecking(value) { checking = value; render(); },
+    setOperatingNotice(value) { operatingNotice = value; render(); }
   };
   window.addEventListener('map-staff-signed-out', () => {
     appliedDate = null;
     osanDelivery = false;
+    operatingNotice = null;
     checking = true;
     render();
   });

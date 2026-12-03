@@ -23,7 +23,7 @@ function declaration(name){
 }
 // Pick only A-owned declarations: B's interleaved temporary-pin functions remain
 // interface stubs here and are exercised by the independent full-browser QA.
-const controllerSource=['normalizeSearchText','normalizeSearchAddress','searchTokens','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
+const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
  'closeUnifiedSearchResults','invalidateUnifiedSearch','clearUnifiedSearch','selectUnifiedSearchStore','applyUnifiedSearchCoordinateGuard',
  'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','afterSearchPaint','startSearchTrace','search','searchPeriod'].map(declaration).join('\n');
 function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddress}={}){
@@ -317,6 +317,26 @@ test('primary keyword searches reuse only a complete ready national registry bef
   f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
   await f.context.searchPeriod('합성역');
   assert.equal(f.queries.length,complete?0:1);
+  assert.equal(f.fallback[0].options.registeredMatches[0].customerCode,registered.customerCode);
+ }
+});
+
+test('a first keyword search skips the full download only when the pinned matches are already loaded',async()=>{
+ const registered=store('S990086','합성역 매장','서울 합성구 역앞길 20');
+ const version='c'.repeat(64);
+ for(const available of [true,false]){
+  const f=fixture({rows:[registered],remote:async()=>({ok:true,data:{version,customerCodes:[registered.customerCode]}})});
+  let fullReads=0,operating=true;
+  Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true,nationalRegistrySource:'VERIFIED',
+   document:{body:{dataset:{mapStaffState:'authenticated'}}},initialRequestId:1,
+   customerRegistry:{currentVersion:()=>version,operatingOnly:()=>operating,merge:rows=>rows,summary:()=>({status:'ready',complete:!operating})},
+   loadVerifiedRegisteredMap:async()=>{fullReads++;operating=false;}});
+  if(available)f.context.generalRegistryRows.set(registered.customerCode,registered);
+  f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
+  await f.context.searchPeriod('합성역');
+  assert.equal(fullReads,available?0:1);
+  assert.equal(f.queries.length,1);
+  assert.equal(f.queries[0].options.headers['x-map-known-registry'],version);
   assert.equal(f.fallback[0].options.registeredMatches[0].customerCode,registered.customerCode);
  }
 });
