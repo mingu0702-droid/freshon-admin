@@ -163,6 +163,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       center:baseScope().center,area:selectedArea?.id,refresh});
   }
   const operationsParameters = generation => ({days:range(),center:baseScope().center,generation});
+  const operationsKey=generation=>JSON.stringify([layer(),operationsParameters(generation)]);
   const operationFigures = ({registered,observed,orders,dispatch,completed}) =>
     ['권역 게시본 등록 '+fmt.format(registered)+'곳','운영 근거 확인 '+fmt.format(observed)+'곳',
       '주문확정 '+fmt.format(orders)+'곳 · 배차확정 '+fmt.format(dispatch)+'곳 · 배송완료 '+fmt.format(completed)+'곳'];
@@ -173,7 +174,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   }
 
   async function readOperations(generation, signal) {
-    const endpoint=layer(),params=operationsParameters(generation),key=JSON.stringify([endpoint,params]);
+    const endpoint=layer(),params=operationsParameters(generation),key=operationsKey(generation);
     signal.throwIfAborted();
     const cached=operationsCache.get(key);
     if(cached?.until>Date.now())return cached.data;
@@ -540,7 +541,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const regional=tier==='regional';
       const frame = !cached && (first && !geometry.hasOverview() || detailed || regional)
         ? await viewportFrame(tier==='national'?requested:{...requested,viewport:'1',descriptor:'1',
-          ...(detailed&&typeof DecompressionStream==='function'?{packed:'1'}:{})},signal,
+          ...(typeof DecompressionStream==='function'?{packed:'1'}:{})},signal,
           geometry.knownTiles(tier==='national'?view?.overview:view?.boundary))
         : null;
       const data = cached || frame?.view || await read('view',requested,signal);
@@ -560,16 +561,12 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       }
       const sameRelease = view?.generation === data.generation && view?.boundary === data.boundary &&
         view?.assignmentReview === data.assignmentReview;
-      const [slices,operations] = await Promise.all([
-        (frame?.bytes && geometry.acceptBootstrap(data,frame.bytes,frame.duration)) || geometry.read(data,signal),
-        latest() ? readOperations(data.generation,signal).catch(error => {
-          if (error.status === 401 || error.status === 403 || error.code === 'POSTAL_GENERATION_MISMATCH') throw error;
-          return null;
-        }) : null,
-      ]);
+      const slices=await ((frame?.bytes&&geometry.acceptBootstrap(data,frame.bytes,frame.duration))||geometry.read(data,signal));
       if (!active || viewportRead !== controller) return;
       if(key!==viewportIdentity(map.viewport(),scopeIdentity())){scheduleView();return;}
       if (view && !sameRelease) clearPublishedView({ keepMap:true });
+      const densityKey=operationsKey(data.generation);
+      const operations=latest()?operationsCache.get(densityKey)?.data??null:null;
       const operationsChanged=operationsDisplayed!==operations;
       operationsDisplayed=operations;
       const same = sameRelease && view?.period.days === data.period.days && view.center === params.center && view.layer===layer();
@@ -587,18 +584,36 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       updateCurrentRegistration(force);
       if (latest() && (operationsChanged || !same)) showOperations(operations);
       showMapEvidence();
-      map.show(latest()?{...view,tones:operations?.paintTones??operations?.tones??noPostalItems,badges:noPostalItems,
-        paintVersion:operations?.version}:view,slices);
+      const paint=report=>map.show(latest()?{...view,tones:report?.paintTones??report?.tones??noPostalItems,badges:noPostalItems,
+        paintVersion:report?.version}:view,slices);
+      paint(operations);
       if (!same && selectedArea) areaCard({ id:selectedArea.id });
       else if (latest() && selectedArea && (operationsChanged || !find('postalOperationsDetail').firstChild)) void showOperationsArea(selectedArea);
       if (searchNeedsRefresh) {
         searchNeedsRefresh = false;
         void runSearch(submittedSearch, { refresh:true });
       }
-      const missing=dispatchDensity()
-        ? operations?.observedDays?'':'선택 범위의 확정배차 자료 미확인'
-        : (latest()?!operations:!hasDeliveryEvidence(data))?'선택 범위의 배송 자료 미확인':'';
-      message(missing);
+      if(!latest()){
+        message(hasDeliveryEvidence(data)?'':'선택 범위의 배송 자료 미확인');
+        return;
+      }
+      message(operations?'':dispatchDensity()?'확정배차 밀도를 불러오는 중입니다.':'운영 근거를 불러오는 중입니다.');
+      // Boundary paint and map interactions do not wait for the protected density
+      // read. A newly selected viewport still owns the final thematic layer.
+      const loaded=await readOperations(data.generation,controller.signal).catch(error=>{
+        if(error.status===401||error.status===403||error.code==='POSTAL_GENERATION_MISMATCH')throw error;
+        return null;
+      });
+      if(!active||viewportRead!==controller||viewKey!==key||scopeIdentity()!==scopeKey)return;
+      if(loaded&&loaded!==operationsDisplayed){
+        operationsDisplayed=loaded;
+        showOperations(loaded);
+        showMapEvidence();
+        paint(loaded);
+        if(selectedArea)void showOperationsArea(selectedArea);
+      }
+      message(dispatchDensity()?operationsDisplayed?.observedDays?'':'선택 범위의 확정배차 자료 미확인':
+        operationsDisplayed?'':'선택 범위의 배송 자료 미확인');
     } catch (error) {
       if (!active || viewportRead !== controller || controller.signal.aborted) return;
       if (error.status === 401 || error.status === 403) {
