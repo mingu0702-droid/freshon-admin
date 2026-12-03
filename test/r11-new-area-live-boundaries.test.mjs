@@ -409,6 +409,56 @@ test('interactive address uncertainty and region-prefixed place names require se
  assert.equal(f.queries.length,2);
 });
 
+test('building, apartment, business, station, neighborhood and street fragments use one protected keyword lookup',async()=>{
+ const modes=[];
+ const f=fixture({lookup:(query,callback,{mode})=>{
+  modes.push(mode);
+  callback([
+   {place_name:query+' 첫 위치',address_name:'서울 합성구 테스트로 23',x:'127.01',y:'37.51'},
+   {place_name:query+' 둘째 위치',address_name:'경기 합성시 테스트로 23',x:'127.02',y:'37.52'}
+  ],'OK',{resolution:{kind:'KEYWORD'}});
+ }});
+ f.window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
+ const queries=['합성타워','합성래미안아파트','합성상회','합성역 2번 출구','서울 합성동','서울 합성구 테스트로'];
+ for(const query of queries){
+  const {candidates}=await f.lookupInteractiveLocation(query);
+  assert.equal(candidates.length,2);
+  assert.equal(candidates[1].placeName,query+' 둘째 위치');
+  assert.equal(candidates[1].address,'경기 합성시 테스트로 23');
+  assert.equal(candidates[1].coordinateSource,'KAKAO_PLACE_TEMPORARY');
+ }
+ assert.deepEqual(f.queries,queries);
+ assert.deepEqual(modes,queries.map(()=>'place'));
+});
+
+test('a numbered address miss allows one keyword try, never after a quota failure or an exact address',async()=>{
+ const modes=[];
+ let result='miss';
+ const f=fixture({lookup:(query,callback,{mode})=>{
+  modes.push({mode,query});
+  if(mode==='place')return callback([{place_name:'합성 건물',address_name:'서울 합성구 테스트로 99',x:'127.01',y:'37.51'}],'OK',
+    {resolution:{kind:'KEYWORD'}});
+  if(result==='exact')return callback([{address_name:query,x:'127.01',y:'37.51'}],'OK',{resolution:{kind:'EXACT'}});
+  if(result==='limit')return callback([],'GEOCODE_DAILY_LIMIT',{status:429});
+  callback([],'ZERO_RESULT',{resolution:{kind:'ZERO_RESULT'}});
+ }});
+ const raw='서울 합성구 테스트로 99 (별관) 3층',query='서울 합성구 테스트로 99';
+ f.window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
+ assert.equal((await f.lookupInteractiveLocation(raw)).candidates[0].coordinateSource,'KAKAO_PLACE_TEMPORARY');
+ assert.deepEqual(modes.splice(0),[{mode:'address',query},{mode:'place',query}]);
+ assert.equal((await f.lookupInteractiveLocation(raw,undefined,{addressChecked:true})).candidates[0].placeName,'합성 건물');
+ assert.deepEqual(modes.splice(0),[{mode:'place',query}]);
+ result='exact';
+ assert.equal((await f.lookupInteractiveLocation(raw)).coordinateSource,'KAKAO_ADDRESS_TEMPORARY');
+ assert.deepEqual(modes.splice(0),[{mode:'address',query}]);
+ result='limit';
+ await assert.rejects(f.lookupInteractiveLocation(raw),/GEOCODE_DAILY_LIMIT/);
+ assert.deepEqual(modes.splice(0),[{mode:'address',query}]);
+ result='miss';
+ f.window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup=false;
+ assert.equal(await f.lookupInteractiveLocation(raw),null);
+ assert.deepEqual(modes,[{mode:'address',query}]);
+});
 
 test('interactive search and new-area batch locate official building evidence while paid provider is off',async()=>{
  const f=fixture({lookup:(_query,callback,{mode})=>{

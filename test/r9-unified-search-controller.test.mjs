@@ -243,7 +243,7 @@ test('the cold national registry preserves exact matches and resolves only a tru
  }});
  const c=f.context;
  c.snapshotMeta={sourceGeneration:generation};
- c.customerRegistry={currentVersion:()=>generation};
+ c.customerRegistry={currentVersion:()=>generation,operatingOnly:()=>false};
  c.generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));
  c.stageRegistrationOnly=()=>true;
  c.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true};
@@ -288,6 +288,39 @@ test('local names and preserved addresses avoid the live Customer reader',async(
  assert.equal(f.queries.length,0);
 });
 
+test('approved keyword search preserves exact customer matches and carries partial matches into the same picker',async()=>{
+ const registered=store('S990080','합성역 매장','서울 합성구 역앞길 10');
+ const fixtureWithPlaces=remote=>{
+  const f=fixture({rows:[registered],remote});
+  f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
+  return f;
+ };
+ const hit=fixtureWithPlaces(()=>assert.fail('exact registered searches use local records'));
+ await hit.context.searchPeriod(registered.customerCode);
+ await hit.context.searchPeriod(registered.customerName);
+ assert.deepEqual(hit.selected.map(row=>row.customerCode),[registered.customerCode,registered.customerCode]);
+ assert.equal(hit.fallback.length,0);
+
+ const partial=fixtureWithPlaces(async()=>({data:[registered],meta:{customerMatchVerified:true}}));
+ await partial.context.searchPeriod('합성역');
+ assert.equal(partial.selected.length,0);
+ assert.equal(partial.fallback[0].options.registeredMatches[0].customerCode,registered.customerCode);
+ assert.equal(partial.fallback[0].options.customerMatchState,'UNCONFIRMED');
+});
+
+test('keyword lookup can use a separate approved source after a temporary Customer error but not after access, conflict or quota errors',async()=>{
+ for(const status of [401,403,409,429,503]){
+  const f=fixture({remote:async()=>{throw Object.assign(Error('CUSTOMER_SEARCH_UNAVAILABLE'),{status});}});
+  f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
+  await f.context.searchPeriod('합성 아파트');
+  assert.equal(f.fallback.length,[401,403].includes(status)?0:1);
+  if(f.fallback.length){
+   assert.equal(f.fallback[0].options.lookupAllowed,status===503);
+   assert.equal(f.fallback[0].options.customerMatchState,'UNCONFIRMED');
+  }
+ }
+});
+
 test('without the national registry a cold address still overlaps protected lookup and prefers the local match',async()=>{
  const row=store('S990209','합성 등록 매장','서울 종로구 합성로 71');
  let calls=0,requestSignal;
@@ -296,7 +329,7 @@ test('without the national registry a cold address still overlaps protected look
    return new Promise(resolve=>signal.addEventListener('abort',()=>resolve(null),{once:true}));
  }});
  f.context.snapshotMeta={sourceGeneration:'a'.repeat(64)};
- f.context.customerRegistry={currentVersion:()=> 'registry-v1',merge:rows=>rows};
+ f.context.customerRegistry={currentVersion:()=> 'registry-v1',merge:rows=>rows,operatingOnly:()=>false};
  await f.context.searchPeriod(row.address);
  assert.equal(calls,1);
  assert.equal(requestSignal.aborted,true);
@@ -311,7 +344,7 @@ test('Stage prepares the address index in idle slices and discards it after the 
  const f=fixture({rows:[row],stageAddress:async()=>assert.fail('warm stored search must stay local')});
  const c=f.context;
  c.snapshotMeta={sourceGeneration:'a'.repeat(64)};
- c.customerRegistry={currentVersion:()=> 'registry-v1'};
+ c.customerRegistry={currentVersion:()=> 'registry-v1',operatingOnly:()=>false};
  c.stageRegistrationOnly=()=>true;
  c.document={hidden:false,body:{dataset:{mapStaffState:'authenticated'}}};
  c.mapMoving=true;
@@ -491,7 +524,7 @@ test('partial registered addresses match the full building number and district w
  ];
  const f=fixture({rows,stageAddress:async()=>assert.fail('registered address should stay local')});
  f.context.snapshotMeta={sourceGeneration:'a'.repeat(64)};
- f.context.customerRegistry={currentVersion:()=> 'test-registry'};
+ f.context.customerRegistry={currentVersion:()=> 'test-registry',operatingOnly:()=>false};
  f.context.stageRegistrationOnly=()=>true;
  f.context.generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));
  await f.context.searchPeriod('충주시 남산로 73');

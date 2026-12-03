@@ -90,13 +90,15 @@ const runtime=fs.readFileSync(path.join(root,'map-phase2b-runtime.js'),'utf8').r
   initVehicles();`);
 const scripts=['phase2b-ui-helpers.js','map-period-ui.js','map-view-policy.js','road-route-ui.js','new-area-requests.js','new-area-detail-panel.js','new-area-viewport.js','manual-waypoints.js','kakao-directions-adapter.js','manual-road-route-ui.js','map-dot-ui.js','opsmap-daily.js'];
 let html=fs.readFileSync(path.join(root,'map-phase2b-preview.html'),'utf8').replace(/<script\b[\s\S]*?<\/script>/gi,'');
-html=html.replace('</body>','<script>'+fixture+'</script>'+scripts.map(f=>'<script src="'+f+'"></script>').join('')+'<script src="temp-runtime.js"></script><script src="map-approved-shell-candidate.js"></script><script src="navigation-ui.js"></script></body>');
+html=html.replace('</body>','<script>'+fixture+'</script>'+scripts.map(f=>'<script src="'+f+'"></script>').join('')+'<script type="module" src="fixed-delivery-weekdays.mjs"></script><script src="temp-runtime.js"></script><script src="map-approved-shell-candidate.js"></script><script src="navigation-ui.js"></script></body>');
 const server=http.createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
  if(u.pathname.startsWith('/api/')){
   requests.push({path:u.pathname,method:req.method});let data={data:[],meta:{}};
   if(u.pathname.endsWith('/snapshot'))data={data:rows,meta:{complete:true,latestDate:'2026-11-02',startDate:'2026-09-04',endDate:'2026-11-02'}};
-  if(u.pathname.endsWith('/base-vehicles'))data={ok:true,data:rows.map(r=>({customerCode:r.customerCode,baseVehicle:r.vehicle,baseVehicleState:'VERIFIED_MASTER',baseVehicleGroup:'osan',baseVehicleSource:'FIXED_DISPATCH_PRIMARY',baseVehicleVersion:version,baseVehicleStale:false,baseVehicleCheckedAt:checkedAt})),meta:{basis:'FIXED_DISPATCH_PRIMARY',version,checkedAt,stale:false,refresh:'IDLE'}};
+  if(u.pathname.endsWith('/base-vehicles'))data={ok:true,data:rows.map(r=>({customerCode:r.customerCode,baseVehicle:r.vehicle,baseVehicleState:'VERIFIED_MASTER',baseVehicleGroup:'osan',baseVehicleSource:'FIXED_DISPATCH_PRIMARY',baseVehicleVersion:version,baseVehicleStale:false,baseVehicleCheckedAt:checkedAt,weekdays:{Mon:r.vehicle,Wed:r.vehicle,Fri:r.vehicle}})),meta:{basis:'FIXED_DISPATCH_PRIMARY',version,checkedAt,stale:false,refresh:'IDLE'}};
+  if(u.pathname.endsWith('/customer-search')&&decodeURIComponent(req.headers['x-map-customer-query']||'')==='합성 상호')
+   data={ok:true,data:[{...rows[1],customerName:'합성 상호 등록매장'}],meta:{customerMatchVerified:true}};
   if(u.pathname.endsWith('/manual-road-route')){
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    const body=JSON.parse(Buffer.concat(chunks));routeRequests.push(body);
@@ -251,15 +253,22 @@ try{
    if(mode!=='place')throw Error('PLACE_MODE_REQUIRED');
    callback([
     {x:'127.04',y:'37.58',address_name:'서울 합성구 상호길 1',place_name:'합성 상호 첫 지점'},
-    {x:'127.05',y:'37.59',address_name:'서울 합성구 상호길 2',place_name:'합성 상호 둘째 지점'}
+    {x:'127.0012',y:'37.5512',address_name:'서울 합성구 상호길 2',place_name:'합성 상호 둘째 지점'}
    ],'OK',{resolution:{kind:'KEYWORD'}});
   }};
-  return tempPinTest.begin('합성 상호');
  });
- check('provider candidate menu is visibly expanded',await page.locator('[data-address-candidate]').count()===2&&await page.locator('#results').isVisible()&&await page.locator('#query').getAttribute('aria-expanded')==='true');
- check('place candidates have names and addresses and no pin before selection',await page.locator('[data-address-candidate="1"]').innerText().then(text=>text.includes('합성 상호 둘째 지점')&&text.includes('상호길 2'))&&(await page.evaluate(()=>tempPinTest.stats())).count===0);
- await page.locator('[data-address-candidate="1"]').click();
+ await page.locator('#query').fill('합성 상호');
+ await page.locator('#searchBtn').click();
+ await page.locator('#results [data-address-candidate="2"]').waitFor();
+ check('provider candidate menu includes a partial registered match',await page.locator('[data-address-candidate]').count()===3&&await page.locator('#query').getAttribute('aria-expanded')==='true'&&
+  await page.locator('#results [data-address-candidate="0"]').innerText().then(text=>text.includes('S990002')));
+ check('place candidates have names and addresses and no pin before selection',await page.locator('#results [data-address-candidate="2"]').innerText().then(text=>text.includes('합성 상호 둘째 지점')&&text.includes('상호길 2'))&&(await page.evaluate(()=>tempPinTest.stats())).count===0);
+ await page.locator('#results [data-address-candidate="2"]').click();
  check('selection shows the chosen place on the map',await page.evaluate(()=>tempPinTest.stats().virtual.address==='서울 합성구 상호길 2'));
+ await page.locator('#nearWrap [data-area-nearest]').waitFor();
+ check('the chosen place uses the existing 500m area and verified nearby delivery data',
+  (await page.evaluate(()=>tempPinTest.geometry())).radius?.[0]===500&&
+  await page.locator('#nearWrap [data-area-nearest]').innerText().then(text=>['S990002','직선거리','122호','배송요일','월 수 금'].every(label=>text.includes(label))));
  await page.locator('#searchPointToBatch').click();
  check('selected temporary place can be passed to the batch input',await page.locator('#newAreaBatchInput').inputValue().then(value=>value.includes('서울 합성구 상호길 2')));
  await page.evaluate(()=>tempPinTest.clear());
