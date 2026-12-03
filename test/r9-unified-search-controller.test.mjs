@@ -308,6 +308,19 @@ test('approved keyword search preserves exact customer matches and carries parti
  assert.equal(partial.fallback[0].options.customerMatchState,'UNCONFIRMED');
 });
 
+test('primary keyword searches reuse only a complete ready national registry before requesting places',async()=>{
+ const registered=store('S990085','합성역 매장','서울 합성구 역앞길 20');
+ for(const complete of [true,false]){
+  const f=fixture({rows:[registered],remote:async()=>({data:[],meta:{customerMatchVerified:true}})});
+  Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true,
+   customerRegistry:{currentVersion:()=> 'registry',operatingOnly:()=>false,merge:rows=>rows,summary:()=>({status:'ready',complete})}});
+  f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
+  await f.context.searchPeriod('합성역');
+  assert.equal(f.queries.length,complete?0:1);
+  assert.equal(f.fallback[0].options.registeredMatches[0].customerCode,registered.customerCode);
+ }
+});
+
 test('keyword lookup can use a separate approved source after a temporary Customer error but not after access, conflict or quota errors',async()=>{
  for(const status of [401,403,409,429,503]){
   const f=fixture({remote:async()=>{throw Object.assign(Error('CUSTOMER_SEARCH_UNAVAILABLE'),{status});}});

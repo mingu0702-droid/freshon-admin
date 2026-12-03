@@ -4138,7 +4138,7 @@
     trace.count('localIndexReady',Boolean(registryVersion&&!coldIndex));
     const evidenceFlight=stageLookup&&initialGeneration&&!snapshotRetryAfter&&coldIndex&&!coldRegistration&&completeAddressRegion(lookupText)
       ?resolveEvidence(initialGeneration,canPrepare?'prepare':undefined):null;
-    const local=await findStoredSearchRows(text,{signal,address});
+    let local=await findStoredSearchRows(text,{signal,address});
     if(!active())return;
     trace.mark('matching');
     const keywordCandidatesAllowed=()=>!code&&!address&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
@@ -4157,6 +4157,13 @@
       trace.mark('matching');
       if((!keywordCandidatesAllowed()||restored.some(isExactName))&&showMatches(restored))return;
       if(!address&&snapshotRetryAfter){setSearchState('저장 매장 자료 복원이 늦어지고 있습니다 · 잠시 후 다시 조회해 주세요.');trace.finish('unresolved');return;}
+      local=restored;
+    }
+    if(keywordCandidatesAllowed()&&primaryStartup&&nationalRegistryPublished()){
+      const registration=customerRegistry.summary();
+      if(registration.status==='ready'&&registration.complete){
+        return searchExternalAddress(text,{owner,signal,trace,registeredMatches:local});
+      }
     }
     let generation=snapshotMeta?.sourceGeneration??null;
     if(stageLookup){
