@@ -211,6 +211,7 @@ export function createPostalMap(host, maps, { idle, select }) {
   const ctx = surface.getContext('2d');
   let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout;
   const stores=new Map();
+  let selectedStore;
   let frame, projectedVersion, outlinePixels, selectionAnchor, active = true;
   let totalDraws = 0;
   const projected = new Map();
@@ -485,15 +486,29 @@ export function createPostalMap(host, maps, { idle, select }) {
         pin.type='button';
         pin.className='postal-operating-pin';
         pin.setAttribute('aria-label',row.name||row.code);
+        pin.setAttribute('aria-pressed','false');
         pin.title=row.name||row.code;
         pin.textContent='▦';
         pin.onclick=()=>selectStore(row);
         const overlay=new maps.CustomOverlay({position:new maps.LatLng(row.lat,row.lng),content:pin,
           zIndex:32,yAnchor:1,clickable:true});
         overlay.setMap(base);
-        stores.set(row.code,overlay);
+        stores.set(row.code,{overlay,pin,point:[row.lng,row.lat]});
       }
-      for(const [code,overlay] of stores)if(!next.has(code)){overlay.setMap(null);stores.delete(code);}
+      for(const [code,entry] of stores)if(!next.has(code)){entry.overlay.setMap(null);stores.delete(code);}
+      if(!stores.has(selectedStore))selectedStore=null;
+    },
+    selectOperatingStore(code,{focus=false}={}) {
+      const previous=stores.get(selectedStore);
+      previous?.pin.setAttribute('aria-pressed','false');
+      previous?.overlay.setZIndex?.(32);
+      const entry=stores.get(code);
+      selectedStore=entry?code:null;
+      if(!entry)return;
+      entry.pin.setAttribute('aria-pressed','true');
+      entry.overlay.setZIndex?.(34);
+      const [lng,lat]=entry.point;
+      if(focus&&!intersects(viewport().box,[lng,lat,lng,lat]))base.panTo(new maps.LatLng(lat,lng));
     },
     callout(location, content) {
       callout?.setMap(null);

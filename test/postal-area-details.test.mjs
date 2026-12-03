@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { createPostalDetailsReader } from '../src/shadowCoverage/postalDetails.js';
+import { createPostalDetailsReader, readPostalFixedRows } from '../src/shadowCoverage/postalDetails.js';
 
 const generation = 'a'.repeat(64), releaseSha256 = 'b'.repeat(64), boundary = 'c'.repeat(64);
 const asOf = '2026-11-07', observedAt = '2026-11-08T14:24:54.423Z';
@@ -16,6 +16,18 @@ const known = ['S101','S102','S103','S104','S105'];
 const observationA = ['a'.repeat(64), '2026-11-06', 0, '156', null, '2026-11-07'];
 const observationB = ['b'.repeat(64), '2026-11-05', 0, '155', null, null];
 const sourceWeeks = Object.fromEntries(['Mon','Tue','Wed','Thu','Fri','Sat'].map(day=>[day,'156']));
+
+test('dispatch roster takes schedule and fixed vehicle only from the primary fixed master',async()=>{
+  const picked=[{code:'S101',dispatchCount:4,distanceMeters:12},{code:'S102',dispatchCount:2,distanceMeters:150}];
+  const source=async()=>({ok:true,data:picked.map(({code},i)=>({
+    customerCode:code,baseVehicle:'156',baseVehicleState:'VERIFIED_MASTER',
+    baseVehicleSource:i?'ARCHIVED_SNAPSHOT':'FIXED_DISPATCH_PRIMARY',weekdays:sourceWeeks
+  }))});
+  const {rows}=await readPostalFixedRows(source,picked,{primaryOnly:true});
+  assert.deepEqual(rows.map(row=>[row.baseVehicle,row.fixedWeekdays,row.dispatchCount,row.distanceMeters]),[
+    ['156',['월','화','수','목','금','토'],4,12],[null,[],2,150]
+  ]);
+});
 const catalog = [
   {code:'S101',name:'오산 검증 매장',address:'오산시 테스트길 1',lat:37.149,lng:127.072, entryPassword:'sensitive'},
   {code:'S102',name:'오산 테스트 배송',address:'공동현관 비밀번호 1234',lat:37.15,lng:127.072},

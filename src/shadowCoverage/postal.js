@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { gunzip as decompress, gzip as compress } from 'node:zlib';
 import { boundedRead, datesFor, isDay, parseCoverageIndex, PERIODS, postalCompleteCenters, privateCoverageDirectory, readStoredCoverageFile } from './coverageFiles.js';
-import { dispatchDistances, projectConfirmedPostalDensity, projectPostalDispatchDensity, projectPostalOperations } from './postalOperations.js';
+import { dispatchDistanceFrom, dispatchDistances, projectConfirmedPostalDensity, projectPostalDispatchDensity, projectPostalOperations } from './postalOperations.js';
 import { decodePostalTile, intersects, postalText, postalTilesLevel, postalTilePosition, POSTAL_AREA_BYTES, POSTAL_LEVELS,
   POSTAL_TILE_LIMIT } from '../../public/opsmap/postal-geometry.mjs';
 
@@ -654,10 +654,15 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         const selected=areas.get(area), centerPoint=findArea(opened.areas,area)?.location;
         const counts=selected?{dispatchCount:selected.dispatchCount,density:selected.density,tone:selected.tone,
           operatingStores:selected.members.size,lastDispatchDay:selected.lastDispatchDay}:null;
-        const members=selected?[...selected.members].map(([code,lastDispatchDay])=>({code,...points.get(code),lastDispatchDay}))
-          .sort((a,b)=>b.lastDispatchDay.localeCompare(a.lastDispatchDay)||a.code.localeCompare(b.code)):[];
         const addressPoint=location||centerPoint;
-        return {...meta,area:postalText(area),counts,members,location:addressPoint,
+        const distanceTo=addressPoint?dispatchDistanceFrom(addressPoint):null;
+        const members=selected?[...selected.members].map(([code,stats])=>{
+          const point=points.get(code);
+          return {code,...point,...stats,distanceMeters:point&&distanceTo?Math.round(distanceTo(point)):null};
+        }).sort((a,b)=>b.lastDispatchDay.localeCompare(a.lastDispatchDay)||a.code.localeCompare(b.code)):[];
+        const {postalCustomerName,readPostalFixedRows}=await import('./postalDetails.js');
+        const fixed=await readPostalFixedRows(readFixed,members.map(row=>({...row,name:postalCustomerName(row)})),{primaryOnly:true});
+        return {...meta,area:postalText(area),counts,members:fixed.rows,fixedSource:fixed.source,location:addressPoint,
           noDeliveryVerified:verifiedNoDelivery.some(row=>row.id===postalText(area)),
           nearby:addressPoint?dispatchDistances(active.keys(),points,addressPoint,radius):null};
       }

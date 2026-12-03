@@ -84,12 +84,17 @@ test('sealed dispatch density separates dated dispatches, unique stores and thre
   assert.deepEqual(report.summary,{located:5,unlocated:1,operatingStores:3,observedScopeDays:2,missingScopeDays:28});
   assert.equal(report.areas.get(6241).dispatchCount,2);
   assert.equal(report.areas.get(6241).members.size,1);
+  assert.deepEqual(report.areas.get(6241).members.get('S1'),{lastDispatchDay:'2026-12-02',dispatchCount:2});
   assert.equal(report.areas.get(6241).lastDispatchDay,'2026-12-02');
   assert.deepEqual(report.tones,[[6241,'HIGH'],[6242,'HIGH'],[6243,'LOW']]);
   const all=projectConfirmedPostalDensity(data,locations,{days:90,center:'all',areaSize:()=>1});
   assert.deepEqual(all.tones,[[6241,'HIGH'],[6242,'MEDIUM'],[6243,'LOW']]);
   assert.equal(all.summary.observedScopeDays,5,'verified zero counts as a covered center day');
   assert.equal(all.summary.operatingStores,4);
+  assert.deepEqual([...all.areas.get(6241).members],[
+    ['S1',{lastDispatchDay:'2026-12-02',dispatchCount:3}],
+    ['S4',{lastDispatchDay:'2026-12-02',dispatchCount:1}],
+  ]);
   assert.deepEqual(dispatchDistances(all.active.keys(),new Map([
     ['S1',{lat:37.001,lng:127}],['S2',{lat:37.007,lng:127}],['S4',{lat:35,lng:127}]
   ]),[37,127],1000),{nearest:111,nearby500:1,nearby:2,radius:1000});

@@ -114,7 +114,11 @@ export function projectConfirmedPostalDensity(window, assignments, { days, cente
       }
       area.dispatchCount++;
       located++;
-      if(date>(area.members.get(code)||''))area.members.set(code,date);
+      const memberStats=area.members.get(code);
+      if(memberStats){
+        memberStats.dispatchCount++;
+        if(date>memberStats.lastDispatchDay)memberStats.lastDispatchDay=date;
+      }else area.members.set(code,{lastDispatchDay:date,dispatchCount:1});
       if(date>(active.get(code)||''))active.set(code,date);
       if(date>(area.lastDispatchDay||''))area.lastDispatchDay=date;
     }
@@ -140,15 +144,22 @@ export function projectConfirmedPostalDensity(window, assignments, { days, cente
   };
 }
 
-export function dispatchDistances(codes, points, [lat,lng], radius=0) {
+export function dispatchDistanceFrom([lat,lng]) {
   const rad=Math.PI/180, cos=Math.cos(lat*rad);
+  return point=>{
+    const haversine=Math.sin((point.lat-lat)*rad/2)**2+
+      cos*Math.cos(point.lat*rad)*Math.sin((point.lng-lng)*rad/2)**2;
+    return 12742017.6*Math.asin(Math.sqrt(Math.min(1,haversine)));
+  };
+}
+
+export function dispatchDistances(codes, points, location, radius=0) {
+  const distanceTo=dispatchDistanceFrom(location);
   let nearest=Infinity, nearby500=0, nearby=0;
   for(const code of codes) {
     const point=points.get(code);
     if(!point)continue;
-    const haversine=Math.sin((point.lat-lat)*rad/2)**2+
-      cos*Math.cos(point.lat*rad)*Math.sin((point.lng-lng)*rad/2)**2;
-    const distance=12742017.6*Math.asin(Math.sqrt(Math.min(1,haversine)));
+    const distance=distanceTo(point);
     nearest=Math.min(nearest,distance);
     if(distance<=500)nearby500++;
     if(radius&&distance<=radius)nearby++;

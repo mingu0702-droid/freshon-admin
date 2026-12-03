@@ -132,7 +132,7 @@ function passes(row, filter, search) {
   }
 }
 
-async function fixedRows(readFixed, rows) {
+export async function readPostalFixedRows(readFixed, rows, {primaryOnly=false}={}) {
   const codeList = rows.map(row => row.code);
   let result;
   if (readFixed && codeList.length) {
@@ -145,7 +145,10 @@ async function fixedRows(readFixed, rows) {
     : codeList.length ? 'UNAVAILABLE' : 'NOT_REQUESTED',
     checkedAt: Number.isFinite(Date.parse(meta.checkedAt)) ? meta.checkedAt : null };
   return { source, rows:rows.map(row => {
-    const master = lookup.get(row.code);
+    const candidate = lookup.get(row.code);
+    const primary=candidate?.baseVehicleSource==='FIXED_DISPATCH_PRIMARY' &&
+      ['VERIFIED_MASTER','UNASSIGNED'].includes(candidate.baseVehicleState);
+    const master=!primaryOnly||primary?candidate:null;
     const schedule = master ? fixedDeliveryWeekdays(master,{source:meta}) : null;
     const vehicle = canonicalFixedMasterVehicle(master?.baseVehicle);
     return { ...row, baseVehicle:isProjectedFixedMasterVehicle(vehicle) && vehicle.length <= 16 ? vehicle || null : null,
@@ -206,7 +209,7 @@ export function createPostalDetailsReader({ directory, indexSha256, appRoot, rel
       const items = collectArea(opened,catalog,area,days,center,source);
       const list = items.filter(row => passes(row,filter,norm(q)));
       const page = list.slice(offset,offset+POSTAL_STORE_PAGE);
-      const fixed = await fixedRows(readFixed,page);
+      const fixed = await readPostalFixedRows(readFixed,page);
       const proof = opened.release.periods[days];
       return {
         area: area === null ? null : String(area).padStart(5,'0'), name:area === null ? '우편번호 미매칭' : source.areaNames.get(area),
