@@ -78,9 +78,12 @@ if (tabs && workspace && period && daily) {
     const signal = AbortSignal.any([controller.signal,AbortSignal.timeout(7000)]);
     const preparation = { controller };
     preparation.task = (async () => {
-      const response = await fetch('/api/map-phase2b/private/shadow-coverage/format',{ cache:'no-store', signal });
-      if (!response.ok && response.status !== 404) throw Error('COVERAGE_FORMAT_UNAVAILABLE');
-      const format = response.ok ? (await response.json()).format : 'h3';
+      let format=window.KAKAO_MAP_CONFIG?.shadowCoverageFormat;
+      if(format!=='postal'){
+        const response=await fetch('/api/map-phase2b/private/shadow-coverage/format',{cache:'no-store',signal});
+        if(!response.ok&&response.status!==404)throw Error('COVERAGE_FORMAT_UNAVAILABLE');
+        format=response.ok?(await response.json()).format:'h3';
+      }
       signal.throwIfAborted();
       if (format === 'h3') return import('./shadow-coverage-panel.mjs?v=20261116-center');
       if (format !== 'postal') throw Error('COVERAGE_FORMAT_UNAVAILABLE');
@@ -88,7 +91,7 @@ if (tabs && workspace && period && daily) {
         const style = document.createElement('link');
         style.rel = 'stylesheet';
         style.dataset.postalCoverage = '1';
-        style.href = new URL('./postal-coverage.css?v=20261204-dispatch-density',import.meta.url);
+        style.href = new URL('./postal-coverage.css?v=20261204-density-frame',import.meta.url);
         document.head.append(style);
       }
       return import('./postal-coverage-panel.mjs?v=20261204-density-frame');
@@ -138,7 +141,8 @@ if (tabs && workspace && period && daily) {
       if (probeRequest !== controller || !window.MapStaffEntry?.session()) return;
       window.KAKAO_MAP_CONFIG = { ...window.KAKAO_MAP_CONFIG,
         shadowCoverageEnabled: payload.shadowCoverageEnabled === true,
-        shadowCoverageRestoring: payload.shadowCoverageRestoring === true };
+        shadowCoverageRestoring: payload.shadowCoverageRestoring === true,
+        shadowCoverageFormat:payload.shadowCoverageFormat==='postal'?'postal':undefined };
     } catch {
       // The operating map remains available while the optional archive is restored.
     } finally {

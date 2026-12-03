@@ -597,6 +597,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     externalBatchAddressApproved:primaryBatchAddressApproved,
     getShadowCoverageState:()=>validation.active() || !postalEnabled && coverageState==='ready' ? 'ready' :
       baselineRefresh || scheduledRefresh || fileRestorePending ? 'restoring' : 'unavailable',
+    shadowCoverageFormat:remotePostal?'postal':undefined,
     getLocalDataEvidence:()=>validation.active()?.evidence || null,
     readArchivedAssignments:validation.archivedAssignments,
     mountPrivateExtensions:binding=>{

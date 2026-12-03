@@ -28,7 +28,7 @@
  }
  root.addEventListener?.('map-staff-signed-out',()=>{
   addressEpoch++;addressCheck=null;addressPending=true;dailyRetryAt=0;blockedReason=null;
-  const {centers,shadowCoverageEnabled,shadowCoverageRestoring,...config}=root.KAKAO_MAP_CONFIG||{};
+  const {centers,shadowCoverageEnabled,shadowCoverageRestoring,shadowCoverageFormat,...config}=root.KAKAO_MAP_CONFIG||{};
   root.KAKAO_MAP_CONFIG={...config,allowIndependentAddressLookup:false,allowExternalAddressLookup:false,allowExternalPlaceLookup:false,allowExternalBatchAddressLookup:false};
   pending=null;failed=false;
  });
@@ -52,7 +52,8 @@
     if(finished)return;
     if(owner!==addressEpoch)return finish('MAP_SDK_SESSION_CHANGED');
     if(payload){
-     const coverage={shadowCoverageEnabled:payload.shadowCoverageEnabled===true,shadowCoverageRestoring:payload.shadowCoverageRestoring===true};
+     const coverage={shadowCoverageEnabled:payload.shadowCoverageEnabled===true,shadowCoverageRestoring:payload.shadowCoverageRestoring===true,
+       shadowCoverageFormat:payload.shadowCoverageFormat==='postal'?'postal':undefined};
      config={...config,...coverage};
      root.KAKAO_MAP_CONFIG={...root.KAKAO_MAP_CONFIG,...coverage};
      root.dispatchEvent(new Event('map-shadow-coverage-capability'));
