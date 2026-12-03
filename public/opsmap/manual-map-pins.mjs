@@ -5,7 +5,7 @@ let targets=[];
 let projectionVerified=false;
 // Enumerable symbols survive object-spread search/detail copies, but not JSON export.
 const ORIGINAL_PIN_BASE=Symbol('opsmap-original-pin-base');
-const $=s=>document.querySelector(s),base='/api/map-phase2b/private/manual-pins';let records=new Map(),bases=new WeakMap(),generation=0,edit=null,marker=null,mapClick=null,pending=null,refreshing=null,refreshingOwner=-1,touchClose=null,ignoreClickUntil=0;
+const $=s=>document.querySelector(s),base='/api/map-phase2b/private/manual-pins';let records=new Map(),bases=new WeakMap(),generation=0,edit=null,marker=null,mapClick=null,pending=null,projectionRead=null,touchClose=null,ignoreClickUntil=0;
 const channel=typeof BroadcastChannel==='function'?new BroadcastChannel('map-manual-pins'):null;
 const panel=document.createElement('section');panel.id='manualPinEditor';panel.hidden=true;panel.setAttribute('role','dialog');panel.setAttribute('aria-label','배송지 핀 위치 수정');document.body.append(panel);
 const list=bridge.isStagePreview?.()?null:document.createElement('details');
@@ -19,7 +19,19 @@ const targetHome=$('.approvedShellCandidate .scrollside');if(targetHome)targetHo
 function node(tag,text,parent){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;parent?.append(e);return e;}
 const button=(text,parent,fn)=>{const b=node('button',text,parent);b.type='button';b.onclick=fn;return b;};
 const stateText={MANUAL_PIN_STORE_NOT_CONFIGURED:'수동 위치 저장소가 연결되지 않았습니다.',MANUAL_PIN_WRITE_PERMISSION_REQUIRED:'수동 위치 수정 권한이 없습니다.',MANUAL_PIN_GEOCODER_BUDGET_EXHAUSTED:'주소 검색 예산이 소진됐습니다. 지도 클릭·핀 드래그는 사용할 수 있습니다.',MANUAL_PIN_REVISION_CONFLICT:'다른 수정이 먼저 저장됐습니다. 다시 열어 비교해 주세요.',MANUAL_PIN_ADDRESS_CHANGED:'원본 주소가 변경됐습니다. 다시 열어 비교해 주세요.',MANUAL_PIN_OPERATION_SUPERSEDED:'이미 후속 수정이 있습니다. 현재 저장본을 다시 확인해 주세요.',MANUAL_PIN_SESSION_EXPIRED:'직원 세션이 만료됐습니다.',MANUAL_PIN_CSRF_REJECTED:'수정 권한을 다시 확인해 주세요.'};
-async function request(url,options={}){const response=await fetch(url,{cache:'no-store',credentials:'same-origin',...options});let value;try{value=await response.json();}catch{throw Error('저장 결과를 확인하지 못했습니다. 현재 저장본을 다시 조회해 주세요.');}if(!response.ok||value.ok!==true)throw Error(stateText[value.error]||'위치 조회·저장을 완료하지 못했습니다. 다시 열어 현재 저장본을 확인해 주세요.');return value;}
+async function request(url,options={}){
+ const response=await fetch(url,{cache:'no-store',credentials:'same-origin',...options});
+ let value;
+ try{value=await response.json();}
+ catch{
+  options.signal?.throwIfAborted();
+  throw Object.assign(Error('저장 결과를 확인하지 못했습니다. 현재 저장본을 다시 조회해 주세요.'),{status:response.status});
+ }
+ if(!response.ok||value?.ok!==true)throw Object.assign(
+  Error(stateText[value?.error]||'위치 조회·저장을 완료하지 못했습니다. 다시 열어 현재 저장본을 확인해 주세요.'),
+  {status:response.status,code:value?.error});
+ return value;
+}
 function apply(row){
  const pin=records.get(row.customerCode);
  const currentAddressHash=row.currentAddressHash||row.customerRegistryAddressHash;
@@ -55,13 +67,39 @@ function apply(row){
  }
  return row;
 }
-async function refresh(){
- if(refreshing)return refreshingOwner===generation?refreshing:refreshing.catch(()=>{}).then(refresh);const owner=generation;refreshingOwner=owner;
- refreshing=(async()=>{const value=await request(base+'/projection');if(owner!==generation)return;const next=new Map();
+function refresh({restart=false}={}){
+ if(projectionRead&&!restart)return projectionRead.task;
+ projectionRead?.controller.abort();
+ const controller=new AbortController();
+ const flight={controller};
+ projectionRead=flight;
+ const read=()=>request(base+'/projection',{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(25000)])});
+ flight.task=(async()=>{
+  let value;
+  try{value=await read();}
+  catch(error){
+   if(controller.signal.aborted||!(error.name==='TimeoutError'||error.name==='TypeError'||[408,500,502,503,504].includes(error.status)))throw error;
+   await new Promise(resolve=>setTimeout(resolve,650));
+   controller.signal.throwIfAborted();
+   value=await read();
+  }
+  if(projectionRead!==flight)return;
+  const next=new Map();
   if(!Array.isArray(value.data)||value.data.length>15000)throw Error('위치 응답 형식을 확인할 수 없습니다.');
   for(const r of value.data){if(!/^[A-Z]\d+$/.test(r.customerCode)||next.has(r.customerCode)||!['MANUAL_CONFIRMED','ADDRESS_CHANGED_REVIEW_REQUIRED'].includes(r.resolutionStatus)||r.resolutionStatus==='MANUAL_CONFIRMED'&&!(Number.isFinite(r.latitude)&&r.latitude>=33&&r.latitude<=39.5&&Number.isFinite(r.longitude)&&r.longitude>=124&&r.longitude<=132))throw Error('위치 응답 형식을 확인할 수 없습니다.');next.set(r.customerCode,r);}
   records=next;projectionVerified=true;projectionStatus.hidden=true;projectionStatus.textContent='';bridge.refreshManualCoordinates();renderTargets();
- })();try{await refreshing;}catch(error){if(owner===generation){projectionVerified=false;projectionStatus.hidden=false;projectionStatus.textContent='수동 저장 위치를 확인하지 못했습니다. 현재 지도 위치의 출처는 재확인이 필요합니다.';window.dispatchEvent(new Event('map-manual-projection-failed'));}throw error;}finally{refreshing=null;}
+ })().catch(error=>{
+  if(projectionRead!==flight||controller.signal.aborted)return;
+  projectionVerified=false;
+  if(error.status!==401){
+   projectionStatus.textContent=records.size?'마지막으로 확인한 수동 저장 위치를 표시 중입니다.':'수동 저장 위치를 불러오지 못했습니다.';
+   button('다시 확인',projectionStatus,()=>void refresh().catch(()=>{}));
+   projectionStatus.hidden=false;
+  }
+  window.dispatchEvent(new Event('map-manual-projection-failed'));
+  throw error;
+ }).finally(()=>{if(projectionRead===flight)projectionRead=null;});
+ return flight.task;
 }
 function close(){generation++;pending?.abort();pending=null;touchClose?.();touchClose=null;edit=null;panel.hidden=true;panel.replaceChildren();document.body.classList.remove('manualPinEditing');if(marker)marker.setMap(null);marker=null;if(mapClick&&bridge.state.map)kakao.maps.event.removeListener(bridge.state.map,'click',mapClick);mapClick=null;ignoreClickUntil=0;}
 function bindTouchPin(map){
@@ -109,7 +147,7 @@ async function save(action='save',targetRevision){
   const query=$('#manualPinSearchAddress').value.trim();edit.requestBody??={originalAddressHash:edit.data.originalAddressHash,expectedRevision:edit.data.revision,requestId:crypto.randomUUID(),...(action==='save'?{...edit.point,verificationKind:$('#manualPinVerification').value,correctedSearchAddress:query!==edit.data.originalAddress?query:''}:{targetRevision})};
   await request(base+'/'+code+'/'+action,{method:'POST',headers:{'content-type':'application/json','x-map-pin-csrf':edit.csrf},body:JSON.stringify(edit.requestBody),signal:pending.signal});
   if(owner!==generation)return;
-  await refresh();if(owner!==generation)return;close();bridge.selectNavigationStore(code);channel?.postMessage('changed');
+  await refresh({restart:true});if(owner!==generation)return;close();bridge.selectNavigationStore(code);channel?.postMessage('changed');
  }catch(e){if(owner===generation)$('#manualPinMessage').textContent=e.message;}finally{if(owner===generation)$('#manualPinSave').disabled=!edit?.pointReady||!edit.data.canWrite;}
 }
 async function open(code,{searchNow=false}={}){
@@ -146,9 +184,9 @@ function renderTargets(){
 function attach(){const code=bridge.state.selected?.customerCode;if(!code||!$('#detail .detailBody')||$('#manualPinEdit'))return;const b=button('지도에서 위치 수정',$('#detail .detailBody'),()=>open(code));b.id='manualPinEdit';if(records.get(code)?.resolutionStatus==='MANUAL_CONFIRMED')b.textContent='핀 위치 수정';}
 window.MapManualPins=Object.freeze({apply,open,refresh,verified:()=>projectionVerified});
 window.addEventListener('map-store-selected',e=>{if(edit&&e.detail?.customerCode&&edit.code!==e.detail.customerCode)close();queueMicrotask(attach);});
-window.addEventListener('map-stores-replaced',()=>{renderTargets();if(!refreshing)void refresh().catch(()=>{});});
+window.addEventListener('map-stores-replaced',()=>{renderTargets();if(!projectionRead)void refresh().catch(()=>{});});
 window.addEventListener('map-coordinate-updated',()=>{window.MapNavigation?.sync();renderTargets();});
 window.addEventListener('map-staff-authenticated',()=>void refresh().catch(()=>{}));
-window.addEventListener('map-staff-signed-out',()=>{projectionVerified=false;projectionStatus.hidden=true;close();records.clear();bases=new WeakMap();list?.querySelector('.manualPinPending').replaceChildren();list?.querySelector('.manualPinResolved').replaceChildren();});
-channel?.addEventListener('message',e=>{if(e.data==='changed'&&document.body.dataset.mapStaffState==='authenticated')void refresh().catch(()=>{});});
-window.addEventListener('pagehide',()=>{close();channel?.close();},{once:true});renderTargets();void refresh().catch(()=>{});
+window.addEventListener('map-staff-signed-out',()=>{projectionRead?.controller.abort();projectionRead=null;projectionVerified=false;projectionStatus.hidden=true;projectionStatus.textContent='';close();records.clear();bases=new WeakMap();list?.querySelector('.manualPinPending').replaceChildren();list?.querySelector('.manualPinResolved').replaceChildren();});
+channel?.addEventListener('message',e=>{if(e.data==='changed'&&document.body.dataset.mapStaffState==='authenticated')void refresh({restart:true}).catch(()=>{});});
+window.addEventListener('pagehide',()=>{projectionRead?.controller.abort();close();channel?.close();},{once:true});renderTargets();void refresh().catch(()=>{});

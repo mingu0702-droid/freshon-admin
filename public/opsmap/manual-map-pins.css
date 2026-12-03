@@ -3,3 +3,5 @@
 /* Leave the actual map available for picking while keeping selection in memory. */
 body.manualPinEditing #detailSection{visibility:hidden;pointer-events:none}
 body.manualPinEditing #map{touch-action:none}
+#manualPinProjectionStatus{padding:0 14px;margin:10px 0;color:#63758c;font-size:12px;line-height:1.5}
+#manualPinProjectionStatus button{margin-left:6px;padding:2px 6px;border:1px solid #ccd7e5;border-radius:5px;background:#fff;color:#173b67;font:inherit}

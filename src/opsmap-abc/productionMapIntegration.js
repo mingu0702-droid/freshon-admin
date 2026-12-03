@@ -107,7 +107,7 @@ export function mountProductionMapApi(app,{
   app.use('/api/map-phase2b/private',(req,res,next)=>stageOnly&&
     (req.path==='/stage-address-evidence'||req.path==='/shadow-coverage/point'||req.path==='/map-sdk-config'&&req.query.sdkOnly==='1'||
       (req.method==='GET'&&/^\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search|dispatch-density)$/.test(req.path))||
-      (req.method==='GET'&&req.path==='/dated-delivery')||(req.method==='POST'&&req.path==='/address-lookup'))
+      (req.method==='GET'&&['/dated-delivery','/manual-pins/projection'].includes(req.path))||(req.method==='POST'&&req.path==='/address-lookup'))
     ? requireStageRead(req,res,next) : mapStaff.requireStaff(req,res,next));
   mountCurrentCustomerDetailRoute(app,{requireStaff:mapStaff.requireStaff,previewEnabled,callHub,env});
   app.get('/api/map-phase2b/private/map-sdk-config',async(req,res)=>{

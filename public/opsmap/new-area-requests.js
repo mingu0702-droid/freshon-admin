@@ -83,7 +83,7 @@
           if (signal?.aborted) throw signal.reason;
           if (stopped) throw stopped;
           if (!enabled()) throw failure('GEOCODING_DISABLED');
-          try { return await lookup(address, signal); }
+          try { return await lookup(address, signal, queries); }
           catch (error) {
             if (addressProviderUnavailable(error)||stopsExternal(error)||
                 [401,403,429].includes(error?.status)||[401,403,429].includes(error?.providerHttp)) stopped=error;

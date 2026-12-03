@@ -126,6 +126,28 @@ test('temporary, invalid, deleted and delivery-only coordinates cannot provide 5
   assert.equal(row.reason,'등록 매장 좌표 확인 필요');
   assert.equal(f.judgeNewAreaPoint({address:near.address},{lat:NaN,lng:127}).reason,'주소 확인 필요');
 });
+
+test('regional evidence rules out remote coordinate gaps but holds gaps near a boundary or without an address',()=>{
+  const ui=globalThis.MapPeriodUi;
+  const d=ui.areaMissingLocationEnvelope('대구 서구 합성로 1');
+  const i=ui.areaMissingLocationEnvelope('인천광역시 연수구 합성로 1');
+  assert.ok(d&&i);
+  assert.equal(ui.areaMissingLocationEnvelope('확인할 수 없는 주소'),null);
+  const point={lat:35.86,lng:128.55};
+  const coverage={dispatchComplete:true,missingEnvelopes:new Map([[i,19]]),unlocatedRegion:0};
+  assert.equal(ui.areaLocationCoverage(point,coverage).complete,true);
+  assert.equal(ui.areaLocationCoverage(point,{...coverage,dispatchComplete:false}).complete,false);
+  assert.equal(ui.areaLocationCoverage(point,{...coverage,unlocatedRegion:1}).complete,false);
+  coverage.missingEnvelopes.set(d,2);
+  assert.equal(ui.areaLocationCoverage({lat:35.86,lng:d[0]-0.002},coverage).nearbyUnlocated,2);
+  assert.equal(ui.areaLocationCoverage(point,coverage).complete,false);
+  const [unlocated,outside]=ui.areaExportRows([
+    {decision:'검토',reason:'주소 복수 후보'},
+    {decision:'검토',reason:'500m 초과 · 주변 좌표 확인 필요',nearestDistanceMeters:829}
+  ]);
+  assert.equal(unlocated[3],'주소 복수 후보 · 거리 미확인');
+  assert.equal(outside[3],'500m 초과 · 주변 좌표 확인 필요 · 최근접 직선 829m');
+});
 test('completed visits, archive coverage, and nearby dispatch vehicles cannot decide O/X',()=>{
   const f=fixture(), request={address:'경기도 화성시 합성로 2'};
   const fixed={...near,lastDeliveryDate:'',lat:37.2};
@@ -439,4 +461,28 @@ test('production batch requires the batch grant and stops new provider work on a
     assert.deepEqual(Array.from(f.state.newAreaResults,row=>row.lookupState),[state,state]);
   }
   assert.equal(calls,2,'no provider call without opt-in or after a denied reservation/transport outage');
+});
+
+test('batch place names use the unified provider and stay unjudged until a position is confirmed',async()=>{
+  const origin='https://freshon-admin-1.onrender.com', generation='a'.repeat(64);
+  const f=fixture({location:{origin,href:origin},fetch:async(_url,{body})=>{
+    const {rows}=JSON.parse(body);
+    assert.deepEqual(rows,[[near.customerCode]]);
+    return Response.json({generation,data:[{status:'STORED',state:'STORED_VERIFIED',point:near}]});
+  }});
+  f.setup([],{},[near]);f.generation(generation);
+  f.window.KAKAO_MAP_CONFIG={
+    allowExternalAddressLookup:true,allowExternalBatchAddressLookup:true,allowExternalPlaceLookup:true
+  };
+  const lookups=[];
+  f.window.kakaoGeocoder={serverProxy:true,addressSearch(query,callback,{mode}){
+    lookups.push([query,mode]);
+    callback([{x:'127',y:'37.2',address_name:near.address,place_name:query}],'OK');
+  }};
+  f.node('#newAreaBatchInput').value='오산역\n'+near.customerCode;
+  await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
+  assert.deepEqual(lookups,[['오산역','place']]);
+  assert.deepEqual(Array.from(f.state.newAreaResults,row=>[row.decision,row.lookupState]),[
+    ['검토','CANDIDATE_REVIEW'],['O','STORED_VERIFIED']
+  ]);
 });

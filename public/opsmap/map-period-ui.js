@@ -157,6 +157,43 @@
     return `배차표 기준일 ${day||'미확인'} · ${status}`;
   }
   const areaDistance = km=>km<1?Math.round(km*1000)+'m':km.toFixed(1)+'km';
+  // SGIS 2025-06-30 nationwide full-resolution manifest. Union of each
+  // province's original envelopes, rounded outwards. Unknown areas stay open.
+  const areaProvinceEnvelopes = new Map([
+    ['서울 서울시 서울특별시',[126.76,37.42,127.19,37.71]],
+    ['부산 부산시 부산광역시',[128.76,34.88,129.31,35.39]],
+    ['대구 대구시 대구광역시',[128.35,35.60,128.91,36.33]],
+    ['인천 인천시 인천광역시',[124.60,36.92,126.80,37.99]],
+    ['광주 광주시 광주광역시',[126.64,35.05,127.03,35.26]],
+    ['대전 대전시 대전광역시',[127.24,36.18,127.56,36.51]],
+    ['울산 울산시 울산광역시',[128.97,35.32,129.47,35.73]],
+    ['세종 세종시 세종특별자치시',[127.12,36.40,127.42,36.74]],
+    ['경기 경기도',[126.37,36.89,127.85,38.29]],
+    ['강원 강원도 강원특별자치도',[127.09,37.02,129.37,38.62]],
+    ['충북 충청북도',[127.27,36.01,128.66,37.26]],
+    ['충남 충청남도',[125.54,35.97,127.64,37.09]],
+    ['전북 전라북도 전북특별자치도',[125.96,35.29,127.92,36.16]],
+    ['전남 전라남도 전남광주통합특별시',[125.07,33.96,127.91,35.49]],
+    ['경북 경상북도',[127.79,35.56,131.88,37.56]],
+    ['경남 경상남도',[127.57,34.49,129.22,35.91]],
+    ['제주 제주도 제주특별자치도',[126.14,33.11,126.98,34.02]]
+  ].flatMap(([names,box])=>names.split(' ').map(name=>[name,box])));
+  function areaMissingLocationEnvelope(address) {
+    if(!root.Phase2bUi.parseAddress?.(address).base)return null;
+    const [province,municipality]=String(address).normalize('NFKC').trim().split(/\s+/);
+    if(!/(?:시|군|구)$/.test(municipality||'')&&!/^(?:세종|세종시|세종특별자치시)$/.test(province))return null;
+    return areaProvinceEnvelopes.get(province)||null;
+  }
+  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion}) {
+    const radians=Math.PI/180, angle=0.5/6371;
+    // Bounding the search disk includes both regions when it crosses a border.
+    const lat=angle/radians+1e-9, lng=Math.asin(Math.sin(angle)/Math.cos(point.lat*radians))/radians+1e-9;
+    let nearbyUnlocated=0;
+    for(const [[west,south,east,north],count] of missingEnvelopes){
+      if(point.lng+lng>=west&&point.lng-lng<=east&&point.lat+lat>=south&&point.lat-lat<=north)nearbyUnlocated+=count;
+    }
+    return {complete:dispatchComplete&&nearbyUnlocated===0&&unlocatedRegion===0,dispatchComplete,nearbyUnlocated,unlocatedRegion};
+  }
   function areaVehicleLabel({vehicle,center}) {
     const depot={osan:'오산',yeongnam:'영남',honam:'호남'}[center]||'센터 미확인';
     return root.Phase2bUi.normalizeVehicleLabel(vehicle)+' ('+depot+')';
@@ -169,8 +206,11 @@
     const date=/^\d{4}-\d{2}-\d{2}$/.test(applyDate||'')?Number(applyDate.slice(5,7))+'-'+Number(applyDate.slice(8)):'';
     return rows.map(row=>{
       const decision=['O','X'].includes(row.decision)?row.decision:'검토필요';
-      const reason=row.lookupError||row.lookupState==='LOOKUP_BLOCKED'?String(row.evidence||row.reason||'조회 실패'):
-        decision==='검토필요'?'검토필요':String(row.reason||'').replace('배송동선 맞지 않음','배송동선 맞지않음');
+      const reviewReason=row.lookupError||row.lookupState==='LOOKUP_BLOCKED'
+        ?row.evidence||row.reason||'조회 실패':row.reason||'확인 자료 부족';
+      const reason=decision==='검토필요'
+        ?[reviewReason,Number.isFinite(row.nearestDistanceMeters)?'최근접 직선 '+row.nearestDistanceMeters.toLocaleString('ko-KR')+'m':'거리 미확인'].join(' · ')
+        :String(row.reason||'').replace('배송동선 맞지 않음','배송동선 맞지않음');
       const assigned=row.nearestDispatch||[];
       const vehicleNames=assigned.map(item=>root.Phase2bUi.normalizeVehicleLabel(item.vehicle));
       const weekdays=assigned.map((item,index)=>vehicleNames[index]+' '+areaDispatchDays(item)).join(' ');
@@ -222,5 +262,6 @@
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
     regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaTsv,
+    areaMissingLocationEnvelope, areaLocationCoverage,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);

@@ -5178,7 +5178,7 @@
     }
     if(!address){
       if(code)return (await stageBatchAddressEvidence([row],signal,requestId))[0];
-      return {status:'ADDRESS_NOT_MATCHED'};
+      return {status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'};
     }
     try{
       const saved=(await stageBatchAddressEvidence([row],signal,requestId))[0];
@@ -5194,15 +5194,16 @@
     }catch(error){return {error:error.code||error.message,httpStatus:error.status};}
   }
   async function judgeStoredBatchAreaRow(row,evidence,batch){
-    if(!batch.lookupAddress||evidence?.state!=='SOURCE_NOT_COVERED'||evidence.status!=='ADDRESS_NOT_MATCHED'){
-      return judgeStageAreaRow(row,evidence,batch);
-    }
-    const queries=NewAreaRequests.addressQueries(row.address,Phase2bUi.addressVariants);
-    if(!queries.length||queries.some(query=>query.length>200||!completeAddressRegion(query))){
+    const address=row.address.normalize('NFKC').replace(/\s+/g,' ').trim();
+    const addressQueries=NewAreaRequests.addressQueries(address,Phase2bUi.addressVariants,{historicCatalog:true});
+    const keywordInput=row.inputKind==='UNPARSED'&&address.length>=2&&address.length<=200&&/[가-힣a-z]/i.test(address);
+    const notMatched=evidence?.state==='SOURCE_NOT_COVERED'&&evidence.status==='ADDRESS_NOT_MATCHED';
+    if(!batch.lookupAddress||!(notMatched||keywordInput&&evidence?.status==='INVALID_ADDRESS')||
+      (!addressQueries.length&&!keywordInput)||addressQueries.some(query=>query.length>200)){
       return judgeStageAreaRow(row,evidence,batch);
     }
     try {
-      const point=await batch.lookupAddress(row.address,queries);
+      const point=await batch.lookupAddress(address,addressQueries.length?addressQueries:[address]);
       if(point?.candidates)return judgeStageAreaRow(row,{status:'OFFICIAL_ADDRESS_AMBIGUOUS',points:point.candidates},batch);
       if(point)return judgeStageAreaRow(row,{status:'OFFICIAL',state:'EXTERNAL_VERIFIED',point},batch);
       return judgeStageAreaRow(row,evidence,batch);
@@ -5289,7 +5290,8 @@
     if((generation||usesNightDispatchOperating())&&newAreaLocationsMemo?.version===version&&newAreaLocationsMemo.registry===registry)return newAreaLocationsMemo.locations;
     const current=stageRegistrationOnly(),operating=usesNightDispatchOperating();
     const registeredRows=operating?nightOperatingRows(registry):registry.filter(newAreaRegistered);
-    const locationRows=[];
+    const locationRows=[],missingEnvelopes=new Map();
+    let unlocatedRegion=0;
     const centers=Object.create(null),totals={registered:0,verifiedCoordinates:0,compared:0};
     for(const store of registeredRows){
       const code=store.customerCode||store.code;
@@ -5302,7 +5304,12 @@
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
       const point=current?(hasVerifiedStageStorePoint(registered)?registered:null):
         newAreaCoordinate(registered,{fixedOnly:true});
-      if(!point)continue;
+      if(!point){
+        const box=operating&&current&&MapPeriodUi.areaMissingLocationEnvelope(registered.address);
+        if(box)missingEnvelopes.set(box,(missingEnvelopes.get(box)||0)+1);
+        else unlocatedRegion++;
+        continue;
+      }
       counts.verifiedCoordinates++;
       counts.compared++;
       totals.verifiedCoordinates++;
@@ -5310,12 +5317,19 @@
       locationRows.push(point);
     }
     const locationIndex=MapPeriodUi.spatialIndex(locationRows);
-    const dispatchCoverageComplete=!operating||recentOperationsState==='ready'&&recentOperationsReport?.complete&&
-      !recentOperationsReport.staleWindow&&(recentOperationsReport.latest.size===registeredRows.length||
-        [...recentOperationsReport.latest.keys()].every(code=>generalRegistryRows.has(code)||customerRegistry?.isRetired(code)));
-    const locationCoverageComplete=Boolean(generation&&(!archiveView||nationalRegistryPublished())&&dispatchCoverageComplete&&
+    const dispatchCoverageComplete=!operating||recentOperationsState==='ready'&&recentOperationsReport?.complete&&!recentOperationsReport.staleWindow;
+    if(operating&&recentOperationsReport&&recentOperationsReport.latest.size!==registeredRows.length){
+      const registeredCodes=new Set(registeredRows.map(row=>row.customerCode||row.code));
+      for(const code of recentOperationsReport.latest.keys()){
+        if(!registeredCodes.has(code)&&!customerRegistry?.isRetired(code))unlocatedRegion++;
+      }
+    }
+    const sourceComplete=Boolean(generation&&(!archiveView||nationalRegistryPublished())&&dispatchCoverageComplete&&
+      locationIndex.byCode.size===locationRows.length);
+    const locationCoverageComplete=Boolean(sourceComplete&&!unlocatedRegion&&
       (operating||locationRows.length)&&locationIndex.byCode.size===registeredRows.length);
-    const locations={locationRows:locationIndex.valid,locationIndex,locationCoverageComplete,centers,totals};
+    const locations={locationRows:locationIndex.valid,locationIndex,locationCoverageComplete,centers,totals,
+      ...(operating&&current&&{localCoverage:{dispatchComplete:sourceComplete,missingEnvelopes,unlocatedRegion}})};
     if(generation||operating)newAreaLocationsMemo={version,registry,locations};
     return locations;
   }
@@ -5402,12 +5416,18 @@
     if(exception)return {...facts,decision:'X',reason:exception,evidence:'기존 지역·시설·배송동선 제외 규칙'};
     if(facts.lookupState==='USER_SELECTED_LOCATION')return {...facts,reason:'임시 위치 선택 · 배송판정 검토',evidence:'직접 선택한 위치의 실제 주소를 확인해 주세요.'};
     const basis=operating?'최근 90일 야간 확정배차 매장':'고정 등록 매장';
-    if(!nearest&&!evidence.locationCoverageComplete)return {...facts,reason:basis+' 위치 확인 필요',
-      evidence:'검증된 비교 대상 좌표를 확인해 주세요.'};
     if(nearest?.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:operating?'NIGHT_DISPATCH_90D_500M':'FIXED_REGISTRY_500M',
       evidence:'최근접 '+basis+'까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
-    if(!evidence.locationCoverageComplete)return {...facts,reason:operating?'야간 확정배차 또는 매장 좌표 확인 필요':'등록 매장 좌표 확인 필요',
-      evidence:'좌표가 확인된 '+basis+'은 500m 밖에 있습니다. 확인되지 않은 '+(operating?'배차 자료 또는 매장 좌표':'매장 좌표')+'가 있어 배송 불가를 확정할 수 없습니다.'};
+    const coverage=evidence.localCoverage&&MapPeriodUi.areaLocationCoverage(checked,evidence.localCoverage);
+    if(!(coverage?.complete??evidence.locationCoverageComplete)){
+      const gaps=[
+        coverage&&!coverage.dispatchComplete?'90일 확정배차 자료 미확인':'',
+        coverage?.nearbyUnlocated?`반경과 겹치는 시·도의 운영 매장 좌표 미확인 ${coverage.nearbyUnlocated}곳`:'',
+        coverage?.unlocatedRegion?`주소 권역 미확인 운영 매장 ${coverage.unlocatedRegion}곳`:''
+      ].filter(Boolean).join(' · ')||(operating?'야간 확정배차 또는 매장 좌표 확인 필요':'등록 매장 좌표 확인 필요');
+      return {...facts,reason:operating?(nearest?'500m 초과':'비교 가능한 매장 좌표 없음')+' · '+gaps:gaps,
+        evidence:(nearest?`좌표 확인 매장 중 최근접 직선 ${nearestDistanceMeters}m(500m 밖)`:'검증된 비교 대상 좌표를 찾지 못했습니다.')+' · '+gaps};
+    }
     return {...facts,decision:'X',reason:'배송동선 맞지않음',
       evidence:nearest?'최근접 '+basis+'까지 반올림 전 직선거리 500m 초과':'500m 이내 '+basis+' 없음'};
   }
@@ -5812,13 +5832,16 @@
         if(!current())return;
         dispatchPending=prepareNewAreaDispatch();
         batch.stageRows=new Map(requested.map((index,i)=>[index,results[i]]));
-        if(results.some(result=>result?.status==='ADDRESS_NOT_MATCHED'&&result.state==='SOURCE_NOT_COVERED')){
+        if(results.some((result,index)=>result?.status==='ADDRESS_NOT_MATCHED'&&result.state==='SOURCE_NOT_COVERED'||
+            result?.status==='INVALID_ADDRESS'&&rows[requested[index]].inputKind==='UNPARSED')){
           await window.KakaoMapsAdapter?.refreshAddressLookup?.();
           const singleAddress=requested.length===1&&(retry||allowProvider||rows.length===1);
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
           if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
-            lookup:(address,rowSignal)=>lookupInteractiveLocation(address,rowSignal,{allowOfficial:false,timeout:20_000})});
+            lookup:(address,rowSignal,queries)=>lookupInteractiveLocation(address,rowSignal,{
+              allowOfficial:false,timeout:20_000,addressQueries:unifiedAddressQuery(address)?queries:[]
+            })});
         }
         if(!retry&&!batch.lookupAddress)fragment=document.createDocumentFragment?.()||null;
       } else dispatchPending=prepareNewAreaDispatch();
