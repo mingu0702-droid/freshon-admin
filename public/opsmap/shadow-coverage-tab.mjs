@@ -91,10 +91,10 @@ if (tabs && workspace && period && daily) {
         const style = document.createElement('link');
         style.rel = 'stylesheet';
         style.dataset.postalCoverage = '1';
-        style.href = new URL('./postal-coverage.css?v=20261204-roster-detail',import.meta.url);
+        style.href = new URL('./postal-coverage.css?v=20261204-area-camera',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261204-roster-detail');
+      return import('./postal-coverage-panel.mjs?v=20261204-area-camera');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;

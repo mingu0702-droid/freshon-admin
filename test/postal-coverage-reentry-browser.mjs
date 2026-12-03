@@ -242,6 +242,9 @@ try {
   assert.equal(await roster.evaluate(node=>node.open),true);
   for(const field of ['S123','106호','월 수','2026-11-25','12m','4회'])await roster.getByText(field,{exact:true}).waitFor();
   assert.equal(await page.locator('.postal-operating-pin').count(),1);
+  const routePin=page.locator('.postal-operating-pin[data-vehicle="106"]');
+  assert.equal(await routePin.locator('.pin').textContent(),'106');
+  assert.equal(await routePin.getAttribute('aria-pressed'),'false');
   const beforeStoreSelect=viewportReads.length;
   await store.click();
   await page.locator('.postal-store-callout').getByRole('heading',{name:'검증 매장'}).waitFor();

@@ -531,7 +531,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
     const row = opened.scope.groups.get(id);
     const area = row?.place ?? findArea(opened.areas, id);
     if (!area) return null;
-    return { id: postalText(id), location: area.location, areaKm2: area.areaKm2, status: row?.status || 'UNKNOWN',
+    return { id: postalText(id), location: area.location, box: area.box, areaKm2: area.areaKm2, status: row?.status || 'UNKNOWN',
       visits: row?.visits || 0, registered: row?.registered || 0, visitedStores: row?.visited.size || 0,
       latest: row?.latest || null, density: row?.density || 0, vehicles: [...(row?.vehicles || [])].sort(),
       newActive: row?.newActive || 0, newUnknown: row?.newUnknown || 0, newZero: row?.newZero || 0, held: row?.held || 0 };

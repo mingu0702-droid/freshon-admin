@@ -89,11 +89,13 @@
 .postal-store-fields dd { margin: 0; font-weight: 650; color: #172d4c; overflow-wrap: anywhere; }
 .postal-coverage .postal-store-more { font-size: 11px; min-height: 24px; }
 .postal-store-callout .postal-store-more { margin: 0 6px 6px; }
-.postal-coverage button.postal-operating-pin {
+.postal-coverage button.postal-operating-pin:not(.approvedMarker) {
   width: 22px; height: 22px; min-height: 22px; padding: 0; border: 2px solid white; border-radius: 50% 50% 50% 2px;
   background: #1c5ed5; color: #fff; font-size: 12px; line-height: 16px; box-shadow: 0 1px 4px #183d74b3;
 }
-.postal-coverage button.postal-operating-pin[aria-pressed="true"] { background: #143d90; outline: 2px solid #75a7ff; }
+.postal-coverage .postal-operating-pin.approvedMarker { min-height: 0; }
+.postal-coverage .postal-operating-pin[aria-pressed="true"] .pin,
+.postal-coverage .postal-operating-pin:not(.approvedMarker)[aria-pressed="true"] { outline: 2px solid #75a7ff; outline-offset: 2px; }
 .postal-dispatch-callout { position: relative; width: 218px; white-space: normal; box-shadow: 0 4px 13px #172c4c45; }
 .postal-store-detail-inset { position: absolute; z-index: 4; right: 10px; bottom: 48px; width: min(230px,calc(100% - 20px)); max-height: calc(100% - 64px); overflow: auto; }
 .postal-dispatch-callout .postal-dispatch-caption { margin: 6px 8px 0; padding: 4px 7px; border-radius: 4px; background: #e9f1ff; font-weight: 700; }

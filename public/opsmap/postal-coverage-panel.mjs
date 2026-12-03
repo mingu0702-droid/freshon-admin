@@ -1,4 +1,4 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261204-roster-detail';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261204-area-camera';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
 import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';
@@ -470,23 +470,24 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     if (area) collapse(false);
   }
 
-  function pickArea(area, location, label) {
+  function pickArea(area, location, label, {mapClick=false,keepCamera=false}={}) {
     const point = location || area?.location;
     selectedOperatingCode=null;
     selectedPoint=location||null;
     selectedLabel=label||null;
     const radius = Number(find('coverageRadius').value);
-    if (point && map) {
-      map.focus(point, null, location ? radius : 0);
-      const {box}=map.viewport(), [lat,lng]=point;
+    if (point && map && !keepCamera) {
+      if(dispatchDensity()&&(mapClick||!location))map.focusArea(area,{mapClick});
+      else map.focus(point,null,location?radius:0);
+      const {box}=map.viewport(),[lat,lng]=point;
       // When Kakao has already set the detailed camera, request its
       // boundaries before the independent area-detail requests.
-      if (postalTilesLevel(box)==='detail' && lng>=box[0] && lat>=box[1] && lng<=box[2] && lat<=box[3]) void readView();
+      if(postalTilesLevel(box)==='detail'&&lng>=box[0]&&lat>=box[1]&&lng<=box[2]&&lat<=box[3])void readView();
     }
     if (location) map?.point(location, radius);
     areaCard(area);
   }
-  async function choosePoint(location, fromSearch = false, signal, label) {
+  async function choosePoint(location, {fromSearch=false,signal,label,keepCamera=false}={}) {
     if (!active || !map) return;
     detailRead?.abort();
     const request = detailRead = new AbortController();
@@ -506,12 +507,12 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       } else if (fromSearch&&dispatchDensity()) {
         selectedOperatingCode=null;selectedPoint=location;selectedLabel=label||null;areaCard(data.area);
       } else if (fromSearch) pickArea(data.area,location,label);
-      else if(dispatchDensity())pickArea(data.area,location);
+      else if(dispatchDensity())pickArea(data.area,location,label,{mapClick:!keepCamera,keepCamera});
       else areaCard(data.area);
     } catch (error) {
       if (active && detailRead === request && !signal?.aborted && !request.signal.aborted) {
         if (error.status === 409) void readView(true);
-        message('우편번호 구역을 확인하지 못했습니다.', () => void choosePoint(location, fromSearch));
+        message('우편번호 구역을 확인하지 못했습니다.', () => void choosePoint(location,{fromSearch,label,keepCamera}));
       }
     }
   }
@@ -729,10 +730,10 @@ export function createCoveragePanel({ workspace, header, openStore }) {
           return;
         }
         if (!row.location) { searchResults.replaceChildren(node('p', '등록 매장의 위치와 우편번호 연결을 확인해 주세요.')); return; }
-        if (row.kind === 'store' && Number(find('coverageRadius').value)) void choosePoint(row.location, true, signal,row.address||row.name);
+        if (row.kind === 'store' && Number(find('coverageRadius').value)) void choosePoint(row.location,{fromSearch:true,signal,label:row.address||row.name});
         else if (row.area || row.kind === 'area') pickArea(row.area || row, row.kind === 'store' ? row.location : null,row.address||null);
-        else if (row.kind === 'region') { map.focus(row.location, row.bounds); void choosePoint(row.location, false, signal); }
-        else void choosePoint(row.location, true, signal,row.address||row.name);
+        else if (row.kind === 'region') { map.focus(row.location,row.bounds);void choosePoint(row.location,{signal,keepCamera:true}); }
+        else void choosePoint(row.location,{fromSearch:true,signal,label:row.address||row.name});
       };
       return button;
     });

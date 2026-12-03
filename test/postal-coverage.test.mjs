@@ -7,7 +7,7 @@ import { applyPostalAssignmentReview, classifyPostalZone, createScope, encodePos
   POSTAL_DENSITY_HIGH } from '../src/shadowCoverage/postal.js';
 import { mountPostalCoverage } from '../src/shadowCoverage/postalRoutes.js';
 import { datesFor } from '../src/shadowCoverage/coverageFiles.js';
-import { createPostalGeometryReader, postalWorldProjection } from '../public/opsmap/postal-coverage-map.mjs';
+import { createPostalGeometryReader, postalAreaCameraLevel, postalWorldProjection } from '../public/opsmap/postal-coverage-map.mjs';
 import { coverageCenterBounds } from '../public/opsmap/coverage-center-viewport.mjs';
 import { decodePostalOverview, decodePostalTile, encodePostalZone, exactPostalPosition, postalText, postalTilePosition, postalTilesLevel,
   POSTAL_AREA_BYTES, splitPostalBootstrap, unpackPostalBootstrap } from '../public/opsmap/postal-geometry.mjs';
@@ -15,6 +15,16 @@ import { decodePostalOverview, decodePostalTile, encodePostalZone, exactPostalPo
 const outer = [[127,37],[127.05,37],[127.05,37.05],[127,37.05],[127,37]];
 const hole = [[127.01,37.01],[127.03,37.01],[127.03,37.03],[127.01,37.03],[127.01,37.01]];
 const zone = { id:'01234', bbox:[127,37,127.05,37.05] };
+
+test('postal selection limits zoom from far away and preserves the current detail zoom',()=>{
+  const nation={box:[123,32,134,40],level:13};
+  const target=[127,37,127.018,37.018];
+  assert.equal(postalAreaCameraLevel(nation,target,true),9);
+  assert.equal(postalAreaCameraLevel(nation,target,false),6);
+  assert.equal(postalAreaCameraLevel({box:[126.7,36.8,127.4,37.2],level:8},target,true),5);
+  assert.equal(postalAreaCameraLevel({box:[126.9,36.9,127.3,37.3],level:7},[127,37,127.18,37.18],true),7);
+  assert.equal(postalAreaCameraLevel({box:[126.98,36.98,127.02,37.02],level:3},target,true),3);
+});
 
 test('density uses area and a fixed inclusive threshold, evidence separates candidate from unknown', () => {
   assert.equal(POSTAL_DENSITY_HIGH, 100);

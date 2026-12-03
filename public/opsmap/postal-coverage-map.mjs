@@ -195,6 +195,16 @@ export function createPostalGeometryReader(api) {
   };
 }
 
+export function postalAreaCameraLevel({box,level}, areaBox, mapClick) {
+  const minimum=5;
+  if(level<=minimum)return level;
+  const ratio=areaBox?Math.max(
+    (areaBox[2]-areaBox[0])/(box[2]-box[0]),
+    (areaBox[3]-areaBox[1])/(box[3]-box[1])):0;
+  const fit=ratio>0?level+Math.ceil(Math.log2(ratio/.55)):minimum;
+  return Math.min(level,Math.max(minimum,mapClick?level-4:minimum,fit));
+}
+
 export function createPostalMap(host, maps, { idle, select }) {
   const base = new maps.Map(host, { center: new maps.LatLng(36.12, 127.92), level: 13 });
   const surface = document.createElement('canvas');
@@ -458,6 +468,18 @@ export function createPostalMap(host, maps, { idle, select }) {
       }
       idle();
     },
+    focusArea(area, {mapClick=false}={}) {
+      const current=viewport(), bounds=area.box;
+      const location=bounds
+        ? [(bounds[1]+bounds[3])/2,(bounds[0]+bounds[2])/2] : area.location;
+      if(!location)return;
+      const next=postalAreaCameraLevel(current,bounds,mapClick);
+      const [lat,lng]=location;
+      if(next===current.level&&(mapClick||intersects(current.box,[lng,lat,lng,lat])))return;
+      if(next!==current.level)base.setLevel(next);
+      base.setCenter(new maps.LatLng(lat,lng));
+      idle();
+    },
     zoom(delta) { base.setLevel(Math.max(1, Math.min(14, base.getLevel() + delta))); idle(); },
     point(location, radius = 0) {
       marker?.setMap(null);
@@ -485,11 +507,23 @@ export function createPostalMap(host, maps, { idle, select }) {
         const pin=document.createElement('button');
         pin.type='button';
         pin.className='postal-operating-pin';
-        pin.setAttribute('aria-label',row.name||row.code);
+        const vehicle=row.baseVehicle;
+        const title=[row.name||row.code,vehicle&&globalThis.Phase2bUi?.normalizeVehicleLabel(vehicle)].filter(Boolean).join(' · ');
+        pin.setAttribute('aria-label',title);
         pin.setAttribute('aria-pressed','false');
-        pin.title=row.name||row.code;
-        pin.textContent='▦';
-        pin.onclick=()=>selectStore(row);
+        pin.title=title;
+        if(vehicle) {
+          pin.classList.add('marker','approvedMarker');
+          pin.dataset.vehicle=vehicle;
+          const shape=document.createElement('div'),label=document.createElement('span');
+          shape.className='pin';
+          shape.style.setProperty('--pin',globalThis.Phase2bUi?.vehicleColor(vehicle)||'#1c5ed5');
+          const special=/신규$|보류$/.test(vehicle);
+          if(special)label.className='pinStatus';
+          label.textContent=special?vehicle.slice(0,-2)+'\n'+vehicle.slice(-2):vehicle;
+          shape.append(label);pin.append(shape);
+        }else pin.textContent='▦';
+        pin.onclick=event=>{event.stopPropagation();maps.event.preventMap?.();selectStore(row);};
         const overlay=new maps.CustomOverlay({position:new maps.LatLng(row.lat,row.lng),content:pin,
           zIndex:32,yAnchor:1,clickable:true});
         overlay.setMap(base);
