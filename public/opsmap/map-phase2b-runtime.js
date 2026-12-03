@@ -55,6 +55,7 @@
   function purgeStaffData(){
     recentOperationsState='loading';recentOperationsSearchCode='';
     recentOperationsReport=recentOperationsFlight=recentOperationsSelection=null;recentOperationsNextRead=0;
+    newAreaLocalityLoad?.controller.abort();newAreaLocalityLoad=newAreaLocality=null;
     syncRecentOperationsUi();
     liveAddressLocations?.clear();
     if(addressScheduleFrame!==null)cancelAnimationFrame(addressScheduleFrame);
@@ -4501,6 +4502,9 @@
     else afterSearchPaint(()=>{
       if(state.virtual===row)renderSearchTemporaryNearby(row);
     });
+    if(!newAreaLocality)void prepareNewAreaLocality()?.then(ready=>{
+      if(ready&&state.virtual===row)renderSearchTemporaryNearby(row);
+    });
   }
 
   function temporaryDistanceActions() {
@@ -5250,6 +5254,25 @@
       lookupError:failed,lookupHttpStatus:http,officialRoad:evidence?.officialRoad,officialLot:evidence?.officialLot};
   }
   let newAreaRegistryMemo=null,newAreaLocationsMemo=null,newAreaEvidenceMemo=null,areaCoordinateRevision=0;
+  let newAreaLocality=null,newAreaLocalityLoad=null;
+  function prepareNewAreaLocality(){
+    if(!usesNightDispatchOperating()||!stageRegistrationOnly())return null;
+    if(newAreaLocality)return Promise.resolve(newAreaLocality);
+    if(newAreaLocalityLoad)return newAreaLocalityLoad.task;
+    const controller=new AbortController(), flight={controller};
+    newAreaLocalityLoad=flight;
+    flight.task=(async()=>{
+      const url=new URL('assets/new-area-localities-v1.json.gz',location.href);
+      const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+      if(!response.ok||!response.body)return null;
+      const body=response.body.pipeThrough(new DecompressionStream('gzip'));
+      const result=MapPeriodUi.prepareAreaLocalityEvidence(await new Response(body).json());
+      if(!result||newAreaLocalityLoad!==flight||controller.signal.aborted)return null;
+      newAreaLocality=result;newAreaLocationsMemo=newAreaEvidenceMemo=null;
+      return result;
+    })().catch(()=>null).finally(()=>{if(newAreaLocalityLoad===flight)newAreaLocalityLoad=null;});
+    return flight.task;
+  }
   function newAreaRegistered(row) {
     return row.customerRegistryStatus!=='DELETED'&&!row.deliveryOnly&&!row.raw?.deliveryOnly;
   }
@@ -5291,7 +5314,7 @@
     const current=stageRegistrationOnly(),operating=usesNightDispatchOperating();
     const registeredRows=operating?nightOperatingRows(registry):registry.filter(newAreaRegistered);
     const locationRows=[],missingEnvelopes=new Map();
-    let unlocatedRegion=0;
+    let unlocatedRegion=0,unlinkedCustomers=0;
     const centers=Object.create(null),totals={registered:0,verifiedCoordinates:0,compared:0};
     for(const store of registeredRows){
       const code=store.customerCode||store.code;
@@ -5302,10 +5325,10 @@
       totals.registered++;
       const registered=store.customerCode===code&&store.customerName
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
-      const point=current?(hasVerifiedStageStorePoint(registered)?registered:null):
+      const point=current?(hasVerifiedStageStorePoint(registered)?registered:operating?newAreaLocality?.verifiedBuilding(registered):null):
         newAreaCoordinate(registered,{fixedOnly:true});
       if(!point){
-        const box=operating&&current&&MapPeriodUi.areaMissingLocationEnvelope(registered.address);
+        const box=operating&&current&&(newAreaLocality?.forStore(registered)||MapPeriodUi.areaMissingLocationEnvelope(registered.address));
         if(box)missingEnvelopes.set(box,(missingEnvelopes.get(box)||0)+1);
         else unlocatedRegion++;
         continue;
@@ -5321,15 +5344,15 @@
     if(operating&&recentOperationsReport&&recentOperationsReport.latest.size!==registeredRows.length){
       const registeredCodes=new Set(registeredRows.map(row=>row.customerCode||row.code));
       for(const code of recentOperationsReport.latest.keys()){
-        if(!registeredCodes.has(code)&&!customerRegistry?.isRetired(code))unlocatedRegion++;
+        if(!registeredCodes.has(code)&&!customerRegistry?.isRetired(code))unlinkedCustomers++;
       }
     }
     const sourceComplete=Boolean(generation&&(!archiveView||nationalRegistryPublished())&&dispatchCoverageComplete&&
       locationIndex.byCode.size===locationRows.length);
-    const locationCoverageComplete=Boolean(sourceComplete&&!unlocatedRegion&&
+    const locationCoverageComplete=Boolean(sourceComplete&&!unlocatedRegion&&!unlinkedCustomers&&
       (operating||locationRows.length)&&locationIndex.byCode.size===registeredRows.length);
     const locations={locationRows:locationIndex.valid,locationIndex,locationCoverageComplete,centers,totals,
-      ...(operating&&current&&{localCoverage:{dispatchComplete:sourceComplete,missingEnvelopes,unlocatedRegion}})};
+      ...(operating&&current&&{localCoverage:{dispatchComplete:sourceComplete,missingEnvelopes,unlocatedRegion,unlinkedCustomers}})};
     if(generation||operating)newAreaLocationsMemo={version,registry,locations};
     return locations;
   }
@@ -5422,8 +5445,9 @@
     if(!(coverage?.complete??evidence.locationCoverageComplete)){
       const gaps=[
         coverage&&!coverage.dispatchComplete?'90일 확정배차 자료 미확인':'',
-        coverage?.nearbyUnlocated?`반경과 겹치는 시·도의 운영 매장 좌표 미확인 ${coverage.nearbyUnlocated}곳`:'',
-        coverage?.unlocatedRegion?`주소 권역 미확인 운영 매장 ${coverage.unlocatedRegion}곳`:''
+        coverage?.nearbyUnlocated?`500m 안에 있을 수 있는 운영 매장 좌표 미확인 ${coverage.nearbyUnlocated}곳`:'',
+        coverage?.unlocatedRegion?`주소 권역 미확인 운영 매장 ${coverage.unlocatedRegion}곳`:'',
+        coverage?.unlinkedCustomers?`등록 주소 미연결 배차 고객 ${coverage.unlinkedCustomers}곳`:''
       ].filter(Boolean).join(' · ')||(operating?'야간 확정배차 또는 매장 좌표 확인 필요':'등록 매장 좌표 확인 필요');
       return {...facts,reason:operating?(nearest?'500m 초과':'비교 가능한 매장 좌표 없음')+' · '+gaps:gaps,
         evidence:(nearest?`좌표 확인 매장 중 최근접 직선 ${nearestDistanceMeters}m(500m 밖)`:'검증된 비교 대상 좌표를 찾지 못했습니다.')+' · '+gaps};
@@ -5820,7 +5844,7 @@
         // Prepare the fixed registry while the one protected address request is in flight.
         if(requested.length>1&&snapshotMeta?.sourceGeneration)newAreaLocations();
         prepareMs=performance.now()-prepareStarted;
-        const results=await evidence;
+        const [results]=await Promise.all([evidence,prepareNewAreaLocality()]);
         addressMs=Math.round(performance.now()-addressStarted);
         const conflict=results.some(result=>NewAreaRequests.storedAddressConflict(result));
         if(!retry&&!refreshed&&inputIsCurrent()&&(conflict||!current())){

@@ -148,6 +148,26 @@ test('regional evidence rules out remote coordinate gaps but holds gaps near a b
   assert.equal(unlocated[3],'주소 복수 후보 · 거리 미확인');
   assert.equal(outside[3],'500m 초과 · 주변 좌표 확인 필요 · 최근접 직선 829m');
 });
+
+test('official postal and locality envelopes narrow a current registered address conservatively',()=>{
+  const source=globalThis.MapPeriodUi.prepareAreaLocalityEvidence({
+    schema:'opsmap-area-locality-v1',
+    counties:{대구광역시동구:[12858000,3585000,12880000,3605000]},
+    legal:{'대구광역시동구|신암동':[12861000,3588000,12863000,3591000]},
+    postcodes:{'41197':[12861600,3588200,12862000,3588600]},
+    points:{대구광역시동구아양로7길12:[35.882338,128.617686]}
+  });
+  const addressHash='a'.repeat(64);
+  const row={address:'대구 동구 아양로7길 12 (신암동)',currentAddressHash:addressHash,
+    customerRegistryAddressHash:addressHash,customerRegistryStatus:'ACTIVE',coordinateStatus:'MISSING'};
+  assert.deepEqual(source.forStore(row),[128.61,35.88,128.63,35.91]);
+  assert.deepEqual(source.forStore({...row,postalEvidence:{addressHash,postalCode:'41197'}}),[128.616,35.882,128.62,35.886]);
+  assert.deepEqual(source.forStore({...row,address:'대구 동구 아양로7길 12'}),[128.58,35.85,128.8,36.05]);
+  assert.deepEqual(source.forStore({...row,address:'대구 동구 주소 상세 미확인'}),[128.58,35.85,128.8,36.05]);
+  assert.equal(source.verifiedBuilding(row).lat,35.882338);
+  assert.equal(source.verifiedBuilding({...row,customerRegistryAddressHash:'b'.repeat(64)}),null);
+  assert.equal(source.verifiedBuilding({...row,coordinateStatus:'CONFIRMED'}),null);
+});
 test('completed visits, archive coverage, and nearby dispatch vehicles cannot decide O/X',()=>{
   const f=fixture(), request={address:'경기도 화성시 합성로 2'};
   const fixed={...near,lastDeliveryDate:'',lat:37.2};

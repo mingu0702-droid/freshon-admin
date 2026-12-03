@@ -184,7 +184,80 @@
     if(!/(?:시|군|구)$/.test(municipality||'')&&!/^(?:세종|세종시|세종특별자치시)$/.test(province))return null;
     return areaProvinceEnvelopes.get(province)||null;
   }
-  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion}) {
+  const areaProvinceNames=new Map([
+    ['서울특별시','서울 서울시'],['부산광역시','부산 부산시'],['대구광역시','대구 대구시'],
+    ['인천광역시','인천 인천시'],['광주광역시','광주 광주시'],['대전광역시','대전 대전시'],
+    ['울산광역시','울산 울산시'],['세종특별자치시','세종 세종시'],['경기도','경기'],
+    ['강원특별자치도','강원 강원도'],['충청북도','충북'],['충청남도','충남'],
+    ['전북특별자치도','전북 전라북도'],['전라남도','전남'],['경상북도','경북'],
+    ['경상남도','경남'],['제주특별자치도','제주 제주도']
+  ].flatMap(([name,aliases])=>aliases.split(' ').map(alias=>[alias,name])));
+  function prepareAreaLocalityEvidence(data) {
+    if(data?.schema!=='opsmap-area-locality-v1'||!data.counties||!data.legal||!data.postcodes||!data.points)return null;
+    const converted=new WeakMap(), shapes=new Map();
+    function boundary(box) {
+      if(!Array.isArray(box)||box.length!==4||!box.every(Number.isSafeInteger)||
+          box[0]<12400000||box[1]<3300000||box[2]>13200000||box[3]>3950000||box[0]>box[2]||box[1]>box[3])return null;
+      if(!converted.has(box)){
+        const key=box.join(',');
+        if(!shapes.has(key))shapes.set(key,box.map(value=>value/100000));
+        converted.set(box,shapes.get(key));
+      }
+      return converted.get(box);
+    }
+    function parsed(address) {
+      const part=root.Phase2bUi.parseAddress(address);
+      const [prefix,...tail]=(part.prefix||String(address||'').normalize('NFKC').trim()).split(/\s+/);
+      if(!prefix)return null;
+      const province=prefix==='전남광주통합특별시'
+        ?(/^(?:동구|서구|남구|북구|광산구)$/.test(tail[0])?'광주광역시':'전라남도')
+        :areaProvinceNames.get(prefix)||prefix;
+      return {part,prefix,province,tail,key:province+part.base.slice(prefix.length).replace(/\s/g,'')};
+    }
+    function forStore(row) {
+      const address=row?.address, locator=parsed(address);
+      if(!locator)return null;
+      const {part,province,tail}=locator;
+      const postal=row.postalEvidence;
+      if(/^[a-f0-9]{64}$/.test(row.currentAddressHash||'')&&postal?.addressHash===row.currentAddressHash&&
+          /^[0-9]{5}$/.test(postal.postalCode||'')){
+        const box=boundary(data.postcodes[postal.postalCode]);
+        if(box)return box;
+      }
+      const district=[2,1].find(length=>tail.length>=length&&Object.hasOwn(data.counties,province+tail.slice(0,length).join('')));
+      if(!district)return areaMissingLocationEnvelope(address);
+      const county=province+tail.slice(0,district).join('');
+      if(!part.base)return boundary(data.counties[county]);
+      const town=tail.slice(district).find(text=>/^[가-힣0-9]+(?:읍|면)$/.test(text));
+      if(town){
+        const box=boundary(data.legal[county+'|'+town]);
+        if(box)return box;
+      }
+      const candidates=new Set([
+        ...tail.slice(district),part.kind==='lot'?part.name:'',
+        ...(part.annotations||[]).map(value=>value.slice(1,-1).split(',')[0].trim())
+      ].filter(text=>/^[가-힣0-9]+(?:읍|면|동|동\d+가|리|가)$/.test(text)));
+      // Conflicting locality hints are widened to the verified district.
+      if(candidates.size===1){
+        const [locality]=candidates;
+        const box=boundary(data.legal[county+'|'+locality]);
+        if(box)return box;
+      }
+      return boundary(data.counties[county])||areaMissingLocationEnvelope(address);
+    }
+    function verifiedBuilding(row) {
+      if(row.coordinateStatus!=='MISSING'||row.customerRegistryStatus!=='ACTIVE'||
+          !/^[a-f0-9]{64}$/.test(row.currentAddressHash||'')||row.currentAddressHash!==row.customerRegistryAddressHash)return null;
+      const locator=parsed(row.address);
+      if(locator?.part.kind!=='road')return null;
+      const point=data.points[locator.key];
+      if(!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite)||point[0]<33||point[0]>39.5||point[1]<124||point[1]>132)return null;
+      return {...row,lat:point[0],lng:point[1],coordinateSource:'OFFICIAL_PUBLIC_BUILDING',coordinateEvidence:'BUILDING_LOCATION',
+        coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'};
+    }
+    return {forStore,verifiedBuilding};
+  }
+  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0}) {
     const radians=Math.PI/180, angle=0.5/6371;
     // Bounding the search disk includes both regions when it crosses a border.
     const lat=angle/radians+1e-9, lng=Math.asin(Math.sin(angle)/Math.cos(point.lat*radians))/radians+1e-9;
@@ -192,7 +265,8 @@
     for(const [[west,south,east,north],count] of missingEnvelopes){
       if(point.lng+lng>=west&&point.lng-lng<=east&&point.lat+lat>=south&&point.lat-lat<=north)nearbyUnlocated+=count;
     }
-    return {complete:dispatchComplete&&nearbyUnlocated===0&&unlocatedRegion===0,dispatchComplete,nearbyUnlocated,unlocatedRegion};
+    return {complete:dispatchComplete&&nearbyUnlocated===0&&unlocatedRegion===0&&unlinkedCustomers===0,
+      dispatchComplete,nearbyUnlocated,unlocatedRegion,unlinkedCustomers};
   }
   function areaVehicleLabel({vehicle,center}) {
     const depot={osan:'오산',yeongnam:'영남',honam:'호남'}[center]||'센터 미확인';
@@ -262,6 +336,6 @@
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
     regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaTsv,
-    areaMissingLocationEnvelope, areaLocationCoverage,
+    areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);
