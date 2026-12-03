@@ -245,6 +245,7 @@ try {
   const beforeStoreSelect=viewportReads.length;
   await store.click();
   await page.locator('.postal-store-callout').getByRole('heading',{name:'검증 매장'}).waitFor();
+  assert.equal(await page.locator('.coverage-map-area > .postal-store-detail-inset').count(),1);
   assert.equal(await page.locator('.postal-operating-pin').getAttribute('aria-pressed'),'true');
   assert.equal(await store.getAttribute('aria-pressed'),'true');
   assert.equal(viewportReads.length,beforeStoreSelect);

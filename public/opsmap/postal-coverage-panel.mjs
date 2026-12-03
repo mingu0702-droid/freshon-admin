@@ -1,4 +1,4 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261204-operating-roster';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261204-roster-detail';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
 import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';
@@ -326,7 +326,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const close=node('button','×');close.type='button';close.setAttribute('aria-label','매장 선택 해제');close.onclick=()=>selectStore(null);
       heading.append(node('h2',row.name||row.code),close);
       popup.append(heading,storeFields(row,period.days),moreButton(row));
-      map?.callout([row.lat,row.lng],popup);
+      map?.callout(null,popup,{inset:true});
     };
     const entries=members.map(row=>{
       const item=node('li',''),button=node('button',row.name||row.code),more=moreButton(row);

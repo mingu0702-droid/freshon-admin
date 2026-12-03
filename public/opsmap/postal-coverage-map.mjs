@@ -209,7 +209,7 @@ export function createPostalMap(host, maps, { idle, select }) {
   selection.append(selectionPath);
   const overlay = new maps.AbstractOverlay();
   const ctx = surface.getContext('2d');
-  let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout;
+  let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout, insetCallout;
   const stores=new Map();
   let selectedStore;
   let frame, projectedVersion, outlinePixels, selectionAnchor, active = true;
@@ -507,12 +507,24 @@ export function createPostalMap(host, maps, { idle, select }) {
       if(!entry)return;
       entry.pin.setAttribute('aria-pressed','true');
       entry.overlay.setZIndex?.(34);
-      const [lng,lat]=entry.point;
-      if(focus&&!intersects(viewport().box,[lng,lat,lng,lat]))base.panTo(new maps.LatLng(lat,lng));
+      if(focus){
+        const [lng,lat]=entry.point;
+        const box=host.getBoundingClientRect(),pin=entry.pin.getBoundingClientRect();
+        const clipped=pin.width>0&&(pin.left<box.left||pin.right>box.right||pin.top<box.top||pin.bottom>box.bottom);
+        if(clipped||!intersects(viewport().box,[lng,lat,lng,lat]))base.panTo(new maps.LatLng(lat,lng));
+      }
     },
-    callout(location, content) {
+    callout(location, content, {inset=false}={}) {
       callout?.setMap(null);
+      insetCallout?.remove();
       callout=null;
+      insetCallout=null;
+      if(inset&&content){
+        insetCallout=content;
+        content.classList.add('postal-store-detail-inset');
+        host.after(content);
+        return;
+      }
       if(!location||!content||!maps.CustomOverlay)return;
       callout=new maps.CustomOverlay({position:new maps.LatLng(...location),content,
         zIndex:35,clickable:true,xAnchor:.06,yAnchor:1.18});

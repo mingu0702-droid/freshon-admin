@@ -82,7 +82,7 @@
 }
 .postal-operating-roster ul { max-height: min(36dvh, 270px); overflow: auto; overscroll-behavior: contain; list-style: none; padding: 2px 0 0; }
 .postal-operating-roster li { border-top: 1px solid #e0e8f6; padding: 4px 0; }
-.postal-coverage .postal-roster-store { width: 100%; min-height: 29px; text-align: left; font-weight: 700; overflow-wrap: anywhere; }
+.postal-coverage .postal-roster-store { width: 100%; min-height: 29px; text-align: left; font-weight: 700; overflow-wrap: anywhere; white-space: normal; line-height: 1.3; }
 .postal-coverage .postal-roster-store[aria-pressed="true"] { color: #174eaf; border-color: #8dadf4; background: #edf3ff; }
 .postal-coverage .postal-store-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px 7px; padding: 4px 5px; font-size: 11px; }
 .postal-store-fields dt { color: #536882; }
@@ -95,6 +95,7 @@
 }
 .postal-coverage button.postal-operating-pin[aria-pressed="true"] { background: #143d90; outline: 2px solid #75a7ff; }
 .postal-dispatch-callout { position: relative; width: 218px; white-space: normal; box-shadow: 0 4px 13px #172c4c45; }
+.postal-store-detail-inset { position: absolute; z-index: 4; right: 10px; bottom: 48px; width: min(230px,calc(100% - 20px)); max-height: calc(100% - 64px); overflow: auto; }
 .postal-dispatch-callout .postal-dispatch-caption { margin: 6px 8px 0; padding: 4px 7px; border-radius: 4px; background: #e9f1ff; font-weight: 700; }
 .postal-dispatch-callout .postal-dispatch-metrics { margin: 0; }
 .postal-badges { margin: 7px 0; }
