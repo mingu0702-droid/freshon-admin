@@ -256,6 +256,12 @@ test('the 90-day map uses the archived official scopes and retains the full wind
   assert.equal(readNightDispatchOperations(first).staleWindow,false);
   assert.equal(baselineReads,1);
   assert.deepEqual(readCalls,[]);
+  const sealed=await read.confirmedWindow();
+  assert.equal(sealed.endDate,prior);
+  assert.equal(sealed.batches.length,270);
+  assert.deepEqual(sealed.batches.find(row=>row.date===prior&&row.centerKey==='osan').codes,['S2']);
+  assert.deepEqual(sealed.batches.find(row=>row.date===prior&&row.centerKey==='yeongnam').codes,[]);
+  assert.deepEqual(readCalls,[]);
   clock=Date.parse('2026-11-26T22:01:00Z');
   assert.deepEqual(await read(first.version),{ok:true,notModified:true,version:first.version,expectedEndDate:next});
   assert.equal((await read()).endDate,prior);

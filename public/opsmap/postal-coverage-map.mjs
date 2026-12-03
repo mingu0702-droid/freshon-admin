@@ -1,4 +1,4 @@
-import { decodePostalOverview, decodePostalTile, intersects, postalTilesLevel, POSTAL_VIEWPORT_TILE_BYTES } from './postal-geometry.mjs';
+import { decodePostalOverview, decodePostalTile, intersects, postalTilesLevel, POSTAL_VIEWPORT_TILE_BYTES } from './postal-geometry.mjs?v=20261204-viewport';
 
 const viewportCacheLimit = 16 * 1024 * 1024;
 const styles = {
@@ -7,6 +7,9 @@ const styles = {
   CANDIDATE: ['rgba(239,163,67,.68)', '#b87730'],
   LOW: ['rgba(120,179,227,.63)', '#4780b5'],
   HIGH: ['rgba(41,96,172,.73)', '#205295'],
+  DENSITY_HIGH: ['rgba(46,105,223,.62)', '#477fd0'],
+  DENSITY_MEDIUM: ['rgba(91,154,241,.43)', '#6d9bd5'],
+  DENSITY_LOW: ['rgba(171,207,253,.39)', '#97b9e3'],
   COMPLETED: ['rgba(31,140,113,.69)', '#126c56'],
   DISPATCH: ['rgba(57,126,203,.65)', '#245d9c'],
   ORDER: ['rgba(141,118,185,.61)', '#695091'],
@@ -206,7 +209,8 @@ export function createPostalMap(host, maps, { idle, select }) {
   selection.append(selectionPath);
   const overlay = new maps.AbstractOverlay();
   const ctx = surface.getContext('2d');
-  let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel;
+  let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout;
+  const stores=new Map();
   let frame, projectedVersion, outlinePixels, selectionAnchor, active = true;
   let totalDraws = 0;
   const projected = new Map();
@@ -471,10 +475,38 @@ export function createPostalMap(host, maps, { idle, select }) {
         circle.setMap(base);
       }
     },
+    operatingStores(rows, selectStore) {
+      const next=new Set();
+      for(const row of rows) {
+        if(!maps.CustomOverlay||!Number.isFinite(row.lat)||!Number.isFinite(row.lng))continue;
+        next.add(row.code);
+        if(stores.has(row.code))continue;
+        const pin=document.createElement('button');
+        pin.type='button';
+        pin.className='postal-operating-pin';
+        pin.setAttribute('aria-label',row.name||row.code);
+        pin.title=row.name||row.code;
+        pin.textContent='▦';
+        pin.onclick=()=>selectStore(row);
+        const overlay=new maps.CustomOverlay({position:new maps.LatLng(row.lat,row.lng),content:pin,
+          zIndex:32,yAnchor:1,clickable:true});
+        overlay.setMap(base);
+        stores.set(row.code,overlay);
+      }
+      for(const [code,overlay] of stores)if(!next.has(code)){overlay.setMap(null);stores.delete(code);}
+    },
+    callout(location, content) {
+      callout?.setMap(null);
+      callout=null;
+      if(!location||!content||!maps.CustomOverlay)return;
+      callout=new maps.CustomOverlay({position:new maps.LatLng(...location),content,
+        zIndex:35,clickable:true,xAnchor:.06,yAnchor:1.18});
+      callout.setMap(base);
+    },
     show(view, geometry) {
       const version = [view.generation,view.boundary,view.assignmentReview,view.period.days,view.center,view.layer].join(':');
-      const paint = scene?.rawTones === view.tones && scene.badges === view.badges ? scene.paint
-        : JSON.stringify([view.tones,view.badges]);
+      const paint = view.paintVersion || (scene?.rawTones === view.tones && scene.badges === view.badges ? scene.paint
+        : JSON.stringify([view.tones,view.badges]));
       const tileKey = [view.tier,view.overview,...view.tiles.map(([id]) => id),paint].join(':');
       if (projectedVersion !== version) clearProjected();
       projectedVersion = version;
@@ -492,6 +524,8 @@ export function createPostalMap(host, maps, { idle, select }) {
       if (!projected.size) projectedVersion = undefined;
       selected = scene = rendered = null;
       updateSelection();
+      this.operatingStores([]);
+      this.callout();
       marker?.setMap(null);
       circle?.setMap(null);
       marker = null;

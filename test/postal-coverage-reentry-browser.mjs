@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { encodePostalZone, postalTilesLevel } from '../public/opsmap/postal-geometry.mjs';
 
@@ -23,7 +23,8 @@ header.writeInt32LE(1,4);
 const geometry = Buffer.concat([header,encodePostalZone({id:postalCode,bbox:[127.027,37.495,127.031,37.499]},rings)]);
 let geometryReads = 0;
 let bufferedFrames = false;
-const browser = await chromium.launch({ channel:'chrome', headless:true });
+const chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const browser = await chromium.launch({ ...(await stat(chrome).catch(()=>null) ? {executablePath:chrome} : {channel:'chrome'}),headless:true });
 
 try {
   const page = await browser.newPage();
@@ -88,9 +89,12 @@ try {
       dispatchReads.push([days,area,url.searchParams.get('registry')]);
       const registry='d'.repeat(64),dispatchPeriod={days,start:{7:'2026-11-19',30:'2026-10-27',60:'2026-09-27',90:'2026-08-28'}[days],
         end:'2026-11-25'};
-      data={registry,period:dispatchPeriod,publishedThrough:'2026-11-25',observedDays:4,
-        ...(area?{counts:area===postalCode?{dispatchCount:4,areaKm2:.02,density:200}:null}:
-          {summary:{located:4,unlocated:2,observedScopeDays:4,missingScopeDays:days*3-4},tones:[[6241,'HIGH']]})};
+      const summary={located:4,unlocated:2,observedScopeDays:4,missingScopeDays:days*3-4};
+      data={registry,version:'a'.repeat(64),period:dispatchPeriod,publishedThrough:'2026-11-25',observedDays:4,summary,
+        ...(area?{area,location,counts:area===postalCode?{dispatchCount:4,areaKm2:.02,density:200,tone:'HIGH',operatingStores:1,lastDispatchDay:'2026-11-25'}:null,
+          members:[{code:'S123',name:'검증 매장',lat:location[0],lng:location[1],lastDispatchDay:'2026-11-25'}],
+          nearby:{nearby500:1,nearest:12,radius:0}}:
+          {tones:[[6241,'HIGH']],verifiedNoDelivery:[]})};
     } else if (endpoint === 'search') {
       searchReads++;
       data = [{ id:postalCode, name:postalCode, kind:'area', location }];
@@ -128,13 +132,12 @@ try {
   await page.locator('#coverageQuery').fill(postalCode);
   await page.locator('#coverageQuery').press('Enter');
   await page.getByText(generation, { exact:true }).waitFor();
-  const zoomed = page.waitForResponse(response => new URL(response.url()).searchParams.get('level') === '2');
-  await page.getByRole('button',{name:'지도 확대'}).click();
-  await zoomed;
-  const viewport = viewportReads.at(-1);
   const drawAt = level => page.waitForFunction(expected =>
     JSON.parse(document.querySelector('#coverageMap').dataset.postalDraw || '{}').level === expected,level);
+  const beforeZoom=viewportReads.length;
+  await page.getByRole('button',{name:'지도 확대'}).click();
   await drawAt(2);
+  assert.equal(viewportReads.length,beforeZoom,'a contained zoom uses the verified viewport');
   await page.getByRole('button',{name:'지도 축소'}).click();
   await drawAt(3);
   const warmedReads = viewportReads.length;
@@ -156,6 +159,7 @@ try {
   const revalidated = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/bootstrap'));
   await page.evaluate(() => window.coverageFixture.open());
   await revalidated;
+  const viewport=viewportReads.at(-1);
   assert.equal(await page.locator('#coverageQuery').inputValue(), postalCode);
   assert.equal(await page.locator('#coverageSearchResults button').count(), 1);
   assert.equal(await page.locator('#coverageDetail').getAttribute('data-postal-code'), postalCode);
@@ -215,12 +219,12 @@ try {
   }
   assert.equal(await page.locator('#postalArchive').isVisible(),false);
   await page.locator('#postalLayer').selectOption('dispatch-density');
-  await page.locator('#postalLegendDispatch').getByText('배차 밀도 높음').waitFor();
+  await page.locator('#postalLegendDispatch').getByText('배송 밀도 높음 · 상위 약 30%').waitFor();
   assert.equal(await page.locator('#postalLegendOperations').isVisible(),false);
-  for (const value of ['7','30','60','90']) {
+  for (const value of ['30','60','90']) {
     await page.locator('#coverageDays').selectOption(value);
     await page.locator('#postalOperationsSummary').getByText(new RegExp('^'+value+'일 · .*2026-11-25$')).waitFor();
-    await page.locator('#postalOperationsDetail').getByText(/좌표 연결 배차 4건 · 200건\/km²/).waitFor();
+    await page.locator('#postalOperationsDetail').getByText('500m 내 운영 매장',{exact:true}).waitFor();
     assert.deepEqual(dispatchReads.findLast(([,area])=>area),[Number(value),postalCode,'d'.repeat(64)]);
   }
   await page.evaluate(() => {
@@ -229,8 +233,11 @@ try {
   });
   assert.equal(await page.locator('#postalLayer').inputValue(),'dispatch-density');
   assert.equal(await page.locator('#coverageDays').inputValue(),'90');
-  await page.locator('#postalOperationsDetail').getByText(/좌표 연결 배차 4건/).waitFor();
-  assert.match(await page.locator('#postalMapSource').innerText(),/배차집계 11\/25 기준/);
+  await page.locator('#postalOperationsDetail').getByText('최근접 운영 매장',{exact:true}).waitFor();
+  assert.match(await page.locator('#postalMapSource').innerText(),/배차 기준 .*2026\.11\.25/);
+  await page.locator('#postalOperatingRoster summary').click();
+  await page.locator('#postalOperatingRoster').getByRole('button',{name:'검증 매장'}).waitFor();
+  assert.equal(await page.locator('.postal-operating-pin').count(),1);
   await page.locator('#postalLayer').selectOption('archive');
   await page.locator('#postalPeriod').getByText(/2026-11-07/).waitFor();
   await page.getByText(generation, { exact:true }).waitFor();

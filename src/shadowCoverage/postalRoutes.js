@@ -91,15 +91,23 @@ export function mountPostalCoverage({ app, requireStaff, readDirectory, appRoot,
     }
     return runtime.operations({...scope,area:area===undefined?undefined:Number(area),offset:Number(offset)});
   });
-  if(postal?.readOperations&&postal.readCurrentRegistration?.dispatchDensityAssignments) {
-    route('/dispatch-density',(req,scope,{runtime})=>{
-      const {area,registry}=req.query;
-      if(!scope.generation||Object.keys(req.query).some(key=>!['days','center','generation','registry','area'].includes(key))||
+  if((postal?.readConfirmedDispatch||postal?.readOperations)&&postal.readCurrentRegistration?.dispatchDensityAssignments) {
+    route('/dispatch-density',(req,scope,{runtime},timing)=>{
+      const {area,registry,radius='0'}=req.query;
+      const point=req.get('X-Map-Coverage-Point'), known=req.get('X-Map-Postal-Density-Version');
+      if(!scope.generation||Object.keys(req.query).some(key=>!['days','center','generation','registry','area','radius'].includes(key))||
         registry!==undefined&&(typeof registry!=='string'||!hash.test(registry))||
-        area!==undefined&&(registry===undefined||typeof area!=='string'||!/^\d{5}$/.test(area))) {
+        area!==undefined&&(registry===undefined||typeof area!=='string'||!/^\d{5}$/.test(area))||
+        known!==undefined&&(!hash.test(known)||area!==undefined)||
+        !['0','500','1000'].includes(radius)||area===undefined&&(point!==undefined||radius!=='0')||
+        point!==undefined&&!/^\d{2}(?:\.\d{1,9})?,\d{3}(?:\.\d{1,9})?$/.test(point)||
+        postal.readConfirmedDispatch&&scope.days===7) {
         throw Error('POSTAL_QUERY_INVALID');
       }
-      return runtime.dispatchDensity({...scope,registry,area:area===undefined?undefined:Number(area)});
+      const location=point?.split(',').map(Number);
+      if(location&&(location[0]<33||location[0]>39.5||location[1]<124||location[1]>132))throw Error('POSTAL_QUERY_INVALID');
+      return runtime.dispatchDensity({...scope,registry,area:area===undefined?undefined:Number(area),
+        location,radius:Number(radius),known,timing});
     });
   }
   if(postal?.readCurrentRegistration) route('/current-registration',(req,scope,{runtime})=>{
@@ -128,16 +136,20 @@ export function mountPostalCoverage({ app, requireStaff, readDirectory, appRoot,
     const size = missing.reduce((sum,tile) => sum + tile[1],0);
     if ((!data.overview && req.query.viewport !== '1') || !data.tiles.length ||
         metadata.length > POSTAL_BOOTSTRAP_METADATA_LIMIT || size > POSTAL_VIEWPORT_TILE_BYTES ||
-        data.tiles.length > 32) throw Error('POSTAL_BOOTSTRAP_UNAVAILABLE');
+        data.tiles.length > 32) {
+      if(req.query.viewport==='1'&&req.query.descriptor==='1')return {descriptor:data};
+      throw Error('POSTAL_BOOTSTRAP_UNAVAILABLE');
+    }
+    const packed=req.query.packed==='1'&&req.query.viewport==='1'&&data.tier==='detail'&&ids.length>0;
     const prefix = Buffer.allocUnsafe(8 + metadata.length);
-    prefix.write('PVF1');
+    prefix.write(packed?'PVZ1':'PVF1');
     prefix.writeUInt32LE(metadata.length,4);
     metadata.copy(prefix,8);
     if (!ids.length) return { bytes:prefix, gzip:false };
-    const gzip = req.acceptsEncodings('gzip','identity') === 'gzip';
-    const bytes = await modules.runtime.tiles(ids,version,gzip,timing,prefix);
+    const gzip = !packed&&req.acceptsEncodings('gzip','identity') === 'gzip';
+    const bytes = await modules.runtime.tiles(ids,version,gzip,timing,prefix,packed);
     return { bytes, gzip };
-  },binary);
+  },(res,value)=>value.descriptor?json(res,value.descriptor):binary(res,value));
   route('/geometry', async (req, _scope, { runtime }, timing) => {
     const { ids, v } = req.query;
     if (typeof ids !== 'string' || ids.length > 950 || typeof v !== 'string' || !hash.test(v)) {

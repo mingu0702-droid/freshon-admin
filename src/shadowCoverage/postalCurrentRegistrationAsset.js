@@ -77,7 +77,11 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
     const byCode=new Map(before.rows.map(row=>[row.customerCode,row]));
     if(byCode.size!==before.rows.length)throw invalid();
     const byCenter={all:new Map(),osan:new Map(),yeongnam:new Map(),honam:new Map()};
-    const dispatchDensityAssignments=new Map();
+    const dispatchDensityAssignments=new Map(), dispatchPoints=new Map();
+    const addDispatchPoint=(code,area,center,name,lat,lng)=>{
+      dispatchDensityAssignments.set(code,{area,center});
+      dispatchPoints.set(code,{name,lat,lng});
+    };
     const scope={all:0,osan:0,yeongnam:0,honam:0}, additional={...scope};
     const countScope=center=>{
       scope.all++;
@@ -111,16 +115,19 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
       // A current, conflicting coordinate must never be replaced by that point.
       if(current?.centerGroup===center&&centers.has(center)&&legacyPoint&&
           (!point||isCurrentPostalPoint(current)&&point.lat===lat&&point.lng===lng)) {
-        dispatchDensityAssignments.set(code,{area:id,center});
+        addDispatchPoint(code,id,center,current.customerName||name,lat,lng);
       }
     }
     for(const [code,id] of asset.rows){
       const row=byCode.get(code);
       if(row?.lifecycle!=='ACTIVE'||!isCurrentPostalPoint(row)||hasLegacyCode(code)||seenLegacy.has(code)||!hasArea(id))throw invalid();
       add(code,row.customerName,row.centerGroup,id,true);
-      if(centers.has(row.centerGroup))dispatchDensityAssignments.set(code,{area:id,center:row.centerGroup});
+      if(centers.has(row.centerGroup)){
+        const {lat,lng}=row.verifiedLocation;
+        addDispatchPoint(code,id,row.centerGroup,row.customerName,lat,lng);
+      }
     }
-    return {byCenter,scope,additional,dispatchDensityAssignments};
+    return {byCenter,scope,additional,dispatchDensityAssignments,dispatchPoints};
   }
   async function verifiedIndex({registry,boundary,release,hasArea,hasLegacyCode,readLegacy}) {
     const before=await readRegistry();
@@ -161,7 +168,7 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
   };
   read.dispatchDensityAssignments=async source=>{
     const {index,version}=await verifiedIndex(source);
-    return {registryVersion:version,assignments:index.dispatchDensityAssignments};
+    return {registryVersion:version,assignments:index.dispatchDensityAssignments,points:index.dispatchPoints};
   };
   return read;
 }

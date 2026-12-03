@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {projectPostalDispatchDensity,projectPostalOperations} from '../src/shadowCoverage/postalOperations.js';
+import {dispatchDistances,projectConfirmedPostalDensity,projectPostalDispatchDensity,projectPostalOperations} from '../src/shadowCoverage/postalOperations.js';
 
 const order='order_confirmed', dispatch='dispatch_confirmed', delivery='delivery_completed';
 const dates=(date,centerKey,entries)=>({date,centerKey,rows:entries.map(([customerCode,evidence])=>({customerCode,evidence}))});
@@ -67,4 +67,30 @@ test('dispatch density counts one confirmed customer per date and center, and le
   assert.deepEqual(recent.areas.get(6241),{areaKm2:.01,dispatchCount:2,density:200});
   assert.equal(read(7,'honam').observedDays,0);
   assert.deepEqual(read(7,'honam').tones,[]);
+});
+
+test('sealed dispatch density separates dated dispatches, unique stores and three relative bands',()=>{
+  const data={endDate:'2026-12-02',batches:[
+    {date:'2026-09-04',centerKey:'osan',codes:['S1']},
+    {date:'2026-12-01',centerKey:'osan',codes:['S1','S2']},
+    {date:'2026-12-02',centerKey:'osan',codes:['S1','S2','S3','S4']},
+    {date:'2026-12-02',centerKey:'yeongnam',codes:['S4']},
+    {date:'2026-12-02',centerKey:'honam',codes:[]},
+  ]};
+  const locations=new Map([['S1',{area:6241,center:'osan'}],['S2',{area:6242,center:'osan'}],
+    ['S3',{area:6243,center:'osan'}],['S4',{area:6241,center:'yeongnam'}]]);
+  const report=projectConfirmedPostalDensity(data,locations,{days:30,center:'osan',areaSize:()=>1});
+  assert.deepEqual(report.period,{days:30,start:'2026-11-03',end:'2026-12-02'});
+  assert.deepEqual(report.summary,{located:5,unlocated:1,operatingStores:3,observedScopeDays:2,missingScopeDays:28});
+  assert.equal(report.areas.get(6241).dispatchCount,2);
+  assert.equal(report.areas.get(6241).members.size,1);
+  assert.equal(report.areas.get(6241).lastDispatchDay,'2026-12-02');
+  assert.deepEqual(report.tones,[[6241,'HIGH'],[6242,'HIGH'],[6243,'LOW']]);
+  const all=projectConfirmedPostalDensity(data,locations,{days:90,center:'all',areaSize:()=>1});
+  assert.deepEqual(all.tones,[[6241,'HIGH'],[6242,'MEDIUM'],[6243,'LOW']]);
+  assert.equal(all.summary.observedScopeDays,5,'verified zero counts as a covered center day');
+  assert.equal(all.summary.operatingStores,4);
+  assert.deepEqual(dispatchDistances(all.active.keys(),new Map([
+    ['S1',{lat:37.001,lng:127}],['S2',{lat:37.007,lng:127}],['S4',{lat:35,lng:127}]
+  ]),[37,127],1000),{nearest:111,nearby500:1,nearby:2,radius:1000});
 });

@@ -10,7 +10,7 @@ import { datesFor } from '../src/shadowCoverage/coverageFiles.js';
 import { createPostalGeometryReader, postalWorldProjection } from '../public/opsmap/postal-coverage-map.mjs';
 import { coverageCenterBounds } from '../public/opsmap/coverage-center-viewport.mjs';
 import { decodePostalOverview, decodePostalTile, encodePostalZone, exactPostalPosition, postalText, postalTilePosition, postalTilesLevel,
-  POSTAL_AREA_BYTES, splitPostalBootstrap } from '../public/opsmap/postal-geometry.mjs';
+  POSTAL_AREA_BYTES, splitPostalBootstrap, unpackPostalBootstrap } from '../public/opsmap/postal-geometry.mjs';
 
 const outer = [[127,37],[127.05,37],[127.05,37.05],[127,37.05],[127,37]];
 const hole = [[127.01,37.01],[127.03,37.01],[127.03,37.03],[127.01,37.03],[127.01,37.01]];
@@ -194,6 +194,22 @@ test('the first viewport frame verifies the complete tile list and seeds the vie
   reader.clear();
   assert.equal(reader.hasOverview(),false);
   assert.equal(reader.metrics().bytes,0);
+});
+
+test('packed detail frames skip recompression and decode the same geometry as the original frame',async()=>{
+  const tiles=[Buffer.from([3,2,1,0,4,5,6,7]),Buffer.from([0,1,2,3,4,5,6,7])];
+  const metadata=Buffer.from(JSON.stringify({boundary:'d'.repeat(64),
+    tiles:tiles.map((tile,index)=>['detail-1-1-'+index,tile.length])}));
+  const prefix=Buffer.alloc(8);
+  prefix.write('PVZ1');prefix.writeUInt32LE(metadata.length,4);
+  const timing={};
+  const packet=await encodePostalTileResponse(tiles.map(tile=>gzipSync(tile)),16,false,timing,
+    Buffer.concat([prefix,metadata]),true);
+  assert.deepEqual(timing,{});
+  const raw=await unpackPostalBootstrap(packet.buffer.slice(packet.byteOffset,packet.byteOffset+packet.length));
+  assert.deepEqual(Buffer.from(raw.bytes),Buffer.concat(tiles));
+  await assert.rejects(()=>unpackPostalBootstrap(packet.buffer.slice(packet.byteOffset,packet.byteOffset+packet.length-1)),
+    /POSTAL_BOOTSTRAP_INVALID/);
 });
 
 test('a new viewport frame transfers only uncached tiles within its approved boundary version', async t => {

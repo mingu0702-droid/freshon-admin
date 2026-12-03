@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { promisify } from 'node:util';
 import { gunzip as decompress, gzip as compress } from 'node:zlib';
 import { boundedRead, datesFor, isDay, parseCoverageIndex, PERIODS, postalCompleteCenters, privateCoverageDirectory, readStoredCoverageFile } from './coverageFiles.js';
-import { projectPostalDispatchDensity, projectPostalOperations } from './postalOperations.js';
+import { dispatchDistances, projectConfirmedPostalDensity, projectPostalDispatchDensity, projectPostalOperations } from './postalOperations.js';
 import { decodePostalTile, intersects, postalText, postalTilesLevel, postalTilePosition, POSTAL_AREA_BYTES, POSTAL_LEVELS,
   POSTAL_TILE_LIMIT } from '../../public/opsmap/postal-geometry.mjs';
 
@@ -28,7 +28,12 @@ const sum = values => values.reduce((a, b) => a + b, 0);
 function requireValid(value) {
   if (!value) throw Error('POSTAL_RELEASE_INTEGRITY');
 }
-export async function encodePostalTileResponse(chunks, rawLength, acceptGzip, timing, prefix) {
+export async function encodePostalTileResponse(chunks, rawLength, acceptGzip, timing, prefix, packed=false) {
+  if(packed&&prefix){
+    const sizes=Buffer.allocUnsafe(chunks.length*4);
+    chunks.forEach((tile,index)=>sizes.writeUInt32LE(tile.length,index*4));
+    return Buffer.concat([prefix,sizes,...chunks]);
+  }
   // Archive tiles are independent gzip members. Chrome consumes only the first member of an HTTP gzip response.
   if (acceptGzip && !prefix && chunks.length === 1) return chunks[0];
   const started = performance.now();
@@ -286,12 +291,14 @@ export function createScope(release, codes, areas, days, center, totalAreas) {
   } };
 }
 
-export function createPostalRuntime({ directory, boundarySha256, releaseSha256, appRoot, readDirectory, readPublication, detailsDirectory, detailsIndexSha256, readFixed, readOperations, readCurrentRegistration,
+export function createPostalRuntime({ directory, boundarySha256, releaseSha256, appRoot, readDirectory, readPublication, detailsDirectory, detailsIndexSha256, readFixed, readOperations, readConfirmedDispatch, readCurrentRegistration,
   overviewDirectory, overviewSha256, reviewDirectory, reviewSha256, assetSource,
   now = Date.now } = {}) {
   let loaded, loadFlight, indexFlight, resolvedIndex, indexChecked = 0, scope, bulk = 0;
   let storeDetails;
   let operationsLedger, operationsEnd, operationsScopes = new Map();
+  let confirmedVersion;
+  const confirmedScopes=new Map();
   const tileCache = new Map(), pending = new Map();
   const overviewPending = new Map();
   const detailGeometry = new Map(), detailGeometryPending = new Map();
@@ -613,7 +620,47 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         total:members.length,offset,next:members.length>offset+limit?offset+limit:null,
         members:members.slice(offset,offset+limit).map(row=>({code:row.code,name:postalCustomerName(row),flags:match.members.get(row.code)}))};
     },
-    async dispatchDensity({days,center,generation,registry,area}) {
+    async dispatchDensity({days,center,generation,registry,area,location,radius,known,timing}) {
+      if(readConfirmedDispatch) {
+        const opened=await ready(days,center,generation,timing);
+        const checkedAt=performance.now();
+        const [window,{registryVersion,assignments,points}]=await Promise.all([
+          readConfirmedDispatch(),
+          readCurrentRegistration.dispatchDensityAssignments({registry,...currentRegistrationSource(opened)})
+        ]);
+        if((await activeIndex()).index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
+        if(timing)timing.postal_density_source=performance.now()-checkedAt;
+        const key=hash(JSON.stringify([window.version,generation,registryVersion,days,center]));
+        if(known===key&&area===undefined)return {notModified:true,version:key};
+        if(confirmedVersion!==window.version){confirmedScopes.clear();confirmedVersion=window.version;}
+        const joinAt=performance.now();
+        const {areas,tones,active,verifiedNoDelivery,...report}=operationScope(confirmedScopes,key,()=>{
+          const projection=projectConfirmedPostalDensity(window,assignments,{days,center,areaSize:id=>findArea(opened.areas,id)?.areaKm2});
+          const verifiedNoDelivery=[];
+          // A dispatch absence cannot certify that no delivery took place.
+          if(opened.release.asOf===projection.period.end&&opened.release.periods[days].start===projection.period.start){
+            for(const [id,group] of opened.scope.groups){
+              if(group.status==='CANDIDATE'&&!projection.areas.has(id)){
+                projection.tones.push([id,'CANDIDATE']);
+                verifiedNoDelivery.push({id:postalText(id),location:group.place.location});
+              }
+            }
+          }
+          return {...projection,verifiedNoDelivery};
+        });
+        if(timing)timing.postal_density_join=performance.now()-joinAt;
+        const meta={...report,registry:registryVersion,version:key};
+        if(area===undefined)return {...meta,tones,verifiedNoDelivery};
+        const selected=areas.get(area), centerPoint=findArea(opened.areas,area)?.location;
+        const counts=selected?{dispatchCount:selected.dispatchCount,density:selected.density,tone:selected.tone,
+          operatingStores:selected.members.size,lastDispatchDay:selected.lastDispatchDay}:null;
+        const members=selected?[...selected.members].map(([code,lastDispatchDay])=>({code,...points.get(code),lastDispatchDay}))
+          .sort((a,b)=>b.lastDispatchDay.localeCompare(a.lastDispatchDay)||a.code.localeCompare(b.code)):[];
+        const addressPoint=location||centerPoint;
+        return {...meta,area:postalText(area),counts,members,location:addressPoint,
+          noDeliveryVerified:verifiedNoDelivery.some(row=>row.id===postalText(area)),
+          nearby:addressPoint?dispatchDistances(active.keys(),points,addressPoint,radius):null};
+      }
       const opened=await verifiedRelease(generation);
       const {ledger,end,cache}=await recentLedger();
       const {registryVersion,assignments}=await readCurrentRegistration.dispatchDensityAssignments({
@@ -678,7 +725,8 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         generation: release.generation, boundary: boundarySha256, assignmentReview:reviewSha256, source: manifest.source, tier,
         ...(bounds!==box?{coveredBox:bounds}:{}),
         ...(readOperations ? {operationsAvailable:true} : {}),
-        ...(readOperations && readCurrentRegistration?.dispatchDensityAssignments ? {dispatchDensityAvailable:true} : {}),
+        ...((readConfirmedDispatch||readOperations) && readCurrentRegistration?.dispatchDensityAssignments ? {dispatchDensityAvailable:true} : {}),
+        ...(readConfirmedDispatch && readCurrentRegistration?.dispatchDensityAssignments ? {dispatchDensityDefault:true} : {}),
         ...(readCurrentRegistration ? {currentRegistrationAvailable:true} : {}),
         period: { days, start: release.periods[days].start, end: release.asOf }, sourceObservedAt: release.sourceObservedAt,
         stale: now() - Date.parse(release.sourceObservedAt) > 36 * 3600000,
@@ -694,7 +742,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       if (timing) timing.postal_viewport = performance.now() - selectedAt;
       return data;
     },
-    async tiles(ids, version, acceptGzip, timing, prefix) {
+    async tiles(ids, version, acceptGzip, timing, prefix, packed=false) {
       const opened = await assets();
       const overview = opened.overview && version === opened.overview.proof ? opened.overview : null;
       const index = overview?.tiles || (version === boundarySha256 ? opened.tiles : null);
@@ -712,15 +760,16 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
             // A small detail frame often straddles three grid tiles. Admit a
             // third read only when the shared queue has room, so it needn't
             // wait for a second round trip on an otherwise idle server.
-            const width=prefix&&files[offset].id.startsWith('detail-')&&pending.size<=7 ? 3 : 2;
+            const detailFrame=prefix&&files[offset].id.startsWith('detail-')&&pending.size<=7;
+            const width=detailFrame?(rawLength<=1024*1024?4:3):2;
             chunks.push(...await Promise.all(files.slice(offset,offset + width).map(file => getTile(opened,file))));
             offset+=width;
           }
         }
         if (timing) timing.postal_tile_read = performance.now() - started;
-        return encodePostalTileResponse(chunks,rawLength,acceptGzip,timing,prefix);
+        return encodePostalTileResponse(chunks,rawLength,acceptGzip,timing,prefix,packed);
       });
-      if (!prefix || !acceptGzip) return load();
+      if (!prefix || !acceptGzip&&!packed) return load();
       // Equal frames have the same verified geometry, generation, scope and status text.
       const started = performance.now();
       const key = 'frame:' + version + ':' + hash(prefix) + ':' + ids.join(',');

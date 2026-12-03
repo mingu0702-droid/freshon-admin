@@ -50,6 +50,47 @@
 .postal-legend [data-postal-tone="COMPLETED"]::before { background: #59a995; border-color: #126c56; }
 .postal-legend [data-postal-tone="DISPATCH"]::before { background: #7ea9d9; border-color: #245d9c; }
 .postal-legend [data-postal-tone="ORDER"]::before { background: #b7a7d4; border-color: #695091; }
+.postal-legend [data-postal-tone="DENSITY_HIGH"]::before { background: #3874df; border-color: #3874df; }
+.postal-legend [data-postal-tone="DENSITY_MEDIUM"]::before { background: #88b5f6; border-color: #88b5f6; }
+.postal-legend [data-postal-tone="DENSITY_LOW"]::before { background: #dfebfd; border-color: #d4e4fb; }
+.postal-map-legend #postalLegendDispatch { grid-template-columns: 1fr; gap: 5px; }
+.postal-legend-search::before { background: #dc3844 !important; border-color: #b52739 !important; border-radius: 50% !important; width: 9px !important; }
+.postal-dispatch-mode .postal-map-legend { padding: 9px 11px; border-radius: 10px; box-shadow: 0 2px 6px #1c385a1c; }
+.postal-dispatch-mode .postal-map-legend strong { color: #172c49; }
+.postal-dispatch-mode .postal-map-selection path { fill: #2868ee45; stroke: white; stroke-width: 2.8px; filter: drop-shadow(0 0 2px #054bcb); }
+.postal-dispatch-mode .coverage-search-pin { background: #e34045; border-color: #fff; width: 19px; height: 19px; }
+.postal-search-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.postal-coverage #postalLayerControl:not([hidden]) { display: grid; gap: 3px; font-weight: 650; }
+.postal-coverage .coverage-search-result small { display: block; color: #526880; font-size: 11px; }
+.postal-dispatch-mode #postalOperationsDetail { padding: 0; border: 0; }
+.postal-dispatch-card {
+  color: #162c4b; background: #fff; border: 1px solid #d6e2f2; border-radius: 10px; overflow: hidden;
+  box-shadow: 0 1px 2px #122d4b1a;
+}
+.postal-dispatch-head { padding: 9px 11px; background: #edf3ff; display: grid; grid-template-columns: 1fr auto; align-items: center; }
+.postal-dispatch-head h2 { color: #205ac8; }
+.postal-dispatch-head p { color: #415571; grid-column: 1 / -1; font-size: 11px; }
+.postal-coverage .postal-dispatch-head button { border: 0; min-height: 24px; padding: 0 5px; background: transparent; }
+.postal-coverage .postal-dispatch-metrics {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; padding: 2px 10px 7px; gap: 0 8px; align-items: center;
+}
+.postal-dispatch-metrics dt, .postal-dispatch-metrics dd { padding: 6px 0; border-bottom: 1px solid #e8eef7; font-size: 12px; }
+.postal-dispatch-metrics dd { text-align: right; color: #1d58cd; }
+.postal-dispatch-card > p { padding: 6px 10px; color: #435876; font-size: 11px; }
+.postal-dispatch-mode :is(#postalArchive,#postalOperatingRoster,#postalDataStatus) {
+  padding: 7px 10px; margin-top: 7px; border: 1px solid #d9e5f2; border-radius: 8px; background: #f7faff;
+}
+.postal-operating-roster ul { max-height: 230px; overflow: auto; list-style: none; padding: 2px 0 0; }
+.postal-operating-roster li { border-top: 1px solid #e0e8f6; padding: 4px 0; }
+.postal-operating-roster li button { text-align: left; }
+.postal-operating-roster li small { display: block; color: #4a6079; }
+.postal-coverage button.postal-operating-pin {
+  width: 22px; height: 22px; min-height: 22px; padding: 0; border: 2px solid white; border-radius: 50% 50% 50% 2px;
+  background: #1c5ed5; color: #fff; font-size: 12px; line-height: 16px; box-shadow: 0 1px 4px #183d74b3;
+}
+.postal-dispatch-callout { position: relative; width: 218px; white-space: normal; box-shadow: 0 4px 13px #172c4c45; }
+.postal-dispatch-callout .postal-dispatch-caption { margin: 6px 8px 0; padding: 4px 7px; border-radius: 4px; background: #e9f1ff; font-weight: 700; }
+.postal-dispatch-callout .postal-dispatch-metrics { margin: 0; }
 .postal-badges { margin: 7px 0; }
 .postal-badges span::before { width: 8px; height: 8px; border-radius: 50%; background: #088478; border-color: #088478; }
 .postal-badges [data-postal-badge="unverified"]::before { background: white; }
@@ -120,4 +161,5 @@
   .postal-coverage .coverage-map-state p { padding: 4px 6px; font-size: 11px; }
   .postal-area-active .coverage-sidebar { max-height: min(43dvh, 340px); }
   .postal-coverage .postal-region-head button { min-height: 32px; }
+  .postal-dispatch-callout { display: none; }
 }

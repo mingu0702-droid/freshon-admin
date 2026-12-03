@@ -93,3 +93,65 @@ export function projectPostalDispatchDensity(ledger, assignments, { days, center
     areas,tones
   };
 }
+
+export function projectConfirmedPostalDensity(window, assignments, { days, center, areaSize }) {
+  const end=window.endDate, dates=datesFor(end,90).slice(-days), wanted=new Set(dates);
+  const areas=new Map(), active=new Map(), observedDates=new Set();
+  let located=0, unlocated=0, observedScopeDays=0;
+  for(const {date,centerKey,codes} of window.batches) {
+    if(!wanted.has(date)||center!=='all'&&centerKey!==center)continue;
+    observedDates.add(date);
+    observedScopeDays++;
+    for(const code of codes) {
+      const member=assignments.get(code);
+      if(member?.center!==centerKey) {unlocated++;continue;}
+      let area=areas.get(member.area);
+      if(!area) {
+        const areaKm2=areaSize(member.area);
+        if(!Number.isFinite(areaKm2)||areaKm2<=0) {unlocated++;continue;}
+        area={areaKm2,dispatchCount:0,density:0,members:new Map(),lastDispatchDay:null};
+        areas.set(member.area,area);
+      }
+      area.dispatchCount++;
+      located++;
+      if(date>(area.members.get(code)||''))area.members.set(code,date);
+      if(date>(active.get(code)||''))active.set(code,date);
+      if(date>(area.lastDispatchDay||''))area.lastDispatchDay=date;
+    }
+  }
+  const densities=[];
+  for(const area of areas.values()) {
+    area.density=area.dispatchCount/area.areaKm2;
+    densities.push(area.density);
+  }
+  densities.sort((a,b)=>a-b);
+  const lowAt=densities[Math.ceil(densities.length*.3)-1], highAt=densities[Math.floor(densities.length*.7)];
+  const tones=[];
+  for(const [id,area] of areas) {
+    area.tone=area.density>=highAt&&area.density>lowAt?'HIGH':
+      area.density<=lowAt&&area.density<highAt?'LOW':'MEDIUM';
+    tones.push([id,area.tone]);
+  }
+  return {
+    period:{days,start:dates[0],end}, publishedThrough:end, observedDays:observedDates.size,
+    summary:{located,unlocated,operatingStores:active.size,observedScopeDays,
+      missingScopeDays:days*(center==='all'?centers.length:1)-observedScopeDays},
+    areas,active,tones
+  };
+}
+
+export function dispatchDistances(codes, points, [lat,lng], radius=0) {
+  const rad=Math.PI/180, cos=Math.cos(lat*rad);
+  let nearest=Infinity, nearby500=0, nearby=0;
+  for(const code of codes) {
+    const point=points.get(code);
+    if(!point)continue;
+    const haversine=Math.sin((point.lat-lat)*rad/2)**2+
+      cos*Math.cos(point.lat*rad)*Math.sin((point.lng-lng)*rad/2)**2;
+    const distance=12742017.6*Math.asin(Math.sqrt(Math.min(1,haversine)));
+    nearest=Math.min(nearest,distance);
+    if(distance<=500)nearby500++;
+    if(radius&&distance<=radius)nearby++;
+  }
+  return {nearest:Number.isFinite(nearest)?Math.round(nearest):null,nearby500,nearby:radius?nearby:null,radius};
+}

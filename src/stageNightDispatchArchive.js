@@ -287,7 +287,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
       saved=candidate;
   }
 
-  return async function read(knownVersion){
+  async function read(knownVersion){
     const latestClosed=localDay(dayMs+6*3_600_000);
     if(now()>=nextRead){
       flight??=refresh(latestClosed).finally(()=>{flight=null;});
@@ -300,7 +300,16 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     return knownVersion===saved.version
       ?{ok:true,notModified:true,version:saved.version,expectedEndDate}
       :{...saved,expectedEndDate};
+  }
+  read.confirmedWindow=async()=>{
+    const {version,endDate}=await read();
+    const batches=[];
+    for(const date of datesFor(endDate,90)){
+      for(const [centerKey,scope] of scopes.get(date)??[])batches.push({date,centerKey,codes:scope.codes});
+    }
+    return {version,endDate,batches};
   };
+  return read;
 }
 
 export function nightDispatchOperations(scopes){

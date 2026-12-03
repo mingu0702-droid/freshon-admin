@@ -50,6 +50,52 @@ export function splitPostalBootstrap(buffer) {
   return { view, bytes:new Uint8Array(buffer,length + 8) };
 }
 
+export async function unpackPostalBootstrap(buffer) {
+  if(buffer.byteLength<8)throw Error('POSTAL_BOOTSTRAP_INVALID');
+  const header=new DataView(buffer);
+  if(header.getUint32(0,true)!==0x315a5650)return splitPostalBootstrap(buffer);
+  const length=header.getUint32(4,true), metadataEnd=8+length;
+  if(!length||length>POSTAL_BOOTSTRAP_METADATA_LIMIT||metadataEnd>buffer.byteLength||
+     buffer.byteLength>POSTAL_VIEWPORT_TILE_BYTES+POSTAL_BOOTSTRAP_METADATA_LIMIT+136)
+    throw Error('POSTAL_BOOTSTRAP_INVALID');
+  const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,8,length)));
+  if(!Array.isArray(meta.tiles)||!meta.tiles.length||meta.tiles.length>32)throw Error('POSTAL_BOOTSTRAP_INVALID');
+  const included=meta.frameTiles===undefined?null:new Set(meta.frameTiles);
+  const lengths=meta.tiles.filter(([id])=>!included||included.has(id)).map(([,bytes])=>bytes);
+  const size=lengths.reduce((sum,bytes)=>sum+bytes,0);
+  if(!lengths.length||lengths.some(bytes=>!Number.isInteger(bytes)||bytes<5||bytes>POSTAL_TILE_LIMIT)||
+     size>POSTAL_VIEWPORT_TILE_BYTES||metadataEnd+lengths.length*4>buffer.byteLength)
+    throw Error('POSTAL_BOOTSTRAP_INVALID');
+  const raw=new Uint8Array(metadataEnd+size);
+  raw.set(new Uint8Array(buffer,0,metadataEnd));
+  raw[2]=0x46;
+  const frame=splitPostalBootstrap(raw.buffer);
+  let offset=metadataEnd+lengths.length*4, output=0;
+  const tasks=lengths.map((expected,index)=>{
+    const encoded=header.getUint32(metadataEnd+index*4,true), position=output;
+    if(!encoded||offset+encoded>buffer.byteLength)throw Error('POSTAL_BOOTSTRAP_INVALID');
+    const chunk=new Uint8Array(buffer,offset,encoded);
+    offset+=encoded;
+    output+=expected;
+    return {chunk,expected,position};
+  });
+  if(offset!==buffer.byteLength)throw Error('POSTAL_BOOTSTRAP_INVALID');
+  await Promise.all(tasks.map(async({chunk,expected,position})=>{
+    const stream=new Blob([chunk]).stream().pipeThrough(new DecompressionStream('gzip'));
+    const reader=stream.getReader();
+    let written=0;
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done)break;
+      if(written+value.byteLength>expected){await reader.cancel();throw Error('POSTAL_BOOTSTRAP_INVALID');}
+      frame.bytes.set(value,position+written);
+      written+=value.byteLength;
+    }
+    if(written!==expected)throw Error('POSTAL_BOOTSTRAP_INVALID');
+  }));
+  return frame;
+}
+
 export function encodePostalZone(zone, rings) {
   const count = rings.reduce((sum, ring) => sum + ring.length, 0);
   const words = new Int32Array(6 + rings.length + count * 2);

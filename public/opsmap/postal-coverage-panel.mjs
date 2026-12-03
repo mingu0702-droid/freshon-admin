@@ -1,6 +1,6 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261127-viewport-priority';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261204-dispatch-density';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
-import { postalTilesLevel, splitPostalBootstrap } from './postal-geometry.mjs?v=20261127-viewport-priority';
+import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';
 import { coverageCenterBounds } from './coverage-center-viewport.mjs';
 
@@ -12,7 +12,13 @@ const labels = {
   CANDIDATE: '기간 내 미배송 확인', UNKNOWN: '자료 미확인',
 };
 const operationLabels = { COMPLETED:'배송완료 근거', DISPATCH:'배차확정 근거', ORDER:'주문확정 근거', UNKNOWN:'운영이력 확인 필요' };
-const dispatchLabels = { HIGH:'배차 밀도 높음', LOW:'배차 밀도 낮음', UNKNOWN:'배차 근거 미확인' };
+const dispatchLabels = {
+  DENSITY_HIGH:'배송 밀도 높음 · 상위 약 30%',
+  DENSITY_MEDIUM:'배송 밀도 보통 · 중간 약 40%',
+  DENSITY_LOW:'배송 밀도 낮음 · 하위 약 30%',
+  CANDIDATE:'기간 내 미배송 확인', UNKNOWN:'자료 미확인',
+};
+const densityNames={HIGH:'높음',MEDIUM:'보통',LOW:'낮음'};
 const centerNames = { all: '전체', osan: '오산', honam: '호남', yeongnam: '영남' };
 const osanLocalBounds = [126.67, 36.96, 127.29, 37.40];
 const fmt = new Intl.NumberFormat('ko-KR');
@@ -47,11 +53,16 @@ async function viewportFrame(params, signal, known) {
   const headersMs = performance.now() - started;
   if (response.status === 404) return null;
   if (!response.ok) return reply(response);
+  if (response.headers.get('Content-Type')?.includes('application/json'))
+    return {view:await reply(response),headersMs};
   const raw = await response.arrayBuffer();
+  const bodyMs=performance.now()-started-headersMs;
   signal.throwIfAborted();
   const tileRead = /(?:^|,\s*)postal_tile_read;dur=(\d+(?:\.\d+)?)/.exec(response.headers.get('Server-Timing') || '');
-  return { ...splitPostalBootstrap(raw), duration:performance.now() - started,
-    headersMs, serverTileReadMs:tileRead ? Number(tileRead[1]) : undefined };
+  const decodeStart=performance.now(),frame=await unpackPostalBootstrap(raw);
+  signal.throwIfAborted();
+  return { ...frame, duration:headersMs+bodyMs, headersMs, bodyMs, frameDecodeMs:performance.now()-decodeStart,
+    serverTileReadMs:tileRead ? Number(tileRead[1]) : undefined };
 }
 
 export function createCoveragePanel({ workspace, header, openStore }) {
@@ -63,12 +74,12 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   root.innerHTML = '<aside id="coverageSidebar" class="coverage-sidebar" aria-label="음영권역 분석">' +
     '<div class="coverage-heading"><h1 id="coverageTitle">우편번호별 음영권역</h1>' +
     '<button type="button" id="coveragePanelToggle" aria-controls="coverageAnalysis" aria-expanded="true">분석 접기</button></div>' +
-    '<form class="coverage-search" id="coverageSearch"><label for="coverageQuery">주소·매장명·고객코드·우편번호 검색</label>' +
-    '<div class="coverage-search-row"><input id="coverageQuery" type="search" placeholder="주소, 매장명, 고객코드, 5자리 우편번호" ' +
+    '<form class="coverage-search" id="coverageSearch"><label for="coverageQuery" class="postal-search-label">주소·장소 검색</label>' +
+    '<div class="coverage-search-row"><input id="coverageQuery" type="search" placeholder="주소, 상호·아파트명, 고객코드, 우편번호" ' +
     'maxlength="200" required autocomplete="off"><button type="submit" class="coverage-primary">검색</button></div></form>' +
     '<div class="postal-scope"><label id="postalLayerControl" hidden>지도 표시 기준 <select id="postalLayer" class="field">' +
     '<option value="archive">배송 밀도 게시본</option><option value="operations">최신 운영 근거</option>' +
-    '<option value="dispatch-density" disabled hidden>배차 기준 밀도</option></select></label>' +
+    '<option value="dispatch-density" disabled hidden>배송 밀도 · 확정배차 기준</option></select></label>' +
     '<div class="coverage-filters"><label>지도 집계 기간 <select id="coverageDays">' +
     '<option value="7" disabled hidden>7일</option><option value="30">30일</option><option value="60">60일</option><option value="90" selected>90일</option></select></label>' +
     '<label>담당 센터 <select id="coverageCenter"><option value="all">전체</option><option value="osan">오산</option>' +
@@ -78,8 +89,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     '<div id="coverageSearchResults" class="coverage-results" aria-live="polite"></div>' +
     '<div id="coverageAnalysis">' +
     '<section class="coverage-detail" id="postalOperationsDetail" aria-label="우편번호 운영 근거 상세" hidden></section>' +
+    '<details class="coverage-evidence postal-operating-roster" id="postalOperatingRoster" hidden><summary>권역 내 운영 매장</summary><ul></ul></details>' +
     '<section class="coverage-detail" id="coverageDetail" aria-label="우편번호 구역 상세" hidden></section>' +
-    '<div id="postalArchive" class="coverage-list postal-candidates"><h2>미배송 확인 구역</h2><div id="postalCandidates"></div></div>' +
+    '<details id="postalArchive" class="coverage-list coverage-evidence postal-candidates"><summary>미배송 확인 구역</summary><div id="postalCandidates"></div></details>' +
     '<details class="coverage-evidence" id="postalCurrentRegistration" hidden><summary>현재 등록 매장</summary>' +
     '<p data-current-postal-summary aria-live="polite"></p><div data-current-postal-roster aria-live="polite"></div></details>' +
     '<details class="coverage-evidence postal-data-status" id="postalDataStatus"><summary>자료 현황</summary>' +
@@ -110,7 +122,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     '<div id="postalLegendOperations" class="coverage-legend postal-legend" aria-label="최신 운영 근거 범례" hidden>' +
     Object.entries(operationLabels).map(([key,label])=>'<span data-postal-tone="'+key+'">'+label+'</span>').join('')+'</div>' +
     '<div id="postalLegendDispatch" class="coverage-legend postal-legend" aria-label="배차 기준 밀도 범례" hidden>' +
-    Object.entries(dispatchLabels).map(([key,label])=>'<span data-postal-tone="'+key+'">'+label+'</span>').join('')+'</div></div>' +
+    '<strong id="postalDispatchLegendTitle">배송 밀도</strong>' +
+    Object.entries(dispatchLabels).map(([key,label])=>'<span data-postal-tone="'+key+'">'+label+'</span>').join('')+
+    '<span class="postal-legend-search">검색 위치</span></div></div>' +
     '<div class="postal-map-controls" role="group" aria-label="지도 보기"><button type="button" data-preset="nation">전국</button>' +
     '<button type="button" data-preset="region">오산·화성</button><button type="button" id="postalZoomIn" aria-label="지도 확대">+</button>' +
     '<button type="button" id="postalZoomOut" aria-label="지도 축소">−</button></div>' +
@@ -125,8 +139,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   const searchResults = find('coverageSearchResults'), geometry = createPostalGeometryReader(API);
   const regionButton = root.querySelector('[data-preset="region"]');
   let map, active = false, owner = 0, viewportRead, detailRead, searchRead, view, viewKey, loadingKey;
-  let timer, refresh, selectedArea, bootstrapScope, recentOperationRead;
-  let operationsCache, operationsPending, operationsDetailRead, operationsDisplayed;
+  let timer, refresh, selectedArea, selectedPoint, selectedLabel, bootstrapScope, recentOperationRead, preferredLayer=false;
+  let operationsPending, operationsDetailRead, operationsDisplayed;
+  const operationsCache=new Map();
   const viewCache = new Map();
   let submittedSearch = '', searchNeedsRefresh = false;
   const resize = new ResizeObserver(entries => {
@@ -144,7 +159,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   const areaDetails = createPostalAreaDetails(detail, { read, dismiss:() => { detailRead?.abort(); areaCard(null); }, openStore });
   const currentRegistration=createCurrentRegistrationPanel(find('postalCurrentRegistration'),{read,openStore});
   function updateCurrentRegistration(refresh=false) {
-    currentRegistration.update({available:view?.currentRegistrationAvailable,generation:view?.generation,
+    currentRegistration.update({available:!dispatchDensity()&&view?.currentRegistrationAvailable,generation:view?.generation,
       center:baseScope().center,area:selectedArea?.id,refresh});
   }
   const operationsParameters = generation => ({days:range(),center:baseScope().center,generation});
@@ -160,13 +175,20 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   async function readOperations(generation, signal) {
     const endpoint=layer(),params=operationsParameters(generation),key=JSON.stringify([endpoint,params]);
     signal.throwIfAborted();
-    if (operationsCache?.key===key && operationsCache.until>Date.now()) return operationsCache.data;
+    const cached=operationsCache.get(key);
+    if(cached?.until>Date.now())return cached.data;
     if (operationsPending?.key !== key) {
       cancelOperations();
       const controller = new AbortController(), pending = { key,controller };
-      pending.work = read(endpoint,params,timeout(controller.signal)).then(data => {
+      const known=endpoint==='dispatch-density'&&cached?.data?.version;
+      pending.work = read(endpoint,params,timeout(controller.signal),known?{'X-Map-Postal-Density-Version':known}:undefined).then(reply => {
         controller.signal.throwIfAborted();
-        operationsCache={key,data,until:Date.now()+50000};
+        const data=reply.notModified&&known===reply.version?cached.data:reply;
+        if(data!==cached?.data&&endpoint==='dispatch-density'&&data.version)
+          data.paintTones=data.tones.map(([id,tone])=>[id,densityNames[tone]?'DENSITY_'+tone:tone]);
+        operationsCache.delete(key);
+        operationsCache.set(key,{data,until:Date.now()+60000});
+        if(operationsCache.size>4)operationsCache.delete(operationsCache.keys().next().value);
         return data;
       }).finally(() => {
         if (operationsPending === pending) operationsPending = null;
@@ -181,12 +203,27 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   function showOperations(data) {
     const target=find('postalOperationsSummary');
     if(dispatchDensity()) {
-      if(!data||!data.observedDays) {target.replaceChildren(node('p','확정배차 자료 미확인'));return;}
+      if(!data||!data.observedDays) {
+        target.replaceChildren(node('p','확정배차 자료 미확인'));
+        find('postalCandidates').replaceChildren(node('p','미배송 확인 자료가 없습니다.'));
+        return;
+      }
       const {period,summary}=data;
-      target.replaceChildren(node('h2','배차 기준 밀도'),node('p',statsText(period)),
+      find('postalDispatchLegendTitle').textContent='배송 밀도 (최근 '+period.days+'일 기준)';
+      target.replaceChildren(node('h2','확정배차 집계'),node('p',statsText(period)),
+        ...(Number.isInteger(summary.operatingStores)?[node('p','위치 확인 운영 매장 '+fmt.format(summary.operatingStores)+'곳')]:[]),
         node('p','좌표 연결 '+fmt.format(summary.located)+'건 · 위치·권역 미확인 '+fmt.format(summary.unlocated)+'건'),
         node('p','자료가 확인된 날짜·센터 '+fmt.format(summary.observedScopeDays)+'건 · 미확인 '+fmt.format(summary.missingScopeDays)+'건'),
         node('p','같은 배송일에는 매장 한 곳을 한 건으로 계산합니다. 현재 위치로 확인된 배차 건수를 권역 면적(㎢)으로 나눕니다.'));
+      if(data.verifiedNoDelivery) {
+        const buttons=data.verifiedNoDelivery.map(area=>{
+          const button=node('button',area.id);button.type='button';button.className='coverage-search-result';
+          button.onclick=()=>pickArea(area);
+          return button;
+        });
+        find('postalCandidates').replaceChildren(...(buttons.length?buttons:
+          [node('p','선택 기간에 미배송을 확인할 수 있는 자료가 없습니다.')]));
+      }
       return;
     }
     if (!data) { target.replaceChildren(node('p','운영이력 확인 필요')); return; }
@@ -200,6 +237,10 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   function showMapEvidence() {
     const target=find('postalMapSource');
     const data=latest()?operationsDisplayed:view;
+    if(dispatchDensity()&&data?.period){
+      target.textContent='배차 기준 '+data.period.start.replaceAll('-','.')+' ~ '+data.period.end.replaceAll('-','.');
+      return;
+    }
     const date=evidenceDate(latest()?data?.publishedThrough:data?.period?.end);
     const days=data?.period?.days;
     const observed=latest()?data?.observedDays:data?.completeness?.observed;
@@ -208,11 +249,57 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     target.textContent=basis+date+' 기준 · '+days+'일 중 '+observed+'일 '+(dispatchDensity()?'배차 근거 확인':'자료 확인');
   }
 
+  function fillDispatchCard(data,panel) {
+    const {counts,nearby,period,members}=data;
+    const label=data.noDeliveryVerified?'미배송 확인':densityNames[counts?.tone]||'자료 미확인';
+    const distance=nearby?.nearest==null?'미확인':nearby.nearest<1000?nearby.nearest+'m':(nearby.nearest/1000).toFixed(2)+'km';
+    const quantity=value=>value==null?'미확인':fmt.format(value)+'곳';
+    const rows=[
+      ['최근 '+period.days+'일 배송 밀도',label],
+      ['권역 내 운영 매장',quantity(counts?.operatingStores)],
+      ['500m 내 운영 매장',quantity(nearby?.nearby500)],
+      ...(nearby?.radius===1000?[['1km 내 운영 매장',quantity(nearby.nearby)]]:[]),
+      ['최근접 운영 매장',distance],
+      ['최근 배차일',counts?.lastDispatchDay||'미확인'],
+    ];
+    const dismiss=()=>areaCard(null);
+    const card=(popup=false)=>{
+      const card=node('div','');card.className=popup?'postal-dispatch-card postal-dispatch-callout':'postal-dispatch-card';
+      const heading=node('div','');heading.className='postal-dispatch-head';
+      const title=node('h2',popup?data.area:'우편번호 '+data.area),close=node('button','×');
+      close.type='button';close.setAttribute('aria-label','권역 선택 해제');close.onclick=dismiss;
+      heading.append(title,close);
+      if(selectedLabel&&!popup)heading.append(node('p',selectedLabel));
+      card.append(heading);
+      if(popup){const caption=node('p','배송 판단 참고');caption.className='postal-dispatch-caption';card.append(caption);}
+      const metrics=node('dl','');metrics.className='postal-dispatch-metrics';
+      for(const [key,value] of (popup?rows.slice(0,3):rows))metrics.append(node('dt',key),node('dd',value));
+      card.append(metrics);
+      if(!popup&&data.summary.missingScopeDays)card.append(node('p','일부 날짜의 배차 자료를 확인하지 못했습니다.'));
+      return card;
+    };
+    panel.replaceChildren(card());
+    const roster=find('postalOperatingRoster'), list=roster.querySelector('ul');
+    roster.hidden=!members.length;
+    roster.querySelector('summary').textContent='권역 내 운영 매장 '+quantity(members.length);
+    const open=row=>{if(!openStore?.(row))message('이 매장의 상세 위치를 열 수 없습니다.');};
+    list.replaceChildren(...members.map(row=>{
+      const item=node('li',''),button=node('button',row.name||row.code);button.type='button';button.onclick=()=>open(row);
+      item.append(button,node('small',row.code+' · '+row.lastDispatchDay));
+      return item;
+    }));
+    map?.operatingStores(members,open);
+    map?.callout(data.location,card(true));
+  }
+
   async function showOperationsArea(area, offset=0) {
     const panel=find('postalOperationsDetail');
     operationsDetailRead?.abort();
     panel.replaceChildren();
     panel.hidden=!area;
+    find('postalOperatingRoster').hidden=true;
+    map?.operatingStores([]);
+    map?.callout();
     if (!area) return;
     const endpoint=layer(),isDispatch=endpoint==='dispatch-density';
     const action=(label,run)=>Object.assign(node('button',label),{type:'button',onclick:run});
@@ -227,11 +314,13 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const controller=operationsDetailRead=new AbortController();
     try {
       const params={...operationsParameters(view.generation),area:area.id,
-        ...(isDispatch?{registry:operationsDisplayed.registry}:{offset})};
-      const data=await read(endpoint,params,timeout(controller.signal));
+        ...(isDispatch?{registry:operationsDisplayed.registry,radius:find('coverageRadius').value}:{offset})};
+      const headers=isDispatch&&selectedPoint?{'X-Map-Coverage-Point':selectedPoint.map(value=>Number(value.toFixed(9))).join(',')}:undefined;
+      const data=await read(endpoint,params,timeout(controller.signal),headers);
       if(controller.signal.aborted || layer()!==endpoint || selectedArea?.id !== area.id) return;
       line.textContent=statsText(data.period)+' · 원장 기준 '+data.publishedThrough;
       if(isDispatch) {
+        if(Array.isArray(data.members)){fillDispatchCard(data,panel);return;}
         const counts=data.counts;
         panel.append(node('p',counts
           ? '좌표 연결 배차 '+fmt.format(counts.dispatchCount)+'건 · '+fmt.format(Math.round(counts.density*10)/10)+'건/km²'
@@ -310,6 +399,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
 
   function areaCard(area) {
     selectedArea = area;
+    if(!area){selectedPoint=null;selectedLabel=null;map?.point(null);}
     const geographic = area && area.id !== 'unmatched' ? area : null;
     map?.select(geographic);
     root.classList.toggle('postal-area-active',!!area);
@@ -319,8 +409,10 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     if (area) collapse(false);
   }
 
-  function pickArea(area, location) {
+  function pickArea(area, location, label) {
     const point = location || area?.location;
+    selectedPoint=location||null;
+    selectedLabel=label||null;
     const radius = Number(find('coverageRadius').value);
     if (point && map) {
       map.focus(point, null, location ? radius : 0);
@@ -332,11 +424,16 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     if (location) map?.point(location, radius);
     areaCard(area);
   }
-  async function choosePoint(location, fromSearch = false, signal) {
+  async function choosePoint(location, fromSearch = false, signal, label) {
     if (!active || !map) return;
     detailRead?.abort();
     const request = detailRead = new AbortController();
     try {
+      if(fromSearch&&dispatchDensity()){
+        const radius=Number(find('coverageRadius').value);
+        map.focus(location,null,radius);
+        map.point(location,radius);
+      }
       const data = await read('point', { ...scope(), radius: fromSearch ? find('coverageRadius').value : 0 },
         timeout(signal ? AbortSignal.any([signal, request.signal]) : request.signal),
         { 'X-Map-Coverage-Point': location.map(value => Number(value.toFixed(9))).join(',') });
@@ -344,7 +441,10 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       if (!data.area) {
         areaCard(null);
         searchResults.replaceChildren(node('p', data.state === 'AMBIGUOUS' ? '경계에 여러 우편번호가 닿아 있습니다.' : '공식 경계에서 우편번호를 찾지 못했습니다.'));
-      } else if (fromSearch) pickArea(data.area, location);
+      } else if (fromSearch&&dispatchDensity()) {
+        selectedPoint=location;selectedLabel=label||null;areaCard(data.area);
+      } else if (fromSearch) pickArea(data.area,location,label);
+      else if(dispatchDensity())pickArea(data.area,location);
       else areaCard(data.area);
     } catch (error) {
       if (active && detailRead === request && !signal?.aborted && !request.signal.aborted) {
@@ -405,11 +505,14 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       ? '현재 범위에서 미배송이 확인된 구역이 없습니다.' : '배송 자료 미확인')]));
   }
 
+  const scopeIdentity=()=>[range(),layer(),baseScope().center].join(':');
+  const viewportIdentity=({box,level,world},scopeKey)=>
+    [scopeKey,level,Boolean(world),...box.map(value=>value.toFixed(5))].join(':');
+  const contains=(outer,inner)=>inner[0]>=outer[0]&&inner[1]>=outer[1]&&inner[2]<=outer[2]&&inner[3]<=outer[3];
   async function readView(force = false) {
     if (!active || !map) return;
-    const { box, level, world } = map.viewport(), params = baseScope();
-    const scopeKey=[range(),layer(),params.center].join(':');
-    const key = [scopeKey,level,Boolean(world), ...box.map(value => value.toFixed(5))].join(':');
+    const camera=map.viewport(), {box,level,world}=camera, params=baseScope();
+    let scopeKey=scopeIdentity(), key=viewportIdentity(camera,scopeKey);
     const first = !view && Boolean(world);
     const firstScope = first ? [params.days,params.center].join(':') : null;
     if (loadingKey === key || (first && firstScope === bootstrapScope)) return;
@@ -424,25 +527,32 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     if (!view) message('우편번호 경계를 불러오는 중입니다.');
     try {
       const signal = timeout(controller.signal);
-      const detailed=postalTilesLevel(box)==='detail';
+      const tier=postalTilesLevel(box), detailed=tier==='detail';
       const requested = { ...params, level, ...(world ? { indexed:'1' } : {}),
         ...(detailed?{buffered:'1'}:{}),
         box:box.map(value => value.toFixed(5)).join(',') };
       // The in-memory cache lasts only between the protected view refreshes.
       const at=Date.now();
       const exact=viewCache.get(key);
-      const saved = force ? null : exact?.until>at ? exact : detailed ? [...viewCache.values()].find(entry=>{
-        const bounds=entry.data.coveredBox;
-        return entry.scopeKey===scopeKey&&entry.until>at&&entry.data.tier==='detail'&&
-          Array.isArray(bounds)&&bounds.length===4&&box[0]>=bounds[0]&&box[1]>=bounds[1]&&box[2]<=bounds[2]&&box[3]<=bounds[3];
-      }) : null;
+      const saved = force ? null : exact?.until>at ? exact : [...viewCache.values()].find(entry=>
+        entry.scopeKey===scopeKey&&entry.until>at&&entry.data.tier===tier&&entry.indexed===Boolean(world)&&contains(entry.bounds,box));
       const cached = saved?.data;
-      const frame = !cached && (first && !geometry.hasOverview() || detailed)
-        ? await viewportFrame(detailed ? {...requested,viewport:'1'} : requested,signal,
-          geometry.knownTiles(detailed ? view?.boundary : view?.overview))
+      const regional=tier==='regional';
+      const frame = !cached && (first && !geometry.hasOverview() || detailed || regional)
+        ? await viewportFrame(tier==='national'?requested:{...requested,viewport:'1',descriptor:'1',
+          ...(detailed&&typeof DecompressionStream==='function'?{packed:'1'}:{})},signal,
+          geometry.knownTiles(tier==='national'?view?.overview:view?.boundary))
         : null;
       const data = cached || frame?.view || await read('view',requested,signal);
       if (!active || viewportRead !== controller) return;
+      if(!preferredLayer){
+        preferredLayer=true;
+        if(data.dispatchDensityDefault){
+          find('postalLayer').value='dispatch-density';
+          syncLayerPresentation();
+          scopeKey=scopeIdentity();key=viewportIdentity(camera,scopeKey);
+        }
+      }
       if(dispatchDensity()&&!data.dispatchDensityAvailable) {
         find('postalLayer').value='archive';
         find('postalLayer').onchange();
@@ -451,29 +561,34 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const sameRelease = view?.generation === data.generation && view?.boundary === data.boundary &&
         view?.assignmentReview === data.assignmentReview;
       const [slices,operations] = await Promise.all([
-        (frame && geometry.acceptBootstrap(data,frame.bytes,frame.duration)) || geometry.read(data,signal),
+        (frame?.bytes && geometry.acceptBootstrap(data,frame.bytes,frame.duration)) || geometry.read(data,signal),
         latest() ? readOperations(data.generation,signal).catch(error => {
           if (error.status === 401 || error.status === 403 || error.code === 'POSTAL_GENERATION_MISMATCH') throw error;
           return null;
         }) : null,
       ]);
       if (!active || viewportRead !== controller) return;
+      if(key!==viewportIdentity(map.viewport(),scopeIdentity())){scheduleView();return;}
       if (view && !sameRelease) clearPublishedView({ keepMap:true });
       const operationsChanged=operationsDisplayed!==operations;
       operationsDisplayed=operations;
       const same = sameRelease && view?.period.days === data.period.days && view.center === params.center && view.layer===layer();
       view = { ...data, center: params.center,layer:layer() };
       viewKey = key;
-      viewCache.delete(key);
-      viewCache.set(key, cached ? saved : { data,scopeKey,until:Date.now()+(data.coveredBox?60000:20000) });
-      if (viewCache.size > 6) viewCache.delete(viewCache.keys().next().value);
-      host.dataset.postalGeometry = JSON.stringify({ indexed:Boolean(data.overview), combined:Boolean(frame),
-        headersMs:frame?.headersMs, serverTileReadMs:frame?.serverTileReadMs, ...geometry.metrics() });
+      if(!cached){
+        viewCache.delete(key);
+        viewCache.set(key,{data,scopeKey,indexed:Boolean(world),bounds:data.coveredBox||box,until:Date.now()+60000});
+        if(viewCache.size>6)viewCache.delete(viewCache.keys().next().value);
+      }
+      host.dataset.postalGeometry = JSON.stringify({ indexed:Boolean(data.overview), combined:Boolean(frame?.bytes),viewportCache:Boolean(cached),
+        headersMs:frame?.headersMs, bodyMs:frame?.bodyMs, frameDecodeMs:frame?.frameDecodeMs,
+        serverTileReadMs:frame?.serverTileReadMs, ...geometry.metrics() });
       applyView(view,same);
       updateCurrentRegistration(force);
       if (latest() && (operationsChanged || !same)) showOperations(operations);
       showMapEvidence();
-      map.show(latest()?{...view,tones:operations?.tones??noPostalItems,badges:noPostalItems}:view,slices);
+      map.show(latest()?{...view,tones:operations?.paintTones??operations?.tones??noPostalItems,badges:noPostalItems,
+        paintVersion:operations?.version}:view,slices);
       if (!same && selectedArea) areaCard({ id:selectedArea.id });
       else if (latest() && selectedArea && (operationsChanged || !find('postalOperationsDetail').firstChild)) void showOperationsArea(selectedArea);
       if (searchNeedsRefresh) {
@@ -530,17 +645,18 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const buttons = rows.map(row => {
       const button = node('button', (row.name || query) + (row.assignmentPending ? ' · 우편번호 미확인' : ''));
       button.type = 'button'; button.className = 'coverage-search-result';
+      if(row.address&&row.name!==row.address)button.append(node('small',row.address));
       button.onclick = () => {
         if (!active || signal.aborted) return;
-        if (row.kind === 'store' && !row.area) {
+        if (row.kind === 'store' && !row.area && !row.location) {
           if (!openStore?.(row)) areaCard({ id:'unmatched' });
           return;
         }
         if (!row.location) { searchResults.replaceChildren(node('p', '등록 매장의 위치와 우편번호 연결을 확인해 주세요.')); return; }
-        if (row.kind === 'store' && Number(find('coverageRadius').value)) void choosePoint(row.location, true, signal);
-        else if (row.area || row.kind === 'area') pickArea(row.area || row, row.kind === 'store' ? row.location : null);
+        if (row.kind === 'store' && Number(find('coverageRadius').value)) void choosePoint(row.location, true, signal,row.address||row.name);
+        else if (row.area || row.kind === 'area') pickArea(row.area || row, row.kind === 'store' ? row.location : null,row.address||null);
         else if (row.kind === 'region') { map.focus(row.location, row.bounds); void choosePoint(row.location, false, signal); }
-        else void choosePoint(row.location, true, signal);
+        else void choosePoint(row.location, true, signal,row.address||row.name);
       };
       return button;
     });
@@ -594,7 +710,27 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     searchResults.replaceChildren(node('p', '주소와 매장을 찾고 있습니다.'));
     try {
       let rows = await read('search', scope(), signal, { 'X-Map-Customer-Query': encodeURIComponent(query) });
-      if (!rows.length) rows = await existingAddress(query, signal, !refresh);
+      const bridge=window.MapUiLocalBridge;
+      if(dispatchDensity()&&bridge?.storedSearchCustomers){
+        const saved=new Map(bridge.storedSearchCustomers(rows.filter(row=>row.kind==='store').map(row=>row.code))
+          .map(row=>[row.customerCode,row]));
+        rows=rows.map(row=>{
+          if(row.kind!=='store')return row;
+          const current=saved.get(row.code), point=current&&bridge.storedSearchPoint?.(current);
+          // The historical postal catalog can identify a name, but a moved
+          // store is selected only from the current verified coordinates.
+          return {...row,area:null,location:pointLocation(point),assignmentPending:!point,
+            address:point?.address||null,name:current?.customerName||row.name};
+        });
+      }
+      if (!rows.length) rows = await existingAddress(query, signal, !refresh&&!dispatchDensity());
+      if(!rows.length&&!refresh&&dispatchDensity()&&!/^(?:[A-Z]\d{1,20}|\d{5}|\d{19})$/i.test(query)) {
+        const point=await window.MapUiLocalBridge?.lookupNavigationAddress?.(query,signal);
+        rows=(point?.candidates||(point?[point]:[])).filter(pointLocation).map(item=>({
+          name:item.placeName||item.address||query,address:item.address,location:pointLocation(item),
+          exact:!point?.candidates
+        }));
+      }
       if (searchRead !== request || request.signal.aborted) return;
       if (rows.length) searchItems(rows, request.signal, query, !refresh);
       else searchResults.replaceChildren(node('p', '승인된 주소 자료와 매장 목록에서 검색 결과가 없습니다.'));
@@ -614,18 +750,19 @@ export function createCoveragePanel({ workspace, header, openStore }) {
 
   function clearPublishedView({ retainSelection = true, keepMap = false } = {}) {
     const area = retainSelection ? selectedArea?.id : null;
+    const point=selectedPoint,label=selectedLabel;
     [detailRead, searchRead, recentOperationRead, operationsDetailRead].forEach(request => request?.abort());
     detailRead = searchRead = recentOperationRead = operationsDetailRead = null;
     view = viewKey = null;
     cancelOperations();
-    if (!keepMap) operationsCache = null;
+    if (!keepMap) operationsCache.clear();
     operationsDisplayed = null;
     viewCache.clear();
     searchNeedsRefresh = retainSelection && Boolean(submittedSearch);
     delete host.dataset.postalGeometry;
     if (!keepMap) map?.clear();
     areaCard(null);
-    if (area) selectedArea = { id:area };
+    if (area) {selectedArea={id:area};selectedPoint=point;selectedLabel=label;}
     searchResults.replaceChildren();
     find('postalCandidates').replaceChildren();
     find('postalEvidence').replaceChildren();
@@ -662,7 +799,10 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     searchResults.replaceChildren();
   }
   find('coverageQuery').oninput = clearSearch;
-  find('coverageRadius').onchange = () => { clearSearch(); map?.point(null); };
+  find('coverageRadius').onchange = () => {
+    if(dispatchDensity()&&selectedArea)pickArea(selectedArea,selectedPoint,selectedLabel);
+    else {clearSearch();map?.point(null);}
+  };
   function changeScope(centerChanged) {
     viewportRead?.abort();
     cancelOperations();
@@ -690,16 +830,20 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     scheduleView();
   }
   find('coverageDays').onchange = () => changeScope(false);
-  find('postalLayer').onchange = () => {
-    const showLatest=latest(), week=find('coverageDays').querySelector('[value="7"]');
-    week.disabled=week.hidden=!showLatest;
-    if(!showLatest&&range()==='7')find('coverageDays').value='90';
-    find('postalArchive').hidden=showLatest;
+  function syncLayerPresentation() {
+    const showLatest=latest(),week=find('coverageDays').querySelector('[value="7"]');
+    week.disabled=week.hidden=layer()!=='operations';
+    if(week.disabled&&range()==='7')find('coverageDays').value='90';
+    find('postalArchive').hidden=layer()==='operations';
     find('postalArchiveStatus').hidden=showLatest;
     find('postalOperations').hidden=!showLatest;
     find('postalLegendArchive').hidden=showLatest;
     find('postalLegendOperations').hidden=layer()!=='operations';
     find('postalLegendDispatch').hidden=!dispatchDensity();
+    root.classList.toggle('postal-dispatch-mode',dispatchDensity());
+  }
+  find('postalLayer').onchange = () => {
+    syncLayerPresentation();
     find('postalMapSource').textContent='';
     viewportRead?.abort();
     cancelOperations();
@@ -752,6 +896,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       reset();
       map?.destroy();
       map = null;
+      preferredLayer=false;
       find('coverageDays').value = '90';
       find('postalLayer').value='archive';
       find('postalLayer').onchange();
