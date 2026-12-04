@@ -5502,6 +5502,12 @@
     logistics:['순번','입력 주소','검색 주소','담당 물류센터','배송예정 호차','배송가능횟수','배송주기','최근접 운영 매장','직선거리','비고 및 검토 사유']
   };
   const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
+  function batchSearchedAddress(row) {
+    const resolved=row.resolvedAddress||row.officialRoad||row.officialLot;
+    if(resolved)return resolved;
+    return row.lookupStatus==='SUCCESS'&&row.lookupState!=='USER_SELECTED_LOCATION'&&
+      unifiedAddressQuery(row.address)?row.address:'';
+  }
   const newAreaFixedVersion=()=>JSON.stringify([baseVehicleMeta?.version,baseVehicleMeta?.checkedAt,baseVehicleMeta?.stale,baseVehicleMeta?.lastError]);
   const newAreaBatchStale=()=>Boolean(newAreaBatch&&
     (newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
@@ -5763,7 +5769,7 @@
     template.innerHTML = `<tr class="areaBatchEntry" data-area-index="${index}" data-location-state="${esc(row.lookupState||'')}">
       <td><button type="button" class="judgeCard batchResult" data-judged="${index}" aria-label="${index+1}번 ${located?'지도 보기':'위치 확인'}">${index+1}</button></td>
       <td>${esc(row.originalAddress??row.address)}${row.customer?`<div class="areaInquiryHint">${esc(row.customer)}</div>`:''}</td>
-      <td>${esc(row.resolvedAddress||row.officialRoad||'—')}
+      <td>${esc(batchSearchedAddress(row)||'—')}
         ${locationLabel?`<div class="areaInquiryHint" data-area-location-label>${esc(locationLabel)}</div>`:''}</td>
       ${fields.values}<td>${fields.notes}
       ${canLookUp?'<button type="button" class="tiny" data-area-provider>외부 주소 1건 확인</button>':''}
@@ -6253,7 +6259,7 @@
       const candidateDetails=(row.logisticsCandidates||[]).map(item=>
         [item.centerLabel,item.vehicle,item.frequency||'요일 미확인',item.cycle,item.nearestStore,
           Number.isFinite(item.distanceMeters)?item.distanceMeters+'m':'',...(item.reviewReasons||[])].filter(Boolean).join(' · '));
-      return [index+1,row.originalAddress??row.address??'',row.resolvedAddress||row.officialRoad||'',
+      return [index+1,row.originalAddress??row.address??'',batchSearchedAddress(row),
         ...logisticsWorkCells(row),route?.nearestStore||row.nearestStore||'',route?.distanceMeters??row.nearestDistanceMeters??'',
         logisticsNotes(row),row.originalCustomer??row.customer??'',route?.nearestStoreCode||row.nearestStoreCode||'',
         MapPeriodUi.areaDispatchReference(row),candidateDetails.join(' / ')];
