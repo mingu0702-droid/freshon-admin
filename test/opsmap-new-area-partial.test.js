@@ -8,6 +8,7 @@ import '../public/opsmap/manual-waypoints.js';
 import '../public/opsmap/new-area-requests.js';
 import * as recentOperations from '../public/opsmap/recent-operations.mjs';
 import * as fixedWeekdays from '../public/opsmap/fixed-delivery-weekdays.mjs';
+import * as logisticsReview from '../public/opsmap/logistics-review.mjs';
 import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
@@ -20,7 +21,9 @@ const exposure = `
       latestSnapshotRows=snapshot;allStores=rows;storesByCode.clear();coordinateByCode.clear();
       for(const row of [...snapshot,...rows]){storesByCode.set(row.customerCode,row);coordinateByCode.set(row.customerCode,row);}
       baseVehicles.clear();baseVehicleMeta=null;},
-    assign(rows){baseVehicles=new Map(rows.map(row=>[row.customerCode,row]));baseVehicleMeta={checkedAt:'2026-09-24T04:37:59.102Z',stale:true};},
+    assign(rows,meta={checkedAt:'2026-09-24T04:37:59.102Z',stale:true}){baseVehicles=new Map(rows.map(row=>[row.customerCode,row]));baseVehicleMeta=meta;},
+    holdOperations(task){recentOperationsFlight={promise:task.then(report=>{window.test.operating(report);recentOperationsFlight=null;})};},
+    startLogistics(engine){newAreaWorkflow='logistics';logisticsEngine=engine;document.body.dataset.mapStaffState='authenticated';},
     waitForAssignment(result){baseVehicleRequest=result.then(rows=>{window.test.assign(rows);baseVehicleRequest=null;});return baseVehicleRequest;},
     ready(){dateReady=true;},generation(value){snapshotMeta={source:'STAGE_VERIFIED_REGISTRY',sourceGeneration:value};},manual:point=>manualDraft.add(point),
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
@@ -101,6 +104,29 @@ test('logistics finds an exact operating address without a verified pin, but hol
   assert.equal(f.logisticsExactMatch(query).conflict,true);
   f.publishNationwide([{...store,addressChanged:true}],'c'.repeat(64));
   assert.equal(f.logisticsExactMatch(query).conflict,true);
+});
+
+test('first logistics lookup waits for the active dispatch roster before joining an exact address',async()=>{
+  const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true,fetch:async()=>{throw Error('UNEXPECTED_FETCH');}});
+  const version='d'.repeat(64);
+  const store={customerCode:'S271884',customerName:'등록 매장',address:'대전 서구 사마7길 5 (도마동)',
+    coordinateStatus:'MISSING',raw:{nationalRegistry:true,centerGroup:'osan'},staffRegistrationOnly:true};
+  f.setup([store]);f.generation('a'.repeat(64));f.publishNationwide([store],'a'.repeat(64));
+  f.assign([{customerCode:store.customerCode,baseVehicle:'124',baseVehicleGroup:'osan',baseVehicleState:'VERIFIED_MASTER',
+    baseVehicleSource:'FIXED_DISPATCH_PRIMARY',baseVehicleVersion:version,weekdays:{Mon:'124',Tue:'124',Wed:'124',Thu:'124',Fri:'124',Sat:'124'}}],
+    {version,stale:false});
+  f.startLogistics(logisticsReview);
+  let receive;
+  f.holdOperations(new Promise(resolve=>{receive=resolve;}));
+  f.node('#newAreaBatchInput').value=store.address;
+  const processing=f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
+  assert.equal(f.state.newAreaResults.length,0);
+  receive({latest:new Map([[store.customerCode,'2026-12-03']]),complete:true,version:'c'.repeat(64),startDate:'2026-09-05',endDate:'2026-12-03'});
+  await processing;
+  const [result]=f.state.newAreaResults;
+  assert.equal(result.logisticsSelected,'osan:124');
+  assert.deepEqual(Array.from(f.logisticsWorkCells(result)),['오산센터','124','주 6회','월~토']);
+  assert.equal(f.externalCalls(),0);
 });
 
 test('500 m includes an undelivered fixed registration and preserves legacy exclusions',()=>{

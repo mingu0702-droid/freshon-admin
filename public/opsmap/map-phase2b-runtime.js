@@ -536,8 +536,9 @@
     evidence.textContent = recent.evidence==='이력 미확인'?'배송이력 확인 필요':recent.evidence;
   }
   function refreshRecentOperations() {
-    if (!usesRecentOperations() || document.body.dataset.mapStaffState !== 'authenticated' ||
-        recentOperationsFlight || Date.now() < recentOperationsNextRead) return;
+    if (!usesRecentOperations() || document.body.dataset.mapStaffState !== 'authenticated') return;
+    if (recentOperationsFlight) return recentOperationsFlight.promise;
+    if (Date.now() < recentOperationsNextRead) return;
     const flight = {};
     const previous = recentOperationsReport;
     const previousState = recentOperationsState;
@@ -548,7 +549,7 @@
     const dispatchOnly=usesNightDispatchOperating();
     const url='/api/map-phase2b/private/recent-operations'+(dispatchOnly?'?operating=1':'');
     const headers=dispatchOnly&&previous?.version?{'X-Opsmap-Known-Operating':previous.version}:undefined;
-    void fetchJson(url,{channel:'recent-operations',timeout:dispatchOnly?22000:10000,headers})
+    flight.promise=fetchJson(url,{channel:'recent-operations',timeout:dispatchOnly?22000:10000,headers})
       .then(value => {
         if (recentOperationsFlight !== flight) return;
         if (value?.sourceUnavailable === true) throw Error('RECENT_OPERATIONS_UNAVAILABLE');
@@ -590,6 +591,7 @@
           }
         }
       });
+    return flight.promise;
   }
   function hasMapCoordinates(row) {
     return Number.isFinite(row.lat) && Number.isFinite(row.lng) &&
@@ -6027,7 +6029,7 @@
     const stage=stageAddressBatchEnabled(),workflow=newAreaWorkflow,logistics=workflow==='logistics';
     const addressTiming={requests:0,storedHits:0,server:{}};
     if (state.mode !== 'BASE_60D') { status.textContent = '매장·권역 지도에서 조회해 주세요.'; return; }
-    const periodKey = state.rangeStart + '|' + state.rangeEnd;
+    let periodKey = state.rangeStart + '|' + state.rangeEnd;
     const input = $(inputId).value;
     const sourceVersion = newAreaSourceVersion();
     const sameBatch = newAreaBatch?.input===input && !newAreaBatchStale();
@@ -6048,8 +6050,8 @@
     const requestId = ++newAreaRequestId;
     const controller = batchController = new AbortController();
     const {signal} = controller;
-    const inputIsCurrent = () => requestId === newAreaRequestId && !signal.aborted && state.mode === 'BASE_60D' && newAreaWorkflow===workflow &&
-      periodKey === state.rangeStart + '|' + state.rangeEnd && $(inputId).value===input;
+    const ownsInput=()=>requestId===newAreaRequestId&&!signal.aborted&&state.mode==='BASE_60D'&&newAreaWorkflow===workflow&&$(inputId).value===input;
+    const inputIsCurrent = () => ownsInput()&&periodKey===state.rangeStart+'|'+state.rangeEnd;
     const current = () => inputIsCurrent() && !newAreaBatchStale();
     const selectedPoints=new Map(newAreaSelectedPoints);
     if(onlyIndex!==null)selectedPoints.delete(rows[onlyIndex].address);
@@ -6153,11 +6155,21 @@
         }
         if(!current())return;
       }
-      if(logistics&&usesNightDispatchOperating()&&customerRegistry?.operatingOnly?.()){
-        progressStage='등록 주소 확인 중';showProgress();
-        await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
+      if(logistics&&usesNightDispatchOperating()&&(!recentOperationsReport||customerRegistry?.operatingOnly?.())){
+        progressStage='등록 주소와 최근 배차 확인 중';showProgress();
+        if(customerRegistry?.operatingOnly?.())await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
+        if(!recentOperationsReport)await refreshRecentOperations();
+        if(!ownsInput())return;
+        if(!retry){
+          periodKey=owner.periodKey=state.rangeStart+'|'+state.rangeEnd;
+          owner.sourceVersion=newAreaSourceVersion();
+        }
         if(!current()){
           restart=!retry&&!refreshed&&inputIsCurrent();
+          return;
+        }
+        if(!recentOperationsReport||customerRegistry?.operatingOnly?.()){
+          loadError='최신 등록 주소와 최근 배차 자료를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;
         }
       }
