@@ -123,7 +123,9 @@
 #areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(7){width:14%}
 #areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(8){width:7%}
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable :is(th,td):nth-child(6),
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):is(:nth-child(5),:nth-child(8)){text-align:right}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):is(:nth-child(5),:nth-child(8),:nth-child(9)){text-align:right}
+.areaBatchTable .areaLogisticsEstimate{display:flex;align-items:flex-start;gap:4px;margin-top:5px;font-size:11px}
+.areaBatchTable .areaLogisticsEstimate input{flex:none;margin:2px 0 0}
 .areaBatchTable tbody tr:last-child td{border-bottom:0}
 .areaBatchTable tr:nth-child(even){background:#fbfcff}
 .areaBatchTable .judgeCard{padding:4px 6px;color:var(--blue);font-size:12px;min-height:28px;margin:0}

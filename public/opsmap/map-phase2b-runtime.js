@@ -5515,7 +5515,7 @@
   const newAreaWorkflows = new Map();
   const areaBatchHeadings={
     area:['순번','주소','배송판정','최근접 운영 매장','기준호차','직선거리','배송요일','판정 사유'],
-    logistics:['순번','주소','담당 물류센터','배송예정 호차','배송가능횟수','배송주기','최근접 운영 매장','직선거리','비고 및 검토 사유']
+    logistics:['순번','주소','담당 물류센터','배송예정 호차','배송가능횟수','배송주기','최근접 운영 매장','직선거리','용차비용']
   };
   const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
   function batchSearchedAddress(row) {
@@ -5803,12 +5803,19 @@
       (candidates.length?`<details><summary>인접 호차 근거</summary>${selection}</details>`:''):selection;
     const meters=selected?.distanceMeters??row.nearestDistanceMeters;
     const note=logisticsNotes(row);
+    const review=typeof note==='string'?note:'';
+    const freshness=logisticsCharterFreshness(row.charterRate);
+    const requestCharter=row.logisticsCanEstimateNormal?
+      `<label class="areaLogisticsEstimate"><input type="checkbox" data-logistics-estimate${row.logisticsEstimateNormal?' checked':''}> 별도 용차 투입 필요</label>`:'';
     return {
-      values:`<td>${esc(selected?.centerLabel||'—')}</td><td>${vehicle}</td><td>${outside?'':esc(selected?.frequency||'미확인')}</td>
+      values:`<td>${esc(selected?.centerLabel||'—')}</td><td>${vehicle}${requestCharter}</td><td>${outside?'':esc(selected?.frequency||'미확인')}</td>
         <td>${esc(selected?.cycle||'미확인')}</td><td>${areaBatchStoreName(selected?.nearestStore||row.nearestStore,located&&(selected?.nearestStoreCode||row.nearestStoreCode))}</td>
         <td>${Number.isFinite(meters)?meters.toLocaleString('ko-KR')+'m':'—'}</td>`,
-      notes:`${typeof note==='number'?`<div>예상 용차비 ${logisticsRemarkText(note)}원</div><div class="areaInquiryHint">${esc(logisticsCharterFreshness(row.charterRate))}</div>`:note?`<div>${esc(note)}</div>`:''}
-        ${row.logisticsCanEstimateNormal?`<label><input type="checkbox" data-logistics-estimate aria-label="예상 용차비 적용"${row.logisticsEstimateNormal?' checked':''}> ${row.charterRate.stale?'이전 단가로 ':''}용차비 적용</label>`:''}`
+      notes:typeof note==='number'?note.toLocaleString('ko-KR'):'',
+      detail:review||freshness?`<details><summary>검토 근거</summary>
+        ${review?`<div>${esc(review)}</div>`:''}
+        ${freshness?`<div class="areaInquiryHint">${esc(freshness)}</div>`:''}
+        </details>`:''
     };
   }
 
@@ -5825,18 +5832,19 @@
     const logistics=newAreaWorkflow==='logistics',fields=logistics?logisticsBatchCells(row,located):areaBatchCells(row,located);
     const inputAddress=row.originalAddress??row.address, searched=batchSearchedAddress(row);
     const distinctSearch=distinctBatchAddress(inputAddress,searched);
-    template.innerHTML = `<tr class="areaBatchEntry" data-area-index="${index}" data-location-state="${esc(row.lookupState||'')}">
-      <td><button type="button" class="judgeCard batchResult" data-judged="${index}" aria-label="${index+1}번 ${located?'지도 보기':'위치 확인'}">${index+1}</button></td>
-      <td>${esc(inputAddress)}${!logistics&&row.customer?`<div class="areaInquiryHint">${esc(row.customer)}</div>`:''}
-        ${distinctSearch?`<details class="areaAddressDetails"><summary>검색 주소</summary><div>${esc(searched)}</div></details>`:''}
-        ${locationLabel?`<div class="areaInquiryHint" data-area-location-label>${esc(locationLabel)}</div>`:''}</td>
-      ${fields.values}<td>${fields.notes}
-      ${canLookUp?'<button type="button" class="tiny" data-area-provider>외부 주소 1건 확인</button>':''}
+    const rowActions=`${canLookUp?'<button type="button" class="tiny" data-area-provider>외부 주소 1건 확인</button>':''}
       <details class="areaRowEdit"><summary>이 행 수정</summary><form>
         <label>주소 <input name="address" required value="${esc(row.address)}"></label>
         ${logistics?'':`<label>고객정보 <input name="customer" value="${esc(row.customer||'')}"></label>`}
         <button type="submit" class="tiny">이 행 재조회</button>
-      </form></details></td></tr>`;
+      </form></details>`;
+    template.innerHTML = `<tr class="areaBatchEntry" data-area-index="${index}" data-location-state="${esc(row.lookupState||'')}">
+      <td><button type="button" class="judgeCard batchResult" data-judged="${index}" aria-label="${index+1}번 ${located?'지도 보기':'위치 확인'}">${index+1}</button></td>
+      <td>${esc(inputAddress)}${!logistics&&row.customer?`<div class="areaInquiryHint">${esc(row.customer)}</div>`:''}
+        ${distinctSearch?`<details class="areaAddressDetails"><summary>검색 주소</summary><div>${esc(searched)}</div></details>`:''}
+        ${locationLabel?`<div class="areaInquiryHint" data-area-location-label>${esc(locationLabel)}</div>`:''}
+        ${logistics?fields.detail+rowActions:''}</td>
+      ${fields.values}<td>${fields.notes}${logistics?'':rowActions}</td></tr>`;
     const entry = template.content.firstElementChild;
     const button = entry.querySelector?.('[data-judged]') || entry;
     const mapStore=entry.querySelector?.('[data-area-store]');
@@ -6061,7 +6069,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261205-territory');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261205-charter-cost');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;
@@ -6312,11 +6320,15 @@
   }
 
   function logisticsNotes(row) {
-    if(Number.isSafeInteger(row.logisticsEstimateAmount))return row.logisticsEstimateAmount;
+    const cost=logisticsCost(row);
+    if(cost!=='')return cost;
     if(row.reviewStatus==='OUTSIDE')return '단가 확인 필요';
     return row.reviewReason||(logisticsCandidate(row)?'':'호차 또는 위치 확인 필요');
   }
-  const logisticsRemarkText=remark=>typeof remark==='number'?remark.toLocaleString('ko-KR'):remark;
+  function logisticsCost(row) {
+    const amount=row.logisticsEstimateAmount;
+    return Number.isSafeInteger(amount)&&amount>0?amount:'';
+  }
   function logisticsCharterFreshness(rate){
     const checked=new Date(rate?.verifiedAt||'');
     if(!Number.isFinite(checked.valueOf()))return '';
@@ -6324,7 +6336,7 @@
   }
 
   function logisticsExport(rows) {
-    const detailHeadings=['순번','입력 주소','검색 주소',...areaBatchHeadings.logistics.slice(2),'고객정보',
+    const detailHeadings=['순번','입력 주소','검색 주소',...areaBatchHeadings.logistics.slice(2,-1),'비고 및 검토 사유','고객정보',
       '근거 매장 고객코드','배차표 기준일·확인 상태','호차 후보','용차비 산정 근거'];
     const detailRows=rows.map((row,index)=>{
       const route=logisticsCandidate(row);
@@ -6358,7 +6370,7 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261205-rates');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261205-charter-cost');
         if(!current())return;
         const lookupDate=results.find(row=>row.rangeEnd)?.rangeEnd || state.rangeEnd;
         file=await buildOpsmapResultsXlsx({workflow,lookupDate,applyDate:date,...records});
@@ -6568,17 +6580,17 @@
       try{await navigator.clipboard.writeText(MapPeriodUi.areaTsv(newAreaExportRows(),$('#newAreaApplyDate').value,kind));$('#newAreaBatchStatus').textContent=`${state.newAreaResults.length}행 · ${kind==='decision'?'BV:BY 4열':'BJ:BK 2열'} 복사 완료`;}
       catch{$('#newAreaBatchStatus').textContent='클립보드 권한을 확인해 주세요. 결과 Excel 내보내기도 사용할 수 있습니다.';}
     };
-    for(const [id,includeNotes] of [['#copyLogisticsCore',false],['#copyLogisticsNotes',true]])$(id).onclick=async()=>{
+    for(const [id,includeCost] of [['#copyLogisticsCore',false],['#copyLogisticsNotes',true]])$(id).onclick=async()=>{
       if(newAreaWorkflow!=='logistics'||!canExportNewArea())return;
       const owner=newAreaBatch;
       const records=newAreaExportRows().map(row=>{
         const cells=logisticsWorkCells(row);
-        if(includeNotes)cells.push(logisticsRemarkText(logisticsNotes(row)));
+        if(includeCost)cells.push(logisticsCost(row));
         return cells.map(value=>String(value).replace(/[\t\r\n]+/g,' ')).join('\t');
       });
       try{
         await navigator.clipboard.writeText(records.join('\r\n'));
-        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent=`${records.length}행 · ${includeNotes?5:4}열 복사 완료`;
+        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent=`${records.length}행 · ${includeCost?5:4}열 복사 완료`;
       }catch{
         if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
       }

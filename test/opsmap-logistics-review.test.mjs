@@ -7,6 +7,7 @@ import {applyLogisticsCharterRate,reviewLogisticsRow,selectLogisticsCandidate} f
 const version = 'a'.repeat(64);
 const addressed = {address:'경기도 수원시 장안구 수성로 1',lookupStatus:'SUCCESS',lookupState:'STORED_VERIFIED',lat:37.5,lng:127,
   nearestStoreCode:'S10001',decision:'O'};
+const excludedRoute = {...addressed,decision:'X',reason:'배송동선 맞지않음',evidence:'기존 지역·시설·배송동선 제외 규칙'};
 const noAssignment = Object.fromEntries(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day=>[day,'_']));
 const store = (customerCode, meters, extra = {}) => ({customerCode,customerName:'매장 '+customerCode,
   lat:addressed.lat + meters / 6371000 * 180 / Math.PI,lng:addressed.lng,address:addressed.address,...extra});
@@ -42,30 +43,30 @@ test('weekday totals preserve six and seven explicitly verified days and distinc
   assert.equal(selectLogisticsCandidate(review,'yeongnam:101').logisticsSelected,'yeongnam:101');
 });
 
-test('distance uses the unrounded measurement and switching candidates updates only candidate-dependent reviews',()=>{
+test('crossing 500 metres preserves the facility review and the verified candidate weekday',()=>{
   const review = reviewLogisticsRow({...addressed,facility:true},evidence([store('S10001',100),store('S10002',500.2)],[
     assignment('S10001','101',{Mon:'101'}),assignment('S10002','401',{Tue:'401'},{baseVehicleGroup:'yeongnam'})
   ]));
   const selected = selectLogisticsCandidate(review,'yeongnam:401');
   assert.equal(selected.logisticsCandidates[1].distanceMeters,500);
-  assert.match(selected.reviewReason,/특수시설/);
-  assert.match(selected.reviewReason,/500m 초과/);
-  assert.doesNotMatch(selectLogisticsCandidate(selected,'osan:101').reviewReason,/500m/);
+  assert.equal(selected.logisticsCandidates[1].cycle,'화');
+  assert.equal(selected.reviewReason,'특수시설의 차량 진입 확인 필요');
+  assert.equal(selectLogisticsCandidate(selected,'osan:101').reviewReason,selected.reviewReason);
   assert.equal(selectLogisticsCandidate(selected,'unknown'),selected);
 });
 
-test('an exact nearest store beyond the indexed radii can remain a distant review candidate',()=>{
+test('a verified nearest store in the same territory can provide a route beyond the index search radii',()=>{
   const review = reviewLogisticsRow({...addressed,decision:'X'},evidence([store('S10001',35000)],[
     assignment('S10001','101',{Mon:'101',Wed:'101',Fri:'101'})
   ]));
   assert.equal(review.logisticsSelected,'osan:101');
-  assert.equal(review.reviewStatus,'REVIEW');
-  assert.match(review.reviewReason,/500m 초과/);
+  assert.equal(review.reviewStatus,'READY');
+  assert.equal(review.reviewReason,'');
   assert.equal(review.decision,'X');
 });
 
-test('confirmed outside territory keeps the verified center and weekday cycle distinct from a distant review row',()=>{
-  const outside = {...addressed,decision:'X',eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE'};
+test('explicit operating exclusion keeps the verified center and weekday cycle independent from distance',()=>{
+  const outside = excludedRoute;
   const stores = [store('S10001',935)];
   const fields = {Mon:'101',Wed:'101',Fri:'101'};
   const confirmed = reviewLogisticsRow(outside,evidence(stores,[assignment('S10001','101',fields)]),{operatingComplete:false});
@@ -88,7 +89,7 @@ test('confirmed outside territory keeps the verified center and weekday cycle di
 });
 
 test('outside territory prefers verified nearby same-province support when only cross-border Osan routes are closer',()=>{
-  const outside={...addressed,decision:'X',eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE',
+  const outside={...excludedRoute,
     address:'전북특별자치도 무주군 무주읍 한풍루로 1'};
   const nearby = [store('S10001',6400,{address:'충청남도 금산군 금산읍 금산로 1'}),
     store('S10002',9600,{address:'충청북도 영동군 영동읍 영동로 1'}),
@@ -125,6 +126,58 @@ test('official district evidence ranks the same district ahead of the rest of a 
   assert.equal(reviewLogisticsRow(outside,evidence(stores,assignments)).logisticsSelected,'honam:521');
   const conflict={...outside,officialRoad:'경기도 수원시 권선구 권선로 1'};
   assert.equal(reviewLogisticsRow(conflict,evidence(stores,assignments)).reviewStatus,'REVIEW');
+});
+
+test('the recorded Boryeong 102 itinerary remains ready and the verified fee requires an explicit choice',()=>{
+  const outside500m={...addressed,decision:'X',reason:'배송동선 맞지않음',
+    eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE',
+    address:'충청남도 보령시 대해로 409, 3층 302호(남곡동)',resolvedAddress:'충남 보령시 대해로 409',
+    nearestStoreCode:'S194327'};
+  // The prior staff export supplies the 12/4 dispatch and measured distance.
+  // This fixture uses representative coordinates and an address in the same municipality.
+  const proof=store('S194327',3447,{address:'충남 보령시 대해로 1'});
+  const closer=store('S10001',900,{address:'충남 홍성군 홍성읍 홍성로 1'});
+  const result=reviewLogisticsRow(outside500m,evidence([proof,closer],[
+    assignment('S194327','102',{Tue:'102',Thu:'102',Sat:'102'}),
+    assignment('S10001','119',{Mon:'119',Wed:'119',Fri:'119'})
+  ]));
+  assert.equal(result.decision,'X');
+  assert.equal(result.logisticsOutside,false);
+  assert.equal(result.reviewStatus,'READY');
+  assert.equal(result.reviewReason,'');
+  assert.equal(result.logisticsSelected,'osan:102');
+  const supportingRoute=result.logisticsCandidates[0];
+  assert.deepEqual([supportingRoute.nearestStoreCode,supportingRoute.distanceMeters,supportingRoute.frequency,supportingRoute.cycle],
+    ['S194327',3447,'주 3회','화목토']);
+  const estimate=()=>({version,verifiedAt:'2026-12-05T02:39:33+09:00',amount:250000});
+  const prepared=applyLogisticsCharterRate(result,estimate);
+  assert.equal(prepared.logisticsEstimateAmount,null);
+  assert.equal(prepared.logisticsCanEstimateNormal,true);
+  assert.equal(applyLogisticsCharterRate(prepared,estimate,true).logisticsEstimateAmount,250000);
+  assert.equal(selectLogisticsCandidate(result,'osan:119').reviewStatus,'REVIEW');
+});
+
+test('an address supported only by a different municipality remains unconfirmed without claiming delivery exclusion',()=>{
+  const areaResult={...addressed,decision:'X',reason:'배송동선 맞지않음',
+    eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE'};
+  const reference=store('S10001',800,{address:'경기도 용인시 수지구 수지로 1'});
+  const result=reviewLogisticsRow(areaResult,evidence([reference],[assignment('S10001','101',{Mon:'101'})]));
+  assert.equal(result.reviewStatus,'REVIEW');
+  assert.equal(result.logisticsOutside,false);
+  assert.equal(result.logisticsSelected,'');
+  assert.equal(result.logisticsCandidates[0].territoryQualified,false);
+  assert.equal(result.reviewReason,'동일 시·군·구의 운영 호차 확인 필요');
+  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('unconfirmed coverage must not quote')).logisticsEstimateAmount,null);
+});
+
+test('the already verified nearby operating store still supplies a route across an administrative boundary',()=>{
+  const positive={...addressed,eligibilityBasis:'NIGHT_DISPATCH_90D_500M',
+    nearbyRegistered:[{customerCode:'S10001'}]};
+  const nearby=store('S10001',200,{address:'경기도 용인시 수지구 수지로 1'});
+  const result=reviewLogisticsRow(positive,evidence([nearby],[assignment('S10001','101',{Mon:'101',Wed:'101'})]));
+  assert.equal(result.reviewStatus,'READY');
+  assert.equal(result.logisticsSelected,'osan:101');
+  assert.equal(result.logisticsCandidates[0].cycle,'월수');
 });
 
 test('verified rates are applied automatically outside, optionally for a normal Osan row, and never to unknown rates',()=>{

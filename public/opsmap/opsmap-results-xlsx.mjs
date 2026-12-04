@@ -1,10 +1,11 @@
 const workbookTypes = {
   logistics: {
     title: '순증물류비검토',
-    headings: ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '비고'],
-    widths: [8, 46, 15, 14, 17, 18, 43],
+    headings: ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
+    widths: [8, 46, 15, 14, 17, 18, 16],
     detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 40, 20, 18, 32, 65, 47],
-    summaryRow: row => [row[0], row[1], row[3], row[4], row[5], row[6], row[9]],
+    summaryRow: row => [row[0], row[1], row[3], row[4], row[5], row[6],
+      Number.isSafeInteger(row[9]) && row[9] > 0 ? row[9] : ''],
     centerColumns: [1, 3, 4, 5, 6],
     detailCenterColumns: [1, 4, 5, 6, 7, 12],
     summaryStatus: 7,
@@ -27,6 +28,8 @@ const baseStyle = { fontFamily: '맑은 고딕', fontSize: 10, verticalAlignment
 const headerStyle = { ...baseStyle, bold: true, fill: 'FF17365D', fontColor: 'FFFFFFFF',
   horizontalAlignment: 'center', wrapText: true };
 const tableBorder = { style: 'thin', color: 'FFDCE4EF' };
+const logisticsBorder = { style: 'thin', color: 'FF000000' };
+const logisticsHeader = { ...headerStyle, fill: 'FFFFFF00', fontColor: 'FF000000', border: logisticsBorder };
 const statuses = {
   O: { fill: 'FFE8F5EC', fontColor: 'FF166534', bold: true },
   X: { fill: 'FFFDEBEC', fontColor: 'FFB42318', bold: true },
@@ -76,6 +79,7 @@ function rowHeight(values, widths) {
 
 function writeSheet(sheet, options) {
   const { title, date, headings, rows, widths, centers, statusColumn, workflow, detail } = options;
+  const logistics = workflow === 'logistics';
   const columns = headings.length;
   const headerRow = 4;
   const firstRow = headerRow + 1;
@@ -86,11 +90,11 @@ function writeSheet(sheet, options) {
   sheet.cell(1, 1).value(title);
   sheet.row(1).height(29);
   sheet.range(2, 1, 2, columns).merged(true)
-    .style({ ...baseStyle, fill: 'FFF2F6FC', fontColor: 'FF384A62' });
+    .style({ ...baseStyle, fill: logistics ? 'FFFFFFFF' : 'FFF2F6FC', fontColor: 'FF384A62' });
   sheet.cell(2, 1).value(date);
   sheet.row(2).height(21);
   sheet.row(3).height(7);
-  sheet.range(headerRow, 1, headerRow, columns).value([headings]).style(headerStyle);
+  sheet.range(headerRow, 1, headerRow, columns).value([headings]).style(logistics ? logisticsHeader : headerStyle);
   sheet.row(headerRow).height(29);
   widths.forEach((width, index) => sheet.column(index + 1).width(width));
   if (rows.length) {
@@ -99,16 +103,14 @@ function writeSheet(sheet, options) {
     rows.forEach((row, index) => {
       const rowNumber = firstRow + index;
       sheet.range(rowNumber, 1, rowNumber, columns).style({
-        ...baseStyle, fontColor: 'FF1F2937', wrapText: true, border: tableBorder,
-        fill: index % 2 ? 'FFF5F8FC' : 'FFFFFFFF', horizontalAlignment: 'left'
+        ...baseStyle, fontColor: logistics ? 'FF000000' : 'FF1F2937', wrapText: true,
+        border: logistics ? logisticsBorder : tableBorder,
+        fill: !logistics && index % 2 ? 'FFF5F8FC' : 'FFFFFFFF', horizontalAlignment: 'left'
       });
       sheet.row(rowNumber).height(rowHeight(row, widths));
       const status = row[statusColumn - 1];
       if (workflow === 'area' && Object.hasOwn(statuses, status)) {
         sheet.cell(rowNumber, statusColumn).style(statuses[status]);
-      }
-      if (workflow === 'logistics' && typeof status === 'string' && status) {
-        sheet.cell(rowNumber, statusColumn).style(statuses['검토필요']);
       }
     });
     centers.forEach(column =>
@@ -118,9 +120,10 @@ function writeSheet(sheet, options) {
       distances.forEach(([column, format]) =>
         sheet.range(firstRow, column, lastRow, column).style('numberFormat', format));
     }
-    if (workflow === 'logistics') {
+    if (logistics) {
       sheet.range(firstRow, statusColumn, lastRow, statusColumn).style('numberFormat', '#,##0');
       if (detail) sheet.range(firstRow, 9, lastRow, 9).style('numberFormat', '#,##0" m"');
+      else sheet.range(firstRow, statusColumn, lastRow, statusColumn).style('horizontalAlignment', 'right');
     }
   }
   sheet.freezePanes('A' + firstRow);
