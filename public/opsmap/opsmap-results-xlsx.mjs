@@ -24,13 +24,13 @@ const workbookTypes = {
 };
 
 const baseStyle = { fontFamily: '맑은 고딕', fontSize: 10, verticalAlignment: 'center' };
-const headerStyle = { ...baseStyle, bold: true, fill: '17365D', fontColor: 'FFFFFF',
+const headerStyle = { ...baseStyle, bold: true, fill: 'FF17365D', fontColor: 'FFFFFFFF',
   horizontalAlignment: 'center', wrapText: true };
-const tableBorder = { style: 'thin', color: 'DCE4EF' };
+const tableBorder = { style: 'thin', color: 'FFDCE4EF' };
 const statuses = {
-  O: { fill: 'E8F5EC', fontColor: '166534', bold: true },
-  X: { fill: 'FDEBEC', fontColor: 'B42318', bold: true },
-  '검토필요': { fill: 'FFF1DC', fontColor: '9A4C08', bold: true }
+  O: { fill: 'FFE8F5EC', fontColor: 'FF166534', bold: true },
+  X: { fill: 'FFFDEBEC', fontColor: 'FFB42318', bold: true },
+  '검토필요': { fill: 'FFFFF1DC', fontColor: 'FF9A4C08', bold: true }
 };
 const excelType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -82,11 +82,11 @@ function writeSheet(sheet, options) {
   const lastRow = headerRow + rows.length;
   sheet.gridLinesVisible(false);
   sheet.range(1, 1, 1, columns).merged(true)
-    .style({ ...baseStyle, bold: true, fontSize: 16, fontColor: '17365D' });
+    .style({ ...baseStyle, bold: true, fontSize: 16, fontColor: 'FF17365D', fill: 'FFFFFFFF' });
   sheet.cell(1, 1).value(title);
   sheet.row(1).height(29);
   sheet.range(2, 1, 2, columns).merged(true)
-    .style({ ...baseStyle, fill: 'F2F6FC', fontColor: '384A62' });
+    .style({ ...baseStyle, fill: 'FFF2F6FC', fontColor: 'FF384A62' });
   sheet.cell(2, 1).value(date);
   sheet.row(2).height(21);
   sheet.row(3).height(7);
@@ -94,12 +94,13 @@ function writeSheet(sheet, options) {
   sheet.row(headerRow).height(29);
   widths.forEach((width, index) => sheet.column(index + 1).width(width));
   if (rows.length) {
-    sheet.range(firstRow, 1, lastRow, columns).value(rows);
+    const values = rows.map(row => row.map(value => value === '' ? undefined : value));
+    sheet.range(firstRow, 1, lastRow, columns).value(values);
     rows.forEach((row, index) => {
       const rowNumber = firstRow + index;
       sheet.range(rowNumber, 1, rowNumber, columns).style({
-        ...baseStyle, fontColor: '1F2937', wrapText: true, border: tableBorder,
-        fill: index % 2 ? 'F5F8FC' : 'FFFFFF', horizontalAlignment: 'left'
+        ...baseStyle, fontColor: 'FF1F2937', wrapText: true, border: tableBorder,
+        fill: index % 2 ? 'FFF5F8FC' : 'FFFFFFFF', horizontalAlignment: 'left'
       });
       sheet.row(rowNumber).height(rowHeight(row, widths));
       const status = row[statusColumn - 1];
@@ -107,7 +108,7 @@ function writeSheet(sheet, options) {
         sheet.cell(rowNumber, statusColumn).style(statuses[status]);
       }
       if (workflow === 'logistics' && status) {
-        sheet.cell(rowNumber, statusColumn).style({ fill: 'FFF1DC', fontColor: '9A4C08' });
+        sheet.cell(rowNumber, statusColumn).style(statuses['검토필요']);
       }
     });
     centers.forEach(column =>

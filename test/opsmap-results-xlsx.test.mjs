@@ -19,6 +19,8 @@ async function openResults(options) {
   const workbook = await XlsxPopulate.fromDataAsync(data);
   const archive = XLSX.read(data, { type: 'array', bookFiles: true });
   assert.deepEqual(archive.SheetNames, ['결과', '상세 근거']);
+  assert.doesNotMatch(String(archive.files['xl/styles.xml'].content), /<fill\s*\/>|<fill>\s*<\/fill>/,
+    'native readers require a pattern or gradient for each fill');
   return { ...output, archive, summary: workbook.sheet(0), detail: workbook.sheet(1) };
 }
 
@@ -51,11 +53,11 @@ test('logistics XLSX keeps all evidence and text values behind its seven-column 
   ]);
   assert.deepEqual(cells(detail, 'A4:N6'), [logisticsHeaders, ...details]);
   assert.equal(detail.cell('K5').formula(), undefined);
-  assert.equal(fill(summary.cell('A4')), '17365D');
-  assert.equal(summary.cell('A4').style('fontColor').rgb, 'FFFFFF');
-  assert.equal(fill(summary.cell('A5')), 'FFFFFF');
-  assert.equal(fill(summary.cell('A6')), 'F5F8FC');
-  assert.equal(fill(summary.cell('G6')), 'FFF1DC');
+  assert.equal(fill(summary.cell('A4')), 'FF17365D');
+  assert.equal(summary.cell('A4').style('fontColor').rgb, 'FFFFFFFF');
+  assert.equal(fill(summary.cell('A5')), 'FFFFFFFF');
+  assert.equal(fill(summary.cell('A6')), 'FFF5F8FC');
+  assert.equal(fill(summary.cell('G6')), 'FFFFF1DC');
   assert.equal(summary.cell('B5').style('border').left.style, 'thin');
   assert.equal(summary.cell('B6').style('wrapText'), true);
   assert.equal(summary.cell('F5').style('verticalAlignment'), 'center');
@@ -82,7 +84,8 @@ test('area XLSX projects existing decisions and nearest base vehicle without dro
   assert.deepEqual(summary.range('A5:H7').value(), details.map((row, index) =>
     [index + 1, row[0], row[2], row[7], row[17], row[10], row[11], row[3]]));
   assert.deepEqual(detail.range('A4:R7').value(), [areaHeaders, ...details]);
-  assert.deepEqual(['C5', 'C6', 'C7'].map(address => fill(summary.cell(address))), ['E8F5EC', 'FDEBEC', 'FFF1DC']);
+  assert.deepEqual(['C5', 'C6', 'C7'].map(address => fill(summary.cell(address))),
+    ['FFE8F5EC', 'FFFDEBEC', 'FFFFF1DC']);
   assert.equal(summary.cell('F5').style('numberFormat'), '#,##0" m"');
   assert.equal(detail.cell('I5').style('numberFormat'), '0.000');
   checkTable(archive, 1, 'H', 7);
