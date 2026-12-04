@@ -5317,12 +5317,12 @@
       .map(normalizeSearchAddress);
     const index=code?null:getSearchIndex();
     const codes=code?[code]:[...new Set(keys.flatMap(key=>[...(index.byAddress.get(key)||[])]))];
-    let store=null,registeredMatches=0,conflict=false;
+    let store=null,registeredMatches=0,addressConflict=false;
     for(const candidate of codes){
       const current=currentSearchStore(candidate,index?.records.get(candidate)?.row);
       if(!current||!newAreaRegistered(current)||customerRegistry?.isRetired?.(candidate))continue;
       if(current.addressChanged||current.searchAddressConflict||current.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'){
-        conflict=true;
+        addressConflict=true;
         continue;
       }
       const aliases=storeSearchAddresses(current);
@@ -5334,7 +5334,9 @@
       store={row:current,customerCode:candidate,customerName:current.customerName,address:aliases[0],
         center:registrationCenter(current,stageRegistrationOnly())};
     }
-    return conflict||registeredMatches>1?{conflict:true}:store;
+    if(registeredMatches>1)return {conflict:true,reason:'동일 주소의 등록 매장 '+registeredMatches+'곳 확인 필요'};
+    if(addressConflict)return {conflict:true,reason:'등록 매장의 주소 변경 또는 주소 불일치 확인 필요'};
+    return store;
   }
 
   function newAreaRegistryRows() {
@@ -6127,7 +6129,7 @@
         if(logistics){
           const started=performance.now();
           const match=exact||logisticsExactMatch(row,result);
-          if(match?.conflict)result={...result,logisticsExactStoreConflict:true};
+          if(match?.conflict)result={...result,logisticsExactStoreConflict:true,logisticsExactStoreConflictReason:match.reason};
           else if(match)result={...result,logisticsExactStore:{
             customerCode:match.customerCode,customerName:match.customerName,address:match.address,center:match.center
           }};

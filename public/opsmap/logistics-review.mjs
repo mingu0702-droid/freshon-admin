@@ -244,7 +244,7 @@ export function reviewLogisticsRow(row, evidence = {}, {
   const exactCandidate=exactStore&&currentMaster&&!outside
     ? exactDispatchCandidate(exactStore,evidence.assignments?.get(exactStore.customerCode),source,
       physicalPoint&&{lat:physicalPoint.lat,lng:physicalPoint.lng,distanceMeters:Math.round(distanceKm(row,physicalPoint)*1000)}) : null;
-  if (row.logisticsExactStoreConflict) shared.push('일치하는 등록 매장 또는 주소 변경 내역 확인 필요');
+  if (row.logisticsExactStoreConflict) shared.push(row.logisticsExactStoreConflictReason||'일치하는 등록 매장 또는 주소 변경 내역 확인 필요');
   if (!queryConfirmed&&!exactCandidate) shared.push(row.reason || '주소 위치 확인 필요');
   if (row.lookupState === 'USER_SELECTED_LOCATION') shared.push('직접 지정한 위치의 주소 확인 필요');
   if (row.facility) shared.push('특수시설의 차량 진입 확인 필요');
