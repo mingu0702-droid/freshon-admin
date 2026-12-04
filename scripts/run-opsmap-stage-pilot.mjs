@@ -3,7 +3,7 @@ import {randomBytes} from 'node:crypto';
 import {open, readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {STAGE_ORIGIN, STAGE_SERVICE} from '../src/stageScope.js';
-import {isStagePilotEnvironment} from '../src/opsmapStagePilotRole.js';
+import {isStagePilotEnvironment,validStagePilotWindow} from '../src/opsmapStagePilotRole.js';
 import {signStageScheduledTask, stageSyncHeadroom} from '../src/stageScheduledJobs.js';
 
 const limit = 512 * 1024 ** 2;
@@ -254,7 +254,7 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
       Object.values(memoryEvents).every(value=>value===0)};
 }
 
-export async function runOpsmapStagePilot({env,runId,deadlineAt,signal,log=console.log,fetchImpl,childEnv}) {
+export async function runOpsmapStagePilot({env,runId,deadlineAt,notBeforeAt,signal,log=console.log,fetchImpl,childEnv}) {
   if (!/^[a-f0-9]{64}$/.test(runId || '') || typeof fetchImpl !== 'function' || !childEnv || !signal ||
       env?.RENDER_SERVICE_ID !== STAGE_SERVICE || env.RENDER_EXTERNAL_URL !== STAGE_ORIGIN ||
       !isStagePilotEnvironment(env) || !env.OPSMAP_STAGE_PILOT_SCRATCH ||
@@ -265,7 +265,8 @@ export async function runOpsmapStagePilot({env,runId,deadlineAt,signal,log=conso
       !Number.isSafeInteger(deadlineAt) || Date.now() >= deadlineAt || process.platform !== 'linux')
     throw Error('OPSMAP_STAGE_PILOT_CONFIG');
   const date=new Date(Date.now()+9*3600_000).toISOString().slice(0,10);
-  if (deadlineAt > Date.parse(date+'T05:50:00+09:00')) throw Error('OPSMAP_STAGE_PILOT_DEADLINE');
+  if (!validStagePilotWindow(Date.now(),deadlineAt,notBeforeAt) || Date.now()<notBeforeAt)
+    throw Error('OPSMAP_STAGE_PILOT_DEADLINE');
   const active=AbortSignal.any([signal,AbortSignal.timeout(deadlineAt-Date.now())]);
   const secret=randomBytes(32).toString('hex');
   const pilot={secret,env:{...childEnv,OPSMAP_STAGE_SYNC_SCHEDULER_APPROVED:'1',

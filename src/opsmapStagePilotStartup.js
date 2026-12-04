@@ -8,7 +8,7 @@ import {runOpsmapStagePilot} from '../scripts/run-opsmap-stage-pilot.mjs';
 export async function startOpsmapStagePilot(plan) {
   if(plan?.schema!==1||typeof plan.publicKey!=='string'||
     !Number.isSafeInteger(plan.deadlineAt))throw Error('OPSMAP_STAGE_PILOT_PLAN');
-  const app=createOpsmapStagePilotApp({publicKey:plan.publicKey,deadlineAt:plan.deadlineAt,
+  const app=createOpsmapStagePilotApp({publicKey:plan.publicKey,deadlineAt:plan.deadlineAt,notBeforeAt:plan.notBeforeAt,
     async runPilot(work){
       const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'opsmap-pilot-'));
       try{

@@ -2,10 +2,9 @@ import {createHash, createPublicKey, randomBytes, verify} from 'node:crypto';
 import express from 'express';
 import {STAGE_ORIGIN, STAGE_SERVICE} from './stageScope.js';
 
+import {validStagePilotWindow} from './opsmapStagePilotRole.js';
+
 export const STAGE_PILOT_ROUTE = '/internal/opsmap/stage-pilot';
-const korea = 9 * 3600_000;
-const kstDay = time => new Date(time + korea).toISOString().slice(0, 10);
-const maxDate = date => Date.parse(date + 'T05:50:00+09:00');
 
 export function stagePilotSigningBytes(challenge, issuedAt, deadlineAt) {
   return Buffer.from(JSON.stringify([
@@ -13,13 +12,10 @@ export function stagePilotSigningBytes(challenge, issuedAt, deadlineAt) {
   ]));
 }
 
-export function createOpsmapStagePilotApp({env=process.env, publicKey, deadlineAt, runPilot, now=Date.now, log=console.log}) {
+export function createOpsmapStagePilotApp({env=process.env, publicKey, deadlineAt, notBeforeAt, runPilot, now=Date.now, log=console.log}) {
   const at=now();
   if (env.RENDER_SERVICE_ID !== STAGE_SERVICE || env.RENDER_EXTERNAL_URL !== STAGE_ORIGIN ||
-      typeof runPilot !== 'function' || !Number.isSafeInteger(deadlineAt) ||
-      deadlineAt <= 0 || !Number.isFinite(new Date(deadlineAt + korea).getTime()) ||
-      deadlineAt > maxDate(kstDay(deadlineAt)) ||
-      deadlineAt > at && kstDay(deadlineAt) !== kstDay(at))
+      typeof runPilot !== 'function' || !validStagePilotWindow(at,deadlineAt,notBeforeAt))
     throw Error('OPSMAP_STAGE_PILOT_CONFIG');
   const key = publicKey?.type === 'public' ? publicKey : createPublicKey(publicKey);
   if (key.asymmetricKeyType !== 'ed25519') throw Error('OPSMAP_STAGE_PILOT_KEY');
@@ -29,7 +25,9 @@ export function createOpsmapStagePilotApp({env=process.env, publicKey, deadlineA
   const expiry = new Date(deadlineAt).toISOString();
   let state = challenge ? 'READY' : 'EXPIRED';
   const visibleState = ()=>{
-    if (state === 'READY' && now() >= deadlineAt) state = 'EXPIRED';
+    const time=now();
+    if (state === 'READY' && time >= deadlineAt) state = 'EXPIRED';
+    if (state === 'READY' && time < notBeforeAt) return 'NOT_STARTED';
     return state;
   };
   app.disable('x-powered-by');
@@ -65,7 +63,7 @@ export function createOpsmapStagePilotApp({env=process.env, publicKey, deadlineA
     void Promise.resolve().then(() => {
       if (now() >= deadlineAt) controller.abort(Error('OPSMAP_STAGE_PILOT_DEADLINE'));
       controller.signal.throwIfAborted();
-      return runPilot({runId, deadlineAt, signal:controller.signal});
+      return runPilot({runId, deadlineAt, notBeforeAt, signal:controller.signal});
     }).then(result => {
       state = controller.signal.aborted ? 'DEADLINE' : result?.verified === true ? 'COMPLETED' : 'INCOMPLETE';
     }).catch(() => {

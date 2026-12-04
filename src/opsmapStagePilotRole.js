@@ -1,3 +1,16 @@
+const korea = 9 * 3600_000;
+const kstDay = time => new Date(time + korea).toISOString().slice(0, 10);
+
+export function validStagePilotWindow(now, deadlineAt, notBeforeAt) {
+  if (!Number.isSafeInteger(deadlineAt) || deadlineAt <= 0 ||
+      !Number.isFinite(new Date(deadlineAt + korea).getTime())) return false;
+  const endDay = kstDay(deadlineAt);
+  if (deadlineAt > now && endDay !== kstDay(now)) return false;
+  if (notBeforeAt === undefined) return deadlineAt <= Date.parse(endDay + 'T05:50:00+09:00');
+  return Number.isSafeInteger(notBeforeAt) && notBeforeAt > 0 && notBeforeAt < deadlineAt &&
+    deadlineAt - notBeforeAt <= 90 * 60_000 && endDay === kstDay(notBeforeAt);
+}
+
 const pilotEnvironments=new WeakSet();
 export const isStagePilotEnvironment=env=>pilotEnvironments.has(env);
 export function registerStagePilotEnvironment(env){pilotEnvironments.add(env);}
