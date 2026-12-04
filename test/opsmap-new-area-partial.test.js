@@ -403,19 +403,26 @@ test('Stage never requests completed-delivery records and retries only missing a
   assert.deepEqual(Array.from(f.state.newAreaResults,row=>row.lookupStatus),['SUCCESS','SUCCESS']);
   assert.equal(f.state.newAreaResults[0],verified);
 });
-test('waiting for the dispatch master leaves the verdict and successful location available',async()=>{
+test('waiting for the dispatch master hides results until the verdict and schedule can publish together',async()=>{
   const f=fixture();f.setup([near]);
   let resolve;
   const waiting=f.waitForAssignment(new Promise(done=>{resolve=done;}));
   f.node('#newAreaBatchInput').value=near.customerCode;
-  await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
-  const before=f.state.newAreaResults[0];
-  assert.equal(before.decision,'O');assert.equal(before.nearestDispatchLabel,'미확인');
-  resolve([{...assigned,weekdays:{Mon:'101'}}]);
-  await waiting;await Promise.resolve();
+  const running=f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
+  try {
+    await new Promise(setImmediate);
+    assert.equal(f.node('#newAreaProgressStage').textContent,'기준호차·배송요일 확인 중');
+    assert.equal(f.state.newAreaResults.length,0);
+    assert.equal(f.node('#newAreaBatchResults').children.length,0);
+    assert.equal(f.node('#exportNewAreaExcel').disabled,true);
+  } finally {
+    resolve([{...assigned,weekdays:{Mon:'101'}}]);
+  }
+  await Promise.all([waiting,running]);
   const after=f.state.newAreaResults[0];
-  assert.equal(after.decision,before.decision);assert.equal(after.evidence,before.evidence);
-  assert.equal(after.nearestDistanceMeters,before.nearestDistanceMeters);
+  assert.equal(after.decision,'O');
+  assert.match(after.evidence,/500m 이내/);
+  assert.equal(after.nearestDistanceMeters,0);
   assert.equal(after.nearestDispatch[0].weekdays.join(''),'월');
   assert.equal(f.node('#retryNewAreaBatch').disabled,true);
 });
@@ -442,10 +449,10 @@ test('approved production batch resolves only distinct address misses through th
   }});
   f.setup([],{},[near]);f.generation(generation);
   f.assign([{...assigned,weekdays:{Mon:'101',Wed:'101'}}]);
-  f.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalBatchAddressLookup:true};
-  let active=0;
+  f.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalBatchAddressLookup:true,supportsPipelinedAddressLookup:true};
+  let active=0, peak=0;
   f.window.kakaoGeocoder={serverProxy:true,addressSearch(query,callback,{mode}){
-    assert.equal(mode,'address');external.push(query);assert.equal(++active,1);
+    assert.equal(mode,'address');external.push(query);peak=Math.max(peak,++active);
     setImmediate(()=>{active--;callback([{x:'127',y:'37.201',address_name:query}],'OK',{resolution:{kind:'EXACT'}});});
   }};
   const road=n=>'경기도 화성시 가상로 '+n;
@@ -456,6 +463,7 @@ test('approved production batch resolves only distinct address misses through th
   assert.equal(storedRequests.length,1);assert.equal(storedRequests[0].length,20);
   assert.equal(external.length,18);
   assert.equal(new Set(external).size,18);
+  assert.equal(peak,2,'two staff proxy requests at most, distinct from the serialized provider queue');
   assert.equal(f.state.newAreaResults[0].lookupState,'STORED_VERIFIED');
   assert.equal(f.state.newAreaResults[1].lookupState,'CANDIDATE_REVIEW');
   const resolved=f.state.newAreaResults.slice(2);
@@ -467,20 +475,24 @@ test('approved production batch resolves only distinct address misses through th
 test('production batch requires the batch grant and stops new provider work on a quota or transport error',async()=>{
   const origin='https://freshon-admin-1.onrender.com';
   let calls=0;
-  for(const code of [null,'GEOCODE_DAILY_LIMIT','KAKAO_TIMEOUT']){
+  for(const [code,pipeline] of [[null,true],['GEOCODE_DAILY_LIMIT',false],['GEOCODE_DAILY_LIMIT',true],
+    ['KAKAO_TIMEOUT',false],['KAKAO_TIMEOUT',true]]){
+    const before=calls;
     const f=fixture({location:{origin,href:origin},fetch:async(_url,{body})=>{
       const {generation,rows}=JSON.parse(body);
       return Response.json({generation,data:rows.map(()=>({status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'}))});
     }});
     f.setup([],{},[near]);
-    f.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalBatchAddressLookup:code!==null};
+    f.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalBatchAddressLookup:code!==null,
+      supportsPipelinedAddressLookup:pipeline};
     f.window.kakaoGeocoder={serverProxy:true,addressSearch(_query,callback){calls++;callback([],'ERROR',{code});}};
-    f.node('#newAreaBatchInput').value='경기도 화성시 가상로 8\n경기도 화성시 가상로 9';
+    f.node('#newAreaBatchInput').value='경기도 화성시 가상로 8\n경기도 화성시 가상로 9\n경기도 화성시 가상로 10';
     await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
     const state=code==='GEOCODE_DAILY_LIMIT'?'LOOKUP_BLOCKED':code?'LOOKUP_FAILED':'SOURCE_NOT_COVERED';
-    assert.deepEqual(Array.from(f.state.newAreaResults,row=>row.lookupState),[state,state]);
+    assert.deepEqual(Array.from(f.state.newAreaResults,row=>row.lookupState),[state,state,state]);
+    assert.equal(calls-before,code?(pipeline?2:1):0,
+      'no proxy without approval, serial without the capability, and no replacement after the first failure');
   }
-  assert.equal(calls,2,'no provider call without opt-in or after a denied reservation/transport outage');
 });
 
 test('batch place names use the unified provider and stay unjudged until a position is confirmed',async()=>{
