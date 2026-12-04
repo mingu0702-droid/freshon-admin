@@ -65,6 +65,8 @@ const pinsBranch = 'stage/opsmap-manual-pins';
 const snapshotBranch = 'stage/opsmap-snapshots';
 const publicDir = fileURLToPath(new URL('../public/opsmap/', import.meta.url));
 const excelBrowserScript = createRequire(import.meta.url).resolve('xlsx/dist/xlsx.full.min.js');
+const styledExcelBrowserScript = createRequire(import.meta.url)
+  .resolve('xlsx-populate/browser/xlsx-populate-no-encryption.min.js');
 const readActions = new Set([
   'mapModelStatus', 'mapBounds', 'mapCoordinateSupplement', 'datedAssignments', 'periodAssignments', 'routePlan', 'routeStops',
   'customerDetailsStatus', 'customerDetail', 'staffCustomerDetail', 'customerDetailPrepared', 'staffDriverHistory',
@@ -934,6 +936,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   router.get('/',(_req,res)=>primary?res.set('Cache-Control','private, no-store').type('html').send(primaryHtml):
     res.sendFile('map-phase2b-preview.html',{root:publicDir}));
   router.get('/vendor/xlsx.full.min.js',(_req,res)=>res.sendFile(excelBrowserScript,{maxAge:'1h'}));
+  router.get('/vendor/xlsx-populate-no-encryption.min.js',
+    (_req,res)=>res.sendFile(styledExcelBrowserScript,{maxAge:'1h'}));
   router.use(express.static(publicDir));
   if (exactStageService) {
     void roadRouteService.readiness().then(({stage,enabled,keyConfigured,budgetVerified,budgetError,blockedReasons})=>{

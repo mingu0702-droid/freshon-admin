@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import XlsxPopulate from 'xlsx-populate';
+import XLSX from 'xlsx';
+import { buildOpsmapResultsXlsx } from '../public/opsmap/opsmap-results-xlsx.mjs';
+
+const logisticsHeaders = ['순번', '입력 주소', '검색 주소', '담당 물류센터', '배송예정 호차',
+  '배송가능횟수', '배송주기', '최근접 운영 매장', '직선거리', '비고 및 검토 사유',
+  '고객정보', '근거 매장 고객코드', '배차표 기준일·확인 상태', '호차 후보'];
+const areaHeaders = ['주소(X)', '고객정보(Y)', '판단(BV)', '사유(BW)', '적용일자(BX)', '센터/권역(BY)',
+  '가까운 등록 매장의 배차표상 호차', '가까운 등록 매장', '직선거리km', '가까운 등록 매장 고객코드',
+  '직선거리m', '최근접 매장 배정 요일', '배차표 기준일·확인 상태', '500m 내 등록 매장 배송요일',
+  '판정 근거', '위치 조회 상태', '500m 내 등록 매장 수', '최근접 등록 매장 기준호차'];
+
+async function openResults(options) {
+  const output = await buildOpsmapResultsXlsx(options, XlsxPopulate);
+  assert.equal(output.blob.type, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  const data = await output.blob.arrayBuffer();
+  const workbook = await XlsxPopulate.fromDataAsync(data);
+  const archive = XLSX.read(data, { type: 'array', bookFiles: true });
+  assert.deepEqual(archive.SheetNames, ['결과', '상세 근거']);
+  return { ...output, archive, summary: workbook.sheet(0), detail: workbook.sheet(1) };
+}
+
+function checkTable(archive, sheetNumber, endColumn, lastRow) {
+  const xml = String(archive.files['xl/worksheets/sheet' + sheetNumber + '.xml'].content);
+  assert.match(xml, /<pane [^>]*state="frozen"[^>]*topLeftCell="A5"/);
+  assert.match(xml, new RegExp('<autoFilter ref="A4:' + endColumn + lastRow + '"'));
+  assert.match(xml, new RegExp('<mergeCell ref="A1:' + endColumn + '1"'));
+}
+
+const fill = cell => cell.style('fill').color.rgb;
+const cells = (sheet, address) => sheet.range(address).value().map(row => row.map(value => value ?? ''));
+
+test('logistics XLSX keeps all evidence and text values behind its seven-column result', async () => {
+  const details = [
+    [1, '서울 검증주소', '서울 검색주소', '오산센터', '00123', '주 6회', '월화수목금토',
+      '운영 매장', 350, '', '=수식처럼 보이는 텍스트', '0000123', '2026-12-05 확인', '00123'],
+    [2, '서울 미확인주소\n상세 주소', '', '', '', '', '', '', '', '주소 확인 필요',
+      '', '', '미확인', '']
+  ];
+  const { filename, archive, summary, detail } = await openResults({
+    workflow: 'logistics', lookupDate: '2026-12-05', detailHeadings: logisticsHeaders, detailRows: details
+  });
+  assert.equal(filename, '순증물류비검토.xlsx');
+  assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-05');
+  assert.deepEqual(cells(summary, 'A4:G6'), [
+    ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '비고'],
+    [1, '서울 검증주소', '오산센터', '00123', '주 6회', '월화수목금토', ''],
+    [2, '서울 미확인주소\n상세 주소', '', '', '', '', '주소 확인 필요']
+  ]);
+  assert.deepEqual(cells(detail, 'A4:N6'), [logisticsHeaders, ...details]);
+  assert.equal(detail.cell('K5').formula(), undefined);
+  assert.equal(fill(summary.cell('A4')), '17365D');
+  assert.equal(summary.cell('A4').style('fontColor').rgb, 'FFFFFF');
+  assert.equal(fill(summary.cell('A5')), 'FFFFFF');
+  assert.equal(fill(summary.cell('A6')), 'F5F8FC');
+  assert.equal(fill(summary.cell('G6')), 'FFF1DC');
+  assert.equal(summary.cell('B5').style('border').left.style, 'thin');
+  assert.equal(summary.cell('B6').style('wrapText'), true);
+  assert.equal(summary.cell('F5').style('verticalAlignment'), 'center');
+  assert.equal(summary.column('B').width(), 46);
+  assert(summary.row(6).height() > summary.row(5).height());
+  checkTable(archive, 1, 'G', 6);
+  checkTable(archive, 2, 'N', 6);
+});
+
+test('area XLSX projects existing decisions and nearest base vehicle without dropping the 18 original columns', async () => {
+  const details = ['O', 'X', '검토필요'].map((decision, index) => [
+    '조회 주소 ' + index, '000' + index, decision, '기존 사유 ' + index, '12-5', '서울',
+    '실제 배차 076', '최근접 매장', 0.190, '0000123', 190, '월수금', '원본 기준일',
+    '화목', '보존할 근거', 'STORED_VERIFIED', 2, '기준 103'
+  ]);
+  const { filename, archive, summary, detail } = await openResults({
+    workflow: 'area', lookupDate: '2026-12-04', applyDate: '2026-12-05',
+    detailHeadings: areaHeaders, detailRows: details
+  });
+  assert.equal(filename, '신규권역판정.xlsx');
+  assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-04   적용일 2026-12-05');
+  assert.deepEqual(summary.range('A4:H4').value()[0],
+    ['순번', '주소', '판정', '최근접 매장', '기준호차', '직선거리', '배송요일', '사유']);
+  assert.deepEqual(summary.range('A5:H7').value(), details.map((row, index) =>
+    [index + 1, row[0], row[2], row[7], row[17], row[10], row[11], row[3]]));
+  assert.deepEqual(detail.range('A4:R7').value(), [areaHeaders, ...details]);
+  assert.deepEqual(['C5', 'C6', 'C7'].map(address => fill(summary.cell(address))), ['E8F5EC', 'FDEBEC', 'FFF1DC']);
+  assert.equal(summary.cell('F5').style('numberFormat'), '#,##0" m"');
+  assert.equal(detail.cell('I5').style('numberFormat'), '0.000');
+  checkTable(archive, 1, 'H', 7);
+  checkTable(archive, 2, 'R', 7);
+});
+
+test('an unavailable lookup date stays visibly unknown and malformed columns cannot be silently lost', async () => {
+  const result = await openResults({
+    workflow: 'area', lookupDate: '2026-02-30', applyDate: 'not a date',
+    detailHeadings: areaHeaders, detailRows: []
+  });
+  assert.equal(result.summary.cell('A2').value(), '조회 기준일 미확인');
+  await assert.rejects(buildOpsmapResultsXlsx({
+    workflow: 'area', detailHeadings: areaHeaders, detailRows: [['주소']]
+  }, XlsxPopulate), /EXCEL_EXPORT_INVALID_ROWS/);
+});
