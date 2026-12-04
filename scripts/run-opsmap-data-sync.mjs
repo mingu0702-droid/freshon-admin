@@ -12,6 +12,7 @@ import {callHub} from '../src/opsmap-abc/phase2bHubReadClient.js';
 import {privateReaderEndpoint} from '../src/opsmap-abc/privateReaderEndpoint.js';
 import {createManualMapPins} from '../src/opsmap-abc/manualMapPins.js';
 import {opsmapArchiveSite,opsmapArchiveWriteApproved} from '../src/stageScope.js';
+import {createStagePilotFreshonSession} from '../src/opsmapStagePilotRole.js';
 import {createStageDatedDeliveryReader} from '../src/stageDatedDelivery.js';
 import {createStageRecentOrdersReader} from '../src/stageRecentOrders.js';
 import {boundedRead, privateCoverageDirectory} from '../src/shadowCoverage/coverageFiles.js';
@@ -243,6 +244,7 @@ async function runScheduled(job,settingsFile){
     const mode=settingsFile?'scheduled':'fixed-scheduled';
     const {receipt}=job;
     const fixedScope=job?.fixedScope;
+    const pilotSession=createStagePilotFreshonSession(env);
     const verifiedChanges=env.OPSMAP_STAGE_NATIONAL_REGISTRY_VERIFIED_CHANGES_APPROVED==='1';
     async function readNightOrderScope() {
       const archive=createStageRecentOperationsStore({env});
@@ -294,7 +296,7 @@ async function runScheduled(job,settingsFile){
             const selection=verifiedNationalRegistryMembership(membership,previous,{
               orderCustomersByCenter:orderScope.byCenter});
             selection.skipRefresh=await refreshExclusions(orderScope,[...selection.membership.keys()]);
-            const readCenter=createStageNationalRegistrationSource({env,...selection,onScan});
+            const readCenter=createStageNationalRegistrationSource({env,login:pilotSession?.renew,...selection,onScan});
             return {...selection,async readCenter(center){
               release();
               memory('REGISTRY_'+center.toUpperCase()+'_START');
@@ -314,7 +316,7 @@ async function runScheduled(job,settingsFile){
                 row.baseVehicleEmptyVerified===true).map(row=>[row.customerCode,row.baseVehicleGroup]));
             }catch{return new Map();}
           }
-        }:{readCenter:createStageNationalRegistrationSource({env,onScan,membership:await membershipFor(()=>{
+        }:{readCenter:createStageNationalRegistrationSource({env,login:pilotSession?.renew,onScan,membership:await membershipFor(()=>{
           const store=createStageNationalRegistryStorage({env});
           return createStageNationalRegistryReader({store})?.read();
         })})};
@@ -364,10 +366,10 @@ async function runScheduled(job,settingsFile){
         const readDelivery=env.OPSMAP_STAGE_RECENT_OPERATIONS_DELIVERY_APPROVED==='1' ?
           createStageDatedDeliveryReader({env,syncCenters:{osan:SYNC_DELIVERY_SOURCES.osan,
             yeongnam:SYNC_DELIVERY_SOURCES.yeongnam,honam:SYNC_DELIVERY_SOURCES.honam}}).readRecentOperations : null;
-        const login=splitRecent?async()=>{
+        const login=pilotSession?.renew||(splitRecent?async()=>{
           const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
           return loginFreshonOverHttp({origin:'https://mis.freshon.co.kr',userId:env.FRESHON_ID,password:env.FRESHON_PASSWORD});
-        }:undefined;
+        }:undefined);
         const readOrders=createStageRecentOrdersReader({env,login,onDiagnostic:value=>console.info(JSON.stringify({
           component:'opsmap-recent-orders-source',runId:receipt.runId,...value
         }))});
@@ -430,7 +432,7 @@ async function runScheduled(job,settingsFile){
               const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
               const {createStageFreshonNightDispatchReader}=await import('../src/stageFreshonNightDispatch.js');
               const read=createStageFreshonNightDispatchReader({login:({signal})=>
-                loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
+                pilotSession?pilotSession.open({signal}):loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
               const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read,durableScopes:Boolean(nightly),
                 onCenter:value=>{
@@ -479,13 +481,13 @@ async function runScheduled(job,settingsFile){
       const verifyWindow=()=>{if(night)stageWmsNightDate(receipt);};
       return syncStageFreshonWmsDispatch({env,date,observedAt:new Date().toISOString(),reconcileExisting:night,
         fetchImpl:(...args)=>{verifyWindow();return fetch(...args);},
-        login:async()=>{
+        login:pilotSession?.open||(async()=>{
           const {config}=await import('../src/config.js');
           if(new URL(config.freshonBaseUrl).origin!=='https://mis.freshon.co.kr')throw Error('WMS_EXPORT_FRESHON_SCOPE');
           const {loginFreshonSession}=await import('../src/scraper/freshonDailyRoute.js');
           verifyWindow();
           return loginFreshonSession();
-        }});
+        })});
     }
     async function runPostal(){
       const [{createStageCurrentPostalRefreshStore},{createStageCurrentPostalProjectInputs},

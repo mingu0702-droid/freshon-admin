@@ -1,0 +1,296 @@
+import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {open, readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {STAGE_ORIGIN, STAGE_SERVICE} from '../src/stageScope.js';
+import {isStagePilotEnvironment} from '../src/opsmapStagePilotRole.js';
+import {signStageScheduledTask, stageSyncHeadroom} from '../src/stageScheduledJobs.js';
+
+const limit = 512 * 1024 ** 2;
+const target = 400 * 1024 ** 2;
+const jobs = ['fixed','recent','national','wms','postal','recent-delivery','recent-orders'];
+const outsidePilotScope = ['recent-repair','wms-night'];
+const centers = ['osan','yeongnam','honam'];
+const allowed = new Set(['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED','SOURCE_UNAVAILABLE',
+  'RECOVERY_CHECKPOINTED','ALREADY_ATTEMPTED','RETRY_HELD','BUSY','FAILED','INTERRUPTED','SKIPPED']);
+const memoryFields = ['max','oom','oom_kill'];
+const cpuFields = ['usage_usec','user_usec','system_usec','nr_throttled','throttled_usec'];
+const metric = name => readFile('/sys/fs/cgroup/' + name, 'utf8');
+const parse = data => Object.fromEntries(data.trim().split('\n').map(line => {
+  const [key,value] = line.trim().split(/\s+/);
+  return [key,Number(value)];
+}));
+
+function transmitBytes(data) {
+  let total=0, interfaces=0;
+  for (const line of data.split('\n').slice(2)) {
+    const position=line.indexOf(':');
+    if (position < 0 || line.slice(0,position).trim()==='lo') continue;
+    const bytes=Number(line.slice(position+1).trim().split(/\s+/)[8]);
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw Error('OPSMAP_STAGE_PILOT_NETWORK_COUNTER');
+    total+=bytes; interfaces++;
+  }
+  return interfaces && Number.isSafeInteger(total) ? total : null;
+}
+
+async function snapshot() {
+  const bytes = Number(await metric('memory.current'));
+  const [peak, max, swap, events, cpu, network] = await Promise.all([
+    metric('memory.peak'),metric('memory.max'),metric('memory.swap.current'),metric('memory.events'),
+    metric('cpu.stat'),readFile('/proc/net/dev','utf8')
+  ]);
+  const state={bytes, limit:Number(max), peak:Number(peak), swap:Number(swap), events:parse(events), cpu:parse(cpu),
+    network:{tx:transmitBytes(network)}, parentRss:process.memoryUsage.rss(), measured:'cgroup'};
+  if (state.limit !== limit || !Number.isSafeInteger(bytes) || bytes < 1 ||
+      !Number.isSafeInteger(state.peak) || state.peak < bytes ||
+      !memoryFields.every(key => Number.isSafeInteger(state.events[key])) ||
+      !Number.isSafeInteger(state.cpu.usage_usec) || !Number.isSafeInteger(state.swap) || state.swap < 0)
+    throw Error('OPSMAP_STAGE_PILOT_CGROUP');
+  return state;
+}
+
+function delta(start, end, keys) {
+  return Object.fromEntries(keys.map(key => [key,
+    Number.isSafeInteger(start[key]) && end[key] >= start[key] ? end[key]-start[key] : null]));
+}
+
+async function phasePeak() {
+  let handle;
+  try {
+    handle=await open('/sys/fs/cgroup/memory.peak', 'r+');
+    await handle.write('0',0,'utf8');
+    return handle;
+  } catch {
+    await handle?.close();
+    return null;
+  }
+}
+
+async function endPhasePeak(handle) {
+  if (!handle) return null;
+  try {
+    const buffer=Buffer.alloc(40);
+    const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
+    const bytes=Number(buffer.toString('utf8',0,bytesRead));
+    return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+  } finally {await handle.close();}
+}
+
+async function registryScope(kind, env, fetchImpl) {
+  if (kind !== 'fixed' && kind !== 'national') return {};
+  const [{checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig},
+    {createStageNationalRegistryReader,createStageNationalRegistryStorage,stageNationalRegistryScope},
+    {stageFixedMasterScope},{createStageStaffRegistryAsset}] = await Promise.all([
+    import('../src/opsmapDurableGeneration.js'),import('../src/stageNationalRegistry.js'),
+    import('../src/stageFixedMasterSync.js'),import('../src/stageStaffRegistryAsset.js')
+  ]);
+  const baseline=stageVerifiedBaselineConfig(env);
+  if (!baseline) throw Error('OPSMAP_STAGE_PILOT_BASELINE');
+  const options={readOnlyView:true,retainCoverageFiles:false};
+  const seed=createOpsmapDurableGeneration({
+    ...stageOpsmapDurableStorage({env,fetchImpl,baselineKey:baseline.baselineKey}),...options
+  });
+  const storage=env.OPSMAP_PRIMARY_BASELINE_ONLY_APPROVED === '1' &&
+    !env.OPSMAP_STAGE_SYNC_ARCHIVE_KEY_B64 && !env.OPSMAP_STAGE_SYNC_JOB_SETTINGS_FILE ?
+    null : stageOpsmapDurableStorage({env,fetchImpl});
+  const archive=storage && createOpsmapDurableGeneration({...storage,...options});
+  try {
+    const generation=await archive?.read() ?? checkStageVerifiedBaseline(await seed.readBaseline(baseline.ref));
+    const active={registry:generation.registry,ledger:generation.ledger,generation:generation.index.sha256,
+      expiresAt:Infinity,counts:{registered:generation.registry.size}};
+    if (kind === 'national') return {registryScope:stageNationalRegistryScope(active)};
+    const staff=createStageStaffRegistryAsset({env,fetchImpl,coordinateManifest:null});
+    const national=createStageNationalRegistryStorage({env,fetchImpl});
+    if (!staff || !national) throw Error('OPSMAP_STAGE_PILOT_FIXED_SCOPE');
+    const additional=await staff.read();
+    const published=await createStageNationalRegistryReader({store:national}).read();
+    const fixedScope=stageFixedMasterScope(active,additional,published);
+    if (!fixedScope) throw Error('OPSMAP_STAGE_PILOT_FIXED_SCOPE');
+    return {fixedScope};
+  } finally {
+    await archive?.dispose();
+    await seed.dispose();
+  }
+}
+
+function worker(pilot, kind, receipt, scopes, signal, observe, onPid) {
+  const fixed=kind === 'fixed';
+  const path=fileURLToPath(new URL(fixed ? './run-stage-fixed-master.mjs' : './run-opsmap-data-sync.mjs',import.meta.url));
+  const flags=['--max-old-space-size=144','--max-semi-space-size=8'];
+  if (['national','recent-delivery','recent-orders'].includes(kind)) flags.push('--expose-gc');
+  signal.throwIfAborted();
+  const child=spawn(process.execPath,[...flags,path,fixed ? 'scheduled-task' : 'fixed-scheduled'],{
+    env:pilot.env, detached:true, stdio:['pipe','pipe','pipe']
+  });
+  onPid(child.pid);
+  const stop=()=> {
+    if (child.pid) {
+      try {process.kill(-child.pid,'SIGKILL');} catch (error) {if (error.code !== 'ESRCH') child.kill('SIGKILL');}
+    }
+  };
+  signal.addEventListener('abort', stop, {once:true});
+  if (signal.aborted) stop();
+  child.stderr.setEncoding('utf8');
+  let tail='';
+  child.stderr.on('data',chunk=>{tail=(tail+chunk).slice(-300);});
+  child.stdin.on('error',()=>{});
+  child.stdin.end(JSON.stringify({receipt,scheduledKind:kind,taskProof:signStageScheduledTask(receipt,kind,pilot.secret),...scopes}));
+  child.stdout.setEncoding('utf8');
+  let text='',overflow=false;
+  child.stdout.on('data',chunk=>{
+    for (const character of chunk) {
+      if (character !== '\n') {
+        if (!overflow) text+=character;
+        overflow ||= text.length > 4096;
+        continue;
+      }
+      if (!overflow && text.startsWith('{')) {
+        try {
+          const row=JSON.parse(text);
+          if (row.runId === receipt.runId) observe(row);
+        } catch {}
+      }
+      text='';overflow=false;
+    }
+  });
+  return new Promise(resolve=>{
+    child.once('error',()=>resolve({exitCode:null}));
+    child.once('close',exitCode=>{
+      const code=tail.trim().split('\n').at(-1);
+      resolve({exitCode,...(exitCode && /^[A-Z][A-Z0-9_]{1,95}$/.test(code) ? {error:code} : {})});
+    });
+  }).finally(()=>{signal.removeEventListener('abort',stop);stop();});
+}
+
+function observeWork(kind) {
+  const scopes=new Set();
+  const phases=new Map();
+  let result;
+  return {
+    observe(row) {
+      if (row.component === 'opsmap-stage-job-result' && row.job === kind && allowed.has(row.state))
+        result={state:row.state,error:/^[A-Z][A-Z0-9_]{1,95}$/.test(row.error || '') ? row.error : null};
+      if (row.component === 'opsmap-stage-job-memory' && /^[A-Z0-9_]{1,45}$/.test(row.phase))
+        phases.set(row.phase,Object.fromEntries(['rss','heapUsed','external','arrayBuffers','peakRss']
+          .filter(key=>Number.isSafeInteger(row[key]) && row[key]>=0 && row[key]<=1024**3)
+          .map(key=>[key,row[key]])));
+      if (kind === 'fixed' && row.component === 'opsmap-fixed-master-excel-center' &&
+          ['011','012','013'].includes(row.center) && Number.isSafeInteger(row.sourceRows) && row.sourceRows>0)
+        scopes.add(row.center);
+      if (kind === 'national' && row.component === 'opsmap-national-registry-source' &&
+          row.state === 'VERIFIED' && centers.includes(row.center) && ['Y','N'].includes(row.status))
+        scopes.add(row.center+':'+row.status);
+      if (kind === 'recent' && row.component === 'opsmap-freshon-night-dispatch' &&
+          ['VERIFIED','ZERO_VERIFIED'].includes(row.state) && centers.includes(row.centerKey))
+        scopes.add(row.centerKey);
+      if (kind === 'recent-orders' && row.component === 'opsmap-recent-orders-source' &&
+          row.state === 'VERIFIED' && centers.includes(row.centerKey))
+        scopes.add(row.centerKey);
+      if (kind === 'recent-delivery' && row.component === 'opsmap-recent-delivery-source' &&
+          row.state === 'VERIFIED_PARTIAL' && centers.includes(row.centerKey))
+        scopes.add(row.centerKey);
+    },
+    summary() {
+      return {result,scopes:[...scopes],phases:Object.fromEntries(phases)};
+    }
+  };
+}
+
+async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
+  const start=await snapshot();
+  const peakFd=await phasePeak();
+  const at=performance.now();
+  const controller=new AbortController();
+  const active=AbortSignal.any([signal,controller.signal]);
+  let sampled=start.bytes, swap=start.swap, count=1, sampling, exitCode=null, failure=null;
+  let childPid, parentRss=start.parentRss, workerRss=null;
+  const sample=()=> {
+    if (sampling) return;
+    const status=childPid ? readFile('/proc/'+childPid+'/status','utf8').catch(()=>null) : null;
+    sampling=Promise.all([snapshot(),status]).then(([usage,processStatus])=>{
+      sampled=Math.max(sampled,usage.bytes); swap=Math.max(swap,usage.swap); count++;
+      parentRss=Math.max(parentRss,usage.parentRss);
+      const rss=Number(/^VmRSS:\s+(\d+) kB$/m.exec(processStatus || '')?.[1]);
+      if (Number.isSafeInteger(rss)) workerRss=Math.max(workerRss ?? 0,rss*1024);
+      if (!stageSyncHeadroom(usage,true)) controller.abort(Error('OPSMAP_JOBS_MEMORY_GUARD'));
+    }).catch(()=>controller.abort(Error('OPSMAP_STAGE_PILOT_CGROUP'))).finally(()=>{sampling=null;});
+  };
+  const timer=setInterval(sample,500);
+  timer.unref();
+  const evidence=observeWork(kind);
+  try {
+    active.throwIfAborted();
+    if (!stageSyncHeadroom(start)) throw Error('OPSMAP_JOBS_MEMORY_GUARD');
+    const prepared=await registryScope(kind,env,(input,options={})=>fetchImpl(input,{...options,
+      signal:options.signal ? AbortSignal.any([active,options.signal]) : active}));
+    active.throwIfAborted();
+    if (!stageSyncHeadroom(await snapshot())) throw Error('OPSMAP_JOBS_MEMORY_GUARD');
+    const result=await worker(pilot,kind,receipt,prepared,active,evidence.observe,pid=>{childPid=pid;});
+    exitCode=result.exitCode;
+    failure=result.error ?? null;
+  } catch (error) {
+    failure=/^[A-Z][A-Z0-9_]{1,95}$/.test(error?.message || '') ? error.message : 'OPSMAP_STAGE_PILOT_TASK';
+  } finally {
+    clearInterval(timer);
+    await sampling;
+  }
+  const peak=await endPhasePeak(peakFd).catch(()=>null);
+  const end=await snapshot();
+  const memoryEvents=delta(start.events,end.events,memoryFields);
+  const {result,scopes,phases}=evidence.summary();
+  const error=signal.aborted ? 'OPSMAP_STAGE_PILOT_DEADLINE' :
+    controller.signal.reason?.message ?? failure ?? result?.error ?? null;
+  const state=error || exitCode !== 0 || !result ? error?.endsWith('DEADLINE') ? 'INTERRUPTED' : 'FAILED' : result.state;
+  const required={fixed:3,national:6,recent:3,'recent-orders':3,'recent-delivery':3}[kind];
+  const sourceObserved=required ? scopes.length===required : state==='PUBLISHED';
+  return {kind,state,error,exitCode,durationMs:Math.round(performance.now()-at),startBytes:start.bytes,endBytes:end.bytes,
+    peakSampledBytes:Math.max(sampled,end.bytes),sampleCount:count+1,phaseKernelPeakBytes:peak,aggregateKernelPeakBytes:end.peak,
+    memoryEvents,swapPeakSampledBytes:Math.max(swap,end.swap),cpu:delta(start.cpu,end.cpu,cpuFields),
+    txBytes:delta(start.network,end.network,['tx']).tx,parentPeakSampledRss:Math.max(parentRss,end.parentRss),
+    workerPeakSampledRss:workerRss,
+    ...(kind==='wms' ? {wmsEvidence:sourceObserved ? 'MIS_PROJECTION_ONLY' : 'SOURCE_NOT_REOBSERVED'} : {}),
+    scopes,phases,sourceObserved,
+    verified:!error && exitCode===0 && ['PUBLISHED','VERIFIED_NOOP'].includes(state) && sourceObserved &&
+      Object.values(memoryEvents).every(value=>value===0)};
+}
+
+export async function runOpsmapStagePilot({env,runId,deadlineAt,signal,log=console.log,fetchImpl,childEnv}) {
+  if (!/^[a-f0-9]{64}$/.test(runId || '') || typeof fetchImpl !== 'function' || !childEnv || !signal ||
+      env?.RENDER_SERVICE_ID !== STAGE_SERVICE || env.RENDER_EXTERNAL_URL !== STAGE_ORIGIN ||
+      !isStagePilotEnvironment(env) || !env.OPSMAP_STAGE_PILOT_SCRATCH ||
+      childEnv.OPSMAP_STAGE_PILOT_SCRATCH !== env.OPSMAP_STAGE_PILOT_SCRATCH ||
+      childEnv.OPSMAP_STAGE_PILOT_DEADLINE !== String(deadlineAt) ||
+      childEnv.OPSMAP_STAGE_SYNC_WRITE_TOKEN !== env.OPSMAP_STAGE_SYNC_WRITE_TOKEN ||
+      !childEnv.NODE_OPTIONS?.endsWith('/opsmapStagePilotTransport.js') ||
+      !Number.isSafeInteger(deadlineAt) || Date.now() >= deadlineAt || process.platform !== 'linux')
+    throw Error('OPSMAP_STAGE_PILOT_CONFIG');
+  const date=new Date(Date.now()+9*3600_000).toISOString().slice(0,10);
+  if (deadlineAt > Date.parse(date+'T05:50:00+09:00')) throw Error('OPSMAP_STAGE_PILOT_DEADLINE');
+  const active=AbortSignal.any([signal,AbortSignal.timeout(deadlineAt-Date.now())]);
+  const secret=randomBytes(32).toString('hex');
+  const pilot={secret,env:{...childEnv,OPSMAP_STAGE_SYNC_SCHEDULER_APPROVED:'1',
+    OPSMAP_PRIMARY_CLOCK_SECRET:secret,OPSMAP_STAGE_SYNC_SCHEDULER_SECRET:secret}};
+  const begin=await snapshot();
+  const runs=[];
+  for (const kind of outsidePilotScope) log(JSON.stringify({
+    component:'opsmap-stage-pilot-job',runId,kind,state:'OUTSIDE_PILOT_SCOPE'
+  }));
+  for (const kind of jobs) {
+    if (active.aborted) break;
+    const receipt={date,issuedAt:new Date().toISOString(),runId};
+    const evidence=await runJob({env,fetchImpl,pilot,kind,receipt,signal:active});
+    runs.push(evidence);
+    log(JSON.stringify({component:'opsmap-stage-pilot-job',runId,...evidence}));
+    if (evidence.error==='OPSMAP_JOBS_MEMORY_GUARD' || evidence.error==='OPSMAP_STAGE_PILOT_CGROUP' ||
+        Object.values(evidence.memoryEvents).some(value=>value!==0)) break;
+  }
+  const final=await snapshot();
+  const verified=runs.length===jobs.length && runs.every(item=>item.verified);
+  const within400MiB=final.peak<=target && runs.every(job=>job.swapPeakSampledBytes===0);
+  log(JSON.stringify({component:'opsmap-stage-pilot-totals',runId,verified,plannedJobs:jobs.length,ranJobs:runs.length,
+    aggregateKernelPeakBytes:final.peak,limitBytes:final.limit,startBytes:begin.bytes,endBytes:final.bytes,
+    memoryEvents:delta(begin.events,final.events,memoryFields),cpu:delta(begin.cpu,final.cpu,cpuFields),
+    txBytes:delta(begin.network,final.network,['tx']).tx,
+    measuredWithin400MiB:within400MiB,coveredWithin400MiB:verified && within400MiB,officialWmsPairVerified:false}));
+  return {verified};
+}

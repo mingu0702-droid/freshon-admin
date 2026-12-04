@@ -1,6 +1,16 @@
 import {STAGE_ORIGIN, STAGE_SERVICE} from './stageScope.js';
 
+let pilotPlan;
 if (process.env.RENDER_SERVICE_ID === STAGE_SERVICE && process.env.RENDER_EXTERNAL_URL === STAGE_ORIGIN) {
+  const {readFile}=await import('node:fs/promises');
+  try {pilotPlan=JSON.parse(await readFile(new URL('../integrations/opsmap-stage-pilot.json',import.meta.url),'utf8'));}
+  catch(error){if(error.code!=='ENOENT')throw error;}
+}
+
+if (pilotPlan) {
+  const {startOpsmapStagePilot}=await import('./opsmapStagePilotStartup.js');
+  await startOpsmapStagePilot(pilotPlan);
+} else if (process.env.RENDER_SERVICE_ID === STAGE_SERVICE && process.env.RENDER_EXTERNAL_URL === STAGE_ORIGIN) {
   const [{createStageVerificationApp,createStageSyncReaders}, {createStageShadowRuntime}, {createStageWmsDispatchExportReader}] = await Promise.all([
     import('./stageVerificationEntry.js'), import('./shadowCoverage/stageArchive.js'), import('./opsmapWmsDispatchExport.js')
   ]);

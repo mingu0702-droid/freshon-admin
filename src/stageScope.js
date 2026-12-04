@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {isStagePilotEnvironment} from './opsmapStagePilotRole.js';
 
 // Host identities are fixed in code and never inferred from a request header.
 export const STAGE_ORIGIN = 'https://freshon-admin-stage-preview-template.onrender.com';
@@ -26,6 +27,7 @@ export function primaryPreservationEvidence(env) {
 }
 
 export function opsmapArchiveSite(env) {
+  if(isStagePilotEnvironment(env))return 'primary';
   if(env.RENDER_SERVICE_ID===STAGE_SERVICE&&env.RENDER_EXTERNAL_URL===STAGE_ORIGIN)return 'stage';
   if(env.RENDER_SERVICE_ID===PRIMARY_SERVICE&&env.RENDER_EXTERNAL_URL===PRIMARY_ORIGIN&&
       env.OPSMAP_PRIMARY_CUTOVER_APPROVED==='1'&&env.OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED==='1'&&
@@ -34,6 +36,7 @@ export function opsmapArchiveSite(env) {
 }
 
 export function opsmapArchiveWriteApproved(env) {
+  if(isStagePilotEnvironment(env))return true;
   const site=opsmapArchiveSite(env);
   return site==='stage'||site==='primary'&&env.OPSMAP_PRIMARY_SYNC_OWNER==='1'&&
     env.OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED==='1'&&Boolean(env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN);
