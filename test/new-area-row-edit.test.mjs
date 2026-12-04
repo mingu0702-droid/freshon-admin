@@ -41,6 +41,18 @@ test('explicit CSV supports commas, escaped quotes and multiline values',()=>{
   assert.equal(replace('서울, 주소\t고객',0,'서울, 주소\t고객',{customer:'새 고객'}).input,'서울, 주소\t새 고객');
 });
 
+test('address-only logistics accepts one cell and uses only the first pasted column while preserving intact rows',()=>{
+  const input='"서울 제기로 80"\r\n경기도 오산시 합성로 3\t매장 정보\t상세 정보';
+  const rows=parseAreaInput(input,{addressOnly:true});
+  assert.deepEqual(rows.map(row=>[row.address,row.customer,row.inputAmbiguous]),[
+    ['서울 제기로 80','',false],['경기도 오산시 합성로 3','',false]
+  ]);
+  assert.equal(parseAreaInput(input)[1].inputAmbiguous,true);
+  assert.equal(replace(input,1,rows[1].originalInput,{address:'경기도 오산시 합성로 4'},
+    {addressOnly:true}).input,'"서울 제기로 80"\r\n경기도 오산시 합성로 4\t매장 정보\t상세 정보');
+  assert.equal(replace(input,0,rows[0].originalInput,{address:'서울 제기로 81'},{addressOnly:true}).originalInput,'서울 제기로 81');
+});
+
 test('rejects malformed, extra-column, stale or blank-address corrections',()=>{
   for(const input of ['"주소\n고객','주소\t고객\t추가 입력'])assert.equal(replace(input,0,input,{address:'새 주소'}),null);
   assert.equal(replace('주소',0,'주소',{address:' '}),null);

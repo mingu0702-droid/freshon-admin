@@ -99,9 +99,14 @@ try{
     });
     document.querySelector('#judgeNewAreaBatch').click();
   });
-  await page.waitForFunction(()=>document.querySelectorAll('[data-judged]').length===2);
+  await page.waitForFunction(()=>window.finishOldBatch&&document.querySelector('#newAreaBatchProgress').value===2);
+  assert.equal(await page.locator('[data-judged]').count(),0);
+  assert.equal(await page.evaluate(()=>MapUiLocalBridge.state.newAreaResults.length),0);
+  assert.equal(await page.locator('#exportNewAreaExcel').isDisabled(),true);
   await page.locator('#cancelNewAreaBatch').click();
   assert.equal(await page.evaluate(()=>MapUiLocalBridge.state.newAreaResults.length),2);
+  assert.equal(await page.locator('[data-judged]').count(),2);
+  assert.equal(await page.locator('#exportNewAreaExcel').isDisabled(),true);
   assert.equal(await page.locator('#retryNewAreaBatch').isEnabled(),true);
   await page.evaluate(()=>{
     window.retryPass=[];
@@ -110,11 +115,20 @@ try{
       return {...row,decision:'O',lookupStatus:'SUCCESS',lat:37.2,lng:127};
     });
     finishOldBatch({address:'STALE_SYNTHETIC',decision:'검토'});
+    window.retryAddedRows=[];
+    const list=document.querySelector('#newAreaBatchResults');
+    new MutationObserver(records=>{
+      for(const mutation of records){
+        const rows=[...mutation.addedNodes].filter(item=>item.nodeType===1&&item.hasAttribute('data-area-index'));
+        if(rows.length)retryAddedRows.push(rows.map(row=>row.dataset.areaIndex));
+      }
+    }).observe(list,{childList:true});
   });
   await page.locator('#retryNewAreaBatch').click();
   await page.waitForFunction(()=>MapUiLocalBridge.state.newAreaResults.length===3);
   assert.deepEqual(await page.evaluate(()=>retryPass.sort()),['미완료행','실패행']);
   assert.deepEqual(await page.evaluate(()=>MapUiLocalBridge.state.newAreaResults.map(row=>row.address)),['성공행','실패행','미완료행']);
+  assert.deepEqual(await page.evaluate(()=>retryAddedRows),[['0','1','2']]);
   await page.evaluate(()=>{
     newAreaBrowser.enableMapClick();
     window.manualLookups=[];

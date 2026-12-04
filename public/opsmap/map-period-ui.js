@@ -110,9 +110,15 @@
     for (const [key, old] of previous) if (!next.has(key)) { remove(old.value,key,old.fingerprint); removed++; }
     return { next, created, removed, reused };
   }
-  function parseAreaInput(text) {
+  function parseAreaInput(text,{addressOnly=false}={}) {
     const records=[];let cells=[],cell='',quoted=false,raw='';
-    const finish=()=>{cells.push(cell);records.push({address:(cells[0]||'').trim(),customer:cells[1]||'',originalAddress:cells[0]||'',originalCustomer:cells[1]||'',originalInput:raw.replace(/\r?\n$/,''),inputAmbiguous:quoted||cells.length>2});cells=[];cell='';raw='';};
+    const finish=()=>{
+      cells.push(cell);
+      const originalAddress=cells[0]||'', customer=addressOnly?'':cells[1]||'';
+      records.push({address:originalAddress.trim(),customer,originalAddress,originalCustomer:customer,
+        originalInput:raw.replace(/\r?\n$/,''),inputAmbiguous:quoted||!addressOnly&&cells.length>2});
+      cells=[];cell='';raw='';
+    };
     const input=String(text||'');
     for(let i=0;i<input.length;i++){
       const c=input[i];raw+=c;

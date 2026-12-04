@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
 
-  function records(input, delimiter){
+  function records(input, delimiter, addressOnly){
     const result=[];
     let start=0,fieldStart=0,fields=[],value='',quoted=false;
     function addField(end){
@@ -10,7 +10,7 @@
     }
     function addRecord(end){
       addField(end);
-      result.push({start,end,fields,ambiguous:quoted||fields.length>2});
+      result.push({start,end,fields,ambiguous:quoted||!addressOnly&&fields.length>2});
       fields=[];
     }
     for(let i=0;i<input.length;i++){
@@ -30,14 +30,14 @@
     return result;
   }
 
-  function replace(input,index,expectedOriginalInput,changes,{format='tsv'}={}){
+  function replace(input,index,expectedOriginalInput,changes,{format='tsv',addressOnly=false}={}){
     const delimiter=format==='tsv'?'\t':format==='csv'?',':null;
     if(!delimiter||typeof input!=='string'||!Number.isSafeInteger(index)||index<0||
        typeof expectedOriginalInput!=='string'||!changes||typeof changes!=='object')return null;
-    const target=records(input,delimiter)[index];
+    const target=records(input,delimiter,addressOnly)[index];
     if(!target||target.ambiguous||input.slice(target.start,target.end)!==expectedOriginalInput)return null;
     const {fields}=target, edits=[];
-    for(const [column,key] of ['address','customer'].entries()){
+    for(const [column,key] of (addressOnly?['address']:['address','customer']).entries()){
       if(!Object.hasOwn(changes,key))continue;
       const next=changes[key];
       if(typeof next!=='string'||(!column&&!next.trim()))return null;
