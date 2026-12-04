@@ -6,7 +6,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN} from './sta
 
 export const CHARTER_OWNER_PUBLISH_ROUTE='/internal/opsmap/charter-rates/owner-publish';
 const file='latest.json', schema='opsmap-charter-private-v1';
-const repo='mingu0702-droid/freshon-cache', branch='stage';
+const repo='mingu0702-droid/freshon-cache', branch='stage/opsmap-snapshots';
 const prefix='opsmap-stage/charter-rates-v1';
 const limit=64*1024, heartbeatMs=30*60_000, receiptAgeMs=5*60_000, staleMs=45*60_000;
 const hash=value=>createHash('sha256').update(value).digest('hex');
@@ -137,7 +137,8 @@ export function mountCharterOwnerPublish(app,{archive,key,audience=PRIMARY_ORIGI
       }catch(error){
         const code=/^CHARTER_RATES_[A-Z0-9_]+$/.test(error?.code||error?.message||'')?
           error.code||error.message:'CHARTER_RATES_ARCHIVE_UNAVAILABLE';
-        report({state:'PUBLISH_REJECTED',code});
+        const storageCode=/^FIXED_STORE_[A-Z0-9_]+$/.test(error?.code||'')?error.code:null;
+        report({state:'PUBLISH_REJECTED',code,...(storageCode?{storageCode}:{})});
         if(!res.destroyed)res.status(code==='CHARTER_RATES_CAPTURE_OLD'?409:503).json({error:code});
       }finally{release();}
     });

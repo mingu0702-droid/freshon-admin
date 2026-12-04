@@ -9,7 +9,7 @@ import {fixedEnvelope} from '../src/fixedVehicleStore.js';
 import {opsmapScheduleConfig,verifyOpsmapScheduleReceipt} from '../src/opsmapScheduledRun.js';
 import {createPrimaryOperationalMap,primaryMapDispatch,primaryOperationalEnv} from '../src/productionOpsmapPromotion.js';
 import {stageFixedMasterStorage} from '../src/stageFixedMasterSync.js';
-import {CHARTER_OWNER_PUBLISH_ROUTE} from '../src/opsmapCharterPrivateArchive.js';
+import {CHARTER_OWNER_PUBLISH_ROUTE,configuredCharterArchive} from '../src/opsmapCharterPrivateArchive.js';
 
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const stage={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN};
@@ -56,6 +56,19 @@ test('primary startup refuses to replace the legacy map without preserved archiv
   assert.equal(await createPrimaryOperationalMap({env:approved({legacyRegistryUnconfirmed:1}),fetchImpl}),null);
   await assert.rejects(createPrimaryOperationalMap({env:approved(),fetchImpl}),/OPSMAP_PRIMARY_ARCHIVE_KEY_OR_BASELINE/);
   assert.equal(outbound,0);
+});
+
+test('the private tariff ledger reads on the existing snapshots branch only',async()=>{
+  const seen=[];
+  const config=configuredCharterArchive({env:{...approved(),OPSMAP_CHARTER_OWNER_LINK:'1',
+    OPSMAP_CHARTER_ARCHIVE_KEY_B64:Buffer.alloc(32,123).toString('base64')},fetchImpl:async input=>{
+      seen.push(new URL(input));
+      return seen.length===1?Response.json({private:true}):new Response(null,{status:404});
+    }});
+  await assert.rejects(config.archive.read(),/CHARTER_RATES_ARCHIVE_EMPTY/);
+  assert.equal(seen.length,2);
+  assert.equal(seen[1].searchParams.get('ref'),'stage/opsmap-snapshots');
+  assert.match(seen[1].pathname,/\/opsmap-stage\/charter-rates-v1\/latest\.json$/);
 });
 
 test('a receipt signed for the primary owner cannot authorize the Stage clock or cross audiences',()=>{
