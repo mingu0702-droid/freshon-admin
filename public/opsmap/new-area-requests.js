@@ -75,23 +75,34 @@
   }
   function createBatchAddressLookup({signal, lookup, enabled}) {
     const requests = new Map();
-    let tail = Promise.resolve(), stopped;
+    const next = [];
+    let inFlight = 0, stopped;
+    function assertEnabled() {
+      if (signal?.aborted) throw signal.reason;
+      if (stopped) throw stopped;
+      if (!enabled()) throw failure('GEOCODING_DISABLED');
+    }
+    function drain() {
+      if (inFlight >= 2 || !next.length) return;
+      const {address, queries, resolve, reject} = next.shift();
+      inFlight++;
+      // Overlap two staff/ledger round trips; the REST service still admits
+      // provider requests one at a time.
+      Promise.resolve().then(async () => {
+        assertEnabled();
+        try { return await lookup(address, signal, queries, assertEnabled); }
+        catch (error) {
+          if (addressProviderUnavailable(error)||stopsExternal(error)||
+              [401,403,429].includes(error?.status)||[401,403,429].includes(error?.providerHttp)) stopped??=error;
+          throw error;
+        }
+      }).then(resolve,reject).finally(() => { inFlight--; drain(); });
+    }
     return (address, queries) => {
       const key = JSON.stringify(queries.map(addressKey));
       if (!requests.has(key)) {
-        const task = tail.then(async () => {
-          if (signal?.aborted) throw signal.reason;
-          if (stopped) throw stopped;
-          if (!enabled()) throw failure('GEOCODING_DISABLED');
-          try { return await lookup(address, signal, queries); }
-          catch (error) {
-            if (addressProviderUnavailable(error)||stopsExternal(error)||
-                [401,403,429].includes(error?.status)||[401,403,429].includes(error?.providerHttp)) stopped=error;
-            throw error;
-          }
-        });
-        requests.set(key, task);
-        tail = task.catch(() => {});
+        requests.set(key, new Promise((resolve,reject) => next.push({address,queries,resolve,reject})));
+        drain();
       }
       return requests.get(key);
     };

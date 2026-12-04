@@ -89,11 +89,14 @@
  }
  function geocoder(){
   const cache=new Map(),inflight=new Map();let epoch=0;
-  const clear=()=>{epoch++;cache.clear();inflight.clear();};root.addEventListener?.('map-staff-signed-out',clear);root.addEventListener?.('pagehide',clear,{once:true});
+  const clear=()=>{epoch++;cache.clear();for(const flight of inflight.values())flight.controller.abort();inflight.clear();};
+  root.addEventListener?.('map-staff-signed-out',clear);root.addEventListener?.('pagehide',clear,{once:true});
   const proxy={serverProxy:true,get blockedReason(){return blockedReason;},addressSearch(query,callback,{signal,mode}={}){
+   if(signal?.aborted)return;
    const key=(mode||'exact')+':'+String(query||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim(),owner=epoch;
    if(!inflight.has(key)&&!cache.has(key)){
-    const task=fetch('/api/map-phase2b/private/address-lookup',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(mode?{query,mode}:{query})})
+    const controller=new AbortController(),flight={controller,subscribers:0};
+    flight.task=fetch('/api/map-phase2b/private/address-lookup',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(mode?{query,mode}:{query}),signal:controller.signal})
      .then(async response=>{
       const serverTimings=new Map((response.headers?.get?.('Server-Timing')||'').split(',').map(item=>item.trim().split(';dur=')));
       const github=response.headers?.get?.('X-Opsmap-Geocode-Github')?.match(/^(\d+),(\d+)$/);
@@ -113,16 +116,26 @@
        clientParseMs,githubReads:github?Number(github[1]):NaN,githubWrites:github?Number(github[2]):NaN};
       if(!response.ok||payload?.ok!==true)throw Object.assign(Error('LOOKUP_FAILED'),{code:/^[A-Z_]+$/.test(payload?.error||'')?payload.error:response.status===401?'GEOCODE_SESSION_EXPIRED':'GEOCODER_FAILED',status:response.status,providerHttp:Number.isInteger(payload?.providerHttp)?payload.providerHttp:null,timing});
       const data={...payload.data,timing};
-      if(!mode&&owner===epoch&&data.status==='OK'){while(cache.size>=512)cache.delete(cache.keys().next().value);cache.set(key,data);}
+      if(!mode&&!controller.signal.aborted&&owner===epoch&&data.status==='OK'){while(cache.size>=512)cache.delete(cache.keys().next().value);cache.set(key,data);}
       return data;
      })
-     .finally(()=>{if(inflight.get(key)===task)inflight.delete(key);});inflight.set(key,task);
+     .finally(()=>{if(inflight.get(key)===flight)inflight.delete(key);});inflight.set(key,flight);
    }
-   Promise.resolve(cache.get(key)||inflight.get(key)).then(data=>{if(signal?.aborted||owner!==epoch)return;callback(data.documents,data.status,{status:200,httpStatus:200,providerHttp:data.providerHttp,...data.timing,resolution:data.resolution});})
+   const flight=inflight.get(key);
+   let subscribed=Boolean(flight);
+   if(flight)flight.subscribers++;
+   const release=()=>{
+    if(!subscribed)return;
+    subscribed=false;
+    signal?.removeEventListener('abort',release);
+    if(--flight.subscribers===0&&inflight.get(key)===flight){inflight.delete(key);flight.controller.abort();}
+   };
+   signal?.addEventListener('abort',release,{once:true});
+   Promise.resolve(cache.get(key)||flight?.task).then(data=>{if(signal?.aborted||owner!==epoch)return;callback(data.documents,data.status,{status:200,httpStatus:200,providerHttp:data.providerHttp,...data.timing,resolution:data.resolution});})
     .catch(error=>{if(signal?.aborted||owner!==epoch)return;
      const code=error.code||'GEOCODER_FAILED';
      noteAddressFailure(error);
-     callback([],/^GEOCODE_(?:DAILY_LIMIT|SESSION_EXPIRED|ORIGIN_REJECTED|AUTOMATICALLY_BLOCKED)$/.test(code)?code:'ERROR',{code,status:error.status,httpStatus:error.status||null,...error.timing,providerHttp:Number.isInteger(error.providerHttp)?error.providerHttp:null});});
+     callback([],/^GEOCODE_(?:DAILY_LIMIT|SESSION_EXPIRED|ORIGIN_REJECTED|AUTOMATICALLY_BLOCKED)$/.test(code)?code:'ERROR',{code,status:error.status,httpStatus:error.status||null,...error.timing,providerHttp:Number.isInteger(error.providerHttp)?error.providerHttp:null});}).finally(release);
   }};return proxy;
  }
  root.KakaoMapsAdapter=Object.freeze({ready,reset,geocoder,refreshAddressLookup,noteAddressFailure});

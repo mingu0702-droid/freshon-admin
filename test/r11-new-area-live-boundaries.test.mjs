@@ -341,14 +341,69 @@ test('proxy preserves safe quota status and shares an in-flight request across c
   const source=fs.readFileSync(new URL('../public/opsmap/kakao-maps-adapter.js',import.meta.url),'utf8');
   let options,release,calls=0;const window={KAKAO_MAP_CONFIG:{allowExternalAddressLookup:true}};
   const gate=new Promise(resolve=>release=resolve);
-  const context=vm.createContext({window,fetch:async(_url,value)=>{calls++;options=value;await gate;return {ok:false,status:429,json:async()=>({ok:false,error:'GEOCODE_DAILY_LIMIT'})};}});
+  const context=vm.createContext({window,AbortController,fetch:async(_url,value)=>{calls++;options=value;await gate;return {ok:false,status:429,json:async()=>({ok:false,error:'GEOCODE_DAILY_LIMIT'})};}});
   vm.runInContext(source,context);const geocoder=window.KakaoMapsAdapter.geocoder();const controller=new AbortController();
   const query='경기도 화성시 합성로 1';
   const cancelled=assert.rejects(globalThis.NewAreaRequests.lookup(geocoder,query,{signal:controller.signal}),error=>error.name==='AbortError');
   const active=assert.rejects(globalThis.NewAreaRequests.lookup(geocoder,query),error=>error.code==='GEOCODE_DAILY_LIMIT'&&error.status===429);
   controller.abort();release();await Promise.all([cancelled,active]);
-  assert.equal(calls,1);assert.equal(options.body,JSON.stringify({query}));
+  assert.equal(calls,1);assert.equal(options.body,JSON.stringify({query}));assert.equal(options.signal.aborted,false);
   assert.equal(geocoder.blockedReason,'GEOCODE_DAILY_LIMIT');assert.equal(window.KAKAO_MAP_CONFIG.allowExternalAddressLookup,false);
+});
+
+test('two-row external pipeline shares duplicate lookups and rechecks approval before alternate variants',async()=>{
+  let releaseFirst,rejectSecond;
+  const first=new Promise(resolve=>releaseFirst=resolve),second=new Promise((_resolve,reject)=>rejectSecond=reject);
+  const controller=new AbortController(),started=[];
+  const batch=NewAreaRequests.createBatchAddressLookup({signal:controller.signal,enabled:()=>true,
+    async lookup(address,_signal,queries,assertEnabled){
+      started.push(address);
+      if(address==='첫째'){await first;assertEnabled();started.push(queries[1]);}
+      else if(address==='둘째')await second;
+      return address;
+    }});
+  const a=batch('첫째',['합성로 1','합성 로 1']),same=batch('중복',['  합성로 1 ','합성 로 1']);
+  assert.equal(a,same);
+  const b=batch('둘째',['합성로 2']),c=batch('셋째',['합성로 3']);
+  const settled=Promise.allSettled([a,b,c]);
+  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(started,['첫째','둘째']);
+  const quota=Object.assign(Error('GEOCODE_DAILY_LIMIT'),{code:'GEOCODE_DAILY_LIMIT',status:429});
+  rejectSecond(quota);await new Promise(resolve=>setImmediate(resolve));releaseFirst();
+  assert.deepEqual(await settled,[a,b,c].map(()=>({status:'rejected',reason:quota})));
+  assert.deepEqual(started,['첫째','둘째']);
+});
+
+test('queued bulk requests and their alternate variants stop on approval change or cancellation',async()=>{
+  for(const stop of ['approval','cancel']){
+    const controller=new AbortController();let allowed=true,release;
+    const pending=new Promise(resolve=>release=resolve), started=[];
+    const batch=NewAreaRequests.createBatchAddressLookup({signal:controller.signal,enabled:()=>allowed,
+      async lookup(address,_signal,_queries,assertEnabled){
+        started.push(address);await pending;assertEnabled();started.push('추가 요청');
+      }});
+    const results=Promise.allSettled([1,2,3].map(x=>batch(String(x),[String(x)])));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(started,['1','2']);
+    if(stop==='cancel')controller.abort();else allowed=false;
+    release();
+    for(const result of await results)assert.match(String(result.reason),stop==='cancel'?/AbortError/:/GEOCODING_DISABLED/);
+    assert.deepEqual(started,['1','2']);
+  }
+});
+
+test('the proxy cancels its HTTP request only after all readers of that address leave',async()=>{
+  const source=fs.readFileSync(new URL('../public/opsmap/kakao-maps-adapter.js',import.meta.url),'utf8');
+  const connections=[],window={KAKAO_MAP_CONFIG:{allowExternalAddressLookup:true}};
+  vm.runInContext(source,vm.createContext({window,AbortController,fetch:async(_url,{signal})=>{
+    connections.push(signal);await new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  }}));
+  const proxy=window.KakaoMapsAdapter.geocoder(),a=new AbortController(),b=new AbortController();
+  const query='수집 없는 합성로 1';
+  const waits=[a,b].map(controller=>assert.rejects(NewAreaRequests.lookup(proxy,query,{signal:controller.signal}),/CANCELLED/));
+  assert.equal(connections.length,1);
+  a.abort();assert.equal(connections[0].aborted,false);
+  b.abort();assert.equal(connections[0].aborted,true);
+  await Promise.all(waits);assert.equal(proxy.blockedReason,null);
 });
 
 

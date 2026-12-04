@@ -4342,7 +4342,7 @@
   }
 
   async function lookupInteractiveLocation(text, signal, {allowExternal=true,allowOfficial=true,timeout,trace,addressChecked=false,
-    addressQueries=unifiedAddressQuery(text)?NewAreaRequests.addressQueries(text,Phase2bUi.addressVariants):[]}={}) {
+    addressQueries=unifiedAddressQuery(text)?NewAreaRequests.addressQueries(text,Phase2bUi.addressVariants):[],assertExternalCurrent}={}) {
     const geocoder=window.kakaoGeocoder;
     const address=addressQueries.length>0;
     const started=performance.now();
@@ -4371,6 +4371,7 @@
     async function lookup(query,mode){
       const remaining=timeout===undefined?undefined:timeout-(performance.now()-started);
       if(remaining!==undefined&&remaining<=0)return null;
+      assertExternalCurrent?.();
       trace?.record('providerStart');
       return NewAreaRequests.lookup(geocoder,query,{signal,mode,timeout:remaining,onTiming})
         .finally(()=>trace?.mark('providerEnd'));
@@ -6016,11 +6017,11 @@
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
           if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
-            lookup:async(address,rowSignal,queries)=>{
+            lookup:async(address,rowSignal,queries,assertExternalCurrent)=>{
               const start=performance.now();
               externalAddressRequests++;
               try{return await lookupInteractiveLocation(address,rowSignal,{
-                allowOfficial:false,timeout:20_000,addressQueries:unifiedAddressQuery(address)?queries:[]
+                allowOfficial:false,timeout:20_000,addressQueries:unifiedAddressQuery(address)?queries:[],assertExternalCurrent
               });}
               finally{externalAddressMs+=performance.now()-start;}
             }});
