@@ -132,6 +132,7 @@ export function mountProductionMapApi(app,{
     const respond=()=>res.set('Cache-Control','private, no-store').json({javascriptKey,...coverage,...(osanCenter?{centers:[osanCenter]}:{}),driverContactEnabled,
       ...(driverContactCenter?{driverContactCenter}:{}),allowIndependentAddressLookup:lookup?.independentEnabled===true,
       allowExternalAddressLookup:lookup?.enabled===true,allowExternalBatchAddressLookup,
+      supportsPipelinedAddressLookup:allowExternalBatchAddressLookup,
       allowExternalPlaceLookup:lookup?.keywordEnabled===true,addressLookupReason:lookup?.reason||null,addressLookupPending:sdkOnly,addressLookupRetention:'REQUEST_ONLY',addressLookupServerProxy:true});
     if(sdkOnly&&stageOnly){
       if(!mapStaff.isSessionCurrent(req,res.locals.staffSession?.key))return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});

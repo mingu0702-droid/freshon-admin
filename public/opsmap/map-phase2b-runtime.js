@@ -5766,7 +5766,7 @@
     const candidates=row.logisticsCandidates||[];
     const vehicle=candidates.length>1?`<select data-logistics-candidate aria-label="배송예정 호차">
       ${candidates.map((candidate,i)=>`<option value="${esc(candidate.key)}"${candidate===selected?' selected':''}>
-        ${i===0?'추천 · ':''}${esc(candidate.centerLabel)} ${esc(vehicleLabel(candidate.vehicle))}</option>`).join('')}</select>`:
+        ${esc(vehicleLabel(candidate.vehicle))} · ${esc(candidate.centerLabel)}${i===0?' · 추천':''}</option>`).join('')}</select>`:
       esc(selected?vehicleLabel(selected.vehicle):'—');
     const meters=selected?.distanceMeters??row.nearestDistanceMeters;
     return {
@@ -6057,6 +6057,7 @@
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
           if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
+            serial:window.KAKAO_MAP_CONFIG?.supportsPipelinedAddressLookup!==true,
             lookup:async(address,rowSignal,queries,assertExternalCurrent)=>{
               const start=performance.now();
               externalAddressRequests++;

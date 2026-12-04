@@ -73,7 +73,7 @@
     return (error?.status ?? error?.httpStatus) === 503 &&
       ['STAGE_BATCH_UNAVAILABLE','PHASE2B_SNAPSHOT_RESTORING'].includes(error.code ?? error.error);
   }
-  function createBatchAddressLookup({signal, lookup, enabled}) {
+  function createBatchAddressLookup({signal, lookup, enabled, serial=false}) {
     const requests = new Map();
     const next = [];
     let inFlight = 0, stopped;
@@ -83,7 +83,7 @@
       if (!enabled()) throw failure('GEOCODING_DISABLED');
     }
     function drain() {
-      if (inFlight >= 2 || !next.length) return;
+      if (inFlight >= (serial?1:2) || !next.length) return;
       const {address, queries, resolve, reject} = next.shift();
       inFlight++;
       // Overlap two staff/ledger round trips; the REST service still admits

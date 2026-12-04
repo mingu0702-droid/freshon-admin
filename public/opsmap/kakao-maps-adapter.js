@@ -6,6 +6,7 @@
   const address=payload.allowExternalAddressLookup===true&&payload.addressLookupServerProxy===true;
   return {allowIndependentAddressLookup:payload.allowIndependentAddressLookup===true&&payload.addressLookupServerProxy===true,allowExternalAddressLookup:address,allowExternalPlaceLookup:address&&payload.allowExternalPlaceLookup===true,
    allowExternalBatchAddressLookup:address&&payload.allowExternalBatchAddressLookup===true,
+   supportsPipelinedAddressLookup:address&&payload.allowExternalBatchAddressLookup===true&&payload.supportsPipelinedAddressLookup===true,
    addressLookupReason:payload.addressLookupReason||null};
  }
  function refreshAddressLookup(){
