@@ -12,7 +12,8 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsNotes,logisticsWorkCells,
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsNotes,logisticsWorkCells,logisticsExport,logisticsCost,
+    logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
       periodRows=rows;periodMeta={startDate:state.rangeStart,endDate:state.rangeEnd,complete:false,...meta};
@@ -59,6 +60,28 @@ test('outside logistics keeps the verified cycle without asserting a frequency o
     assert.equal(f.logisticsNotes({...row,reviewStatus:'READY'}),'');
     assert.equal(f.logisticsNotes({...row,reviewStatus:'REVIEW',reviewReason:'배송요일 확인 필요'}),'배송요일 확인 필요');
   }
+});
+
+test('logistics only shows six result cells and keeps Jeju exclusion separate from the closed address details',()=>{
+  const f=fixture();
+  const route={key:'osan:101',centerLabel:'오산센터',vehicle:'101',frequency:'주 3회',cycle:'월수금'};
+  const row={address:' 경기도 화성시 합성로 2 '.trim(),logisticsCandidates:[route],logisticsSelected:route.key,
+    reviewStatus:'READY',nearestStore:'상세에만 표시',nearestDistanceMeters:420,logisticsEstimateAmount:250000};
+  const html=f.logisticsRow(row);
+  assert.equal((html.match(/<td>/g)||[]).length,6);
+  assert.match(html,/<details class="areaLogisticsDetails"><summary>경기도 화성시 합성로 2<\/summary>/);
+  assert.match(html,/상세에만 표시.*\n.*직선거리 420m/u);
+  assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>101<\/td><td>주 3회<\/td><td>월수금<\/td>\s*<td>250,000<\/td>/u);
+  assert.doesNotMatch(html,/data-logistics-estimate/u);
+  const jeju={...row,address:'제주특별자치도 제주시 법원로 1',logisticsJejuExcluded:true,reviewStatus:'UNDELIVERABLE'};
+  assert.deepEqual(Array.from(f.logisticsWorkCells(jeju)),['','배송불가','','']);
+  assert.equal(f.logisticsCost(jeju),'');
+  const detail=Array.from(f.logisticsExport([jeju]).detailRows[0]);
+  assert.equal(detail.length,15);
+  assert.deepEqual(detail.slice(3,10),['','배송불가','','','','','제주도 배송 제외']);
+  const rejected=f.logisticsRow(jeju);
+  assert.match(rejected,/<\/details><\/td><td><\/td><td>배송불가<\/td><td><\/td><td><\/td>\s*<td><\/td>/u);
+  assert.doesNotMatch(rejected,/250,000|상세에만 표시|직선거리 420m/u);
 });
 
 test('500 m includes an undelivered fixed registration and preserves legacy exclusions',()=>{

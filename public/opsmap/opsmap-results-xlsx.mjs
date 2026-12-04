@@ -1,14 +1,14 @@
 const workbookTypes = {
   logistics: {
     title: '순증물류비검토',
-    headings: ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
-    widths: [8, 46, 15, 14, 17, 18, 16],
+    headings: ['주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
+    widths: [46, 15, 14, 17, 18, 16],
     detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 40, 20, 18, 32, 65, 47],
-    summaryRow: row => [row[0], row[1], row[3], row[4], row[5], row[6],
+    summaryRow: row => [row[1], row[3], row[4], row[5], row[6],
       Number.isSafeInteger(row[9]) && row[9] > 0 ? row[9] : ''],
-    centerColumns: [1, 3, 4, 5, 6],
+    centerColumns: [2, 3, 4, 5],
     detailCenterColumns: [1, 4, 5, 6, 7, 12],
-    summaryStatus: 7,
+    summaryStatus: 6,
     detailStatus: 10
   },
   area: {
@@ -131,7 +131,7 @@ function writeSheet(sheet, options) {
 }
 
 export async function buildOpsmapResultsXlsx({
-  workflow, lookupDate, applyDate, detailHeadings, detailRows
+  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows
 }, xlsxPopulate) {
   if (!Object.hasOwn(workbookTypes, workflow)) throw new Error('EXCEL_EXPORT_INVALID_WORKFLOW');
   const type = workbookTypes[workflow];
@@ -142,7 +142,8 @@ export async function buildOpsmapResultsXlsx({
   const library = xlsxPopulate ?? await workbookLibrary();
   const workbook = await library.fromBlankAsync();
   const applied = dateLabel(applyDate);
-  const date = '조회 기준일 ' + (dateLabel(lookupDate) || '미확인') + (applied ? '   적용일 ' + applied : '');
+  const date = (workflow === 'logistics' && decisionBasisLabel ? decisionBasisLabel :
+    '조회 기준일 ' + (dateLabel(lookupDate) || '미확인')) + (applied ? '   적용일 ' + applied : '');
   writeSheet(workbook.sheet(0).name('결과'), {
     title: type.title, date, workflow, headings: type.headings,
     rows: detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,

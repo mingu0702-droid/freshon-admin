@@ -162,6 +162,27 @@
     const status=day&&dispatchStale===false?'배정 자료 확인':'최신 배정 미확인';
     return `배차표 기준일 ${day||'미확인'} · ${status}`;
   }
+  function logisticsJejuAddress(address) {
+    return /^(?:제주(?:특별자치도|도)?|제주시|서귀포시)(?:\s|$)/.test(String(address||'').normalize('NFKC').trim());
+  }
+  function logisticsDecisionBasis(report, master) {
+    const day=value=>{
+      if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return '';
+      const time=Date.parse(value);
+      return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value?value:'';
+    };
+    const observedAt=Date.parse(master?.sourceObservedAt);
+    const sourceDay=day(master?.sourceObservationDate)||
+      (Number.isFinite(observedAt)?new Date(observedAt+9*3600000).toISOString().slice(0,10):'');
+    const start=day(report?.startDate),end=day(report?.endDate);
+    const windowValid=start&&end&&Date.parse(end)-Date.parse(start)===89*86400000;
+    const fmt=value=>value.replaceAll('-','.');
+    const fixedReference='기준호차 원장 기준일 '+(sourceDay?fmt(sourceDay):'미확인')+
+      (sourceDay&&(master?.stale!==false||master?.lastError)?' · 최신 배정 미확인':'');
+    const period='배차 조회기간 '+(windowValid?fmt(start)+' ~ '+fmt(end):'미확인')+
+      (windowValid&&(report?.complete!==true||report?.staleWindow)?' · 최신 확정배차 확인 필요':'');
+    return {fixedReference,label:fixedReference+' | '+period};
+  }
   const areaDistance = km=>km<1?Math.round(km*1000)+'m':km.toFixed(1)+'km';
   // SGIS 2025-06-30 nationwide full-resolution manifest. Union of each
   // province's original envelopes, rounded outwards. Unknown areas stay open.
@@ -363,6 +384,6 @@
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
     regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaTsv,
-    areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence,
+    areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence, logisticsJejuAddress, logisticsDecisionBasis,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);

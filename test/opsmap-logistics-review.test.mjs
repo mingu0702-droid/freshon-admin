@@ -7,7 +7,7 @@ import {applyLogisticsCharterRate,reviewLogisticsRow,selectLogisticsCandidate} f
 const version = 'a'.repeat(64);
 const addressed = {address:'경기도 수원시 장안구 수성로 1',lookupStatus:'SUCCESS',lookupState:'STORED_VERIFIED',lat:37.5,lng:127,
   nearestStoreCode:'S10001',decision:'O'};
-const excludedRoute = {...addressed,decision:'X',reason:'배송동선 맞지않음',evidence:'기존 지역·시설·배송동선 제외 규칙'};
+const excludedRoute = {...addressed,logisticsOperationalExclusion:'배송동선 맞지않음'};
 const noAssignment = Object.fromEntries(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day=>[day,'_']));
 const store = (customerCode, meters, extra = {}) => ({customerCode,customerName:'매장 '+customerCode,
   lat:addressed.lat + meters / 6371000 * 180 / Math.PI,lng:addressed.lng,address:addressed.address,...extra});
@@ -82,13 +82,13 @@ test('explicit operating exclusion keeps the verified center and weekday cycle i
   assert.equal(partial.logisticsCandidates[0].cycle,'');
   assert.deepEqual(partial.logisticsCandidates[0].weekdays,['월','수','금']);
 
-  const excluded = reviewLogisticsRow({...outside,eligibilityBasis:undefined,reason:'아파트',
-    evidence:'기존 지역·시설·배송동선 제외 규칙'},evidence(stores,[assignment('S10001','101',fields)]));
+  const excluded = reviewLogisticsRow({...outside,logisticsOperationalExclusion:'아파트'},
+    evidence(stores,[assignment('S10001','101',fields)]));
   assert.equal(excluded.reviewStatus,'REVIEW');
   assert.match(excluded.reviewReason,/아파트/);
 });
 
-test('outside territory prefers verified nearby same-province support when only cross-border Osan routes are closer',()=>{
+test('an explicit exclusion requires local operating evidence to confirm the responsible center',()=>{
   const outside={...excludedRoute,
     address:'전북특별자치도 무주군 무주읍 한풍루로 1'};
   const nearby = [store('S10001',6400,{address:'충청남도 금산군 금산읍 금산로 1'}),
@@ -97,19 +97,23 @@ test('outside territory prefers verified nearby same-province support when only 
   const verified = [assignment('S10001','101',{Mon:'101',Tue:'102'}), assignment('S10002','104',{Wed:'104',Thu:'105'}),
     assignment('S10003','521',{Tue:'521',Thu:'521',Sat:'521'},{baseVehicleGroup:'honam'})];
   const result=reviewLogisticsRow(outside,evidence(nearby,verified));
-  assert.equal(result.reviewStatus,'OUTSIDE');
-  assert.equal(result.logisticsSelected,'honam:521');
+  assert.equal(result.reviewStatus,'REVIEW');
+  assert.equal(result.logisticsSelected,'');
   assert.equal(result.logisticsCandidates[0].cycle,'화목토');
   assert.equal(result.logisticsCandidates[0].distanceMeters,31900);
   assert.equal(result.logisticsCandidates.find(route=>route.key==='osan:101').territoryQualified,false);
   assert.equal(selectLogisticsCandidate(result,'osan:101'),result);
-  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('Honam cannot use Osan rates')).charterRate,null);
+  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('unknown center must not quote')).charterRate,null);
 
   const sameCounty=store('S10004',2000,{address:'전라북도 무주군 무주읍 무주로 1'});
   const countyFixed=assignment('S10004','201',{Mon:'201',Fri:'201'});
-  assert.equal(reviewLogisticsRow(outside,evidence([...nearby,sameCounty],[...verified,countyFixed])).logisticsSelected,'osan:201');
+  const ready = reviewLogisticsRow(outside,evidence([...nearby,sameCounty],[...verified,countyFixed]));
+  assert.equal(ready.reviewStatus,'OUTSIDE');
+  assert.equal(ready.logisticsSelected,'osan:201');
   const conflict=reviewLogisticsRow(outside,evidence([...nearby,store('S10004',2000,
-    {address:'전북특별자치도 장수군 장수읍 장수로 1'})],[...verified,countyFixed]));
+    {address:'전북특별자치도 무주군 무주읍 단천로 1'}),store('S10005',2400,
+    {address:'전북특별자치도 무주군 적상면 적상로 1'})],[...verified,countyFixed,
+    assignment('S10005','521',{Tue:'521',Thu:'521',Sat:'521'},{baseVehicleGroup:'honam'})]));
   assert.equal(conflict.reviewStatus,'REVIEW');
   assert.equal(conflict.logisticsSelected,'');
   assert.match(conflict.reviewReason,/담당 물류센터가 여러 곳/);
@@ -128,7 +132,7 @@ test('official district evidence ranks the same district ahead of the rest of a 
   assert.equal(reviewLogisticsRow(conflict,evidence(stores,assignments)).reviewStatus,'REVIEW');
 });
 
-test('the recorded Boryeong 102 itinerary remains ready and the verified fee requires an explicit choice',()=>{
+test('the recorded Boryeong 102 itinerary automatically uses the official three-trip quote',()=>{
   const outside500m={...addressed,decision:'X',reason:'배송동선 맞지않음',
     eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE',
     address:'충청남도 보령시 대해로 409, 3층 302호(남곡동)',resolvedAddress:'충남 보령시 대해로 409',
@@ -151,9 +155,8 @@ test('the recorded Boryeong 102 itinerary remains ready and the verified fee req
     ['S194327',3447,'주 3회','화목토']);
   const estimate=()=>({version,verifiedAt:'2026-12-05T02:39:33+09:00',amount:250000});
   const prepared=applyLogisticsCharterRate(result,estimate);
-  assert.equal(prepared.logisticsEstimateAmount,null);
-  assert.equal(prepared.logisticsCanEstimateNormal,true);
-  assert.equal(applyLogisticsCharterRate(prepared,estimate,true).logisticsEstimateAmount,250000);
+  assert.equal(prepared.logisticsEstimateNormal,true);
+  assert.equal(prepared.logisticsEstimateAmount,250000);
   assert.equal(selectLogisticsCandidate(result,'osan:119').reviewStatus,'REVIEW');
 });
 
@@ -170,17 +173,28 @@ test('an address supported only by a different municipality remains unconfirmed 
   assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('unconfirmed coverage must not quote')).logisticsEstimateAmount,null);
 });
 
-test('the already verified nearby operating store still supplies a route across an administrative boundary',()=>{
-  const positive={...addressed,eligibilityBasis:'NIGHT_DISPATCH_90D_500M',
+test('a nearby store across a district boundary can corroborate a route in the same municipality',()=>{
+  const positive={...addressed,decision:'X',eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE',
     nearbyRegistered:[{customerCode:'S10001'}]};
-  const nearby=store('S10001',200,{address:'경기도 용인시 수지구 수지로 1'});
+  const nearby=store('S10001',200,{address:'경기도 수원시 팔달구 덕영대로 1'});
   const result=reviewLogisticsRow(positive,evidence([nearby],[assignment('S10001','101',{Mon:'101',Wed:'101'})]));
   assert.equal(result.reviewStatus,'READY');
   assert.equal(result.logisticsSelected,'osan:101');
   assert.equal(result.logisticsCandidates[0].cycle,'월수');
 });
 
-test('verified rates are applied automatically outside, optionally for a normal Osan row, and never to unknown rates',()=>{
+test('a different municipality is still unconfirmed even if a prior lookup supplied a positive 500 metre result',()=>{
+  const positive={...addressed,eligibilityBasis:'NIGHT_DISPATCH_90D_500M',
+    nearbyRegistered:[{customerCode:'S10001'}]};
+  const close=store('S10001',20,{address:'경기도 용인시 수지구 수지로 1'});
+  const result=reviewLogisticsRow(positive,evidence([close],[assignment('S10001','101',{Mon:'101',Wed:'101'})]));
+  assert.equal(result.reviewStatus,'REVIEW');
+  assert.equal(result.logisticsSelected,'');
+  assert.equal(result.logisticsOutside,false);
+  assert.equal(result.logisticsCandidates[0].distanceMeters,20);
+});
+
+test('verified rates apply automatically to three trips or a documented operating exclusion',()=>{
   const normal = reviewLogisticsRow({...addressed,resolvedAddress:'정규화 주소',officialRoad:'공식 도로명 주소',officialLot:'공식 지번주소'},evidence([store('S10001',90)],[
     assignment('S10001','101',{Mon:'101',Wed:'101',Fri:'101'})
   ]));
@@ -191,38 +205,82 @@ test('verified rates are applied automatically outside, optionally for a normal 
     calls.push([address, center, official]);
     return rate;
   };
-  const available=applyLogisticsCharterRate(normal,estimator);
-  assert.equal(available.logisticsCanEstimateNormal,true);
-  assert.equal(available.logisticsEstimateAmount,null);
-  assert.equal(applyLogisticsCharterRate(available,estimator,true).logisticsEstimateAmount,162000);
-  assert.equal(applyLogisticsCharterRate({...normal,reviewStatus:'OUTSIDE'},estimator).logisticsEstimateAmount,162000);
-  assert.deepEqual(calls, Array(3).fill(['정규화 주소','osan',{officialRoad:'공식 도로명 주소',officialLot:'공식 지번주소'}]));
-  const lastVerified=applyLogisticsCharterRate(normal,()=>({...rate,stale:true}),true);
+  assert.equal(applyLogisticsCharterRate(normal,estimator).logisticsEstimateAmount,162000);
+  assert.equal(applyLogisticsCharterRate({...normal,reviewStatus:'OUTSIDE'},estimator).logisticsEstimateAmount,null);
+  const outside = reviewLogisticsRow({...excludedRoute,officialRoad:'공식 도로명 주소',officialLot:'공식 지번주소',
+    resolvedAddress:'정규화 주소'},evidence([store('S10001',90)],[assignment('S10001','101',{Tue:'101'})]));
+  assert.equal(outside.reviewStatus,'OUTSIDE');
+  assert.equal(outside.logisticsCandidates[0].cycle,'화');
+  assert.equal(applyLogisticsCharterRate(outside,estimator).logisticsEstimateAmount,162000);
+  assert.deepEqual(calls, Array(2).fill(['정규화 주소','osan',{officialRoad:'공식 도로명 주소',officialLot:'공식 지번주소'}]));
+  const lastVerified=applyLogisticsCharterRate(normal,()=>({...rate,stale:true}));
   assert.equal(lastVerified.logisticsEstimateAmount,162000);
   assert.equal(lastVerified.charterRate.stale,true);
   assert.equal(lastVerified.charterRate.verifiedAt,verifiedAt);
   for(const invalid of [{amount:'162000'},{amount:0},{version:''},{verifiedAt:'미확인'}]){
-    assert.equal(applyLogisticsCharterRate(normal,()=>({...rate,...invalid}),true).logisticsEstimateAmount,null);
+    assert.equal(applyLogisticsCharterRate(normal,()=>({...rate,...invalid})).logisticsEstimateAmount,null);
   }
-  assert.equal(applyLogisticsCharterRate({...normal,reviewStatus:'REVIEW'},estimator,true).logisticsEstimateAmount,null);
-  const other = {...normal,logisticsCandidates:normal.logisticsCandidates.map(candidate=>({...candidate,center:'yeongnam'}))};
-  assert.equal(applyLogisticsCharterRate(other,estimator,true).logisticsEstimateAmount,null);
-  assert.equal(calls.length,3);
+  assert.equal(applyLogisticsCharterRate({...normal,reviewStatus:'REVIEW'},estimator).logisticsEstimateAmount,null);
+  assert.equal(calls.length,2);
+});
+
+test('other verified weekly frequencies bypass the estimator and leave the automatic quote blank',()=>{
+  for (const count of [1,2,4,5,6,7]) {
+    const weekdays=Object.fromEntries(Object.keys(noAssignment).slice(0,count).map(day=>[day,'401']));
+    const result=reviewLogisticsRow(addressed,evidence([store('S10001',200)],[
+      assignment('S10001','401',weekdays,{baseVehicleGroup:'yeongnam'})
+    ]));
+    assert.equal(result.logisticsCandidates[0].count,count);
+    assert.equal(result.reviewStatus,'READY');
+    assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('approved frequency required')).logisticsEstimateAmount,null);
+  }
+});
+
+test('a verified three-trip record requests its own center price and leaves a missing official quote blank',()=>{
+  for (const center of ['yeongnam','honam']) {
+    const result=reviewLogisticsRow(addressed,evidence([store('S10001',200)],[
+      assignment('S10001','401',{Mon:'401',Wed:'401',Fri:'401'},{baseVehicleGroup:center})
+    ]));
+    const priced=applyLogisticsCharterRate(result,(_address,requestedCenter)=>{
+      assert.equal(requestedCenter,center);
+      return {version,verifiedAt:'2026-12-05T01:10:00+09:00',amount:null,reason:'단가 확인 필요'};
+    });
+    assert.equal(priced.logisticsEstimateAmount,null);
+    assert.equal(priced.charterRate.reason,'단가 확인 필요');
+  }
+});
+
+test('verified and explicit Jeju addresses receive the terminal exception before any route or price lookup',()=>{
+  const unavailable = {locationIndex:{query(){assert.fail('Jeju route search must be skipped');}}};
+  for(const input of [
+    {address:'제주특별자치도 제주시 관덕로 25',lookupStatus:'DEFERRED'},
+    {address:'간단 입력',officialLot:'제주특별자치도 서귀포시 천지동 1',lookupStatus:'SUCCESS'},
+    {...addressed,logisticsOperationalExclusion:'제주도'}
+  ]){
+    const result = reviewLogisticsRow(input,unavailable);
+    assert.equal(result.logisticsJejuExcluded,true);
+    assert.equal(result.reviewStatus,'UNDELIVERABLE');
+    assert.equal(result.reviewReason,'제주도 배송불가');
+    assert.equal(result.logisticsOutside,false);
+    assert.equal(result.logisticsSelected,'');
+    assert.deepEqual(result.logisticsCandidates,[]);
+    assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('Jeju has no automatic rate')).logisticsEstimateAmount,null);
+  }
 });
 
 test('an exact registered code uses its own verified address for pricing',()=>{
   const ownAddress='경기도 수원시 장안구 정조로 4';
   const row={...addressed,originalAddress:'B4685',address:'B4685',resolvedAddress:'B4685',
     customerCode:'B4685',nearestStoreCode:'B4685',nearestDistanceMeters:0};
-  const all=evidence([store('B4685',0,{address:ownAddress})],[assignment('B4685','101',{Mon:'101'})]);
+  const all=evidence([store('B4685',0,{address:ownAddress})],[assignment('B4685','101',{Mon:'101',Wed:'101',Fri:'101'})]);
   const exact=reviewLogisticsRow(row,all);
   assert.equal(exact.logisticsExactRegisteredAddress,ownAddress);
   const estimator=(address,center)=>{assert.equal(address,ownAddress);assert.equal(center,'osan');
     return {amount:150000,version,verifiedAt:'2026-12-05T01:20:00+09:00'};};
-  assert.equal(applyLogisticsCharterRate(exact,estimator,true).logisticsEstimateAmount,150000);
+  assert.equal(applyLogisticsCharterRate(exact,estimator).logisticsEstimateAmount,150000);
   const wrong=reviewLogisticsRow({...row,originalAddress:'B4686'},all);
   assert.equal(wrong.logisticsExactRegisteredAddress,'');
-  assert.equal(applyLogisticsCharterRate(wrong,()=>assert.fail('another store must not supply the quote'),true).logisticsEstimateAmount,null);
+  assert.equal(applyLogisticsCharterRate(wrong,()=>assert.fail('another store must not supply the quote')).logisticsEstimateAmount,null);
 });
 
 test('verified route with no revealed weekdays remains selectable for review with no zero count',()=>{

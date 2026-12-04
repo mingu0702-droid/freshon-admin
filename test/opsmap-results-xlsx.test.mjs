@@ -34,48 +34,50 @@ function checkTable(archive, sheetNumber, endColumn, lastRow) {
 const fill = cell => cell.style('fill').color.rgb;
 const cells = (sheet, address) => sheet.range(address).value().map(row => row.map(value => value ?? ''));
 
-test('logistics XLSX keeps all evidence and text values behind its seven-column result', async () => {
+test('logistics XLSX keeps all evidence and text values behind its six-column result', async () => {
   const details = [
     [1, '서울 검증주소', '서울 검색주소', '오산센터', '00123', '주 6회', '월화수목금토',
       '운영 매장', 350, '', '=수식처럼 보이는 텍스트', '0000123', '2026-12-05 확인', '00123', ''],
     [2, '서울 미확인주소\n상세 주소', '', '', '', '', '', '', '', '주소 확인 필요',
       '', '', '미확인', '', ''],
     [3, '수원 검증 주소', '', '오산센터', '배송외권역', '', '월수금', '운영 매장', 4321, 162000,
-      '', '0000123', '2026-12-05 확인', '00123', '확인된 수원 단가']
+      '', '0000123', '2026-12-05 확인', '00123', '확인된 수원 단가'],
+    [4, '제주시 법원로 1', '', '', '배송불가', '', '', '', '', '제주도 배송 제외', '', '', '', '', '']
   ];
   const { filename, archive, summary, detail } = await openResults({
     workflow: 'logistics', lookupDate: '2026-12-05', detailHeadings: logisticsHeaders, detailRows: details
   });
   assert.equal(filename, '순증물류비검토.xlsx');
   assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-05');
-  assert.deepEqual(cells(summary, 'A4:G7'), [
-    ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
-    [1, '서울 검증주소', '오산센터', '00123', '주 6회', '월화수목금토', ''],
-    [2, '서울 미확인주소\n상세 주소', '', '', '', '', ''],
-    [3, '수원 검증 주소', '오산센터', '배송외권역', '', '월수금', 162000]
+  assert.deepEqual(cells(summary, 'A4:F8'), [
+    ['주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
+    ['서울 검증주소', '오산센터', '00123', '주 6회', '월화수목금토', ''],
+    ['서울 미확인주소\n상세 주소', '', '', '', '', ''],
+    ['수원 검증 주소', '오산센터', '배송외권역', '', '월수금', 162000],
+    ['제주시 법원로 1', '', '배송불가', '', '', '']
   ]);
-  assert.deepEqual(cells(detail, 'A4:O7'), [logisticsHeaders, ...details]);
+  assert.deepEqual(cells(detail, 'A4:O8'), [logisticsHeaders, ...details]);
   assert.equal(detail.cell('K5').formula(), undefined);
   assert.equal(fill(summary.cell('A4')), 'FFFFFF00');
   assert.equal(fill(detail.cell('A4')), 'FFFFFF00');
   assert.equal(summary.cell('A4').style('fontColor').rgb, 'FF000000');
   assert.equal(fill(summary.cell('A5')), 'FFFFFFFF');
   assert.equal(fill(summary.cell('A6')), 'FFFFFFFF');
-  assert.equal(fill(summary.cell('G6')), 'FFFFFFFF');
-  assert.equal(fill(summary.cell('G7')), 'FFFFFFFF');
+  assert.equal(fill(summary.cell('F6')), 'FFFFFFFF');
+  assert.equal(fill(summary.cell('F7')), 'FFFFFFFF');
   assert.equal(summary.cell('B5').style('border').left.style, 'thin');
   assert.equal(summary.cell('B5').style('border').left.color.rgb, 'FF000000');
-  assert.equal(summary.cell('G4').style('border').bottom.color.rgb, 'FF000000');
-  assert.equal(summary.cell('B6').style('wrapText'), true);
-  assert.equal(summary.cell('F5').style('verticalAlignment'), 'center');
-  assert.equal(summary.cell('G7').style('numberFormat'), '#,##0');
-  assert.equal(summary.cell('G7').style('horizontalAlignment'), 'right');
+  assert.equal(summary.cell('F4').style('border').bottom.color.rgb, 'FF000000');
+  assert.equal(summary.cell('A6').style('wrapText'), true);
+  assert.equal(summary.cell('E5').style('verticalAlignment'), 'center');
+  assert.equal(summary.cell('F7').style('numberFormat'), '#,##0');
+  assert.equal(summary.cell('F7').style('horizontalAlignment'), 'right');
   assert.equal(detail.cell('J7').style('numberFormat'), '#,##0');
-  assert.equal(summary.cell('E7').value(), undefined);
-  assert.equal(summary.column('B').width(), 46);
+  assert.equal(summary.cell('D7').value(), undefined);
+  assert.equal(summary.column('A').width(), 46);
   assert(summary.row(6).height() > summary.row(5).height());
-  checkTable(archive, 1, 'G', 7);
-  checkTable(archive, 2, 'O', 7);
+  checkTable(archive, 1, 'F', 8);
+  checkTable(archive, 2, 'O', 8);
 });
 
 test('area XLSX projects existing decisions and nearest base vehicle without dropping the 18 original columns', async () => {
