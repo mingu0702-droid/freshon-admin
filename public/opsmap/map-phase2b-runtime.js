@@ -5572,6 +5572,7 @@
     const saved=newAreaWorkflows.get(workflow), logistics=workflow==='logistics';
     newAreaBatch=saved?.batch??null;newAreaFilter=saved?.filter??'all';newAreaSelectedPoints=saved?.selectedPoints??new Map();
     input.value=saved?.input??'';date.value=saved?.date??'';status.textContent=saved?.status??'입력 0 · 처리 0';
+    input.placeholder=logistics?'주소를 한 줄에 하나씩 붙여넣으세요.':'주소(X열)\t상세주소/고객정보(Y열)';
     for(const [id,selected] of [['#newAreaWorkflowTab',!logistics],['#logisticsWorkflowTab',logistics]]){
       const tab=$(id);tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;
     }
