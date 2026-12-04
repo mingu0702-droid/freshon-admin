@@ -572,8 +572,19 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
   }};
 }
 
+export async function readStageNationalRegistryCompletion(store,receipt) {
+  if(!store)return null;
+  const {head}=await readHead(store);
+  const at=Date.parse(head.lastSuccessAt);
+  if(head.attempt?.id!==receipt.runId||head.attempt.state!=='VERIFIED'||!head.current||
+      head.lastError!==null||!Number.isFinite(at)||at<Date.parse(head.attempt.at)||
+      kstDay(at)!==receipt.date)return null;
+  return {state:head.current.checkedAt===head.lastSuccessAt?'PUBLISHED':'VERIFIED_NOOP',
+    checkedAt:head.lastSuccessAt,version:head.current.version};
+}
+
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
-  nationalRetry=false,now=Date.now}) {
+  nationalRetry=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
   const {head,etag}=await readHead(store);
   if (head.lastSuccessAt && kstDay(Date.parse(head.lastSuccessAt))===receipt.date) return {state:'ALREADY_VERIFIED'};
@@ -591,7 +602,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
         latest.attempt.state!=='RUNNING')throw failure('NATIONAL_REGISTRY_SUPERSEDED');
     await store.writeHead({...latest,...next},etag);
   }
-  try {
+  async function prepareCommit() {
     const official=await readOfficial?.() || [];
     const previous=head.current ? await decode(store,head.current) : official;
     const source=prepareSource?await prepareSource(previous,head.current):{readCenter};
@@ -623,24 +634,38 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
         if(center&&center!==row.centerGroup)changes.centerMoved++;
       }
     }
-    const bytes=Buffer.from(JSON.stringify(rows)), version=sha(bytes), checkedAt=new Date(now()).toISOString();
+    const text=JSON.stringify(rows), version=sha(text), checkedAt=new Date(now()).toISOString();
     const unchanged=head.current?.version===version;
     const current=unchanged?head.current:{version,count:rows.length,checkedAt};
+    return {current,checkedAt,unchanged,bytes:unchanged?null:Buffer.from(text),count:rows.length,counts:observed.counts,
+      ...(changes?{changes}:{}),
+      ...(includeCodes&&{activeCodes:rows.filter(row=>row.lifecycle==='ACTIVE').map(row=>row.customerCode),
+        retiredCodes:rows.filter(row=>row.lifecycle==='DELETED').map(row=>row.customerCode)})};
+  }
+  try {
+    const next=await prepareCommit();
+    const {current,checkedAt,unchanged}=next;
+    release();
+    onPhase('REGISTRY_BEFORE_COMMIT');
     if (!unchanged) {
-      const candidate=await encode(bytes,store.key,version);
-      try {await store.writeObject(current.version,candidate);}
-      catch(error) {if (error.code!=='FIXED_STORE_CONFLICT') throw error;}
+      const writeObject=async()=>{
+        const candidate=await encode(next.bytes,store.key,current.version);
+        next.bytes=null;
+        try {await store.writeObject(current.version,candidate);}
+        catch(error) {if (error.code!=='FIXED_STORE_CONFLICT') throw error;}
+      };
+      await writeObject();
+      release();
       await decode(store,current);
+      release();
     }
     await finish({current,previous:unchanged?head.previous:head.current,
       attempt:{...attempt,state:'VERIFIED'},lastSuccessAt:checkedAt,lastError:null});
     const committed=(await readHead(store)).head;
     if (committed.current?.version!==current.version || committed.attempt?.id!==receipt.runId ||
         committed.lastSuccessAt!==checkedAt) throw failure('NATIONAL_REGISTRY_STORAGE_READBACK');
-    return {state:unchanged?'VERIFIED_NOOP':'PUBLISHED',version:current.version,count:rows.length,checkedAt,counts:observed.counts,
-      ...(changes?{changes}:{}),
-      activeCodes:rows.filter(row=>row.lifecycle==='ACTIVE').map(row=>row.customerCode),
-      retiredCodes:rows.filter(row=>row.lifecycle==='DELETED').map(row=>row.customerCode)};
+    const {bytes:_bytes,current:_current,unchanged:_unchanged,...result}=next;
+    return {...result,state:unchanged?'VERIFIED_NOOP':'PUBLISHED',version:current.version};
   } catch(error) {
     const lastError=/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(error?.code||'')?error.code:'NATIONAL_REGISTRY_SOURCE_FAILED';
     await finish({attempt:{...attempt,state:'FAILED'},lastError}).catch(()=>{});

@@ -154,7 +154,7 @@ async function enqueueOpsmapSchedule(store, receipt, config) {
 }
 
 export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Date.now,log=console.log,readFixedScope,readNationalScope,
-  openDispatchStore=()=>stageFixedMasterStorage({env,write:true}),openJobStore,measureMemory=stageSyncMemory}={}) {
+  readNationalCompletion,openDispatchStore=()=>stageFixedMasterStorage({env,write:true}),openJobStore,measureMemory=stageSyncMemory}={}) {
   const settings=env.OPSMAP_STAGE_SYNC_JOB_SETTINGS_FILE;
   const fullJob=path.isAbsolute(settings || '');
   const independent=independentStageSync(env);
@@ -190,9 +190,11 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
   let jobs;
   if(durable){
     const secret=opsmapScheduleConfig(env).secret;
-    jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:measureMemory,
+    jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:()=>measureMemory(child?.pid),
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
-      async execute({receipt,kind,signal,nationalRetry,postalRebind}) {
+      readNationalCompletion:nationalJob?readNationalCompletion:undefined,
+      allowDeliveryCheckpointRecovery:splitRecent.includes('recent-delivery'),
+      async execute({receipt,kind,signal,nationalRetry,postalRebind,checkpointOnly}) {
         const scope=kind==='fixed'?await readFixedScope():null;
         const registryScope=kind==='national'&&scopedRegistry?await readNationalScope():null;
         signal.throwIfAborted();
@@ -200,7 +202,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
         return launchJob(receipt,{receipt,fixedScope:scope,registryScope,scheduledKind:kind,
           ...(nationalRetry?{nationalRetry}:{}),
           ...(postalRebind?{postalRebind}:{}),
-          taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind)},signal);
+          ...(checkpointOnly?{checkpointOnly}:{}),
+          taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind,checkpointOnly)},signal);
       }});
     app.once('opsmap-stage-listening',()=>scheduleJobs(0));
   }
@@ -298,6 +301,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     const args=input.scheduledKind==='fixed' ? [fixedJobFile,'scheduled-task'] :
       fullJob?[jobFile,'scheduled',settings]:[jobFile,'fixed-scheduled'];
     if(signal)args.unshift('--max-old-space-size=144','--max-semi-space-size=8');
+    if(signal&&['national','recent-delivery','recent-orders'].includes(input.scheduledKind))args.unshift('--expose-gc');
     const processHandle=launch(process.execPath,args,{env,stdio:['pipe',sourceJobs?'pipe':'ignore','pipe'],windowsHide:true});
     let settle, jobResult, stopReason;
     const completion=new Promise(resolve=>{settle=resolve;});
@@ -319,10 +323,17 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
               jobResult={state:value.state,error:value.error};
             }
             if(value?.component==='opsmap-stage-job-memory'&&value.runId===receipt.runId&&
-                ['START','AFTER_NIGHT_DISPATCH','AFTER_DELIVERY','AFTER_ORDERS','END'].includes(value.phase)){
+                (['START','AFTER_NIGHT_DISPATCH','AFTER_DELIVERY','AFTER_ORDERS','END','AFTER_SCOPE_INDEX',
+                  'AFTER_SCOPE_CHECKPOINTS','BEFORE_LEDGER_WRITE','AFTER_LEDGER_READBACK','REGISTRY_BEFORE_COMMIT'].includes(value.phase)||
+                  /^REGISTRY_(?:OSAN|YEONGNAM|HONAM)_(?:START|END)$/.test(value.phase))){
               const memory=Object.fromEntries(['rss','heapUsed','external','arrayBuffers','peakRss']
                 .map(key=>[key,boundedCount(value[key],1024*1024*1024)]));
               log(JSON.stringify({component:value.component,runId:receipt.runId,job:input.scheduledKind||null,phase:value.phase,...memory}));
+            }
+            if(value?.component==='opsmap-national-registry-sync'&&value.runId===receipt.runId&&
+                ['PUBLISHED','VERIFIED_NOOP'].includes(value.state)&&boundedCount(value.count,30_000)!==null){
+              log(JSON.stringify({component:value.component,runId:receipt.runId,state:value.state,
+                count:value.count,checkedAt:value.checkedAt}));
             }
             if(value?.component==='opsmap-fixed-master-pages' && value.runId===receipt.runId) {
               const scan=fixedScanSummary(value);

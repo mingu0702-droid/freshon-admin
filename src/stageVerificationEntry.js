@@ -26,7 +26,8 @@ import {STAGE_ORIGIN,STAGE_SERVICE,STAGE_BUNDLE_ROUTE,STAGE_ADDRESS_BATCH_ROUTE,
 import {phase2bSnapshotMeta} from './phase2bOperations.js';
 import {mountPrivateCustomerSearch,preparePreservedAddressIndex,prepareStageAddressMasterIndex} from './privateCustomerSearch.js';
 import {createStageStaffRegistryAsset,mountStageStaffRegistry} from './stageStaffRegistryAsset.js';
-import {createStageNationalRegistryReader,createStageNationalRegistryStorage,stageNationalRegistryScope} from './stageNationalRegistry.js';
+import {createStageNationalRegistryReader,createStageNationalRegistryStorage,readStageNationalRegistryCompletion,
+  stageNationalRegistryScope} from './stageNationalRegistry.js';
 import {createRecentOperationsReader,createStageRecentOperationsSeed,createStageRecentOperationsStore,
   mountRecentOperations} from './stageRecentOperations.js';
 import {recentOperationsBaseline} from './stageRecentOperationsManifest.js';
@@ -521,7 +522,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     return stageFixedMasterScope(active,additional,await nationalRegistry?.read());
   },readNationalScope:async()=>{
     return stageNationalRegistryScope(await readScheduleRegistry());
-  }});
+  },readNationalCompletion:receipt=>readStageNationalRegistryCompletion(syncStorage.nationalRegistry,receipt)});
   // Start after listen and reuse the same in-flight, read-only load as user queries.
   if(archiveSite) app.once('opsmap-stage-listening',()=>{
     void remotePostal?.verifyReference();

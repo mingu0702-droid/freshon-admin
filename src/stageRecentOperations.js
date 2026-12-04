@@ -1,11 +1,14 @@
 import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes} from 'node:crypto';
 import {promisify} from 'node:util';
-import {gzip, gunzip} from 'node:zlib';
+import {createGzip, gzip, gunzip} from 'node:zlib';
+import {Readable} from 'node:stream';
+import {pipeline} from 'node:stream/promises';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
 import {freshonWmsVehicle} from './stageFreshonWmsDispatch.js';
 import {datesFor, isDay} from './shadowCoverage/coverageFiles.js';
 import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
+import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
 
 export const RECENT_OPERATIONS_ROUTE = '/api/map-phase2b/private/recent-operations';
 export const RECENT_OPERATIONS_BASELINE_END = '2026-11-17';
@@ -242,6 +245,89 @@ export async function openRecentOperations(value,key) {
   return normalizeRecentOperations(JSON.parse(await verifiedRecentOperationsBytes(value,key)));
 }
 
+// Source workers need a few date/center records. Validate each scope, but keep
+// the rest of the authenticated ledger as serialized scopes rather than rows.
+function compactRecentOperations(bytes) {
+  const metadata={}, scopes=new Map();
+  let rowCount=0;
+  const parse=nationalRegistryEnvelope('days',null,raw=>{
+    const {startDate,endDate}=metadata;
+    const [scope]=normalizeRecentOperations({startDate,endDate,days:[JSON.parse(raw)]}).days;
+    const key=dayKey(scope);
+    if(scopes.size>=810||scopes.has(key)||(rowCount+=scope.rows.length)>850000)throw rejected();
+    const canonical=JSON.stringify(scope);
+    scopes.set(key,{date:scope.date,source:scope.source,rows:scope.rows.length,raw:raw===canonical?raw:canonical});
+  },{rawRows:true,acceptField(key,value){
+    if(!['startDate','endDate','recovery'].includes(key)||Object.hasOwn(metadata,key))throw rejected();
+    metadata[key]=value;
+  }});
+  parse.write(bytes.toString('utf8'));
+  parse.finish();
+  return {...normalizeRecentOperations({...metadata,days:[]}),scopes};
+}
+
+function patchRecentSource(base,day,verified,outcomes) {
+  const endDate=base.endDate>day||!verified.length?base.endDate:day;
+  const startDate=datesFor(endDate,90)[0];
+  const scopes=new Map([...base.scopes].filter(([,scope])=>scope.date>=startDate));
+  const existing=verified.flatMap(scope=>{
+    const saved=scopes.get(dayKey(scope));
+    return saved?[JSON.parse(saved.raw)]:[];
+  });
+  const changed=mergeRecentOperations({startDate:base.startDate,endDate:base.endDate,days:existing},endDate,verified);
+  for(const scope of changed.days)scopes.set(dayKey(scope),{
+    date:scope.date,source:scope.source,rows:scope.rows.length,raw:JSON.stringify(scope)
+  });
+  if(scopes.size>810||[...scopes.values()].reduce((total,scope)=>total+scope.rows,0)>850000)throw rejected();
+  const journal=new Map((base.recovery??[]).filter(entry=>entry.date>=startDate).map(entry=>[dayKey(entry),entry]));
+  for(const outcome of outcomes){
+    const key=dayKey(outcome);
+    if(scopes.has(key)&&outcome.state!=='VERIFIED')journal.delete(key);
+    else journal.set(key,outcome);
+  }
+  const metadata=normalizeRecentOperations({startDate,endDate,days:[],recovery:[...journal.values()]});
+  const unchanged=base.endDate===endDate&&scopes.size===base.scopes.size&&
+    [...scopes].every(([key,scope])=>scope.raw===base.scopes.get(key)?.raw)&&
+    JSON.stringify(base.recovery)===JSON.stringify(metadata.recovery);
+  return {ledger:{...metadata,scopes},unchanged};
+}
+
+async function sealCompactRecentOperations({startDate,endDate,scopes,recovery},key) {
+  const digest=createHash('sha256');
+  let clearBytes=0,packedBytes=0;
+  function* chunks(){
+    yield `{"startDate":${JSON.stringify(startDate)},"endDate":${JSON.stringify(endDate)},"days":[`;
+    let first=true;
+    for(const name of [...scopes.keys()].sort((a,b)=>a.localeCompare(b))){
+      if(!first)yield ',';
+      first=false;
+      yield scopes.get(name).raw;
+    }
+    yield recovery?`],"recovery":${JSON.stringify(recovery)}}`:']}';
+  }
+  function* verifiedChunks(){
+    for(const value of chunks()){
+      clearBytes+=Buffer.byteLength(value);
+      if(clearBytes>maxClearBytes)throw rejected();
+      digest.update(value);
+      yield value;
+    }
+  }
+  const parts=[];
+  await pipeline(Readable.from(verifiedChunks(),{objectMode:false,highWaterMark:16*1024}),createGzip(),async source=>{
+    for await(const chunk of source){
+      packedBytes+=chunk.length;
+      if(packedBytes>maxPackedBytes)throw rejected();
+      parts.push(chunk);
+    }
+  });
+  const nonce=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,nonce);
+  cipher.setAAD(binding);
+  const packed=Buffer.concat([nonce,cipher.update(Buffer.concat(parts,packedBytes)),cipher.final(),cipher.getAuthTag()]).toString('base64');
+  if(packed.length>maxPackedBytes)throw rejected();
+  return {version:digest.digest('hex'),packed};
+}
+
 function sameScopes(left,right) {
   return left.length===right.length && left.every((scope,index)=>{
     const other=right[index];
@@ -357,6 +443,14 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
     return {outcome,evidence};
   }
   return {
+    async readCompact() {
+      if(!write&&!withSha){
+        const value=await client.readRaw(currentFile,maxPackedBytes+1024);
+        return value&&{ledger:compactRecentOperations(await verifiedRecentOperationsBytes(value,key))};
+      }
+      const {value,sha}=await client.read(currentFile);
+      return {sha,ledger:value?compactRecentOperations(await verifiedRecentOperationsBytes(value,key)):null};
+    },
     async read() {
       if (!write && !withSha) {
         const value=await client.readRaw(currentFile,maxPackedBytes+1024);
@@ -407,6 +501,11 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
         await client.write(currentFile,value,sha);
         return value.version;
       },
+      async writeCompact(ledger,sha) {
+        const value=await sealCompactRecentOperations(ledger,key);
+        await client.write(currentFile,value,sha);
+        return value.version;
+      },
       async readback(version) {
         const {value,sha}=await client.read(currentFile);
         if (!sha || value?.version!==version) throw Error('RECENT_OPERATIONS_STORAGE_READBACK');
@@ -438,22 +537,35 @@ async function boundedRecentCommit(commit) {
 
 // Persist each verified center before reading the next one. Retain only that
 // day's observations while the source is in memory and merge the ledger once.
-export async function syncStageRecentSource({store,receipt,source,readSeed,readScope:readSource,now=Date.now}={}) {
+export async function syncStageRecentSource({store,receipt,source,readSeed,readScope:readSource,checkpointOnly=false,
+  release=()=>{},onPhase=()=>{},now=Date.now}={}) {
   const at=now(),day=latestClosedDay(at),date=new Date(at+9*3600000).toISOString().slice(0,10);
   if(!store?.write||!store?.saveScope||!hash.test(receipt?.runId||'')||receipt.date!==date||
-      !historicalSources.includes(source)||typeof readSource!=='function')throw Error('RECENT_OPERATIONS_RECEIPT');
+      !historicalSources.includes(source)||(!checkpointOnly&&typeof readSource!=='function')||
+      checkpointOnly&&source!=='delivery_admin')throw Error('RECENT_OPERATIONS_RECEIPT');
+  const compact=typeof store.readCompact==='function'&&typeof store.writeCompact==='function';
   async function observedCenters(){
+    if(compact){
+      const {ledger}=await store.readCompact();
+      if(ledger){
+        if(day<ledger.startDate||!checkpointOnly&&ledger.endDate>day)throw Error('RECENT_OPERATIONS_BASELINE_UNAVAILABLE');
+        return new Set(recentOperationsCenters.filter(centerKey=>ledger.scopes.has(dayKey({date:day,centerKey,source}))));
+      }
+    }
     const base=(await store.read()).ledger??await readSeed?.();
     if(!base||base.endDate>day)throw Error('RECENT_OPERATIONS_BASELINE_UNAVAILABLE');
     return new Set(base.days.filter(item=>item.date===day&&item.source===source).map(item=>item.centerKey));
   }
   const observed=await observedCenters();
-  const verified=[],outcomes=[];
+  release();
+  onPhase('AFTER_SCOPE_INDEX');
+  const verified=[],outcomes=[],missing=[];
   for(const centerKey of recentOperationsCenters){
     const scope={date:day,centerKey,source};
     if(observed.has(centerKey))continue;
     let saved=await store.readScope(scope);
     if(!saved){
+      if(checkpointOnly){missing.push(centerKey);continue;}
       const {rows=[],state}=await readSource(scope);
       if(!Array.isArray(rows)||rows.length>1||rows.some(row=>dayKey(row)!==dayKey(scope)))throw rejected();
       const envelope=normalizeRecentOperations({startDate:datesFor(day,90)[0],endDate:day,days:rows});
@@ -466,10 +578,29 @@ export async function syncStageRecentSource({store,receipt,source,readSeed,readS
     }
     outcomes.push(saved.outcome);
     if(saved.evidence)verified.push(saved.evidence);
+    release();
   }
+  onPhase('AFTER_SCOPE_CHECKPOINTS');
+  if(!outcomes.length&&missing.length)return {state:'FAILED',error:'RECENT_OPERATIONS_CHECKPOINT_MISSING',endDate:day};
   if(!outcomes.length)return {state:'VERIFIED_NOOP',endDate:day};
   const failed=outcomes.some(outcome=>retryable.has(outcome.state));
   const published=await boundedRecentCommit(async()=>{
+    if(compact){
+      let {ledger,sha}=await store.readCompact();
+      if(ledger){
+        if(day<ledger.startDate||!checkpointOnly&&ledger.endDate>day)throw Error('RECENT_OPERATIONS_BASELINE_UNAVAILABLE');
+        let result=patchRecentSource(ledger,day,verified,outcomes);
+        ledger=null;
+        if(result.unchanged)return {state:verified.length?'VERIFIED_NOOP':'SOURCE_UNAVAILABLE',endDate:day};
+        onPhase('BEFORE_LEDGER_WRITE');
+        const version=await store.writeCompact(result.ledger,sha);
+        result=null;
+        release();
+        await confirmRecentOperationsWrite(store,version);
+        onPhase('AFTER_LEDGER_READBACK');
+        return {state:verified.length?'PUBLISHED':'RECOVERY_CHECKPOINTED',endDate:day};
+      }
+    }
     const current=await store.read(), base=current.ledger??await readSeed?.();
     if(!base||base.endDate>day)throw Error('RECENT_OPERATIONS_BASELINE_UNAVAILABLE');
     const endDate=verified.length?day:base.endDate;
@@ -487,6 +618,7 @@ export async function syncStageRecentSource({store,receipt,source,readSeed,readS
     await confirmRecentOperationsWrite(store,version,candidate);
     return {state:verified.length?'PUBLISHED':'RECOVERY_CHECKPOINTED',endDate};
   });
+  if(missing.length)return {...published,state:'FAILED',error:'RECENT_OPERATIONS_CHECKPOINT_MISSING'};
   if(failed)return {...published,state:'FAILED',error:'RECENT_OPERATIONS_SCOPE_RETRY'};
   return published;
 }

@@ -1,10 +1,10 @@
 // ciList returns whole customer records, including fields the registry never uses.
 // Validate the JSON envelope without keeping more than one source value in memory.
-export function nationalRegistryEnvelope(rowsKey, totalField, acceptRow) {
+export function nationalRegistryEnvelope(rowsKey, totalField, acceptRow, {acceptField, rawRows=false}={}) {
   let state='start', key, token=null, declared, rowCount=0, hasRows=false, hasTotal=false;
   const invalid=()=>{throw new SyntaxError('NATIONAL_REGISTRY_SOURCE_CONTRACT');};
   const space=c=>c===' '||c==='\t'||c==='\r'||c==='\n';
-  const startToken=(delimiters,accept)=>{token={delimiters,accept,parts:[],depth:0,string:false,escaped:false};};
+  const startToken=(delimiters,accept,raw=false)=>{token={delimiters,accept,raw,parts:[],depth:0,string:false,escaped:false};};
   const afterRows=()=>{state=rowsKey===null?'end':'afterRows';};
   function write(text) {
     let offset=0;
@@ -27,7 +27,8 @@ export function nationalRegistryEnvelope(rowsKey, totalField, acceptRow) {
         if(offset===text.length)return;
         const delimiter=text[offset++];
         token=null;
-        part.accept(JSON.parse(part.parts.length===1?part.parts[0]:part.parts.join('')),delimiter);
+        const raw=part.parts.length===1?part.parts[0]:part.parts.join('');
+        part.accept(part.raw?raw:JSON.parse(raw),delimiter);
         continue;
       }
       const c=text[offset];
@@ -50,6 +51,7 @@ export function nationalRegistryEnvelope(rowsKey, totalField, acceptRow) {
           if(hasRows||c!=='[')invalid();
           hasRows=true;state='firstRow';offset++;
         }else startToken(',}',(value,delimiter)=>{
+          acceptField?.(key,value);
           if(key===totalField){
             if(hasTotal)invalid();
             hasTotal=true;declared=value;
@@ -63,7 +65,7 @@ export function nationalRegistryEnvelope(rowsKey, totalField, acceptRow) {
           acceptRow(value,rowCount++);
           if(delimiter===']')afterRows();
           else state='row';
-        });
+        },rawRows);
       }else if(state==='afterRows'&&(c===','||c==='}')){
         state=c===','?'key':'end';offset++;
       }else invalid();

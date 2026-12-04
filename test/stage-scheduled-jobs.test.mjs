@@ -73,6 +73,42 @@ test('observed national source count drift delays its postal dependency while WM
   assert.deepEqual(inspect().jobs.map(job=>[job.state,job.attempts]),[['FAILED',2],['PUBLISHED',1],['PUBLISHED',1]]);
 });
 
+test('an expired primary queue reconciles the verified registry and merges delivery checkpoints without source retries',async()=>{
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  let clock=start;
+  const calls=[];
+  const options={store,secret,namespace:'primary-jobs',now:()=>clock,measure:async()=>memory(268),log(){}};
+  const first=createStageScheduledJobs({...options,async execute({kind}){
+    if(['national','recent-delivery'].includes(kind))return {state:'FAILED',error:'OPSMAP_JOBS_MEMORY_GUARD'};
+    return {state:'PUBLISHED'};
+  }});
+  await first.accept(receipt,['fixed','national','recent-delivery','wms']);
+  for(let step=0;step<4;step++)await first.drain();
+  clock+=60_000;
+  await first.drain();
+  clock=start+16*3600_000;
+  const resumed=createStageScheduledJobs({...options,allowDeliveryCheckpointRecovery:true,
+    readNationalCompletion:async value=>value.runId===receipt.runId?{
+      state:'VERIFIED_NOOP',checkedAt:new Date(start+1_000).toISOString(),version:'c'.repeat(64)
+    }:null,
+    async execute({kind,checkpointOnly}){
+      calls.push([kind,checkpointOnly]);
+      return {state:'PUBLISHED'};
+    }});
+  await resumed.drain();
+  await resumed.drain();
+  assert.deepEqual(await resumed.drain(),{done:true});
+  assert.deepEqual(calls,[['recent-delivery',true]]);
+  assert.deepEqual(inspect().jobs.map(job=>[job.kind,job.state,job.attempts]),[
+    ['fixed','PUBLISHED',1],['national','VERIFIED_NOOP',1],['recent-delivery','PUBLISHED',2],['wms','PUBLISHED',1]
+  ]);
+  const task={receipt,scheduledKind:'recent-delivery',checkpointOnly:true};
+  assert.throws(()=>verifyStageScheduledTask({...task,taskProof:signStageScheduledTask(receipt,task.scheduledKind,secret)},
+    secret,()=>clock),/TASK_AUTH/);
+  assert.deepEqual(verifyStageScheduledTask({...task,taskProof:signStageScheduledTask(receipt,task.scheduledKind,secret,false,true)},
+    secret,()=>clock),receipt);
+});
+
 test('incident postal rebind is signed, follows a published national retry and only runs once',async()=>{
   const time=Date.parse('2026-12-02T21:13:00Z');
   const original={date:'2026-12-03',runId:receipt.runId,issuedAt:new Date(time).toISOString()};

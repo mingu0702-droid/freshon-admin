@@ -246,8 +246,12 @@ async function runScheduled(job,settingsFile){
     const verifiedChanges=env.OPSMAP_STAGE_NATIONAL_REGISTRY_VERIFIED_CHANGES_APPROVED==='1';
     async function readNightOrderScope() {
       const archive=createStageRecentOperationsStore({env});
-      const saved=await archive?.read().catch(()=>null);
-      return stageNightOrderScope(saved?.ledger,receipt.date);
+      const saved=await archive?.readCompact().catch(()=>null);
+      const ledger=saved?.ledger;
+      function* orders(){
+        for(const scope of ledger.scopes.values())if(scope.source==='freshon_orders')yield JSON.parse(scope.raw);
+      }
+      return stageNightOrderScope(ledger&&{endDate:ledger.endDate,days:orders()},receipt.date);
     }
     async function refreshExclusions(orderScope,codes) {
       if(!orderScope.allDaysVerified)return new Set();
@@ -264,6 +268,7 @@ async function runScheduled(job,settingsFile){
       console.log(JSON.stringify({component:'opsmap-stage-job-memory',runId:receipt.runId,
         phase,rss,heapUsed,external,arrayBuffers,peakRss:process.resourceUsage().maxRSS*1024}));
     };
+    const release=()=>global.gc?.();
     const runNationalRegistry = async () => {
       if (!stageNationalRegistryEnabled(env)) return;
       const component='opsmap-national-registry-sync';
@@ -285,11 +290,13 @@ async function runScheduled(job,settingsFile){
           async prepareSource(previous,ref){
             const membership=await membershipFor(async()=>({ref,rows:previous}));
             const orderScope=await readNightOrderScope();
+            release();
             const selection=verifiedNationalRegistryMembership(membership,previous,{
               orderCustomersByCenter:orderScope.byCenter});
             selection.skipRefresh=await refreshExclusions(orderScope,[...selection.membership.keys()]);
             const readCenter=createStageNationalRegistrationSource({env,...selection,onScan});
             return {...selection,async readCenter(center){
+              release();
               memory('REGISTRY_'+center.toUpperCase()+'_START');
               const result=await readCenter(center);
               memory('REGISTRY_'+center.toUpperCase()+'_END');
@@ -312,7 +319,8 @@ async function runScheduled(job,settingsFile){
           return createStageNationalRegistryReader({store})?.read();
         })})};
         const value=await syncStageNationalRegistry({store:createStageNationalRegistryStorage({env,write:true}),receipt,
-          ...source,nationalRetry:job.nationalRetry===true,readOfficial:async()=>snapshot.rows});
+          ...source,nationalRetry:job.nationalRetry===true,readOfficial:async()=>snapshot.rows,
+          includeCodes:false,release,onPhase:memory});
         console.log(JSON.stringify({component,runId:receipt.runId,state:value.state,count:value.count,
           checkedAt:value.checkedAt,matchedByCenter:value.counts,...(value.changes?{changes:value.changes}:{})}));
         return value;
@@ -347,6 +355,12 @@ async function runScheduled(job,settingsFile){
         const nightly=splitRecent&&job.scheduledKind==='recent';
         const store=createStageRecentOperationsStore({env,write:true});
         const readSeed=createStageRecentOperationsSeed({env,manifest:recentOperationsBaseline});
+        if(job.checkpointOnly){
+          if(!splitRecent||source!=='delivery_admin')throw Error('RECENT_OPERATIONS_RECEIPT');
+          const result=await syncStageRecentSource({store,receipt,readSeed,source,checkpointOnly:true,release,onPhase:memory});
+          console.log(JSON.stringify({component,runId:receipt.runId,...result}));
+          return result;
+        }
         const readDelivery=env.OPSMAP_STAGE_RECENT_OPERATIONS_DELIVERY_APPROVED==='1' ?
           createStageDatedDeliveryReader({env,syncCenters:{osan:SYNC_DELIVERY_SOURCES.osan,
             yeongnam:SYNC_DELIVERY_SOURCES.yeongnam,honam:SYNC_DELIVERY_SOURCES.honam}}).readRecentOperations : null;
@@ -371,7 +385,7 @@ async function runScheduled(job,settingsFile){
         };
         if(splitRecent&&source){
           if(!(source==='delivery_admin'?readDelivery:readOrders))return {state:'SKIPPED'};
-          const result=await syncStageRecentSource({store,receipt,readSeed,source,readScope:readCenter});
+          const result=await syncStageRecentSource({store,receipt,readSeed,source,readScope:readCenter,release,onPhase:memory});
           console.log(JSON.stringify({component,runId:receipt.runId,...result}));
           return result;
         }

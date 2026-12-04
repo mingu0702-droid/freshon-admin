@@ -885,6 +885,50 @@ test('the current pointer readback verifies the actual written digest and authen
   await assert.rejects(store.readback(version));
 });
 
+test('checkpoint-only publication uses the compact encrypted ledger without rereading any source',async()=>{
+  const encoded=Buffer.alloc(32,5).toString('base64'),key=recentOperationsKey(encoded);
+  const env={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,
+    OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED:'1',OPSMAP_STAGE_SYNC_REMOTE_APPROVED:'1',
+    OPSMAP_STAGE_SYNC_PUBLISH_APPROVED:'1',OPSMAP_STAGE_SYNC_WRITE_TOKEN:'synthetic-stage',
+    OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64:encoded};
+  const date='2026-12-03',receiptDate='2026-12-04',source='delivery_admin';
+  const original=mergeRecentOperations(ledger(),'2026-11-29',[makeNightOrderDay('2026-11-29','osan',['A55'])]);
+  const records=new Map([['current.json',await sealRecentOperations(original,key)]]);
+  const resultDays=[], outcomes=[];
+  for(const centerKey of ['osan','yeongnam','honam']){
+    const evidence=centerKey==='yeongnam'?null:makeDay(date,source,'partial',[centerKey==='osan'?'A1':'A2'],centerKey);
+    const outcome={date,centerKey,source,attemptedOn:receiptDate,state:evidence?'VERIFIED':'NO_ACCEPTED_EVIDENCE',attemptCount:1};
+    outcomes.push(outcome);
+    if(evidence)resultDays.push(evidence);
+    const envelope=mergeRecentOperations(ledger(),date,evidence?[evidence]:[]);
+    records.set(`source-${date}-${source}-${centerKey}.json`,await sealRecentOperations({...envelope,recovery:[outcome]},key));
+  }
+  const sha='a'.repeat(40),writes=[];
+  const store=createStageRecentOperationsStore({env,write:true,async fetchImpl(url,options){
+    const address=new URL(url);
+    if(address.pathname.endsWith('/freshon-cache'))return Response.json({private:true});
+    const name=address.pathname.split('/').at(-1);
+    if(options.method==='PUT'){
+      const update=JSON.parse(options.body);
+      assert.equal(update.sha,sha);
+      writes.push(name);
+      records.set(name,JSON.parse(Buffer.from(update.content,'base64')));
+      return Response.json({});
+    }
+    const value=records.get(name);
+    if(name!=='current.json')return value?Response.json(value):new Response('',{status:404});
+    return value?Response.json({sha,content:Buffer.from(JSON.stringify(value)).toString('base64')}):new Response('',{status:404});
+  }});
+  const result=await syncStageRecentSource({store,source,checkpointOnly:true,
+    receipt:{date:receiptDate,runId:'c'.repeat(64)},now:()=>Date.parse('2026-12-04T13:40:00Z'),
+    readScope:()=>assert.fail('checkpoint-only must not call the supplier')});
+  assert.equal(result.state,'PUBLISHED');
+  assert.deepEqual(writes,['current.json']);
+  const expected=normalizeRecentOperations({...mergeRecentOperations(original,date,resultDays),recovery:outcomes});
+  assert.deepEqual((await store.read()).ledger,expected);
+  assert.equal(records.get('current.json').version,(await sealRecentOperations(expected,key)).version);
+});
+
 test('protects positive evidence before reading and again after the asynchronous read',async t=>{
   const app=express();
   let callbacks=0, revoke=false;
