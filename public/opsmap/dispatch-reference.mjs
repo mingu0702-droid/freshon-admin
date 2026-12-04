@@ -1,3 +1,5 @@
+import {isDedicatedDispatchVehicle} from './dispatch-reference-dedicated.mjs?v=20261205-dedicated-overlaps';
+
 const won = new Intl.NumberFormat('ko-KR');
 export const money = value => Number.isSafeInteger(value) ? `${won.format(value)}원` : '미확인';
 const postal = value => /^\d{5}$/.test(value ?? '') ? String(value) : null;
@@ -115,21 +117,27 @@ export function createDispatchReference(day, stores, date) {
 
 export function compareDispatchRoutes(model, target, source, maxKm, deficit=null) {
   const to=model.vehicles.get(target), from=model.vehicles.get(source);
-  if (!to || !from || from===to || !Number.isFinite(maxKm) || maxKm<=0 || maxKm>50) return null;
+  if (!to || !from || from===to || isDedicatedDispatchVehicle(target) || isDedicatedDispatchVehicle(source) ||
+      !Number.isFinite(maxKm) || maxKm<=0 || maxKm>50) return null;
+  const excluded=model.overlapExcludedCustomers;
+  const eligible=stop=>!excluded.has(stop.customerCode);
+  const targetStops=excluded?.size?to.stops.filter(eligible):to.stops;
+  const sourceStops=excluded?.size?from.stops.filter(eligible):from.stops;
+  if(!targetStops.length||!sourceStops.length)return null;
   const tally=stops=>{
     const counts=new Map();
     for (const {postalCode} of stops) if (postalCode) counts.set(postalCode,(counts.get(postalCode)||0)+1);
     return counts;
   };
-  const targetPostal=tally(to.stops), sourcePostal=tally(from.stops);
+  const targetPostal=tally(targetStops), sourcePostal=tally(sourceStops);
   const sharedPostalCodes=[...sourcePostal.keys()].filter(code=>targetPostal.has(code)).sort();
-  const targetCustomers=new Set(to.stops.map(stop=>stop.customerCode));
+  const targetCustomers=new Set(targetStops.map(stop=>stop.customerCode));
   const sharedAreaCounts=sharedPostalCodes.map(code=>({code,target:targetPostal.get(code),source:sourcePostal.get(code)}));
-  const sharedCustomers=from.stops.filter(stop=>targetCustomers.has(stop.customerCode)).length;
-  const targetPoints=to.stops.filter(stop=>stop.point);
+  const sharedCustomers=sourceStops.filter(stop=>targetCustomers.has(stop.customerCode)).length;
+  const targetPoints=targetStops.filter(stop=>stop.point);
   let minimumKm=null;
   const candidates=[];
-  for (const stop of from.stops) {
+  for (const stop of sourceStops) {
     if (!stop.point || targetCustomers.has(stop.customerCode)) continue;
     let nearest=null, km=Infinity;
     for (const other of targetPoints) {

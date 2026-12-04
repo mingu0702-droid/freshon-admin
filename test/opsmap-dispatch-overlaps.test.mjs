@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
 import {customerRegistryAddressHash} from '../src/customerRegistry.js';
-import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader,mountOpsmapDispatchOverlaps}
+import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader,dedicatedWmsCustomerCodes,mountOpsmapDispatchOverlaps}
   from '../src/opsmapDispatchOverlaps.js';
 import {sealPostalAddressEvidence} from '../src/shadowCoverage/postalAddressEvidence.js';
 import {STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
@@ -74,12 +74,81 @@ test('rotated versions invalidate details and a missing or stale source cannot r
   await assert.rejects(read(),{message:'DISPATCH_OVERLAPS_UNAVAILABLE'});
 });
 
+test('verified dedicated assignments and selected-day WMS evidence are removed before route and store counts',async()=>{
+  const date='2026-12-03', correctedDate='2026-12-04';
+  let dailyCodes=new Set([customerCode(9)]);
+  const rows=Array.from({length:13},(_,index)=>store(index));
+  rows[1].customerName='척척밥상 업무표본';
+  rows[2].customerName='척척박사 음식점';
+  rows[3].customerName='척척과일천국 업무표본';
+  const publication={postalGeneration:generation,registry:new Map()};
+  const postal=new Map(rows.map((row,index)=>[row.customerCode,index<7?'06241':index<9?'06242':index<11?'06243':'06244']));
+  const noStop=Object.fromEntries(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day=>[day,'_']));
+  const vehicles=['101','208','209','척01','210','211','212','301','척척02호','401','402','척05','601'];
+  const schedules={
+    1:{Mon:'208',Tue:'척01'},
+    4:{Mon:'척01',Tue:'척02'},
+    5:{Mon:'척01',Tue:'211'},
+    6:{Mon:'척01',Tue:''},
+    11:{Mon:'척05',Tue:'601'}
+  };
+  const read=createOpsmapDispatchOverlapsReader({
+    getPublication:()=>publication,
+    readRegistry:async()=>({ref:{version},rows}),
+    readFixed:async codes=>({ok:true,meta:{basis:'FIXED_DISPATCH_PRIMARY',version:fixedVersion,stale:false},
+      data:codes.map((code,index)=>({customerCode:code,baseVehicle:vehicles[index],baseVehicleGroup:'osan',
+        baseVehicleState:'VERIFIED_MASTER',baseVehicleVersion:fixedVersion,baseVehicleSource:'FIXED_DISPATCH_PRIMARY',
+        weekdays:{...noStop,...schedules[index]}}))}),
+    readPostcodes:async()=>({registryVersion:version,postcodes:postal}),
+    readDedicatedCodes:async scopedDate=>scopedDate===date?dailyCodes:[]
+  });
+  const old=await read();
+  assert.equal(old.date,undefined);
+  assert.deepEqual(old.excludedCustomerCodes,[3,4,8].map(customerCode));
+  assert.deepEqual(old.candidates.map(group=>[group.postalCode,group.routeCount,group.storeCount]),
+    [['06241',5,5],['06243',2,2]]);
+  const selected=await read({date});
+  assert.equal(selected.date,date);
+  assert.deepEqual(selected.excludedCustomerCodes,[3,4,8,9].map(customerCode));
+  assert.deepEqual(selected.candidates.map(group=>[group.postalCode,group.routeCount,group.storeCount]),[['06241',5,5]]);
+  assert.equal(selected.counts.verifiedFixedStores,13);
+  assert.equal(selected.counts.eligibleStores,8);
+  const detail=await read({date,postalCode:'06241',version:selected.version});
+  assert.equal(detail.date,date);
+  assert.equal(detail.excludedCustomerCodes,undefined);
+  assert.deepEqual(detail.candidate.stores.map(row=>row.customerCode),[0,1,2,5,6].map(customerCode));
+  assert.equal(detail.candidate.stores.some(row=>row.customerName==='척척밥상 업무표본'),true);
+  await assert.rejects(read({date:correctedDate,postalCode:'06241',version:selected.version}),
+    {message:'DISPATCH_OVERLAPS_VERSION_CHANGED'});
+  dailyCodes=new Set([customerCode(10)]);
+  const correction=await read({date});
+  assert.deepEqual(correction.excludedCustomerCodes,[3,4,8,10].map(customerCode));
+  assert.notEqual(correction.version,selected.version);
+  await assert.rejects(read({date,postalCode:'06241',version:selected.version}),
+    {message:'DISPATCH_OVERLAPS_VERSION_CHANGED'});
+});
+
+test('verified WMS dedicated-only evidence is scoped by day and preserves customers with regular confirmed routes',()=>{
+  const date='2026-12-03';
+  const data={date,center:'osan',source:'WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND',vehicles:[
+    {vehicle:'101',details:[{customerCode:'S10001',customerName:'척척밥상 업무표본'},{customerCode:'S10003',customerName:'척척탐스 업무표본'}]},
+    {vehicle:'척01',details:[{customerCode:'S10002'},{customerCode:'S10003'}]},
+    {vehicle:'척척 09호',details:[{customerCode:'S10004'}]},
+    {vehicle:'미배정',details:[{customerCode:'S10004'}]},
+  ]};
+  assert.deepEqual(dedicatedWmsCustomerCodes(data,date),['S10002','S10004']);
+  assert.deepEqual(dedicatedWmsCustomerCodes(data,'2026-12-04'),[]);
+  assert.deepEqual(dedicatedWmsCustomerCodes({...data,center:'yeongnam'},date),[]);
+  assert.deepEqual(dedicatedWmsCustomerCodes({...data,source:'UNVERIFIED'},date),[]);
+  assert.equal(data.vehicles[0].details.length,2);
+});
+
 test('private summary and detail reject query changes, duplicate parameters, and expired staff access',async t=>{
   const {read}=fixture();
   const app=express();
   let staffAvailable=true;
   const requireStaff=(req,res,next)=>req.get('x-test-staff')==='ok'&&staffAvailable?next():res.sendStatus(401);
-  mountOpsmapDispatchOverlaps(app,{requireStaff,async read(query){
+  mountOpsmapDispatchOverlaps(app,{requireStaff,today:()=> '2026-11-24',async read(query){
     const value=await read(query);
     if(reqCount===1)staffAvailable=false;
     return value;
@@ -91,13 +160,20 @@ test('private summary and detail reject query changes, duplicate parameters, and
   const endpoint='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/dispatch-reference-overlaps';
   const headers={'x-test-staff':'ok'};
   assert.equal((await fetch(endpoint)).status,401);
-  assert.equal((await fetch(endpoint+'?date=2026-11-23',{headers})).status,400);
+  assert.equal((await fetch(endpoint+'?date=2026-11-23',{headers})).status,200);
+  assert.equal((await fetch(endpoint+'?date=2026-11-26',{headers})).status,400);
+  assert.equal((await fetch(endpoint+'?date=2026-02-30',{headers})).status,400);
+  assert.equal((await fetch(endpoint+'?date=2026-11-23&date=2026-11-24',{headers})).status,400);
   assert.equal((await fetch(endpoint+'?__proto__=unknown',{headers})).status,400);
   assert.equal((await fetch(endpoint+'?postalCode=06241&postalCode=06253&version='+version,{headers})).status,400);
   const list=await fetch(endpoint,{headers});
   assert.equal(list.status,200);
   assert.match(list.headers.get('cache-control'),/no-store/);
   const {version:current}=await list.json();
+  const dated=await (await fetch(endpoint+'?date=2026-11-25',{headers})).json();
+  assert.equal(dated.date,'2026-11-25');
+  assert.equal((await fetch(endpoint+'?date=2026-11-24&postalCode=06241&version='+dated.version,{headers})).status,409);
+  assert.equal((await fetch(endpoint+'?date=2026-11-25&postalCode=06241&version='+dated.version,{headers})).status,200);
   reqCount++;
   assert.equal((await fetch(endpoint+'?postalCode=06241&version='+current,{headers})).status,401);
 });

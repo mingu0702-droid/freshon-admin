@@ -10,6 +10,7 @@ const assets=new URL('../public/opsmap/',import.meta.url);
 const fixture=await fs.readFile(new URL('./fixtures/opsmap-dispatch-preview-map.js',import.meta.url),'utf8');
 const meta={contract:'opsmap-dispatch-overlaps-v1',state:'VERIFIED',center:'osan',version:'a'.repeat(64),
   fixedVersion:'b'.repeat(64),registryVersion:'c'.repeat(64)};
+const excludedCustomerCodes=['S9300'];
 const point=(index,located=true)=>({lat:located?37.48+index*.0002:null,lng:located?127.05+index*.00004:null,coordinateVerified:located});
 const member=(vehicle,customerCode,index,located)=>({vehicle,customerCode,customerName:'검증용 매장 '+index,...point(index,located)});
 const longArea='충청남도 검증시 배송지역명이 길어도 화면에서 읽을 수 있는 우편행정구역';
@@ -31,17 +32,19 @@ function outline(id) {
   const [west,south,east,north]=box;
   return {id,box,rings:[[[west,south],[east,south],[east,north],[west,north],[west,south]]]};
 }
-const overview=dispatchOverlapOverview({...meta,candidates});
+const overview=dispatchOverlapOverview({...meta,excludedCustomerCodes,candidates});
 assert.equal(overview.candidates[0].postalCode,'01234');
 assert.equal(dispatchOverlapDetail({...meta,candidate:zone},overview,overview.candidates[0]).stores.filter(row=>row.point).length,3);
 assert.throws(()=>dispatchOverlapDetail({...meta,version:'e'.repeat(64),candidate:zone},overview,overview.candidates[0]));
 assert.throws(()=>dispatchOverlapDetail({...meta,candidate:{...zone,stores:[...zone.stores.slice(0,3),zone.stores[1]]}},
   overview,overview.candidates[0]));
+assert.throws(()=>dispatchOverlapDetail({...meta,candidate:{...zone,stores:[member('201','S9300',0),...zone.stores.slice(1)]}},
+  overview,overview.candidates[0]),/UNVERIFIED/);
 
 function daily(date) {
   const source=date===day?'WMS_CONFIRMED_DISPATCH_FRESHON_JSON':'WMS_CONFIRMED_DISPATCH_EXPORT',rows=[],vehicles=[];
   for(let i=0;i<110;i++){
-    const vehicle=i===108?'오산신규':String(201+i),customerCode='S'+(1000+i);
+    const vehicle=i===106?'척01':i===108?'오산신규':String(201+i),customerCode='S'+(1000+i);
     const amount=(date===day?10_000:20_000)+i+(i>=108?12_000_000:0);
     rows.push({...member(vehicle,customerCode,i),postalCode:i===0||i===27?'01234':'01235',
       deliveryArea:i===109?longArea:i%2?'충남 검증시':'경기 가상시'});
@@ -49,9 +52,11 @@ function daily(date) {
       detailState:'VERIFIED',detailRows:[{customerCode,amount}]});
   }
   rows.push({...member('201','S9500',29),postalCode:'01235'});
-  vehicles[0].detailRows[0].amount-=10;
+  rows.push({...member('201','S9300',12),postalCode:'01234'});
+  vehicles[0].detailRows[0].amount-=25;
   vehicles[0].detailRows.push({customerCode:'S9500',amount:10});
-  vehicles[0].uniqueCustomerCount=2;
+  vehicles[0].detailRows.push({customerCode:'S9300',amount:15});
+  vehicles[0].uniqueCustomerCount=3;
   vehicles.push({vehicle:'미배정',amount:205,deliveryCount:2,uniqueCustomerCount:2,waypointCount:null});
   return {contract:'opsmap-dispatch-reference-v1',center:'osan',date,route:{source,state:'VERIFIED',rows,unassigned:2,
     sourceComplete:date===day,observedAt:date+'T10:12:00Z'},
@@ -60,7 +65,7 @@ function daily(date) {
 }
 const model=createDispatchReference(daily(day),[],day);
 assert.equal(dispatchDailyRoster(model).length,110);
-assert.deepEqual(['waypointCount','deliveryCount','uniqueCustomerCount'].map(key=>model.vehicles.get('201')[key]),[2,3,2]);
+assert.deepEqual(['waypointCount','deliveryCount','uniqueCustomerCount'].map(key=>model.vehicles.get('201')[key]),[2,3,3]);
 assert.equal(model.vehicles.get('228').waypointCount,null);
 assert.equal(model.wmsScopeComplete,true);
 assert.equal(createDispatchReference(daily(previous),[],previous).wmsScopeComplete,false);
@@ -72,7 +77,7 @@ const routesWithSpacing={vehicles:new Map(['용 01','용1','척 02','척02','101
 const overlapRoutes=dispatchOverlapVehicles(routesWithSpacing);
 assert.equal(overlapRoutes.get('용01').vehicle,'용 01');
 assert.equal(overlapRoutes.get('용1').vehicle,'용1');
-assert.equal(overlapRoutes.get('척02'),null);
+assert.equal(overlapRoutes.has('척02'),false);
 assert.equal(overlapRoutes.get('0101').vehicle,'0101');
 
 const html=[
@@ -114,14 +119,16 @@ try{
       }
       if(url.pathname.endsWith('dispatch-reference-overlaps')){
         if(overlapState==='UNAVAILABLE')return interceptor.fulfill({status:503,json:{state:'UNAVAILABLE'}});
+        const date=url.searchParams.get('date');
+        assert([day,previous].includes(date));
         const zip=url.searchParams.get('postalCode');
         if(zip){
           assert.equal(url.searchParams.get('version'),meta.version);
           if(detailGate)await detailGate;
           if(detailStatus)return interceptor.fulfill({status:detailStatus,json:{state:'UNAVAILABLE'}});
-          return interceptor.fulfill({json:{...meta,candidate:zones.get(zip)}});
+          return interceptor.fulfill({json:{...meta,date,candidate:zones.get(zip)}});
         }
-        return interceptor.fulfill({json:{...meta,candidates:overlapState==='EMPTY'?[]:candidates}});
+        return interceptor.fulfill({json:{...meta,date,excludedCustomerCodes,candidates:overlapState==='EMPTY'?[]:candidates}});
       }
       if(url.pathname.endsWith('postal/outline')){
         const zip=url.searchParams.get('id');
@@ -202,6 +209,7 @@ try{
     assert.deepEqual(await selection.locator('.dispatch-v4-vehicle').allTextContents(),candidatesShown);
     await page.locator('[data-dispatch-customer="S1000"]').waitFor();
     assert.equal(await page.locator('[data-dispatch-customer="S9010"]').count(),0);
+    assert.equal(await page.locator('[data-dispatch-customer="S9300"]').count(),0);
     const bounds=await latestFit();
     assert.deepEqual(bounds,[point(0).lng,point(0).lat,point(27).lng,point(27).lat],
       'candidate click immediately fits only located deliveries within the selected postcode');
@@ -221,6 +229,7 @@ try{
   assert.equal(requests.filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length,1);
   assert.equal(await page.locator('[data-dispatch-customer="S1000"]').getAttribute('data-dispatch-overlap'),'inside');
   assert.equal(await page.locator('[data-dispatch-customer="S9500"]').getAttribute('data-dispatch-overlap'),'outside');
+  assert.equal(await page.locator('[data-dispatch-customer="S9300"]').count(),0);
   await page.getByRole('complementary',{name:'배차 지도 범례'}).getByText('해당 우편번호 배송').waitFor();
   const candidateColor=await page.locator('[data-dispatch-customer="S1000"] .pin').evaluate(node=>node.style.getPropertyValue('--pin'));
   const captureDirectory=process.env.OPSMAP_DISPATCH_FIXTURE_CAPTURE_DIR;
@@ -266,11 +275,15 @@ try{
   await row('201').click();
   const focusedPin=page.locator('[data-dispatch-customer="S1000"] .pin');
   await focusedPin.waitFor();
+  await page.locator('[data-dispatch-customer="S9300"]').waitFor();
   assert.equal(await focusedPin.evaluate(node=>node.style.getPropertyValue('--pin')),candidateColor);
   const compare=page.getByLabel('가상 이관 상대 호차');
   const compareBounds=await compare.boundingBox(),rightBounds=await page.locator('.dispatch-details').boundingBox();
   assert(compareBounds.y>=rightBounds.y&&compareBounds.y+compareBounds.height<=rightBounds.y+rightBounds.height,
     'comparison selector stays in view below the scrollable candidate list');
+  assert.match(await row('척01').innerText(),/척01호/);
+  await compare.selectOption('척01');
+  assert.deepEqual(errors,[]);
   await compare.selectOption('228');
   await page.getByRole('heading',{name:'호차 비교 및 가상 이관'}).waitFor();
   await page.locator('[data-dispatch-customer="S1027"]').click();

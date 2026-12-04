@@ -1,4 +1,5 @@
-import {money} from './dispatch-reference.mjs?v=20261126-v4-readable';
+import {money} from './dispatch-reference.mjs?v=20261205-dedicated-overlaps';
+import {isDedicatedDispatchVehicle} from './dispatch-reference-dedicated.mjs?v=20261205-dedicated-overlaps';
 
 const digest = /^[a-f0-9]{64}$/;
 const customerCode = /^[A-Z]\d{1,20}$/;
@@ -17,7 +18,7 @@ export const dispatchVehicleColor=vehicle=>globalThis.Phase2bUi?.vehicleColor(ov
 export function dispatchOverlapVehicles(model) {
   const routes=new Map();
   for(const route of model?.vehicles.values()??[]) {
-    if(!route.wmsConfirmed)continue;
+    if(!route.wmsConfirmed||isDedicatedDispatchVehicle(route.vehicle))continue;
     const key=overlapVehicleKey(route.vehicle);
     routes.set(key,routes.has(key)?null:route);
   }
@@ -30,7 +31,8 @@ function candidateSummary(value) {
       !validCount(value.storeCount)) return null;
   const seen=new Set();
   for (const route of value.routes) {
-    if(!vehicleKey(route?.vehicle)||seen.has(route.vehicle)||!validCount(route.storeCount)||!route.storeCount) return null;
+    if(!vehicleKey(route?.vehicle)||isDedicatedDispatchVehicle(route.vehicle)||seen.has(route.vehicle)||
+        !validCount(route.storeCount)||!route.storeCount) return null;
     seen.add(route.vehicle);
   }
   if(value.routes.reduce((sum,route)=>sum+route.storeCount,0)!==value.storeCount) return null;
@@ -42,18 +44,24 @@ function validEnvelope(value) {
     [value.version,value.registryVersion,value.fixedVersion].every(version=>typeof version==='string'&&digest.test(version));
 }
 
-export function dispatchOverlapOverview(value) {
-  if(!validEnvelope(value)||!Array.isArray(value.candidates)) throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
+export function dispatchOverlapOverview(value,date) {
+  if(!validEnvelope(value)||value.date!==date||!Array.isArray(value.candidates)||
+      !Array.isArray(value.excludedCustomerCodes)||value.excludedCustomerCodes.length>30000||
+      value.excludedCustomerCodes.some(code=>typeof code!=='string'||!customerCode.test(code))) {
+    throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
+  }
+  const excludedCustomers=new Set(value.excludedCustomerCodes);
+  if(excludedCustomers.size!==value.excludedCustomerCodes.length)throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
   const candidates=value.candidates.map(candidateSummary);
   if(candidates.some(candidate=>!candidate)||new Set(candidates.map(candidate=>candidate.postalCode)).size!==candidates.length) {
     throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
   }
   candidates.sort((a,b)=>b.routeCount-a.routeCount||b.storeCount-a.storeCount||a.postalCode.localeCompare(b.postalCode));
-  return {version:value.version,registryVersion:value.registryVersion,fixedVersion:value.fixedVersion,candidates};
+  return {version:value.version,registryVersion:value.registryVersion,fixedVersion:value.fixedVersion,date,candidates,excludedCustomers};
 }
 
 export function dispatchOverlapDetail(value,overview,expected) {
-  if(!validEnvelope(value)||['version','registryVersion','fixedVersion'].some(key=>value[key]!==overview[key])) {
+  if(!validEnvelope(value)||['date','version','registryVersion','fixedVersion'].some(key=>value[key]!==overview[key])) {
     throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
   }
   const candidate=candidateSummary(value.candidate);
@@ -67,7 +75,7 @@ export function dispatchOverlapDetail(value,overview,expected) {
   const seen=new Set(),counts=new Map();
   const stores=value.candidate.stores.map(row=>{
     if(typeof row?.customerCode!=='string'||!customerCode.test(row.customerCode)||seen.has(row.customerCode)||
-        !expectedCounts.has(row.vehicle)) throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
+        overview.excludedCustomers.has(row.customerCode)||!expectedCounts.has(row.vehicle)) throw Error('DISPATCH_OVERLAPS_UNVERIFIED');
     seen.add(row.customerCode);
     counts.set(row.vehicle,(counts.get(row.vehicle)||0)+1);
     const point=row.coordinateVerified===true&&Number.isFinite(row.lat)&&row.lat>=33&&row.lat<=39.5&&
@@ -91,7 +99,7 @@ export function dispatchDailyRoster(model) {
   return result;
 }
 
-export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandidate}) {
+export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandidate,onOverlapEvidence}) {
   const roster=document.createElement('section');
   roster.className='dispatch-v4-roster';
   roster.hidden=true;
@@ -118,7 +126,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   const candidates=panel.querySelector('.dispatch-v4-candidates'), summary=panel.querySelector('.dispatch-v4-overlap-status');
   const rosterCount=roster.querySelector('.dispatch-v4-roster-count'), selectedPanel=panel.querySelector('.dispatch-v4-selected-overlap');
   const daySummary=panel.querySelector('.dispatch-v4-overview'), summaryValues=daySummary.querySelector('dl');
-  let active=false, model=null, rosterRows=[], overview=null, current=null;
+  let active=false, overlapDate=null, model=null, rosterRows=[], overview=null, current=null;
   let sort='vehicle',descending=false, selectedVehicle='', summaryRequest=null, detailRequest=null, overviewState='loading';
 
   function renderRoster() {
@@ -205,17 +213,20 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   }
 
   async function loadOverview() {
+    if(!overlapDate)return;
     summaryRequest?.abort(); overview=null; overviewState='loading'; renderCandidates();
     const controller=summaryRequest=new AbortController();
+    const requestedDate=overlapDate;
     try {
-      const value=await readOverlaps({signal:controller.signal});
+      const value=await readOverlaps({date:requestedDate,signal:controller.signal});
       if(!active||controller.signal.aborted)return;
-      overview=dispatchOverlapOverview(value); overviewState='ready';
+      overview=dispatchOverlapOverview(value,requestedDate); overviewState='ready';
     } catch {
       if(!active||controller.signal.aborted)return;
       overviewState='error';
     }
     renderCandidates();
+    if(overview)onOverlapEvidence?.(overview.excludedCustomers);
   }
 
   async function chooseCandidate(code) {
@@ -230,7 +241,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     const controller=detailRequest=new AbortController();
     try {
       const stable=overview;
-      const value=await readOverlaps({postalCode:code,version:stable.version,signal:controller.signal});
+      const value=await readOverlaps({date:stable.date,postalCode:code,version:stable.version,signal:controller.signal});
       if(!active||controller.signal.aborted||stable!==overview)return;
       const detail=dispatchOverlapDetail(value,stable,candidate);
       current={candidate,detail,state:'ready'};
@@ -269,11 +280,11 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   return {
     open(){
       if(active)return;
-      active=true;roster.hidden=panel.hidden=false;renderRoster();void loadOverview();
+      active=true;roster.hidden=panel.hidden=false;renderRoster();
     },
     close(){
       active=false;roster.hidden=panel.hidden=true;summaryRequest?.abort();summaryRequest=null;
-      clearCandidate();overview=null;model=null;rosterRows=[];
+      clearCandidate();overview=null;overlapDate=null;model=null;rosterRows=[];
       search.value='';selectedVehicle='';sort='vehicle';descending=false;
       daySummary.open=false;daySummary.hidden=true;summaryValues.replaceChildren();
       table.replaceChildren();candidates.replaceChildren();rosterCount.textContent=source.textContent=summary.textContent=unassigned.textContent='';
@@ -283,6 +294,13 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       model=next;rosterRows=dispatchDailyRoster(model);
       if(active){renderRoster();renderCandidates();}
     },
+    setOverlapDate(next){
+      clearCandidate();
+      summaryRequest?.abort();summaryRequest=null;
+      overlapDate=next;
+      if(active)void loadOverview();
+    },
+    excludedCustomers:()=>overview?.excludedCustomers,
     currentCandidate:()=>current?.state==='stale'?null:current?.detail??current?.candidate??null,
     clearCandidate,
     setVehicle(vehicle){selectedVehicle=vehicle;if(active)renderRoster();},

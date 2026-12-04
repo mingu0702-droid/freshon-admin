@@ -1,6 +1,6 @@
-import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261126-wms-official-round';
+import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261205-dedicated-overlaps';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
-import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261127-postal-focus';
+import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261205-dedicated-overlaps';
 
 const meters = km => Number.isFinite(km) ? new Intl.NumberFormat('ko-KR').format(Math.round(km*1000))+'m' : '미확인';
 const sourceClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',
@@ -70,7 +70,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     fleetSummary=$('.dispatch-fleet-summary'), fleetList=$('.dispatch-fleet-list');
   const mapNode=workspace.querySelector('#map');
   const mapReset=workspace.querySelector('#mapReset');
-  const board=readOverlaps&&mountDispatchV4({left:choices,right:detail,readOverlaps,selectRoute:chooseBoardRoute,selectCandidate:applyBoardOverlap});
+  const board=readOverlaps&&mountDispatchV4({left:choices,right:detail,readOverlaps,selectRoute:chooseBoardRoute,
+    selectCandidate:applyBoardOverlap,onOverlapEvidence:useOverlapEvidence});
   const mapLegend=board?document.createElement('aside'):null;
   if(mapLegend){
     mapLegend.hidden=true;
@@ -718,6 +719,15 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     updateRoutes();
   }
 
+  function useOverlapEvidence(excludedCustomers) {
+    if(!model||!boardMode())return;
+    model.overlapExcludedCustomers=excludedCustomers;
+    if(primary.value) {
+      focusedAnchor=null;
+      updateRoutes();
+    }
+  }
+
   function applyBoardOverlap(candidate) {
     if(!isOpen()||!boardMode())return;
     if(!candidate) {
@@ -744,11 +754,13 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const members=new Map(storesWithEvidence.map(store=>[store.customerCode,store]));
     const mappedInside=new Set();
     const dispatchRoutes=dispatchOverlapVehicles(model);
+    const excludedCustomers=board.excludedCustomers();
     markerRows=[];
     for(const [vehicle,routeColor] of colors) {
       const route=dispatchRoutes.get(vehicle);
       if(!route)continue;
       for(const stop of route.stops) {
+        if(excludedCustomers?.has(stop.customerCode))continue;
         const registered=members.get(stop.customerCode)?.point;
         const samePoint=stop.point&&registered&&stop.point.lat===registered.lat&&stop.point.lng===registered.lng;
         const area=stop.postalCode?(stop.postalCode===code?'inside':'outside'):samePoint?'inside':'unknown';
@@ -798,9 +810,10 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     if(boardMode())board.setVehicle(first?.vehicle||'');
     controls.querySelector('summary').textContent=[first,pair?second:null].filter(Boolean)
       .map(route=>route.vehicle+'호').join(' · ') || '오산 배차 조건';
-    comparisons=pair?{
+    const secondaryComparison=pair?compareDispatchRoutes(model,first.vehicle,second.vehicle,.5):null;
+    comparisons=secondaryComparison?{
       primary:compareDispatchRoutes(model,second.vehicle,first.vehicle,.5),
-      secondary:compareDispatchRoutes(model,first.vehicle,second.vehicle,.5),
+      secondary:secondaryComparison,
     }:null;
     clearDispatchSelection();
     selectedPostcodes=comparisons?.secondary.sharedPostalCodes || [];
@@ -935,6 +948,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const today=updateDateLimit(periodMode), selectedDate=date.value;
     reset();
     if(!selectedDate||!date.validity.valid)return;
+    if(boardMode())board.setOverlapDate(selectedDate);
     const controller=request=new AbortController();
     status.textContent=periodMode?'확정된 기간 자료를 분석하고 있습니다.':'확정 배차와 WMS 금액을 조회하고 있습니다.';
     try {
@@ -952,6 +966,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         return;
       }
       model=createDispatchReference(value,[],selectedDate);
+      model.overlapExcludedCustomers=board?.excludedCustomers();
       board?.setDay(model);
       if (!model.routeVerified && !model.vehicles.size) {
         status.textContent=selectedDate>today?'내일 게시된 확정 배차가 아직 없습니다.':'선택한 배송일의 확정 배차 미확인 · WMS 금액 미확인';

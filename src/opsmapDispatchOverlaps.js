@@ -4,12 +4,15 @@ import path from 'node:path';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {readPostalAddressEvidence} from './shadowCoverage/postalAddressEvidence.js';
 import {opsmapArchiveSite} from './stageScope.js';
+import {isStageWmsDay} from './stageWmsExportIndex.js';
+import {fixedDeliveryWeekdays} from '../public/opsmap/fixed-delivery-weekdays.mjs';
+import {isDedicatedDispatchVehicle} from '../public/opsmap/dispatch-reference-dedicated.mjs';
 
 const contract='opsmap-dispatch-overlaps-v1';
 const center='osan';
 const hash=/^[a-f0-9]{64}$/;
 const customer=/^[A-Z]\d{1,20}$/;
-const route=/^(?:\d+|(?:용|척)\d{1,5})$/;
+const route=/^(?:\d+|용\d{1,5})$/;
 const maxRows=30000;
 const maxLocalEvidenceBytes=2*1024*1024;
 const vehicleOrder=new Intl.Collator('ko',{numeric:true});
@@ -17,6 +20,27 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 const validPostal=value=>typeof value==='string'&&/^\d{5}$/.test(value)&&value>='01000';
 const unavailable=()=>Object.assign(Error('DISPATCH_OVERLAPS_UNAVAILABLE'),{status:503});
 const changed=()=>Object.assign(Error('DISPATCH_OVERLAPS_VERSION_CHANGED'),{status:409});
+const wmsSources=new Set(['WMS_CONFIRMED_DISPATCH_EXPORT','WMS_CONFIRMED_DISPATCH_FRESHON_JSON','WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND']);
+
+const todayKorea=()=>new Date(Date.now()+9*3600_000).toISOString().slice(0,10);
+
+export function dedicatedWmsCustomerCodes(value,date) {
+  if (!isStageWmsDay(date)||value?.date!==date||value.center!==center||!wmsSources.has(value.source)||
+      !Array.isArray(value.vehicles)) return [];
+  const dedicated=new Set(),regular=new Set();
+  for (const {vehicle,details} of value.vehicles) {
+    if (vehicle==='미배정') continue;
+    const codes=isDedicatedDispatchVehicle(vehicle)?dedicated:regular;
+    for (const {customerCode} of details??[]) if (customer.test(customerCode||'')) codes.add(customerCode);
+  }
+  return [...dedicated].filter(code=>!regular.has(code));
+}
+
+function dedicatedFixedAssignment(binding,source) {
+  const schedule=fixedDeliveryWeekdays(binding,{source});
+  if(schedule.byDay.some(day=>day.status==='DELIVERY'&&!isDedicatedDispatchVehicle(day.route)))return false;
+  return isDedicatedDispatchVehicle(binding.baseVehicle)||schedule.status==='VERIFIED';
+}
 
 function coordinate(row,stored) {
   const currentPoint=row.verifiedLocation;
@@ -74,10 +98,11 @@ export function createDispatchPostalEvidenceReader({env=process.env,appRoot=proc
 }
 
 export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerationFor=publication=>publication?.postalGeneration,readRegistry,readFixed,readPostcodes,
-  readPostalEvidence}) {
-  let saved, pending, lastFixed;
+  readPostalEvidence,readDedicatedCodes}) {
+  let saved,lastFixed;
+  const pending=new Map();
 
-  async function build() {
+  async function build(date) {
     const publication=getPublication?.();
     const postalGeneration=postalGenerationFor(publication);
     if(!hash.test(postalGeneration||''))throw unavailable();
@@ -87,10 +112,12 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
     const rows=registry.rows.filter(row=>row.lifecycle==='ACTIVE'&&row.centerGroup===center);
     const registryCodes=new Set(rows.map(row=>row.customerCode));
     if(!rows.length||registryCodes.size!==rows.length||[...registryCodes].some(code=>!customer.test(code)))throw unavailable();
-    const [fixed,postal,evidence]=await Promise.all([
-      readFixed?.([...registryCodes],lastFixed?.transferVersion),
+    const previousFixed=lastFixed;
+    const [fixed,postal,evidence,dayDedicatedCodes]=await Promise.all([
+      readFixed?.([...registryCodes],previousFixed?.transferVersion),
       readPostcodes?.({registry:registryVersion,generation:postalGeneration}),
-      readPostalEvidence?.(registry)
+      readPostalEvidence?.(registry),
+      date&&readDedicatedCodes?Promise.resolve().then(()=>readDedicatedCodes(date)).catch(()=>null):null
     ]);
     if(getPublication()!==publication)throw changed();
     if(postal?.registryVersion!==registryVersion||!(postal?.postcodes instanceof Map)||
@@ -101,28 +128,39 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
       if(!Array.isArray(fixed.data)||fixed.data.length!==rows.length)throw unavailable();
       lastFixed=fixed;
     }
-    if(!lastFixed||lastFixed.meta.version!==fixed.meta.version||lastFixed.transferVersion!==fixed.transferVersion)throw unavailable();
-    if(saved?.registry===registry&&saved.publication===publication&&saved.fixed===lastFixed&&
-        saved.postcodes===postal.postcodes&&saved.evidence===evidence)return saved.value;
+    const fixedData=fixed.notModified?previousFixed:fixed;
+    if(!fixedData||fixedData.meta.version!==fixed.meta.version||fixedData.transferVersion!==fixed.transferVersion)throw unavailable();
+    const dayCodes=dayDedicatedCodes??[];
+    if (!(Array.isArray(dayCodes)||dayCodes instanceof Set)||
+        (dayCodes.length??dayCodes.size)>maxRows||[...dayCodes].some(code=>!customer.test(code))) throw unavailable();
+    const dayCodesVersion=digest([...new Set(dayCodes)].sort());
+    if(saved?.registry===registry&&saved.publication===publication&&saved.fixed===fixedData&&
+        saved.postcodes===postal.postcodes&&saved.evidence===evidence&&saved.date===date&&
+        saved.dayCodesVersion===dayCodesVersion)return saved.value;
 
-    const fixedRows=new Map(lastFixed.data.map(row=>[row.customerCode,row]));
+    const fixedRows=new Map(fixedData.data.map(row=>[row.customerCode,row]));
     if(fixedRows.size!==registryCodes.size||[...registryCodes].some(code=>!fixedRows.has(code)))throw unavailable();
     const counts={registeredStores:rows.length,verifiedFixedStores:0,verifiedPostalStores:0,eligibleStores:0};
     const groups=new Map();
+    const excluded=new Set(dayCodes);
     for(const row of rows){
       const {customerCode,customerName}=row;
       const binding=fixedRows.get(customerCode);
       const vehicle=binding.baseVehicle;
       const fixedVerified=binding.baseVehicleSource==='FIXED_DISPATCH_PRIMARY'&&
         binding.baseVehicleVersion===fixed.meta.version&&binding.baseVehicleStale!==true&&
-        binding.baseVehicleGroup===center&&binding.baseVehicleState==='VERIFIED_MASTER'&&route.test(vehicle||'');
-      if(fixedVerified)counts.verifiedFixedStores++;
+        binding.baseVehicleGroup===center&&binding.baseVehicleState==='VERIFIED_MASTER'&&
+        (route.test(vehicle||'')||isDedicatedDispatchVehicle(vehicle));
+      if(fixedVerified){
+        counts.verifiedFixedStores++;
+        if(dedicatedFixedAssignment(binding,fixed.meta))excluded.add(customerCode);
+      }
       const currentPostal=postal.postcodes.get(customerCode);
       const independentPostal=evidence?.lookup(customerCode)?.postalCode;
       const postalCode=validPostal(currentPostal)?currentPostal:independentPostal;
       if(!validPostal(postalCode))continue;
       counts.verifiedPostalStores++;
-      if(!fixedVerified)continue;
+      if(!fixedVerified||!route.test(vehicle||'')||excluded.has(customerCode))continue;
       counts.eligibleStores++;
       if(!groups.has(postalCode))groups.set(postalCode,{routes:new Map(),stores:[]});
       const group=groups.get(postalCode);
@@ -137,18 +175,21 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
       stores:group.stores.sort((a,b)=>vehicleOrder.compare(a.vehicle,b.vehicle)||a.customerCode.localeCompare(b.customerCode))
     })).sort((a,b)=>b.routeCount-a.routeCount||b.storeCount-a.storeCount||a.postalCode.localeCompare(b.postalCode));
     const fixedVersion=fixed.meta.version;
-    const version=digest([registryVersion,fixedVersion,postalGeneration,counts,details]);
-    const meta={contract,state:'VERIFIED',center,version,registryVersion,fixedVersion,
+    const excludedCustomerCodes=[...excluded].sort();
+    const version=digest([date??null,registryVersion,fixedVersion,postalGeneration,counts,details,excludedCustomerCodes]);
+    const meta={contract,state:'VERIFIED',center,...(date&&{date}),version,registryVersion,fixedVersion,
       fixedObservedAt:fixed.meta.sourceObservedAt??fixed.meta.checkedAt??null,counts};
-    const value={...meta,candidates:details.map(({stores,...summary})=>summary),details:new Map(details.map(item=>[item.postalCode,item]))};
-    saved={registry,publication,fixed:lastFixed,postcodes:postal.postcodes,evidence,value};
+    const value={...meta,excludedCustomerCodes,candidates:details.map(({stores,...summary})=>summary),
+      details:new Map(details.map(item=>[item.postalCode,item]))};
+    saved={registry,publication,fixed:fixedData,postcodes:postal.postcodes,evidence,date,dayCodesVersion,value};
     return value;
   }
 
-  return async ({postalCode,version}={})=>{
-    pending??=build().finally(()=>{pending=null;});
-    const {details,candidates,...meta}=await pending;
-    if(postalCode===undefined)return {...meta,candidates};
+  return async ({postalCode,version,date}={})=>{
+    if(date!==undefined&&!isStageWmsDay(date))throw unavailable();
+    if(!pending.has(date))pending.set(date,build(date).finally(()=>{pending.delete(date);}));
+    const {details,candidates,excludedCustomerCodes,...meta}=await pending.get(date);
+    if(postalCode===undefined)return {...meta,candidates,excludedCustomerCodes};
     if(version!==meta.version)throw changed();
     const candidate=details.get(postalCode);
     if(!candidate)throw Object.assign(Error('DISPATCH_OVERLAPS_NOT_FOUND'),{status:404});
@@ -156,16 +197,20 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
   };
 }
 
-export function mountOpsmapDispatchOverlaps(app,{requireStaff,read}) {
+export function mountOpsmapDispatchOverlaps(app,{requireStaff,read,today=todayKorea}) {
   app.get('/api/map-phase2b/private/dispatch-reference-overlaps',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie');
     const query=new URLSearchParams(req.originalUrl.split('?').slice(1).join('?'));
-    const postalCode=query.get('postalCode')??undefined, version=query.get('version')??undefined;
-    if(query.size!==0&&(query.size!==2||!validPostal(postalCode)||typeof version!=='string'||!hash.test(version))) {
+    const postalCode=query.get('postalCode')??undefined, version=query.get('version')??undefined, date=query.get('date')??undefined;
+    const detail=postalCode!==undefined||version!==undefined;
+    const tomorrow=new Date(Date.parse(today())+86400_000).toISOString().slice(0,10);
+    if(query.size!==Number(date!==undefined)+(detail?2:0)||
+        detail&&(!validPostal(postalCode)||!hash.test(version||''))||
+        date!==undefined&&(!isStageWmsDay(date)||date>tomorrow)) {
       return res.status(400).json({error:'DISPATCH_OVERLAPS_QUERY_INVALID'});
     }
     try {
-      const result=await read({postalCode,version});
+      const result=await read({postalCode,version,date});
       if(res.destroyed||res.writableEnded)return;
       return requireStaff(req,res,()=>res.json(result));
     } catch(error) {

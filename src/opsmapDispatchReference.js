@@ -205,7 +205,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
 }
 
 export function mountOpsmapDispatchReference(app,{requireStaff, read, readOverlaps, today, onDay}) {
-  if(readOverlaps)mountOpsmapDispatchOverlaps(app,{requireStaff,read:readOverlaps});
+  if(readOverlaps)mountOpsmapDispatchOverlaps(app,{requireStaff,read:readOverlaps,today});
   app.get('/api/map-phase2b/private/dispatch-reference-day',requireStaff,async (req,res) => {
     res.set('Cache-Control','private, no-store').vary('Cookie');
     const {date,source} = req.query;

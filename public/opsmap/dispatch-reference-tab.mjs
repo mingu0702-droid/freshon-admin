@@ -39,8 +39,8 @@ if (tabs && sidebar && bridge) {
     const result=await read('shadow-coverage/postal/outline',{id},signal,comparisonEnabled?40_000:15_000);
     return result.data?.id===id?result.data:null;
   }
-  function readOverlaps({postalCode,version,signal}) {
-    return read('dispatch-reference-overlaps',postalCode?{postalCode,version}:{},signal,45_000);
+  function readOverlaps({date,postalCode,version,signal}) {
+    return read('dispatch-reference-overlaps',postalCode?{date,postalCode,version}:{date},signal,45_000);
   }
 
   async function readFixedArea(area,{signal}) {
@@ -92,7 +92,7 @@ if (tabs && sidebar && bridge) {
           rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261126-roster-rows',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
-        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261127-postal-focus');
+        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261205-dedicated-overlaps');
         if (opening!==attempt||!session()) return;
         const createReview=comparisonEnabled?(await import('./dispatch-reference-review.mjs?v=20261126-v4-readable')).createDispatchScreenReview:null;
         if (opening!==attempt||!session()) return;

@@ -29,6 +29,18 @@ test('Osan comparison uses verified geodesic locations while keeping postal over
   assert.throws(()=>createDispatchReference(day(),points,'2026-11-21'),/SCOPE/);
 });
 
+test('dedicated dispatch evidence removes all affected stores from recommendations before comparing routes',()=>{
+  const model=createDispatchReference(day(),points,date);
+  model.overlapExcludedCustomers=new Set(['S2','S4','S5']);
+  model.vehicles.set('척01',{...model.vehicles.get('102'),vehicle:'척01'});
+  const comparison=compareDispatchRoutes(model,'101','102',.5);
+  assert.deepEqual(comparison.sharedPostalCodes,[]);
+  assert.deepEqual(comparison.candidates.map(row=>row.customerCode),['S3']);
+  assert.equal(compareDispatchRoutes(model,'101','척01',.5),null);
+  assert.equal(model.vehicles.get('102').stops.length,4);
+  assert.equal(model.vehicles.get('102').amount,50);
+});
+
 test('missing, mismatched and inconsistent amounts stay unknown and prevent simulated changes',()=>{
   const model=createDispatchReference(day({amounts:{date:'2026-11-19',state:'VERIFIED',vehicles:[target,source]}}),points,date);
   assert.equal(model.amountsVerified,false);

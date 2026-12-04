@@ -42,7 +42,7 @@ import {currentPostalRegistrationFallback} from './shadowCoverage/postalCurrentR
 import {createCoverageStatusReader} from './shadowCoverage/storeStatus.js';
 import {createStageDatedDeliveryReader} from './stageDatedDelivery.js';
 import {createOpsmapDispatchReferenceReader,mountOpsmapDispatchReference} from './opsmapDispatchReference.js';
-import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader} from './opsmapDispatchOverlaps.js';
+import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader,dedicatedWmsCustomerCodes} from './opsmapDispatchOverlaps.js';
 import {createStageWmsDispatchExportReader} from './opsmapWmsDispatchExport.js';
 import {createStageDriverContacts} from './stageDriverContacts.js';
 import {createCharterRateReader,mountCharterRates,readOsanCharterRateSheet} from './opsmapCharterRates.js';
@@ -894,6 +894,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           readRegistry:()=>nationalRegistry?.read(),
           readFixed:(codes,knownVersion)=>fixed.get(codes,{knownVersion}),
           readPostcodes:scope=>postalCoverage?.dispatchOverlapPostcodes(scope),
+          readDedicatedCodes:async date=>dedicatedWmsCustomerCodes(await readWmsExport(date),date),
           readPostalEvidence:createDispatchPostalEvidenceReader({env:stage,appRoot:coverageAppRoot})
         });
         const readOverlaps=async scope=>{
