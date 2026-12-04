@@ -82,7 +82,8 @@
     SOURCE={vehicles:[]};state.currentRows=[];state.routeRows=[];state.newAreaResults=[];state.selectedVehicles=[];state.virtual=null;
     selectedDriverKeys=[];state.driverKey='';
     for(const view of Object.values(modeViews)){view.driverKeys=[];view.driverKey='';}
-    clearSelection();clearMap();updateOperationMetrics(null);renderPeriodStoreList([]);resetRoadRoute();clearNewAreaBatch();renderManualDraft();
+    clearSelection();clearMap();updateOperationMetrics(null);renderPeriodStoreList([]);resetRoadRoute();
+    newAreaWorkflows.clear();clearNewAreaBatch();setNewAreaWorkflow('area');newAreaWorkflows.clear();renderManualDraft();
     for(const selector of ['#results','#runList','#addressJudgeResults','#periodDriver','#vehicleList','#navSuggestions','#operationsPanel'])$(selector)?.replaceChildren();
     vehicleRegions = null; renderVehicleQuickFilter([]);
     for(const selector of ['#routeSummary','#mobileRouteSummary','#mapStatusSub'])$(selector)?.replaceChildren();
@@ -583,10 +584,7 @@
         if(dateReady&&(recentOperationsReport!==previous||recentOperationsState!==previousState)){
           if(usesRecentOperations())void loadBaseMap();
           if(dispatchOnly){
-            if(newAreaBatch&&!newAreaBusy&&newAreaBatch.sourceVersion!==newAreaSourceVersion()){
-              clearNewAreaBatch(false);
-              $('#newAreaBatchStatus').textContent='야간 확정배차 자료가 갱신됐습니다. 다시 판단해 주세요.';
-            }
+            if(newAreaBatch&&!newAreaBusy)updateNewAreaBatchSummary();
             if(temporaryDetailPoint)renderSearchTemporaryNearby(temporaryDetailPoint);
             window.dispatchEvent(new Event('map-area-scope-changed'));
           }
@@ -4422,8 +4420,12 @@
       const overlay=new kakao.maps.CustomOverlay({position:markerPosition(point),content,clickable:true,xAnchor:.5,yAnchor:1,zIndex:45});
       overlay.setMap(state.map);
       entry={point,overlay,content,marker,remove};temporaryPins.set(key,entry);
-    }else if(entry.point.coordinateSource==='KAKAO_ADDRESS_TEMPORARY'&&row.kakaoAddressCheck){
-      entry.point.kakaoAddressCheck=row.kakaoAddressCheck;
+    }else{
+      if(entry.point.coordinateSource==='KAKAO_ADDRESS_TEMPORARY'&&row.kakaoAddressCheck)entry.point.kakaoAddressCheck=row.kakaoAddressCheck;
+      if(entry.point.batchComparisonCode!==row.batchComparisonCode){
+        clearTemporaryDistance();temporaryDistancePending=true;
+        entry.point.batchComparisonCode=row.batchComparisonCode;
+      }
     }
     trace?.mark('pin');
     openTemporaryPin(entry.point,{focus:true,trace});
@@ -4453,6 +4455,7 @@
     bindTemporaryDistanceActions();
     const addToBatch=$('#searchPointToBatch');
     if(addToBatch)addToBatch.onclick=()=>{
+      setNewAreaWorkflow('area');
       const input=$('#newAreaBatchInput');
       const cell=value=>'"'+String(value||'').replace(/"/g,'""')+'"';
       const existing=parseNewArea('#newAreaBatchInput');
@@ -4523,6 +4526,7 @@
     temporaryDistancePending=false;
     temporaryDistance?.line?.setMap(null);
     temporaryDistance?.label.setMap(null);
+    temporaryDistance?.comparison?.setMap(null);
     temporaryDistance=null;bindTemporaryDistanceActions();
   }
 
@@ -4535,7 +4539,7 @@
     if(position)temporaryDistance.label.setPosition?.(projection.coordsFromContainerPoint(new kakao.maps.Point(position.x,position.y)));
   }
 
-  function measureTemporaryDistance(point,store) {
+  function measureTemporaryDistance(point,store,showComparison=false) {
     if(!state.map||point!==state.virtual||!store?.customerCode||store.virtual)return;
     const km=Phase2bUi.distanceKm(point,store);
     if(!Number.isFinite(km))return;
@@ -4548,7 +4552,14 @@
     const position=new kakao.maps.LatLng((point.lat+store.lat)/2,(point.lng+store.lng)/2);
     const label=new kakao.maps.CustomOverlay({position,content:badge,xAnchor:.5,yAnchor:.5,zIndex:15});
     line?.setMap(state.map);label.setMap(state.map);
-    temporaryDistance={line,label,badge,path,text};bindTemporaryDistanceActions();positionTemporaryDistanceLabel();
+    let comparison;
+    if(showComparison){
+      const name=document.createElement('span');name.className='temporaryDistanceLabel';
+      name.textContent=store.customerName||store.customerCode;
+      comparison=new kakao.maps.CustomOverlay({position:path[1],content:name,xAnchor:.5,yAnchor:1,zIndex:45});
+      comparison.setMap(state.map);
+    }
+    temporaryDistance={line,label,badge,path,text,comparison};bindTemporaryDistanceActions();positionTemporaryDistanceLabel();
   }
 
   function renderSearchTemporaryNearby(point,trace) {
@@ -4568,7 +4579,17 @@
       temporaryAreaPanel={point,index,master:baseVehicleMeta,...ranked};
     }
     const {nearest,stores,storeCount,readPage}=temporaryAreaPanel;
-    if(temporaryDistancePending&&nearest)measureTemporaryDistance(point,index.byCode.get(nearest.customerCode));
+    if(temporaryDistancePending){
+      const comparison=index.byCode.get(point.batchComparisonCode);
+      if(comparison){
+        measureTemporaryDistance(point,comparison,true);
+        if(Phase2bUi.distanceKm(point,comparison)>0.5){
+          const bounds=new kakao.maps.LatLngBounds();
+          for(const row of [point,comparison])bounds.extend(markerPosition(row));
+          moveMapForDrill(()=>state.map.setBounds(bounds,...(mapCamera?.fitPadding()||[64,32,28,32])));
+        }
+      }else if(nearest)measureTemporaryDistance(point,index.byCode.get(nearest.customerCode));
+    }
     const expanded=panel.querySelector('[data-nearby-stores]')?.open;
     panel.innerHTML=!nearest&&locations&&!locations.locationCoverageComplete
       ?'<p class="areaPanelHint">최근 90일 확정배차 매장 위치 확인 필요</p>'
@@ -5473,7 +5494,82 @@
   let newAreaRequestId = 0;
   let newAreaBusy = false, batchController = null, addressController = null;
   let newAreaBatch = null;
-  const newAreaSelectedPoints = new Map();
+  let newAreaWorkflow = 'area', newAreaFilter = 'all', logisticsEngine;
+  let newAreaSelectedPoints = new Map();
+  const newAreaWorkflows = new Map();
+  const areaBatchHeadings={
+    area:['순번','입력 주소','검색 주소','배송판정','최근접 운영 매장','기준호차','직선거리','배송요일','판정 사유'],
+    logistics:['순번','입력 주소','검색 주소','담당 물류센터','배송예정 호차','배송가능횟수','배송주기','최근접 운영 매장','직선거리','비고 및 검토 사유']
+  };
+  const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
+  const logisticsFixedVersion=()=>JSON.stringify([baseVehicleMeta?.version,baseVehicleMeta?.checkedAt,baseVehicleMeta?.stale,baseVehicleMeta?.lastError]);
+  const newAreaBatchStale=()=>Boolean(newAreaBatch&&
+    (newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
+      (newAreaWorkflow==='logistics'&&newAreaBatch.fixedVersion!==undefined&&newAreaBatch.fixedVersion!==logisticsFixedVersion())));
+  function reviewLogisticsResult(row,evidence){
+    const operating=usesNightDispatchOperating();
+    return logisticsEngine.reviewLogisticsRow(row,operating?evidence:{},{
+      operatingComplete:operating&&recentOperationsState==='ready'&&recentOperationsReport?.complete===true&&!recentOperationsReport?.staleWindow,
+      sourceVersion:JSON.stringify([newAreaBatch?.sourceVersion,newAreaBatch?.fixedVersion])
+    });
+  }
+  function resultFilter(row){
+    return newAreaWorkflow==='logistics'?(row.reviewStatus==='READY'?'O':'review'):
+      ['O','X'].includes(row.decision)?row.decision:'review';
+  }
+  function updateNewAreaBatchSummary(inputCount){
+    const rows=newAreaBatch?.judged||[], stale=newAreaBatchStale();
+    const total=inputCount??newAreaBatch?.rows.length??0;
+    const counts={all:total,O:0,X:0,review:0};
+    let completed=0;
+    for(const row of rows)if(row){counts[resultFilter(row)]++;completed++;}
+    $('#newAreaInputCount').textContent=total+'건';
+    const progress=$('#newAreaBatchProgress');
+    progress.max=Math.max(1,total);progress.value=completed;
+    $('#newAreaRecheck').hidden=!stale;
+    const labels=newAreaWorkflow==='logistics'?{all:'전체',O:'호차·요일 확인',X:'배송 불가',review:'검토 필요'}:
+      {all:'전체',O:'배송 가능',X:'배송 불가',review:'검토 필요'};
+    for(const control of $$('[data-area-filter]')){
+      const filter=control.dataset.areaFilter;
+      control.hidden=newAreaWorkflow==='logistics'&&filter==='X';
+      control.textContent=labels[filter]+' '+counts[filter];
+      control.setAttribute('aria-pressed',String(filter===newAreaFilter));
+    }
+    if(stale&&!newAreaBusy){
+      for(const id of ['#retryNewAreaBatch','#exportNewAreaCsv','#exportNewAreaExcel','#copyAreaDecision','#copyAreaMatching',
+        '#copyLogisticsCore','#copyLogisticsNotes'])$(id).disabled=true;
+    }
+  }
+  window.addEventListener('map-area-batch-open',()=>{if(newAreaBatch&&!newAreaBusy)updateNewAreaBatchSummary();});
+  function setNewAreaFilter(filter){
+    newAreaFilter=filter;
+    for(const entry of $('#newAreaBatchResults').children){
+      const row=newAreaBatch?.judged[Number(entry.dataset.areaIndex??entry.dataset.judged)];
+      entry.hidden=Boolean(row&&filter!=='all'&&resultFilter(row)!==filter);
+    }
+    updateNewAreaBatchSummary(newAreaBatch?undefined:parseNewArea('#newAreaBatchInput').length);
+  }
+  function setNewAreaWorkflow(workflow){
+    if(newAreaWorkflow===workflow){updateNewAreaBatchSummary(newAreaBatch?undefined:parseNewArea('#newAreaBatchInput').length);return;}
+    cancelNewAreaWork();++newAreaRequestId;cancelAddressLookup();
+    const input=$('#newAreaBatchInput'),date=$('#newAreaApplyDate'),status=$('#newAreaBatchStatus'),list=$('#newAreaBatchResults');
+    newAreaWorkflows.set(newAreaWorkflow,{input:input.value,date:date.value,status:status.textContent,
+      batch:newAreaBatch,filter:newAreaFilter,selectedPoints:newAreaSelectedPoints});
+    newAreaWorkflow=workflow;
+    const saved=newAreaWorkflows.get(workflow), logistics=workflow==='logistics';
+    newAreaBatch=saved?.batch??null;newAreaFilter=saved?.filter??'all';newAreaSelectedPoints=saved?.selectedPoints??new Map();
+    input.value=saved?.input??'';date.value=saved?.date??'';status.textContent=saved?.status??'입력 0 · 처리 0';
+    for(const [id,selected] of [['#newAreaWorkflowTab',!logistics],['#logisticsWorkflowTab',logistics]]){
+      const tab=$(id);tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;
+    }
+    $('#areaBatchWorkspace').setAttribute('aria-labelledby',logistics?'logisticsWorkflowTab':'newAreaWorkflowTab');
+    for(const selector of ['#newAreaApplyDateField','#exportNewAreaCsv','#copyAreaDecision','#copyAreaMatching'])$(selector).hidden=logistics;
+    for(const selector of ['#copyLogisticsCore','#copyLogisticsNotes'])$(selector).hidden=!logistics;
+    $('#newAreaBatchHead').innerHTML='<tr>'+areaBatchHeadings[workflow].map(name=>'<th scope="col">'+name+'</th>').join('')+'</tr>';
+    list.replaceChildren();list.removeAttribute('data-batch-timing');list.removeAttribute('data-batch-paint');
+    newAreaBatch?.judged.forEach((row,index)=>{if(row)appendBatchResult(list,row,index);});
+    setNewAreaBusy(false);publishNewAreaResults();setNewAreaFilter(newAreaFilter);
+  }
   function cancelAddressLookup() {
     ++state.addressRequestId;
     if (addressController) setSearchState('주소 조회 취소');
@@ -5491,11 +5587,12 @@
     $('#judgeNewAreaBatch').disabled = value;
     $('#cancelNewAreaBatch').disabled = !value;
     const retry=$('#retryNewAreaBatch');
-    if(retry)retry.disabled=value||!newAreaBatch?.rows.some((row,index)=>retryableAreaRow(row,newAreaBatch.judged[index]));
+    if(retry)retry.disabled=value||newAreaBatchStale()||!newAreaBatch?.rows.some((row,index)=>retryableAreaRow(row,newAreaBatch.judged[index]));
     $('#newAreaBatchResults').setAttribute('aria-busy', String(value));
   }
   function retryableAreaRow(row,result) {
-    return !row.inputAmbiguous&&(!result?.lookupStatus||['FAILED','DEFERRED','LIMIT'].includes(result.lookupStatus));
+    return !row.inputAmbiguous&&(!result?.lookupStatus||['FAILED','DEFERRED','LIMIT'].includes(result.lookupStatus)||
+      newAreaWorkflow==='logistics'&&result.reviewStatus==='REVIEW'&&!logisticsCandidate(result)?.count);
   }
   function cancelNewAreaWork() {
     if(!newAreaBusy)return;
@@ -5509,6 +5606,7 @@
     ++newAreaRequestId;
     batchController?.abort(); batchController = null;
     newAreaBatch = null;
+    newAreaFilter = 'all';
     if(clearInput)newAreaSelectedPoints.clear();
     setNewAreaBusy(false);
     cancelAddressLookup();
@@ -5517,9 +5615,8 @@
     $("#newAreaBatchResults").innerHTML = "";
     $("#newAreaBatchResults").removeAttribute('data-batch-paint');
     $("#newAreaBatchStatus").textContent = "입력 0 · 처리 0";
-    $("#exportNewAreaCsv").disabled = true;
-    $("#exportNewAreaExcel").disabled = true;
-    $('#copyAreaDecision')?.setAttribute('disabled','');$('#copyAreaMatching')?.setAttribute('disabled','');
+    publishNewAreaResults();
+    updateNewAreaBatchSummary(clearInput?0:parseNewArea('#newAreaBatchInput').length);
   }
 
   async function judgeBatchRow(row, signal, batch) {
@@ -5538,23 +5635,6 @@
       clearTimeout(limit);
       rowSignal.removeEventListener('abort', stop);
     }
-  }
-
-  function newAreaSummaryMarkup(row) {
-    const label=row.decision==='O'?'배송 가능 (O)':row.decision==='X'?'배송 불가 (X)':'검토 필요';
-    const kind=row.decision==='O'?'ok':row.decision==='X'?'no':'review';
-    const nearest=row.nearestStoreCode&&Number.isFinite(row.nearestDistanceMeters)
-      ?`<strong>${esc(row.nearestStore||'매장명 미확인')} · ${esc(row.nearestStoreCode)}</strong> · <strong>${row.nearestDistanceMeters}m</strong>`:'등록 매장 위치 미확인';
-    const assigned=row.nearestDispatch||[];
-    const vehicle=row.nearestBaseVehicle?vehicleLabel(row.nearestBaseVehicle):row.nearestDispatchLabel||'미확인';
-    const weekdays=assigned.map(item=>vehicleLabel(item.vehicle)+' '+MapPeriodUi.areaDispatchDays(item)).join(' ')||'미확인';
-    return `<div><span class="judgeBadge ${kind}">${label}</span> ${esc(row.reason||'')}</div>
-      <div data-area-nearest>가장 가까운 등록 매장(직선거리): ${nearest}</div>
-      <div data-area-nearest-vehicles>가장 가까운 매장 기준호차: <strong>${esc(vehicle)}</strong></div>
-      <div data-area-nearest-weekdays>가까운 매장 배정 요일: <strong>${esc(weekdays)}</strong></div>
-      <div data-area-fixed-weekdays data-state="${row.fixedNearbyWeekdayState||'UNKNOWN'}">500m 내 등록 매장 배송요일: <strong>${esc(MapPeriodUi.areaFixedWeekdayLabel(row))}</strong></div>
-      <div class="areaInquiryHint" data-area-dispatch-reference>${esc(MapPeriodUi.areaDispatchReference(row))}</div>
-      <div class="areaInquiryHint">${esc(row.evidence||'')}</div>`;
   }
 
   function nearbyRegisteredMarkup(row) {
@@ -5595,7 +5675,7 @@
     control.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();finish();}};
     const choose=point=>{
       if(newAreaBatch!==batch||state.mode!=='BASE_60D'||state.addressRequestId!==requestId)return;
-      if(batch.sourceVersion!==newAreaSourceVersion()){
+      if(newAreaBatchStale()){
         $('#newAreaBatchStatus').textContent='지도 자료가 갱신됐습니다. 다시 판단해 주세요.';
         finish();return;
       }
@@ -5604,7 +5684,8 @@
       const {lat,lng,address,coordinateSource,customerCode}=selected;
       const location={lat,lng,address:address||row.address,coordinateSource,customerCode,userSelectedLocation:true,
         officialRoad:row.officialRoad,officialLot:row.officialLot};
-      const resolved=judgeNewAreaPoint(batch.rows[index],location,batch);
+      const judged=judgeNewAreaPoint(batch.rows[index],location,batch);
+      const resolved=newAreaWorkflow==='logistics'?reviewLogisticsResult(judged,batch.evidence):judged;
       batch.manualPoints.set(index,location);
       batch.judged[index]=resolved;
       appendBatchResult($('#newAreaBatchResults'),resolved,index);publishNewAreaResults();setNewAreaBusy(false);
@@ -5628,32 +5709,64 @@
     cancel.focus();
   }
 
+  function areaBatchCells(row,located) {
+    const label=row.decision==='O'?'배송 가능 (O)':row.decision==='X'?'배송 불가 (X)':'검토 필요';
+    const kind=row.decision==='O'?'ok':row.decision==='X'?'no':'review';
+    const vehicle=row.nearestBaseVehicle?vehicleLabel(row.nearestBaseVehicle):row.nearestDispatchLabel||'미확인';
+    const weekdays=(row.nearestDispatch||[]).map(item=>vehicleLabel(item.vehicle)+' '+MapPeriodUi.areaDispatchDays(item)).join(' ')||'미확인';
+    const distance=Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters.toLocaleString('ko-KR')+'m':'—';
+    return {
+      values:`<td><span class="judgeBadge ${kind}">${label}</span></td><td data-area-nearest>${esc(row.nearestStore||'—')}</td>
+        <td data-area-nearest-vehicles>${esc(vehicle)}</td><td>${distance}</td><td data-area-nearest-weekdays>${esc(weekdays)}</td>`,
+      notes:`<div>${esc(row.reason||row.evidence||'—')}</div>
+        <details><summary>조회 근거</summary>
+          <div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 배송요일 ${esc(MapPeriodUi.areaFixedWeekdayLabel(row))}</div>
+          <div data-area-dispatch-reference>${esc(MapPeriodUi.areaDispatchReference(row))}</div>
+          ${row.reason&&row.evidence&&row.evidence!==row.reason?`<div>${esc(row.evidence)}</div>`:''}</details>
+        ${located?nearbyRegisteredMarkup(row):''}
+        ${located&&stageAddressBatchEnabled()&&row.nearestStoreCode?
+          '<details class="areaDatedDispatch"><summary>적용일 실제 배차·배송완료</summary><div></div></details>':''}`
+    };
+  }
+
+  function logisticsBatchCells(row) {
+    const selected=logisticsCandidate(row);
+    const candidates=row.logisticsCandidates||[];
+    const vehicle=candidates.length>1?`<select data-logistics-candidate aria-label="배송예정 호차">
+      ${candidates.map((candidate,i)=>`<option value="${esc(candidate.key)}"${candidate===selected?' selected':''}>
+        ${i===0?'추천 · ':''}${esc(candidate.centerLabel)} ${esc(vehicleLabel(candidate.vehicle))}</option>`).join('')}</select>`:
+      esc(selected?vehicleLabel(selected.vehicle):'—');
+    const meters=selected?.distanceMeters??row.nearestDistanceMeters;
+    return {
+      values:`<td>${esc(selected?.centerLabel||'—')}</td><td>${vehicle}</td><td>${esc(selected?.frequency||'미확인')}</td>
+        <td>${esc(selected?.cycle||'미확인')}</td><td>${esc(selected?.nearestStore||row.nearestStore||'—')}</td>
+        <td>${Number.isFinite(meters)?meters.toLocaleString('ko-KR')+'m':'—'}</td>`,
+      notes:`<div>${esc(row.reviewReason|| (selected?'검증된 기준호차·요일':'호차 또는 위치 확인 필요'))}</div>`
+    };
+  }
+
   function appendBatchResult(list, row, index) {
     const template = document.createElement('template');
     const pointLabel={OFFICIAL_PUBLIC_PARCEL:'공식 필지 대표점',OFFICIAL_PUBLIC_ADDRESS:'공식 주소 대표점',
       OFFICIAL_PUBLIC_BUILDING:'공식 자료 건물 위치',MAP_CLICK_TEMPORARY:'지도에서 직접 선택한 임시 위치'}[row.coordinateSource];
     const located=row.lookupStatus==='SUCCESS'&&Number.isFinite(row.lat)&&Number.isFinite(row.lng);
     const locationLabel=areaLocationLabels[row.lookupState];
-    const pinHint=located?'':row.inputAmbiguous?'입력 열을 확인해 주세요.':row.candidates?.length?'클릭하여 지도에서 주소 후보 비교':'클릭하여 확인된 위치 입력';
     const canLookUp=stageAddressBatchEnabled()&&row.lookupState==='SOURCE_NOT_COVERED'&&unifiedAddressQuery(row.address)&&
       completeAddressRegion(NewAreaRequests.addressQuery(row.address))&&NewAreaRequests.addressQueries(row.address).length===1&&
       window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true;
-    template.innerHTML = `<div class="areaBatchEntry" data-area-index="${index}" data-location-state="${esc(row.lookupState||'')}"><button type="button" class="judgeCard batchResult" data-judged="${index}">
-      <b>${esc(row.customer || row.address)}</b><div>사용 주소: ${esc(row.address)}</div>
-      ${locationLabel?`<div data-area-location-label>${esc(locationLabel)}</div>`:''}
-      ${pointLabel?`<div>${pointLabel}</div>`:''}
-      ${pinHint?`<div>${esc(pinHint)}</div>`:''}
-      ${newAreaSummaryMarkup(row)}
-      ${row.officialRoad?`<div>공식 도로명: ${esc(row.officialRoad)} · 지번: ${esc(row.officialLot||'미확인')}</div>`:''}</button>
-      ${located?`${nearbyRegisteredMarkup(row)}
-        ${stageAddressBatchEnabled()&&row.nearestStoreCode?'<details class="areaDatedDispatch"><summary>적용일 실제 배차·배송완료</summary><div></div></details>':''}
-`:''}
+    const fields=newAreaWorkflow==='logistics'?logisticsBatchCells(row):areaBatchCells(row,located);
+    template.innerHTML = `<tr class="areaBatchEntry" data-area-index="${index}" data-location-state="${esc(row.lookupState||'')}">
+      <td><button type="button" class="judgeCard batchResult" data-judged="${index}" aria-label="${index+1}번 ${located?'지도 보기':'위치 확인'}">${index+1}</button></td>
+      <td>${esc(row.originalAddress??row.address)}${row.customer?`<div class="areaInquiryHint">${esc(row.customer)}</div>`:''}</td>
+      <td>${esc(row.resolvedAddress||row.officialRoad||'—')}
+        ${locationLabel?`<div class="areaInquiryHint" data-area-location-label>${esc(pointLabel||locationLabel)}</div>`:''}</td>
+      ${fields.values}<td>${fields.notes}
       ${canLookUp?'<button type="button" class="tiny" data-area-provider>외부 주소 1건 확인</button>':''}
       <details class="areaRowEdit"><summary>이 행 수정</summary><form>
         <label>주소 <input name="address" required value="${esc(row.address)}"></label>
         <label>고객정보 <input name="customer" value="${esc(row.customer||'')}"></label>
         <button type="submit" class="tiny">이 행 재조회</button>
-      </form></details></div>`;
+      </form></details></td></tr>`;
     const entry = template.content.firstElementChild;
     const button = entry.querySelector?.('button') || entry;
     bindNewAreaDatedDispatch(entry,row);
@@ -5669,12 +5782,21 @@
     if(provider)provider.onclick=()=>{
       if(owner===newAreaBatch)void runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',true,index,true);
     };
-    button.disabled = true;
+    const override=entry.querySelector?.('[data-logistics-candidate]');
+    if(override)override.onchange=()=>{
+      if(owner!==newAreaBatch||newAreaBatchStale())return;
+      const changed=logisticsEngine.selectLogisticsCandidate(row,override.value);
+      owner.judged[index]=changed;
+      appendBatchResult(list,changed,index);publishNewAreaResults();
+      list.querySelector?.(`[data-area-index="${index}"] [data-logistics-candidate]`)?.focus();
+    };
+    entry.hidden=newAreaFilter!=='all'&&resultFilter(row)!==newAreaFilter;
     const existing=[...list.children].find(item=>Number(item.dataset.areaIndex??item.dataset.judged)===index);
     existing?.remove();
     const next = [...list.children].find(item=>Number(item.dataset.areaIndex??item.dataset.judged)>index);
     list.insertBefore(entry, next || null);
     button.onclick = () => {
+      if(owner!==newAreaBatch||newAreaBatchStale())return;
       if (!located) {
         const dialog = $('#mapBatchDialog'), manual = $('#manualRouteTool');
         if (row.inputAmbiguous || (!row.customerCode && /^[A-Z]\d{3,}$/i.test(row.address))) return;
@@ -5694,7 +5816,8 @@
       }
       $('#mapBatchDialog')?.close();
       showVirtual({...row,address:row.resolvedAddress||row.address,customerName:row.customer||'조회 주소',
-        customerMatchState:row.customerCode?'REGISTERED':'UNCONFIRMED'});
+        customerMatchState:row.customerCode?'REGISTERED':'UNCONFIRMED',
+        batchComparisonCode:logisticsCandidate(row)?.nearestStoreCode||row.nearestStoreCode});
     };
   }
 
@@ -5715,30 +5838,32 @@
 
   function publishNewAreaResults() {
     state.newAreaResults = newAreaBatch?.judged.filter(Boolean)||[];
-    const empty=!state.newAreaResults.length;
-    for(const id of ['#exportNewAreaCsv','#exportNewAreaExcel','#copyAreaDecision','#copyAreaMatching']) {
+    const empty=!state.newAreaResults.length||newAreaBatchStale()||newAreaBusy;
+    for(const id of ['#exportNewAreaCsv','#exportNewAreaExcel','#copyAreaDecision','#copyAreaMatching','#copyLogisticsCore','#copyLogisticsNotes']) {
       const control=$(id);
       if(control)control.disabled=empty;
     }
-    for(const button of $('#newAreaBatchResults').querySelectorAll('[data-judged]'))button.disabled=false;
+    updateNewAreaBatchSummary(newAreaBatch?undefined:parseNewArea('#newAreaBatchInput').length);
   }
 
   function newAreaExportRows() {
-    return newAreaBatch?newAreaBatch.rows.map((row,index)=>newAreaBatch.judged[index]||{...row,decision:'검토'}):state.newAreaResults;
+    return newAreaBatch?newAreaBatch.rows.map((row,index)=>newAreaBatch.judged[index]||{
+      ...row,decision:'검토',reason:'미처리 · 조회 필요',reviewReason:'미처리 · 조회 필요'
+    }):state.newAreaResults;
   }
 
   async function runNewArea(inputId, statusId, resultId, retry = false, onlyIndex = null, allowProvider = false, refreshed = false) {
     if (newAreaBusy) return;
     const status = $(statusId), list = $(resultId);
     const started=performance.now();
-    let addressMs=0,prepareMs=0,decisionMs=0,renderMs=0,setupMs=0;
-    const stage=stageAddressBatchEnabled();
+    let addressMs=0,prepareMs=0,decisionMs=0,logisticsMs=0,externalAddressMs=0,externalAddressRequests=0,renderMs=0,setupMs=0;
+    const stage=stageAddressBatchEnabled(),workflow=newAreaWorkflow,logistics=workflow==='logistics';
     const addressTiming={requests:0,storedHits:0,server:{}};
     if (state.mode !== 'BASE_60D') { status.textContent = '매장·권역 지도에서 조회해 주세요.'; return; }
     const periodKey = state.rangeStart + '|' + state.rangeEnd;
     const input = $(inputId).value;
     const sourceVersion = newAreaSourceVersion();
-    const sameBatch = newAreaBatch?.input===input && newAreaBatch.periodKey===periodKey && newAreaBatch.sourceVersion===sourceVersion;
+    const sameBatch = newAreaBatch?.input===input && !newAreaBatchStale();
     if(retry && !sameBatch){
       status.textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';return;
     }
@@ -5749,21 +5874,20 @@
       if(!rows.length){status.textContent='주소를 입력해주세요.';return;}
       newAreaBatch={input,periodKey,sourceVersion,rows,manualPoints,judged:new Array(rows.length)};
     }
-    const {rows,judged,manualPoints}=newAreaBatch;
+    const owner=newAreaBatch,{rows,judged,manualPoints}=owner;
     const indexes=rows.map((_row,index)=>index).filter(index=>(onlyIndex===null||onlyIndex===index)&&
       (!retry||retryableAreaRow(rows[index],judged[index])));
     if(!indexes.length)return;
     const requestId = ++newAreaRequestId;
     const controller = batchController = new AbortController();
     const {signal} = controller;
-    const inputIsCurrent = () => requestId === newAreaRequestId && !signal.aborted && state.mode === 'BASE_60D' &&
+    const inputIsCurrent = () => requestId === newAreaRequestId && !signal.aborted && state.mode === 'BASE_60D' && newAreaWorkflow===workflow &&
       periodKey === state.rangeStart + '|' + state.rangeEnd && $(inputId).value===input;
-    const current = () => inputIsCurrent() && sourceVersion===newAreaSourceVersion();
+    const current = () => inputIsCurrent() && !newAreaBatchStale();
     const selectedPoints=new Map(newAreaSelectedPoints);
     if(onlyIndex!==null)selectedPoints.delete(rows[onlyIndex].address);
     const batch = {requestId,signal,customers:new Map(),queries:new Map(),blocked:null,selectedPoints};
-    let fragment=null;
-    let dispatchPending;
+    let dispatchPending, loadError;
     let restart=false;
     const retainedPoints=new Map();
     for(const index of indexes){
@@ -5774,6 +5898,7 @@
     const active = new Set();
     let next = 0, completed = 0;
     setNewAreaBusy(true);
+    publishNewAreaResults();
     const counts={done:0,located:0,manual:0,candidate:0,outside:0,failed:0,blocked:0,assigned:0,judged:0,inside:0};
     function countResult(row, change) {
       if(!row)return;
@@ -5792,14 +5917,15 @@
     }
     judged.forEach(row=>countResult(row,1));
     function showProgress() {
-      const checking=[...active].map(index=>index+1).sort((a,b)=>a-b).join(', ');
-      status.textContent=`입력 ${rows.length} · 처리 ${counts.done} · 위치 확인 ${counts.located} · 직접 지정 ${counts.manual} · 후보·입력 검토 ${counts.candidate} · 자료 범위 밖 ${counts.outside} · 권한·한도 ${counts.blocked} · 조회 실패 ${counts.failed} · 배차 참고 확인 ${counts.assigned} · 권역 판단 가능 ${counts.judged} (권역 내 ${counts.inside})`+
-        (retry&&completed<indexes.length?' · 재조회 '+completed+'/'+indexes.length:'')+(checking?' · 확인 중 '+checking+'번':'');
+      status.textContent=`입력 ${rows.length} · 처리 ${counts.done} · 위치 확인 ${counts.located}`+
+        (logistics?'':` · 직접 지정 ${counts.manual} · 후보·입력 검토 ${counts.candidate} · 자료 범위 밖 ${counts.outside} · 권한·한도 ${counts.blocked} · 조회 실패 ${counts.failed} · 권역 판단 가능 ${counts.judged}`)+
+        (retry&&completed<indexes.length?' · 재조회 '+completed+'/'+indexes.length:'')+(active.size?' · 조회 중':'');
+      updateNewAreaBatchSummary();
     }
     async function worker() {
       while (current() && next<indexes.length) {
         const index=indexes[next++], row=rows[index];
-        if(!fragment){active.add(index);showProgress();}
+        active.add(index);
         const decisionStarted=performance.now();
         let result;
         try {
@@ -5821,17 +5947,31 @@
         }
         decisionMs+=performance.now()-decisionStarted;
         if (!current()) return;
+        if(logistics){
+          const started=performance.now();
+          result=reviewLogisticsResult(result,batch.evidence);
+          logisticsMs+=performance.now()-started;
+        }
         countResult(judged[index],-1);
         active.delete(index);judged[index]=result;completed++;
         countResult(result,1);
         const renderStarted=performance.now();
-        appendBatchResult(fragment||list,result,index);
-        if(!fragment)showProgress();
+        appendBatchResult(list,result,index);
+        if(completed%8===0||completed===indexes.length)showProgress();
         renderMs+=performance.now()-renderStarted;
+        if(completed%16===0)await new Promise(resolve=>setTimeout(resolve,0));
       }
     }
     try {
       showProgress();
+      if(logistics&&!logisticsEngine){
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261205-review');}
+        catch{
+          loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
+          return;
+        }
+        if(!current())return;
+      }
       if (stage) {
         const requested=indexes.filter(index=>!retainedPoints.has(index)&&!rows[index].inputAmbiguous);
         const addressStarted=performance.now();
@@ -5863,15 +6003,25 @@
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
           if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
-            lookup:(address,rowSignal,queries)=>lookupInteractiveLocation(address,rowSignal,{
-              allowOfficial:false,timeout:20_000,addressQueries:unifiedAddressQuery(address)?queries:[]
-            })});
+            lookup:async(address,rowSignal,queries)=>{
+              const start=performance.now();
+              externalAddressRequests++;
+              try{return await lookupInteractiveLocation(address,rowSignal,{
+                allowOfficial:false,timeout:20_000,addressQueries:unifiedAddressQuery(address)?queries:[]
+              });}
+              finally{externalAddressMs+=performance.now()-start;}
+            }});
         }
-        if(!retry&&!batch.lookupAddress)fragment=document.createDocumentFragment?.()||null;
       } else dispatchPending=prepareNewAreaDispatch();
+      if(logistics){
+        if(dispatchPending)await dispatchPending;
+        if(!current())return;
+        owner.fixedVersion=logisticsFixedVersion();
+        batch.evidence=newAreaEvidence();
+      }
       if (!current()) return;
       await Promise.all(Array.from({length:Math.min(3,indexes.length)},worker));
-      if(dispatchPending)void dispatchPending.then(()=>{
+      if(dispatchPending&&!logistics)void dispatchPending.then(()=>{
         if(requestId!==newAreaRequestId||state.mode!=='BASE_60D'||sourceVersion!==newAreaSourceVersion()||judged!==newAreaBatch?.judged)return;
         const evidence=newAreaEvidence();
         if(evidence===batch.evidence)return;
@@ -5889,13 +6039,14 @@
         controller.abort(); batchController=null; setNewAreaBusy(false);
         if(valid){
           const renderStarted=performance.now();
-          if(fragment)list.append(fragment);
           publishNewAreaResults();active.clear();showProgress();
+          if(loadError)status.textContent=loadError;
           renderMs+=performance.now()-renderStarted;
           if(stage){
             list.setAttribute('data-batch-timing',JSON.stringify({rows:rows.length,completed:counts.done,located:counts.located,addressMs,
               candidate:counts.candidate,outside:counts.outside,blocked:counts.blocked,failed:counts.failed,assigned:counts.assigned,
               setupMs:Math.round(setupMs),prepareMs:Math.round(prepareMs),decisionMs:Math.round(decisionMs),renderMs:Math.round(renderMs),
+              logisticsMs:Math.round(logisticsMs),externalAddressMs:Math.round(externalAddressMs),externalAddressRequests,
               ...(batch.evidence&&{registryCenters:batch.evidence.centers}),
               ...(rows.length>1&&{addressRequests:addressTiming.requests,storedAddressHits:addressTiming.storedHits,server:addressTiming.server}),
               totalMs:Math.round(performance.now()-started)}));
@@ -5906,7 +6057,8 @@
         } else if(restart){
           await runNewArea(inputId,statusId,resultId,false,null,false,true);
         } else {
-          clearNewAreaBatch(false);status.textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
+          publishNewAreaResults();
+          status.textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
         }
       }
     }
@@ -6077,10 +6229,39 @@
     return excelLoad;
   }
 
+  function logisticsWorkCells(row) {
+    const route=logisticsCandidate(row);
+    return [route?.centerLabel||'',route?.vehicle||'',route?.frequency||'',route?.cycle||''];
+  }
+
+  function logisticsNotes(row) {
+    return row.reviewReason|| (logisticsCandidate(row)?'':'호차 또는 위치 확인 필요');
+  }
+
+  function logisticsWorkbook(excel,rows) {
+    const headings=[...areaBatchHeadings.logistics,'고객정보','근거 매장 고객코드','배차표 기준일·확인 상태','호차 후보'];
+    const records=rows.map((row,index)=>{
+      const route=logisticsCandidate(row);
+      const candidateDetails=(row.logisticsCandidates||[]).map(item=>
+        [item.centerLabel,item.vehicle,item.frequency||'요일 미확인',item.cycle,item.nearestStore,
+          Number.isFinite(item.distanceMeters)?item.distanceMeters+'m':'',...(item.reviewReasons||[])].filter(Boolean).join(' · '));
+      return [index+1,row.originalAddress??row.address??'',row.resolvedAddress||row.officialRoad||'',
+        ...logisticsWorkCells(row),route?.nearestStore||row.nearestStore||'',route?.distanceMeters??row.nearestDistanceMeters??'',
+        logisticsNotes(row),row.originalCustomer??row.customer??'',route?.nearestStoreCode||row.nearestStoreCode||'',
+        MapPeriodUi.areaDispatchReference(row),candidateDetails.join(' / ')];
+    });
+    const book=excel.utils.book_new();
+    const sheet=excel.utils.aoa_to_sheet([headings,...records]);
+    sheet['!cols']=[6,36,36,14,13,14,14,25,10,42,24,16,28,64].map(wch=>({wch}));
+    excel.utils.book_append_sheet(book,sheet,'순증물류비검토');
+    return book;
+  }
+
   async function exportNewArea(format) {
-    if (!state.newAreaResults.length) { $("#newAreaBatchStatus").textContent = "먼저 일괄 판단을 실행해주세요."; return; }
-    if(!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
-    const batch=state.newAreaResults;
+    if (!state.newAreaResults.length||newAreaBatchStale()||newAreaBusy)return;
+    const workflow=newAreaWorkflow;
+    if(workflow==='area'&&!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
+    const batch=state.newAreaResults,owner=newAreaBatch;
     const results=newAreaExportRows(), date=$('#newAreaApplyDate').value;
     let excel;
     if(format==='xlsx'){
@@ -6090,7 +6271,11 @@
         return;
       }
     }
-    if(state.newAreaResults!==batch||$('#newAreaApplyDate').value!==date)return;
+    if(state.newAreaResults!==batch||owner!==newAreaBatch||workflow!==newAreaWorkflow||newAreaBatchStale()||$('#newAreaApplyDate').value!==date)return;
+    if(workflow==='logistics'){
+      if(excel)excel.writeFile(logisticsWorkbook(excel,results),'순증물류비검토.xlsx');
+      return;
+    }
     const rows=MapPeriodUi.areaExportRows(results,date).map(values=>
       Object.fromEntries(MapPeriodUi.areaExportHeadings.map((key,i)=>[key,values[i]])));
     if (excel) {
@@ -6246,7 +6431,26 @@
     $("#clearNewAreaBatch").onclick = () => clearNewAreaBatch();
     $('#cancelNewAreaBatch').onclick = cancelNewAreaWork;
     $('#retryNewAreaBatch').onclick = () => runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',true);
-    $('#retryNewAreaBatch').textContent = '보류·실패·미처리 재조회';
+    for(const [id,mode] of [['#newAreaWorkflowTab','area'],['#logisticsWorkflowTab','logistics']]){
+      const tab=$(id);
+      tab.onclick=()=>setNewAreaWorkflow(mode);
+      tab.onkeydown=event=>{
+        if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+        event.preventDefault();
+        const next=event.key==='Home'?'area':event.key==='End'?'logistics':mode==='area'?'logistics':'area';
+        setNewAreaWorkflow(next);
+        $(next==='area'?'#newAreaWorkflowTab':'#logisticsWorkflowTab').focus();
+      };
+    }
+    for(const control of $$('[data-area-filter]'))control.onclick=()=>setNewAreaFilter(control.dataset.areaFilter);
+    $('#restoreAreaInputOrder').onclick=()=>{
+      setNewAreaFilter('all');
+      const scroller=$('.areaBatchTableScroll');
+      scroller.scrollTop=0;scroller.scrollLeft=0;
+    };
+    for(const event of ['map-fixed-master-ready','map-customer-registry-updated','map-coordinate-updated']){
+      window.addEventListener(event,()=>{if(newAreaBatch&&!newAreaBusy)updateNewAreaBatchSummary();});
+    }
     $('#newAreaApplyDate').onchange=()=>{
       for(const entry of $('#newAreaBatchResults').children){
         const row=newAreaBatch?.judged[Number(entry.dataset.areaIndex)];
@@ -6257,6 +6461,7 @@
     $('#newAreaBatchTool > summary').addEventListener('click', () => { if ($('#newAreaBatchTool').open) cancelNewAreaWork(); });
     $('#newAreaBatchInput').oninput = () => {
       if(newAreaBatch)clearNewAreaBatch(false);
+      else updateNewAreaBatchSummary(parseNewArea('#newAreaBatchInput').length);
       if(newAreaSelectedPoints.size){
         const addresses=new Set(parseNewArea('#newAreaBatchInput').map(row=>row.address));
         for(const address of newAreaSelectedPoints.keys())if(!addresses.has(address))newAreaSelectedPoints.delete(address);
@@ -6265,10 +6470,25 @@
     $("#exportNewAreaCsv").onclick = () => exportNewArea("csv");
     $("#exportNewAreaExcel").onclick = () => exportNewArea("xlsx");
     for(const [id,kind] of [['#copyAreaDecision','decision'],['#copyAreaMatching','matching']])$(id).onclick=async()=>{
-      if(!state.newAreaResults.length)return;
+      if(!state.newAreaResults.length||newAreaBatchStale()||newAreaBusy)return;
       if(!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
       try{await navigator.clipboard.writeText(MapPeriodUi.areaTsv(newAreaExportRows(),$('#newAreaApplyDate').value,kind));$('#newAreaBatchStatus').textContent=`${state.newAreaResults.length}행 · ${kind==='decision'?'BV:BY 4열':'BJ:BK 2열'} 복사 완료`;}
       catch{$('#newAreaBatchStatus').textContent='클립보드 권한을 확인해 주세요. 결과 Excel 내보내기도 사용할 수 있습니다.';}
+    };
+    for(const [id,includeNotes] of [['#copyLogisticsCore',false],['#copyLogisticsNotes',true]])$(id).onclick=async()=>{
+      if(newAreaWorkflow!=='logistics'||!state.newAreaResults.length||newAreaBatchStale()||newAreaBusy)return;
+      const owner=newAreaBatch;
+      const records=newAreaExportRows().map(row=>{
+        const cells=logisticsWorkCells(row);
+        if(includeNotes)cells.push(logisticsNotes(row));
+        return cells.map(value=>String(value).replace(/[\t\r\n]+/g,' ')).join('\t');
+      });
+      try{
+        await navigator.clipboard.writeText(records.join('\r\n'));
+        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent=`${records.length}행 · ${includeNotes?5:4}열 복사 완료`;
+      }catch{
+        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
+      }
     };
     $("#todayStatusTool")?.addEventListener("toggle", (event) => { if (event.target.open) loadTodayStatus(); });
     $("#mobileBack").onclick = hideMobileMap;
@@ -6320,7 +6540,7 @@
   syncModeUi();
   $("#runListTool").open = false;
   ["Total", "Completed", "Remaining", "Eta"].forEach((name) => { $("#op" + name).parentNode.id = name.toLowerCase() + "Metric"; });
-  $("#newAreaBatchTool > summary").textContent = "④ 신규권역 일괄조회";
+  $("#newAreaBatchTool > summary").textContent = "④ 주소 일괄조회";
   $('[data-sheet-tab="new"]').textContent = "신규권역";
   $(".addressBlock .label").hidden = true;
   $("#addressBtn").textContent = "위치 찾기";

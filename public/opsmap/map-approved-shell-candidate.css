@@ -75,13 +75,49 @@
 .approvedShellCandidate #routeDialog .periodBasis{display:flex}
 .approvedShellCandidate #routeDialog #periodDriver{min-height:90px;width:100%}
 .approvedShellCandidate #routeDialog .sourceAdvancedRoutes{margin-top:12px;font-size:12px;color:#728097}
+.approvedShellCandidate #mapBatchDialog{width:min(1240px,calc(100vw - 28px));max-height:92dvh;padding:20px}
+.approvedShellCandidate #mapBatchDialog .modalhead{margin-bottom:12px}
 .approvedShellCandidate #mapBatchDialog #newAreaBatchTool{border:0;padding:0}
 .approvedShellCandidate #mapBatchDialog #newAreaBatchTool>summary{display:none}
-.approvedShellCandidate #mapBatchDialog textarea{min-height:100px;resize:vertical;margin:12px 0}
-.approvedShellCandidate #mapBatchDialog .newActions,.approvedShellCandidate #mapBatchDialog .dropdownFoot{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}
-.approvedShellCandidate #mapBatchDialog .judgeCard{width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;margin:8px 0}
-.approvedShellCandidate #mapBatchDialog .judgeTop{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}
-.approvedShellCandidate #mapBatchDialog .judgeCard:disabled{opacity:1;cursor:default}
+.approvedShellCandidate #mapBatchDialog .toolBody{padding:0}
+.areaBatchTabs,.areaBatchActions,.areaBatchFilters{display:flex;flex-wrap:wrap;gap:6px}
+.areaBatchTabs{margin-bottom:12px;border-bottom:1px solid var(--line)}
+.areaBatchTabs button{min-height:36px;border:none;border-bottom:2px solid transparent;border-radius:0;padding-inline:10px}
+.areaBatchTabs button[aria-selected="true"]{border-bottom-color:var(--blue);color:var(--blue);font-weight:750}
+.areaBatchInputHead{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+.areaBatchInputHead label{margin:0;color:inherit}
+.areaBatchInputHead span{margin-inline-start:5px;color:var(--muted)}
+.areaBatchInputHead input{padding:4px;border:1px solid var(--line);border-radius:6px}
+#newAreaBatchTool textarea{min-height:86px;max-height:32dvh;resize:vertical;margin:6px 0 8px}
+.areaBatchActions button,.areaBatchFilters button{min-height:34px;padding:5px 9px;font-size:12px}
+#newAreaBatchProgress{width:100%;height:5px;margin:9px 0 4px;accent-color:var(--blue)}
+#newAreaBatchStatus,#newAreaRecheck{margin-bottom:8px;font-size:12px;line-height:1.4;color:var(--muted)}
+#newAreaRecheck{padding:5px 8px;border-radius:5px;color:#875000;background:#fff4dd}
+.areaBatchOutput{display:grid;gap:8px}
+.areaBatchFilters button[aria-pressed="true"]{color:var(--blue);border-color:#b7ccfc;background:#eff4ff}
+.areaBatchTableScroll{max-height:43dvh;min-width:0;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:7px}
+.areaBatchTable{min-width:830px;width:100%;border-collapse:separate;border-spacing:0;font-size:12px}
+.areaBatchTable th,.areaBatchTable td{vertical-align:top;border-bottom:1px solid var(--line);padding:8px;line-height:1.4;overflow-wrap:anywhere}
+.areaBatchTable th{position:sticky;top:0;z-index:1;white-space:nowrap;background:#f4f7fb}
+.areaBatchTable td:nth-child(2),.areaBatchTable td:nth-child(3){min-width:116px}
+.areaBatchTable td:last-child{min-width:139px;max-width:260px}
+.areaBatchTable td:first-child{text-align:center}
+.areaBatchTable tbody tr:last-child td{border-bottom:0}
+.areaBatchTable tr:nth-child(even){background:#fbfcff}
+.areaBatchTable .judgeCard{padding:4px 6px;color:var(--blue);font-size:12px;min-height:28px;margin:0}
+.areaBatchTable .judgeBadge{white-space:nowrap;display:inline-block}
+.areaBatchTable .areaInquiryHint{margin-top:4px;color:var(--muted);font-size:11px}
+.areaBatchTable details{margin-top:5px;padding:0;border:0}
+.areaBatchTable .areaRouteList{margin:4px 0;padding-inline-start:16px}
+.areaBatchTable form,.areaBatchTable form label{display:grid;gap:3px;min-width:0;margin-top:5px}
+.areaBatchTable form input,.areaBatchTable select{max-width:100%;min-width:0;border:1px solid var(--line);border-radius:5px;padding:4px;font:inherit}
+.areaBatchTable .areaRowNote,.areaBatchTable select + div{display:block;margin-top:4px}
+.areaBatchExports{align-items:center}
+@media(max-width:600px){
+  .approvedShellCandidate #mapBatchDialog{max-width:calc(100vw - 16px);padding:12px}
+  .areaBatchTableScroll{max-height:36dvh}
+  #newAreaBatchTool textarea{min-height:72px}
+}
 .approvedShellCandidate .newAreaPositionControl{position:absolute;top:56px;right:12px;z-index:460;box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);padding:10px;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 8px #18345916;font-size:13px;overflow-wrap:anywhere}
 .approvedShellCandidate .newAreaPositionControl>button{margin-top:8px;min-height:36px}
 .approvedShellCandidate .newAreaPositionChoices{max-height:min(180px,30vh);overflow:auto}
