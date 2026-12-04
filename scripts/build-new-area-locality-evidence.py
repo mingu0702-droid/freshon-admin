@@ -35,11 +35,24 @@ PUBLIC_ADDRESS_AREAS = {
     ("충청북도", "청주시 서원구", "", "분평동"),
     ("충청북도", "청주시 상당구", "", "용암동"),
     ("충청북도", "청주시 상당구", "", "남주동"),
+    ("인천광역시", "영종구", "", "운서동"),
+    ("인천광역시", "영종구", "", "중산동"),
+    ("인천광역시", "서해구", "", "연희동"),
+    ("인천광역시", "서해구", "", "가정동"),
+    ("인천광역시", "검단구", "", "당하동"),
+    ("인천광역시", "검단구", "", "원당동"),
+    ("전남광주통합특별시", "북구", "", "두암동"),
+    ("전남광주통합특별시", "서구", "", "쌍촌동"),
+    ("전남광주통합특별시", "남구", "", "월산동"),
 }
 BUSINESS_REGIONS = {
     "대구광역시": "대구", "전북특별자치도": "전북", "경상남도": "경남",
     "경상북도": "경북", "대전광역시": "대전", "충청남도": "충남", "충청북도": "충북",
+    "인천광역시": "인천", "전남광주통합특별시": "전남광주",
 }
+INCHEON_PREVIOUS_DISTRICTS = {"영종구": "중구", "서해구": "서구", "검단구": "서구"}
+INCHEON_PREVIOUS_TOWNS = {"운서1동": "운서동", "운서2동": "운서동"}
+FORMER_GWANGJU_DISTRICTS = {"동구", "서구", "남구", "북구", "광산구"}
 
 
 def compact(value):
@@ -57,28 +70,57 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def administrative_names(path, base_date, relevant):
+    # This official archive contains revisions back to 2018. Shape codes must
+    # be decoded as of the shape publication vintage, before the 2026 recoding.
+    with path.open("rb") as stream:
+        encoding = "utf-8-sig" if "행정동코드" in stream.readline().decode("utf-8-sig", errors="ignore") else "cp949"
+    names = {}
+    with path.open(encoding=encoding, newline="") as stream:
+        for row in csv.DictReader(stream):
+            code, revised, name = row["행정동코드"], row["개정일자"], row["행정동명"]
+            if code in relevant and name and revised and revised <= base_date and revised > names.get(code, ("", ""))[0]:
+                names[code] = revised, compact(name)
+    return {code: name for code, (_, name) in names.items()}
+
+
 def house_number(main, sub):
     if not main.isdecimal() or main == "0":
         return ""
     return main + ("-" + sub if sub not in ("", "0") else "")
 
 
-def exact_address_keys(cols):
+def former_province(province, district):
+    if province != "전남광주통합특별시":
+        return province
+    return "광주광역시" if district in FORMER_GWANGJU_DISTRICTS else "전라남도"
+
+
+def exact_address_keys(cols, *, check_collisions=False):
     province, district, town, road, below, main, sub, dong, village, mountain, lot_main, lot_sub = (
         cols[i] for i in (1, 3, 5, 8, 10, 11, 12, 17, 18, 20, 21, 23)
     )
-    house = house_number(main, sub)
-    if road and house:
-        yield compact(province + district + town + road) + ("지하" if below == "1" else "") + house
-    lot = house_number(lot_main, lot_sub)
+    province = former_province(province, district)
+    districts = [district]
+    if province == "인천광역시":
+        if district in INCHEON_PREVIOUS_DISTRICTS:
+            districts.append(INCHEON_PREVIOUS_DISTRICTS[district])
+        elif check_collisions and district == "제물포구":
+            # Never publish an unverified old name for these addresses. Their
+            # possible old aliases can invalidate another ambiguous key.
+            districts.extend(("중구", "동구"))
+    house, lot = house_number(main, sub), house_number(lot_main, lot_sub)
     place = village or dong or town
-    if place and lot:
-        prefix = province + district
-        if town and town != place:
-            prefix += town
-        if village and dong and dong != town:
-            prefix += dong
-        yield compact(prefix + place) + ("산" if mountain == "1" else "") + lot
+    for name in districts:
+        if road and house:
+            yield compact(province + name + town + road) + ("지하" if below == "1" else "") + house
+        if place and lot:
+            prefix = province + name
+            if town and town != place:
+                prefix += town
+            if village and dong and dong != town:
+                prefix += dong
+            yield compact(prefix + place) + ("산" if mountain == "1" else "") + lot
 
 
 def selected_address_references(postal, keys):
@@ -98,7 +140,7 @@ def selected_address_references(postal, keys):
                     cols = line.rstrip("\r\n").split("|")
                     if len(cols) < 24:
                         continue
-                    for key in exact_address_keys(cols):
+                    for key in exact_address_keys(cols, check_collisions=True):
                         if key in keys:
                             buildings[key].add(cols[13])
                             postcodes[key].add(cols[0])
@@ -133,9 +175,11 @@ def build(manifest, codes, postal, businesses):
     if digest(manifest) != "36e2325be7867461450314b0f3071e11f3e67dce556879b5d5846fa7649a6e2a":
         raise ValueError("BOUNDARY_MANIFEST_HASH")
     source = json.loads(manifest.read_text(encoding="utf-8"))
-    with codes.open(encoding="utf-8-sig") as stream:
-        names = {row["행정동코드"]: compact(row["행정동명"]) for row in csv.DictReader(stream)
-                 if row["행정동코드"] and row["행정동명"]}
+    shape_ids = {item["code"] for item in source["entries"]}
+    relevant = shape_ids | {code[:2] for code in shape_ids} | {code[:5] for code in shape_ids} | {code[:4] + "0" for code in shape_ids}
+    names = administrative_names(codes, source["metadata"]["baseDate"], relevant)
+    if shape_ids.difference(names):
+        raise ValueError("ADMINISTRATIVE_NAMES_DATE_MISMATCH")
     envelopes = {}
     for item in source["entries"]:
         code = item["code"]
@@ -186,14 +230,16 @@ def build(manifest, codes, postal, businesses):
                         continue
                     locality = (province, district, town, dong, village, admin)
                     if locality not in geo_by_locality:
-                        current = province
-                        if province == "전남광주통합특별시":
-                            current = "광주광역시" if district in {"동구", "서구", "남구", "북구", "광산구"} else "전라남도"
+                        current = former_province(province, district)
                         pid = provinces.get(current)
                         official = names.get(pid, current)
                         county_key = official + compact(district)
-                        county = counties.get(county_key)
-                        atoms = towns.get((county, compact(admin or town)), ())
+                        previous = INCHEON_PREVIOUS_DISTRICTS.get(district) if province == "인천광역시" else None
+                        county = counties.get(official + previous if previous else county_key)
+                        town_name = compact(admin or town)
+                        if district == "영종구" and province == "인천광역시":
+                            town_name = INCHEON_PREVIOUS_TOWNS.get(town_name, town_name)
+                        atoms = towns.get((county, town_name), ())
                         # SGIS and legal-dong names are different systems. Use
                         # the official postal row's administrative-dong field.
                         box = None
@@ -229,15 +275,25 @@ def build(manifest, codes, postal, businesses):
               if len(positions[building]) == 1}
     address_postcodes = {key: post for key, ids in postcode_refs.items()
                          if len(ids) == 1 and (post := next(iter(ids))) in posts and post not in unbounded_posts}
+    county_boxes = {key: envelopes[code] for key, code in counties.items() if envelopes.get(code)}
+    for district, previous in INCHEON_PREVIOUS_DISTRICTS.items():
+        county_boxes["인천광역시" + district] = county_boxes["인천광역시" + previous]
     return {
         "schema": "opsmap-area-locality-v1",
         "sources": {p.name: digest(p) for p in (manifest, codes, postal, businesses)},
-        "counties": {key: envelopes[code] for key, code in counties.items() if envelopes.get(code)},
+        "counties": county_boxes,
         "legal": {key: box for key, box in legal.items() if key not in unbounded_legal},
         "postcodes": {key: box for key, box in posts.items() if key not in unbounded_posts},
         "points": points,
         "addressPostcodes": address_postcodes,
         "publicAddressAreas": [[*area, public_counts[area]] for area in sorted(public_counts)],
+        "administrativeSources": {
+            "namesArchive": "https://www.data.go.kr/data/15136373/fileData.do",
+            "namesAsOf": source["metadata"]["baseDate"],
+            "formerlyGwangjuAndJeonnam": "https://www.gwangju.go.kr/contentsView.do?pageId=jngj122",
+            "incheonReorganization": "https://www.incheon.go.kr/IC01070101",
+            "currentIncheonAdministration": "https://www.incheon.go.kr/IC040102",
+        },
     }
 
 
