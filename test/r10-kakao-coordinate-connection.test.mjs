@@ -56,6 +56,40 @@ test('same-address in-flight requests share exactly one reservation and REST cal
  const f=fixture({ledger,enabled:'1',reply:async url=>{await gate;return {ok:true,json:async()=>body(url.searchParams.get('query'))};}});
  const a=f.service.lookup('경기도 오산시 원동 18'),b=f.service.lookup('경기도  오산시 원동 18');await new Promise(r=>setTimeout(r,10));release();await Promise.all([a,b]);assert.equal(f.calls.length,1);assert.equal(f.store.snapshot().used,1);
 });
+
+test('the provider queue blocks its next request until a delayed reply body is validated',async()=>{
+ let release,headersArrived;
+ const bodyGate=new Promise(resolve=>release=resolve),headers=new Promise(resolve=>headersArrived=resolve);
+ const ledger=createKakaoGeocodeLedger();ledger.diagnosticPassed=true;
+ const f=fixture({ledger,enabled:'1',reply:async()=>{
+  headersArrived();
+  return {ok:true,status:200,json:async()=>{await bodyGate;return {documents:null};}};
+ }});
+ const first=assert.rejects(f.service.lookup('경기도 오산시 합성로 11',{mode:'address'}),/KAKAO_RESPONSE_INVALID/);
+ await headers;
+ const next=assert.rejects(f.service.lookup('경기도 오산시 합성로 12',{mode:'address'}),/GEOCODE_AUTOMATICALLY_BLOCKED/);
+ try{
+  await new Promise(resolve=>setTimeout(resolve,280));
+  assert.equal(f.calls.length,1);
+ }finally{release();}
+ await Promise.all([first,next]);assert.equal(f.calls.length,1);assert.equal(f.store.snapshot().blocked,true);
+});
+
+test('queued work cannot reach the provider after a quota rejection or client cancellation',async()=>{
+ let release,headersArrived;
+ const response=new Promise(resolve=>release=resolve),headers=new Promise(resolve=>headersArrived=resolve);
+ const ledger=createKakaoGeocodeLedger();ledger.diagnosticPassed=true;
+ const f=fixture({ledger,enabled:'1',reply:async()=>{headersArrived();return response;}});
+ const first=assert.rejects(f.service.lookup('경기도 오산시 합성로 11',{mode:'address'}),error=>error.providerHttp===429);
+ await headers;
+ let cancelled=false;
+ const second=assert.rejects(f.service.lookup('경기도 오산시 합성로 12',{mode:'address',assertCurrent:()=>{
+  if(cancelled)throw Object.assign(Error('STAGE_ADDRESS_CANCELLED'),{code:'STAGE_ADDRESS_CANCELLED'});
+ }}),/STAGE_ADDRESS_CANCELLED/);
+ await new Promise(resolve=>setImmediate(resolve));cancelled=true;
+ release(new Response(null,{status:429}));
+ await Promise.all([first,second]);assert.equal(f.calls.length,1);assert.equal(f.store.snapshot().blocked,true);
+});
 test('daily100 cap survives process replacement and counts diagnostic reservations',async()=>{
  const ledger=createKakaoGeocodeLedger();ledger.diagnosticPassed=true;ledger.days['2026-11-03']=100;ledger.used=100;
  const f=fixture({ledger,enabled:'1'});await assert.rejects(f.service.lookup('경기도 오산시 원동 18'),/GEOCODE_DAILY_LIMIT/);assert.equal(f.calls.length,0);assert.equal(f.store.snapshot().used,100);
