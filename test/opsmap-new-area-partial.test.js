@@ -12,7 +12,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsNotes,logisticsWorkCells,logisticsExport,logisticsCost,
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsNotes,logisticsWorkCells,logisticsExport,logisticsCost,logisticsExactMatch,
     logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
@@ -82,6 +82,25 @@ test('logistics only shows six result cells and keeps Jeju exclusion separate fr
   const rejected=f.logisticsRow(jeju);
   assert.match(rejected,/<\/details><\/td><td><\/td><td>배송불가<\/td><td><\/td><td><\/td>\s*<td><\/td>/u);
   assert.doesNotMatch(rejected,/250,000|상세에만 표시|직선거리 420m/u);
+});
+
+test('logistics finds an exact operating address without a verified pin, but holds shared or changed addresses',()=>{
+  const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true});
+  const store={customerCode:'S271884',customerName:'등록 매장',address:'대전 서구 사마7길 5 (도마동)',
+    coordinateStatus:'MISSING',raw:{nationalRegistry:true,centerGroup:'osan'},staffRegistrationOnly:true};
+  const operating={latest:new Map([[store.customerCode,'2026-12-03']])};
+  f.setup([store]);f.generation('a'.repeat(64));f.publishNationwide([store],'a'.repeat(64));f.operating(operating);
+  const query={address:'대전광역시 서구 사마7길 5'};
+  assert.equal(f.logisticsExactMatch(query).customerCode,store.customerCode);
+  assert.equal(f.logisticsExactMatch({...query,address:query.address+' 305호'}),null);
+  assert.equal(f.logisticsExactMatch(query,{lookupState:'USER_SELECTED_LOCATION'}),null);
+  assert.equal(f.logisticsExactMatch({address:store.customerCode}).customerCode,store.customerCode);
+  assert.equal(f.logisticsExactMatch({address:'대전 동구 사마7길 5'}),null);
+  const sameBuilding={...store,customerCode:'S271885'};
+  f.publishNationwide([store,sameBuilding],'b'.repeat(64));
+  assert.equal(f.logisticsExactMatch(query).conflict,true);
+  f.publishNationwide([{...store,addressChanged:true}],'c'.repeat(64));
+  assert.equal(f.logisticsExactMatch(query).conflict,true);
 });
 
 test('500 m includes an undelivered fixed registration and preserves legacy exclusions',()=>{

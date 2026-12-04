@@ -67,6 +67,46 @@ function exactStoredAddress(row, index, distanceKm) {
   return store.address;
 }
 
+function exactVerifiedStore(row,index,physicalAddress) {
+  if (row.logisticsExactStoreConflict||row.lookupState==='USER_SELECTED_LOCATION'||row.candidates?.length) return null;
+  const requestedCode=customerCodeInput(row);
+  const match=row.logisticsExactStore;
+  if (match && /^[A-Z]\d{1,20}$/.test(match.customerCode||'') && addressRegion(match.address) &&
+      (!requestedCode||requestedCode===match.customerCode) && (!row.customerCode||row.customerCode===match.customerCode)) {
+    return match;
+  }
+  return physicalAddress&&requestedCode ? index.byCode.get(requestedCode) : null;
+}
+
+function storeWeekdayEvidence(schedule) {
+  const saturday=schedule.byDay.find(day=>day.key==='Sat');
+  return {storeWeekdays:schedule.days,weekdayRoutes:schedule.byDay.filter(day=>day.route)
+    .map(day=>({day:day.label,vehicle:day.route})),saturdayStatus:saturday?.status??'UNKNOWN'};
+}
+
+function exactDispatchCandidate(store,assignment,source,point) {
+  const center=assignment?.baseVehicleGroup;
+  const vehicle=projectFixedWeekdayValue(assignment?.baseVehicle,true);
+  if (!centers.has(center)||centers.has(store.center)&&store.center!==center||
+      assignment.baseVehicleSource!=='FIXED_DISPATCH_PRIMARY'||assignment.baseVehicleState!=='VERIFIED_MASTER'||
+      assignment.baseVehicleVersion!==source.version||assignment.baseVehicleStale||
+      !/^(?:[1-9]\d{0,11}|(?:용|척)\d{1,5})$/.test(vehicle)) return null;
+  const schedule=fixedDeliveryWeekdays(assignment,{source});
+  const evidence=storeWeekdayEvidence(schedule);
+  const routeWeekdays=evidence.weekdayRoutes.filter(day=>day.vehicle===vehicle).map(day=>day.day);
+  const count=schedule.status==='VERIFIED'?schedule.days.length:null;
+  const reviewReasons=[];
+  if (!routeWeekdays.length) reviewReasons.push('기준호차의 담당 배송요일 확인 필요');
+  if (schedule.unconfirmedDays.length) reviewReasons.push('일부 요일 배정 미확인');
+  return {
+    key:center+':'+vehicle,center,centerLabel:centerLabels[center],vehicle,weekdays:schedule.days,count,
+    frequency:count===null?'':'주 '+count+'회',cycle:count===null?'':cycleLabel(schedule.days),
+    routeWeekdays,...evidence,exactAddressMatch:true,territoryQualified:true,reviewReasons,referenceAddress:store.address,
+    nearestStore:store.customerName||'',nearestStoreCode:store.customerCode,
+    distanceMeters:point?.distanceMeters??null,lat:point?.lat??null,lng:point?.lng??null
+  };
+}
+
 function isJejuDelivery(row, exactAddress = row.logisticsExactRegisteredAddress) {
   return row.logisticsOperationalExclusion === '제주도' ||
     [exactAddress,row.officialRoad,row.officialLot,row.resolvedAddress,row.address,row.originalAddress]
@@ -124,6 +164,7 @@ function collectCandidates(point, evidence, distanceKm, outside, exactAddress) {
       centersByScope.get(scopeRank).add(center);
     }
     const schedule = fixedDeliveryWeekdays(assignment, {source});
+    const weekdayEvidence = storeWeekdayEvidence(schedule);
     const primary = assignment.baseVehicleState === 'VERIFIED_MASTER'
       ? projectFixedWeekdayValue(assignment.baseVehicle, true)
       : '';
@@ -147,7 +188,7 @@ function collectCandidates(point, evidence, distanceKm, outside, exactAddress) {
         frequency:count === null ? '' : '주 ' + count + '회', cycle:count === null ? '' : cycleLabel(weekdays),
         distanceMeters:Math.round(km * 1000), nearestStore:store.customerName || '',
         nearestStoreCode:store.customerCode, lat:store.lat, lng:store.lng, reviewReasons,
-        referenceAddress:store.address,
+        referenceAddress:store.address,routeWeekdays:weekdays,...weekdayEvidence,
         scopeRank, km, primary:vehicle === primary };
       const old = candidates.get(key);
       if (!old || compareCandidates(candidate, old) < 0) candidates.set(key, candidate);
@@ -185,8 +226,10 @@ export function reviewLogisticsRow(row, evidence = {}, {
   const shared = [];
   const queryConfirmed = row.lookupStatus === 'SUCCESS' && isPoint(row) && !row.candidates?.length;
   const hasLocations = typeof evidence.locationIndex?.query === 'function' && typeof distanceKm === 'function';
-  const logisticsExactRegisteredAddress = queryConfirmed && hasLocations
+  const physicalAddress = queryConfirmed && hasLocations
     ? exactStoredAddress(row, evidence.locationIndex, distanceKm) : '';
+  const exactStore=exactVerifiedStore(row,evidence.locationIndex,physicalAddress);
+  const logisticsExactRegisteredAddress=exactStore?.address||'';
   if (isJejuDelivery(row,logisticsExactRegisteredAddress)) return {
     ...row, logisticsJejuExcluded:true, logisticsOutside:false, logisticsCandidates:[], logisticsSharedReasons:[],
     logisticsExactRegisteredAddress:'', logisticsSourceVersion:sourceVersion, logisticsSelected:'',
@@ -195,17 +238,23 @@ export function reviewLogisticsRow(row, evidence = {}, {
   };
   const excluded = row.logisticsOperationalExclusion;
   const outside = queryConfirmed && excluded === '배송동선 맞지않음';
-  if (!queryConfirmed) shared.push(row.reason || '주소 위치 확인 필요');
-  if (row.lookupState === 'USER_SELECTED_LOCATION') shared.push('직접 지정한 위치의 주소 확인 필요');
-  if (row.facility) shared.push('특수시설의 차량 진입 확인 필요');
-  if (queryConfirmed && excluded && !outside)
-    shared.push('기존 배송 제외 규칙 확인 · ' + excluded);
-  if (!operatingComplete && !outside) shared.push('최근 90일 야간 확정배차 기간 확인 필요');
-
   const source = evidence.source;
   const currentMaster = /^[a-f0-9]{64}$/.test(source?.version || '') && !source?.stale && !source?.lastError;
-  let logisticsCandidates = [];
-  if (queryConfirmed) {
+  const physicalPoint=physicalAddress&&evidence.locationIndex.byCode.get(exactStore?.customerCode);
+  const exactCandidate=exactStore&&currentMaster&&!outside
+    ? exactDispatchCandidate(exactStore,evidence.assignments?.get(exactStore.customerCode),source,
+      physicalPoint&&{lat:physicalPoint.lat,lng:physicalPoint.lng,distanceMeters:Math.round(distanceKm(row,physicalPoint)*1000)}) : null;
+  if (row.logisticsExactStoreConflict) shared.push('일치하는 등록 매장 또는 주소 변경 내역 확인 필요');
+  if (!queryConfirmed&&!exactCandidate) shared.push(row.reason || '주소 위치 확인 필요');
+  if (row.lookupState === 'USER_SELECTED_LOCATION') shared.push('직접 지정한 위치의 주소 확인 필요');
+  if (row.facility) shared.push('특수시설의 차량 진입 확인 필요');
+  if ((queryConfirmed||exactStore) && excluded && !outside)
+    shared.push('기존 배송 제외 규칙 확인 · ' + excluded);
+  if (!operatingComplete && !outside && !exactCandidate) shared.push('최근 90일 야간 확정배차 기간 확인 필요');
+
+  let logisticsCandidates = exactCandidate?[exactCandidate]:[];
+  if (exactStore&&!exactCandidate&&!outside) shared.push('등록 매장의 기준호차 확인 필요');
+  if (queryConfirmed&&!exactCandidate) {
     if (!currentMaster) shared.push('최신 기준호차 원장 확인 필요');
     if (!hasLocations) shared.push('인접 운영 매장 좌표 확인 필요');
     if (hasLocations && currentMaster) {
@@ -218,13 +267,15 @@ export function reviewLogisticsRow(row, evidence = {}, {
         shared.push('동일 시·군·구의 운영 호차 확인 필요');
     }
   }
-  const preferred = logisticsCandidates.find(candidate => candidate.territoryQualified);
+  const preferred = !row.logisticsExactStoreConflict&&(!exactStore||exactCandidate||outside)
+    ? logisticsCandidates.find(candidate => candidate.territoryQualified) : null;
   return selectLogisticsCandidate({...row,logisticsCandidates,logisticsSharedReasons:shared,logisticsOutside:outside,logisticsJejuExcluded:false,
     logisticsExactRegisteredAddress,logisticsSourceVersion:sourceVersion}, preferred?.key || '');
 }
 
 export function selectLogisticsCandidate(row, key) {
   if (row.logisticsJejuExcluded) return row;
+  if (row.logisticsExactStoreConflict) key='';
   const selected = row.logisticsCandidates?.find(candidate => candidate.key === key);
   if (key && (!selected || row.logisticsOutside && !selected.territoryQualified)) return row;
   const reasons = [...new Set([...(row.logisticsSharedReasons || []), ...(selected?.reviewReasons || [])])];
@@ -242,9 +293,11 @@ export function applyLogisticsCharterRate(row, estimator) {
     Number.isSafeInteger(route.count) && route.count > 0;
   const normal = row.reviewStatus === 'READY' && route?.count === 3;
   const outside = row.reviewStatus === 'OUTSIDE' && row.logisticsOutside;
-  const availableForReview = verifiedRoute && !row.logisticsJejuExcluded && !isJejuDelivery(row) && (normal || outside);
+  const availableForReview = verifiedRoute && !row.logisticsExactStoreConflict && !row.logisticsJejuExcluded &&
+    !isJejuDelivery(row) && (normal || outside);
   const exactCode=customerCodeInput(row);
-  const address = exactCode ? row.logisticsExactRegisteredAddress : row.resolvedAddress || row.officialRoad || row.officialLot || row.address;
+  const address = row.logisticsExactRegisteredAddress ||
+    (!exactCode&&(row.resolvedAddress || row.officialRoad || row.officialLot || row.address));
   const charterRate = availableForReview && estimator && address ? estimator(address, route.center, {
     ...(!exactCode&&{officialRoad:row.officialRoad,officialLot:row.officialLot})
   }) : null;

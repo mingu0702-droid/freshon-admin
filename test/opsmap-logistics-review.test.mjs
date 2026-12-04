@@ -286,6 +286,93 @@ test('an exact registered code uses its own verified address for pricing',()=>{
   assert.equal(applyLogisticsCharterRate(wrong,()=>assert.fail('another store must not supply the quote')).logisticsEstimateAmount,null);
 });
 
+test('an exact operating address keeps the verified store schedule with or without map coordinates',()=>{
+  const address='대전 서구 사마7길 5 (도마동)';
+  const matched={customerCode:'S271884',customerName:'기존 매장',address,center:'osan'};
+  const weekdays={Mon:'124',Tue:'124',Wed:'124',Thu:'124',Fri:'124',Sat:'125'};
+  const official=evidence([], [assignment(matched.customerCode,'124',weekdays)]);
+  const result=reviewLogisticsRow({address,lookupStatus:'DEFERRED',lookupState:'SOURCE_NOT_COVERED',
+    customerCode:matched.customerCode,logisticsExactStore:matched},official,{operatingComplete:false});
+  assert.equal(result.reviewStatus,'READY');
+  assert.equal(result.logisticsSelected,'osan:124');
+  assert.equal(result.logisticsExactRegisteredAddress,address);
+  const [route]=result.logisticsCandidates;
+  assert.equal(route.exactAddressMatch,true);
+  assert.equal(route.referenceAddress,address);
+  assert.equal(route.center,'osan');
+  assert.equal(route.frequency,'주 6회');
+  assert.equal(route.cycle,'월~토');
+  assert.deepEqual(route.routeWeekdays,['월','화','수','목','금']);
+  assert.deepEqual(route.weekdayRoutes,[...route.routeWeekdays.map(day=>({day,vehicle:'124'})),{day:'토',vehicle:'125'}]);
+  assert.deepEqual([route.lat,route.lng,route.distanceMeters],[null,null,null]);
+  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('verified six-trip store must not quote')).logisticsEstimateAmount,null);
+
+  const located=store(matched.customerCode,0,{address,customerName:matched.customerName});
+  const checked=reviewLogisticsRow({...addressed,address,customerCode:matched.customerCode,logisticsExactStore:matched},
+    evidence([located],[assignment(matched.customerCode,'124',weekdays)]));
+  assert.equal(checked.reviewStatus,'READY');
+  assert.equal(checked.logisticsCandidates[0].frequency,'주 6회');
+  assert.deepEqual([checked.logisticsCandidates[0].lat,checked.logisticsCandidates[0].lng,
+    checked.logisticsCandidates[0].distanceMeters],[located.lat,located.lng,0]);
+});
+
+test('an ordinary nearby recommendation keeps the selected route schedule separate from another Saturday route',()=>{
+  const weekdays={Mon:'124',Tue:'124',Wed:'124',Thu:'124',Fri:'124',Sat:'125'};
+  const result=reviewLogisticsRow(addressed,evidence([store('S10001',500)],
+    [assignment('S10001','124',weekdays)]));
+  assert.equal(result.reviewStatus,'READY');
+  assert.equal(result.logisticsSelected,'osan:124');
+  assert.equal(result.logisticsCandidates[0].exactAddressMatch,undefined);
+  assert.equal(result.logisticsCandidates[0].frequency,'주 5회');
+  assert.equal(result.logisticsCandidates[0].cycle,'월~금');
+  assert.equal(selectLogisticsCandidate(result,'osan:125').logisticsSelected,'osan:125');
+});
+
+test('conflicting matched addresses keep nearby schedules as references without a selection or price',()=>{
+  const address=addressed.address;
+  const match={customerCode:'S10001',customerName:'등록 매장',address,center:'osan'};
+  const input={...addressed,logisticsExactStore:match,logisticsExactStoreConflict:true};
+  const result=reviewLogisticsRow(input,evidence([store('S10001',50)],
+    [assignment('S10001','124',{Mon:'124',Wed:'124',Fri:'124'})]));
+  assert.equal(result.reviewStatus,'REVIEW');
+  assert.equal(result.logisticsSelected,'');
+  assert.match(result.reviewReason,/등록 매장 또는 주소 변경/);
+  assert.equal(result.logisticsCandidates[0].vehicle,'124');
+  assert.equal(selectLogisticsCandidate(result,'osan:124').logisticsSelected,'');
+  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('address conflict cannot use a rate')).logisticsEstimateAmount,null);
+});
+
+test('an exact address with incomplete or mismatched fixed data exposes only verified fields',()=>{
+  const address='대전 서구 사마7길 5 (도마동)';
+  const customerCode='S271884';
+  const input={address,lookupStatus:'DEFERRED',customerCode,logisticsExactStore:{address,customerCode,center:'osan'}};
+  const fixed=assignment(customerCode,'124',{Mon:'124',Tue:'124',Wed:'124',Thu:'124',Fri:'124',Sat:''});
+  const partial=reviewLogisticsRow(input,evidence([], [fixed]));
+  assert.equal(partial.reviewStatus,'REVIEW');
+  assert.equal(partial.logisticsSelected,'osan:124');
+  assert.equal(partial.logisticsCandidates[0].exactAddressMatch,true);
+  assert.equal(partial.logisticsCandidates[0].count,null);
+  assert.deepEqual(partial.logisticsCandidates[0].routeWeekdays,['월','화','수','목','금']);
+  assert.match(partial.reviewReason,/일부 요일 배정 미확인/);
+  const mismatch=reviewLogisticsRow(input,evidence([],[{...fixed,baseVehicleGroup:'yeongnam'}]));
+  assert.equal(mismatch.reviewStatus,'REVIEW');
+  assert.deepEqual(mismatch.logisticsCandidates,[]);
+});
+
+test('an exact address can preserve a verified contract route with complete weekday evidence',()=>{
+  for(const vehicle of ['용01','척01']){
+    const address=addressed.address;
+    const customerCode='S10001';
+    const match={address,customerCode,center:'osan'};
+    const result=reviewLogisticsRow({address,lookupStatus:'DEFERRED',logisticsExactStore:match},
+      evidence([], [assignment(customerCode,vehicle,{Mon:vehicle,Wed:vehicle,Fri:vehicle})]));
+    assert.equal(result.reviewStatus,'READY');
+    assert.equal(result.logisticsSelected,'osan:'+vehicle);
+    assert.equal(result.logisticsCandidates[0].exactAddressMatch,true);
+    assert.equal(result.logisticsCandidates[0].cycle,'월수금');
+  }
+});
+
 test('verified route with no revealed weekdays remains selectable for review with no zero count',()=>{
   const review = reviewLogisticsRow(addressed,evidence([store('S10001',20)],[
     assignment('S10001','101',{Mon:'',Tue:''})
