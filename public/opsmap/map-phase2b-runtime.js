@@ -6253,25 +6253,6 @@
     return selectLatestRoute();
   }
 
-  let excelLoad;
-  function loadExcelExporter() {
-    if (window.XLSX) return Promise.resolve(window.XLSX);
-    excelLoad ??= new Promise((resolve,reject)=>{
-      const script=document.createElement('script');
-      const finish=()=>{
-        clearTimeout(timeout);
-        script.remove();
-        if(window.XLSX?.utils)resolve(window.XLSX);
-        else reject(Error('EXCEL_EXPORT_UNAVAILABLE'));
-      };
-      const timeout=setTimeout(finish,10000);
-      script.src=stageAddressBatchEnabled()?'/opsmap/vendor/xlsx.full.min.js':'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
-      script.onload=script.onerror=finish;
-      document.head.append(script);
-    }).catch(error=>{excelLoad=null;throw error;});
-    return excelLoad;
-  }
-
   function logisticsWorkCells(row) {
     const route=logisticsCandidate(row);
     return [route?.centerLabel||'',route?.vehicle||'',route?.frequency||'',route?.cycle||''];
@@ -6281,10 +6262,10 @@
     return row.reviewReason|| (logisticsCandidate(row)?'':'호차 또는 위치 확인 필요');
   }
 
-  function logisticsWorkbook(excel,rows) {
-    const headings=['순번','입력 주소','검색 주소',...areaBatchHeadings.logistics.slice(2),'고객정보',
+  function logisticsExport(rows) {
+    const detailHeadings=['순번','입력 주소','검색 주소',...areaBatchHeadings.logistics.slice(2),'고객정보',
       '근거 매장 고객코드','배차표 기준일·확인 상태','호차 후보'];
-    const records=rows.map((row,index)=>{
+    const detailRows=rows.map((row,index)=>{
       const route=logisticsCandidate(row);
       const candidateDetails=(row.logisticsCandidates||[]).map(item=>
         [item.centerLabel,item.vehicle,item.frequency||'요일 미확인',item.cycle,item.nearestStore,
@@ -6294,40 +6275,43 @@
         logisticsNotes(row),row.originalCustomer??row.customer??'',route?.nearestStoreCode||row.nearestStoreCode||'',
         MapPeriodUi.areaDispatchReference(row),candidateDetails.join(' / ')];
     });
-    const book=excel.utils.book_new();
-    const sheet=excel.utils.aoa_to_sheet([headings,...records]);
-    sheet['!cols']=[6,36,36,14,13,14,14,25,10,42,24,16,28,64].map(wch=>({wch}));
-    excel.utils.book_append_sheet(book,sheet,'순증물류비검토');
-    return book;
+    return {detailHeadings,detailRows};
   }
 
   async function exportNewArea(format) {
     if (!canExportNewArea())return;
     const workflow=newAreaWorkflow;
     if(workflow==='area'&&!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
+    if(workflow==='logistics'&&format!=='xlsx')return;
     const batch=state.newAreaResults,owner=newAreaBatch;
     const results=newAreaExportRows(), date=$('#newAreaApplyDate').value;
-    let excel;
+    const current=()=>state.newAreaResults===batch&&owner===newAreaBatch&&workflow===newAreaWorkflow&&
+      canExportNewArea()&&$('#newAreaApplyDate').value===date;
+    const records=workflow==='logistics'?logisticsExport(results):{
+      detailHeadings:MapPeriodUi.areaExportHeadings, detailRows:MapPeriodUi.areaExportRows(results,date)
+    };
+    let file;
     if(format==='xlsx'){
-      try{excel=await loadExcelExporter();}
-      catch{
-        if(state.newAreaResults===batch)$('#newAreaBatchStatus').textContent='Excel 내보내기를 불러오지 못했습니다. 다시 시도하거나 CSV를 이용해 주세요.';
+      try{
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261205-format');
+        if(!current())return;
+        const lookupDate=results.find(row=>row.rangeEnd)?.rangeEnd || state.rangeEnd;
+        file=await buildOpsmapResultsXlsx({workflow,lookupDate,applyDate:date,...records});
+      }catch{
+        if(current())$('#newAreaBatchStatus').textContent='Excel 파일을 만들지 못했습니다. 다시 시도해 주세요.';
         return;
       }
+    }else{
+      const csv=[records.detailHeadings,...records.detailRows]
+        .map(line=>line.map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+      file={blob:new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}),filename:'신규권역판정.csv'};
     }
-    if(state.newAreaResults!==batch||owner!==newAreaBatch||workflow!==newAreaWorkflow||!canExportNewArea()||$('#newAreaApplyDate').value!==date)return;
-    if(workflow==='logistics'){
-      if(excel)excel.writeFile(logisticsWorkbook(excel,results),'순증물류비검토.xlsx');
-      return;
-    }
-    const rows=MapPeriodUi.areaExportRows(results,date).map(values=>
-      Object.fromEntries(MapPeriodUi.areaExportHeadings.map((key,i)=>[key,values[i]])));
-    if (excel) {
-      const book = excel.utils.book_new(); excel.utils.book_append_sheet(book, excel.utils.json_to_sheet(rows), "신규권역판정"); excel.writeFile(book, "신규권역판정.xlsx"); return;
-    }
-    const columns = Object.keys(rows[0]);
-    const csv = [columns, ...rows.map((row) => columns.map((column) => row[column]))].map((line) => line.map((value) => `"${String(value ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
-    const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob(["\ufeff", csv], { type: "text/csv;charset=utf-8" })); link.download = "신규권역판정.csv"; link.click(); URL.revokeObjectURL(link.href);
+    if(!current())return;
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(file.blob);
+    link.download=file.filename;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),0);
   }
 
   let periodViewState = "loading";

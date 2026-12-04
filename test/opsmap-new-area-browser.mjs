@@ -25,6 +25,8 @@ app.post('/api/map-phase2b/private/stage-address-evidence',express.json(),(req,r
     {address:'합성 공식 후보 하나',lat:37.2,lng:127},{address:'합성 공식 후보 둘',lat:37.3,lng:127.1}
   ]}))});
 });
+app.get('/opsmap/vendor/xlsx-populate-no-encryption.min.js',(_req,res)=>
+  res.sendFile(path.resolve('node_modules/xlsx-populate/browser/xlsx-populate-no-encryption.min.js')));
 app.use('/opsmap',express.static(base));
 app.use(express.static(base));
 const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
@@ -73,7 +75,14 @@ try{
     assert.match(csvText,/2026-09-24 · 최신 배정 미확인/);
     assert.doesNotMatch(csvText,/(?:30|40|50)km/);
     const excelPending=page.waitForEvent('download');await page.locator('#exportNewAreaExcel').click();const excel=await excelPending;await excel.saveAs(path.join(artifacts,'result-'+width+'.xlsx'));
-    const book=XLSX.readFile(path.join(artifacts,'result-'+width+'.xlsx'));const cells=XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]],{header:1});assert.equal(cells.length,4);assert.equal(cells[1][0],'S990001');assert.equal(cells[1][2],'O');assert.match(cells[1][cells[0].indexOf('판정 근거')],/500m 이내/);
+    const book=XLSX.readFile(path.join(artifacts,'result-'+width+'.xlsx'));
+    assert.deepEqual(book.SheetNames,['결과','상세 근거']);
+    const summary=XLSX.utils.sheet_to_json(book.Sheets['결과'],{header:1,range:3});
+    assert.deepEqual(summary[0],['순번','주소','판정','최근접 매장','기준호차','직선거리','배송요일','사유']);
+    assert.equal(summary[1][1],'S990001');
+    const cells=XLSX.utils.sheet_to_json(book.Sheets['상세 근거'],{header:1,range:3});
+    assert.equal(cells.length,4);assert.equal(cells[1][0],'S990001');assert.equal(cells[1][2],'O');
+    assert.match(cells[1][cells[0].indexOf('판정 근거')],/500m 이내/);
     assert.equal(cells[1][cells[0].indexOf('배차표 기준일·확인 상태')],'배차표 기준일 2026-09-24 · 최신 배정 미확인');
     assert(cells[0].every(heading=>!/(?:30|40|50)km/.test(heading)));
     await page.locator('[data-judged="1"]').click();assert.equal(await page.locator('#manualLabel').inputValue(),'대구광역시 동구 합성로 2');assert.equal(await page.locator('#manualLat').inputValue(),'');
