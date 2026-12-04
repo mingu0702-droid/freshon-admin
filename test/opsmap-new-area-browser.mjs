@@ -42,7 +42,7 @@ try{
   await page.addScriptTag({path:path.resolve('node_modules/xlsx/dist/xlsx.full.min.js')});
   const runtime=fs.readFileSync(path.join(base,'map-phase2b-runtime.js'),'utf8')
     .replace('function stageAddressBatchEnabled(){return ','function stageAddressBatchEnabled(){return window.__stageChoiceFixture||');
-  await page.addScriptTag({content:runtime.replace('\n  initVehicles();',`\n  window.newAreaBrowser={setup(){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';},setJudge:fn=>judgeNewAreaRow=fn,realJudge:judgeNewAreaRow,enableMapClick(){state.map={};$('#map').onclick=()=>searchTemporaryClick?.({latLng:{getLat:()=>37.2,getLng:()=>127}});}};\n  initVehicles();`)});
+  await page.addScriptTag({content:runtime.replace('\n  initVehicles();',`\n  window.newAreaBrowser={setup(){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';},setJudge:fn=>judgeNewAreaRow=fn,realJudge:judgeNewAreaRow,enableMapClick(){state.map={};$('#map').onclick=()=>searchTemporaryClick?.({latLng:{getLat:()=>37.2,getLng:()=>127}});},changeFixedVersion(){baseVehicleMeta={...baseVehicleMeta,version:'e'.repeat(64)};window.dispatchEvent(new Event('map-fixed-master-ready'));}};\n  initVehicles();`)});
   await page.waitForFunction(()=>window.MapUiLocalBridge?.stores().length===1&&!!window.MapUiLocalBridge.fixedTerritoryMasterState()?.version);
   await page.addScriptTag({path:path.join(base,'map-approved-shell-candidate.js')});
   await page.evaluate(()=>window.newAreaBrowser.setup());
@@ -56,6 +56,7 @@ try{
     assert.match(await page.locator('#newAreaBatchResults').innerText(),/배송 가능 \(O\)/);
     assert.doesNotMatch(await page.locator('#newAreaBatchResults').innerText(),/(?:30|40|50)km|참고 배차호차/);
     assert.match(await page.locator('#newAreaBatchResults [data-area-nearest-weekdays]').first().innerText(),/101호 월 122호 수/);
+    await page.getByText('조회 근거',{exact:true}).first().click();
     assert.match(await page.locator('#newAreaBatchResults [data-area-fixed-weekdays]').first().innerText(),/월 수/);
     assert.equal(await page.locator('#newAreaBatchRadius').count(),0);
     assert.equal(await page.locator('#newAreaBatchResults [data-area-dispatch-reference]').first().innerText(),
@@ -136,7 +137,7 @@ try{
     await first.click();
     await page.locator('#map').click({position:{x:135,y:230}});
     await page.waitForFunction(()=>MapUiLocalBridge.state.newAreaResults[0]?.coordinateSource==='MAP_CLICK_TEMPORARY');
-    assert.match(await first.innerText(),/임시 위치 선택 · 배송판정 검토/);
+    assert.match(await page.locator('[data-area-index="0"]').innerText(),/임시 위치 선택 · 배송판정 검토/);
     await second.click();
     await control.getByRole('button',{name:'합성 후보 둘'}).click();
     assert.equal(await page.evaluate(()=>MapUiLocalBridge.state.newAreaResults[1]?.resolvedAddress),'합성 후보 둘');
@@ -162,7 +163,7 @@ try{
     await page.screenshot({path:path.join(artifacts,'manual-results-'+width+'.png'),fullPage:true});
     await page.locator('#clearNewAreaBatch').click();
   }
-  // The Stage list is initially built in a fragment and moved into the live dialog.
+  // Verify pending address choices in live, incrementally rendered table rows.
   await page.setViewportSize({width:1440,height:1000});
   await page.evaluate(()=>{window.__stageChoiceFixture=true;});
   await page.locator('#newAreaBatchInput').fill('경기도 화성시 합성로 2\n경기도 화성시 합성로 3');
@@ -174,6 +175,10 @@ try{
   await visibleChoice.waitFor();
   assert.match(await visibleChoice.innerText(),/사용자가 지정한 임시 위치.*검토 필요/s);
   assert.equal(await page.locator('#newAreaBatchResults [data-area-index="1"][data-location-state="CANDIDATE_REVIEW"]').count(),1);
+  await page.evaluate(()=>newAreaBrowser.changeFixedVersion());
+  assert.equal(await page.locator('#newAreaRecheck').isVisible(),true);
+  assert.equal(await page.locator('#exportNewAreaExcel').isDisabled(),true);
+  assert.equal(await page.locator('#newAreaBatchResults tr').count(),2);
   result.stageChoiceVisible=true;
   result.cancelRerun=true;result.failedAndPendingOnly=true;assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);result.externalRequests=0;result.artifacts=artifacts;console.log(JSON.stringify(result));
 }catch(error){await page?.screenshot({path:path.join(artifacts,'failure.png'),fullPage:true});console.error(JSON.stringify({artifacts,errors}));throw error;}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

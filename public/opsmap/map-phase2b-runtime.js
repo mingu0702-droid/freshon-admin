@@ -5502,10 +5502,10 @@
     logistics:['순번','입력 주소','검색 주소','담당 물류센터','배송예정 호차','배송가능횟수','배송주기','최근접 운영 매장','직선거리','비고 및 검토 사유']
   };
   const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
-  const logisticsFixedVersion=()=>JSON.stringify([baseVehicleMeta?.version,baseVehicleMeta?.checkedAt,baseVehicleMeta?.stale,baseVehicleMeta?.lastError]);
+  const newAreaFixedVersion=()=>JSON.stringify([baseVehicleMeta?.version,baseVehicleMeta?.checkedAt,baseVehicleMeta?.stale,baseVehicleMeta?.lastError]);
   const newAreaBatchStale=()=>Boolean(newAreaBatch&&
     (newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
-      (newAreaWorkflow==='logistics'&&newAreaBatch.fixedVersion!==undefined&&newAreaBatch.fixedVersion!==logisticsFixedVersion())));
+      (newAreaBatch.fixedVersion!==undefined&&newAreaBatch.fixedVersion!==newAreaFixedVersion())));
   function reviewLogisticsResult(row,evidence){
     const operating=usesNightDispatchOperating();
     return logisticsEngine.reviewLogisticsRow(row,operating?evidence:{},{
@@ -5750,7 +5750,8 @@
     const pointLabel={OFFICIAL_PUBLIC_PARCEL:'공식 필지 대표점',OFFICIAL_PUBLIC_ADDRESS:'공식 주소 대표점',
       OFFICIAL_PUBLIC_BUILDING:'공식 자료 건물 위치',MAP_CLICK_TEMPORARY:'지도에서 직접 선택한 임시 위치'}[row.coordinateSource];
     const located=row.lookupStatus==='SUCCESS'&&Number.isFinite(row.lat)&&Number.isFinite(row.lng);
-    const locationLabel=areaLocationLabels[row.lookupState];
+    const locationLabel=row.userSelectedLocation||row.lookupState==='USER_SELECTED_LOCATION'
+      ?areaLocationLabels.USER_SELECTED_LOCATION:pointLabel||areaLocationLabels[row.lookupState];
     const canLookUp=stageAddressBatchEnabled()&&row.lookupState==='SOURCE_NOT_COVERED'&&unifiedAddressQuery(row.address)&&
       completeAddressRegion(NewAreaRequests.addressQuery(row.address))&&NewAreaRequests.addressQueries(row.address).length===1&&
       window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true;
@@ -5759,7 +5760,7 @@
       <td><button type="button" class="judgeCard batchResult" data-judged="${index}" aria-label="${index+1}번 ${located?'지도 보기':'위치 확인'}">${index+1}</button></td>
       <td>${esc(row.originalAddress??row.address)}${row.customer?`<div class="areaInquiryHint">${esc(row.customer)}</div>`:''}</td>
       <td>${esc(row.resolvedAddress||row.officialRoad||'—')}
-        ${locationLabel?`<div class="areaInquiryHint" data-area-location-label>${esc(pointLabel||locationLabel)}</div>`:''}</td>
+        ${locationLabel?`<div class="areaInquiryHint" data-area-location-label>${esc(locationLabel)}</div>`:''}</td>
       ${fields.values}<td>${fields.notes}
       ${canLookUp?'<button type="button" class="tiny" data-area-provider>외부 주소 1건 확인</button>':''}
       <details class="areaRowEdit"><summary>이 행 수정</summary><form>
@@ -6016,13 +6017,14 @@
       if(logistics){
         if(dispatchPending)await dispatchPending;
         if(!current())return;
-        owner.fixedVersion=logisticsFixedVersion();
+        owner.fixedVersion=newAreaFixedVersion();
         batch.evidence=newAreaEvidence();
-      }
+      }else if(!dispatchPending)owner.fixedVersion=newAreaFixedVersion();
       if (!current()) return;
       await Promise.all(Array.from({length:Math.min(3,indexes.length)},worker));
       if(dispatchPending&&!logistics)void dispatchPending.then(()=>{
         if(requestId!==newAreaRequestId||state.mode!=='BASE_60D'||sourceVersion!==newAreaSourceVersion()||judged!==newAreaBatch?.judged)return;
+        owner.fixedVersion=newAreaFixedVersion();
         const evidence=newAreaEvidence();
         if(evidence===batch.evidence)return;
         judged.forEach((row,index)=>{
