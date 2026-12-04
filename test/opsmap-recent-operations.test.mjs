@@ -919,14 +919,20 @@ test('checkpoint-only publication uses the compact encrypted ledger without rere
     if(name!=='current.json')return value?Response.json(value):new Response('',{status:404});
     return value?Response.json({sha,content:Buffer.from(JSON.stringify(value)).toString('base64')}):new Response('',{status:404});
   }});
-  const result=await syncStageRecentSource({store,source,checkpointOnly:true,
+  const options={store,source,checkpointOnly:true,
     receipt:{date:receiptDate,runId:'c'.repeat(64)},now:()=>Date.parse('2026-12-04T13:40:00Z'),
-    readScope:()=>assert.fail('checkpoint-only must not call the supplier')});
+    readScope:()=>assert.fail('checkpoint-only must not call the supplier')};
+  const result=await syncStageRecentSource(options);
   assert.equal(result.state,'PUBLISHED');
   assert.deepEqual(writes,['current.json']);
   const expected=normalizeRecentOperations({...mergeRecentOperations(original,date,resultDays),recovery:outcomes});
   assert.deepEqual((await store.read()).ledger,expected);
   assert.equal(records.get('current.json').version,(await sealRecentOperations(expected,key)).version);
+  assert.equal((await syncStageRecentSource(options)).state,'VERIFIED_NOOP');
+  assert.deepEqual(writes,['current.json']);
+  assert.deepEqual(result.scopes.map(scope=>[scope.centerKey,scope.state,scope.customers]),[
+    ['osan','VERIFIED',1],['yeongnam','NO_ACCEPTED_EVIDENCE',null],['honam','VERIFIED',1]
+  ]);
 });
 
 test('protects positive evidence before reading and again after the asynchronous read',async t=>{

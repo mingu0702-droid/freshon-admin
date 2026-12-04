@@ -158,7 +158,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     throw failure;
   }
-  async function confirmResult(date,night,runId,kind,result) {
+  async function confirmResult(date,night,runId,kind,result,prior) {
     let failure=error('OPSMAP_JOBS_RESULT_READBACK');
     for(const wait of [0,250,750]){
       if(wait)await delay(wait);
@@ -169,6 +169,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         if(job&&(finished.has(job.state)||job.state==='PENDING'&&result.state==='PENDING')){
           if(job.state===result.state&&job.error===result.error&&job.finishedAt===result.finishedAt&&
              job.retryAt===result.retryAt&&JSON.stringify(job.memory)===JSON.stringify(result.memory))return;
+          if(prior&&job.state===prior.state&&job.finishedAt===prior.finishedAt&&job.attempts===prior.attempts)continue;
           throw error('OPSMAP_JOBS_RESULT_READBACK');
         }
         failure=error('OPSMAP_JOBS_RESULT_READBACK');
@@ -220,11 +221,12 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         national.state==='RUNNING'&&oldLease?.kind==='national')){
       const committed=await readNationalCompletion(record.receipt);
       if(committed&&['VERIFIED_NOOP','PUBLISHED'].includes(committed.state)){
+        const prior={state:national.state,finishedAt:national.finishedAt,attempts:national.attempts};
         Object.assign(national,{state:committed.state,error:null,retryAt:null,
           finishedAt:Date.parse(committed.checkedAt),reconciledAt:now()});
         if(oldLease?.kind==='national')record.lease=null;
         await write(record,sha,night);
-        await confirmResult(date,night,record.receipt.runId,national.kind,national);
+        await confirmResult(date,night,record.receipt.runId,national.kind,national,prior);
         output(record.receipt.runId,national.kind,national.state,{reconciled:true,version:committed.version});
         return {nextAt:now()};
       }
@@ -232,8 +234,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     const checkpointRecovery=!night&&namespace==='primary-jobs'&&allowDeliveryCheckpointRecovery&&
       record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='recent-delivery'&&
-        ['INTERRUPTED','FAILED'].includes(job.state)&&!job.checkpointRecoveryAt&&
-        checkpointOnlyFailures.has(job.error));
+        (!job.checkpointRecoveryAt&&['INTERRUPTED','FAILED'].includes(job.state)&&checkpointOnlyFailures.has(job.error)||
+         job.checkpointRecoveryAt&&!job.checkpointVerificationAt&&job.state==='SOURCE_UNAVAILABLE'&&!job.error));
     if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly){
       const missed=night&&record.jobs[0].state==='PENDING';
       if(missed){
@@ -277,7 +279,10 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     record.lease=lease;
     const nationalRetry=next.kind==='national'&&next.attempts===1;
     next.state='RUNNING';
-    if(checkpointOnly)next.checkpointRecoveryAt=now();
+    if(checkpointOnly){
+      next.checkpointRecoveryAt??=now();
+      next.checkpointVerificationAt=now();
+    }
     else next.attempts=(next.attempts??0)+1;
     try{await write(record,sha,night);}
     catch(problem){

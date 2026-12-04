@@ -406,9 +406,15 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
                 attempt.attemptedOn===receipt.date).map(attempt=>({date:attempt.date,centerKey:attempt.centerKey,source:attempt.source,
                 state:attempt.state,attemptCount:[1,2,3].includes(attempt.attemptCount)?attempt.attemptCount:null,
                 nextEligibleOn:/^\d{4}-\d{2}-\d{2}$/.test(attempt.nextEligibleOn||'')?attempt.nextEligibleOn:null}));
+              const scopes=input.checkpointOnly&&Array.isArray(value.scopes)&&value.scopes.length<=3?
+                value.scopes.filter(scope=>fixedCenters.includes(scope?.centerKey)&&
+                  ['VERIFIED','NO_ACCEPTED_EVIDENCE'].includes(scope.state)).map(scope=>({
+                    centerKey:scope.centerKey,state:scope.state,customers:boundedCount(scope.customers,30_000)
+                  })):[];
               log(JSON.stringify({component:value.component,runId:receipt.runId,state:value.state,
                 endDate:/^\d{4}-\d{2}-\d{2}$/.test(value.endDate||'')?value.endDate:null,
                 ...(recovery.length?{recovery}:{}),
+                ...(scopes.length?{scopes}:{}),
                 error:/^(?:RECENT_OPERATIONS|FIXED_STORE)_[A-Z_]+$/.test(value.error||'')?value.error:null}));
             }
             if(value?.component==='opsmap-recent-orders-source' && value.runId===receipt.runId &&
