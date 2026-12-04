@@ -6,6 +6,7 @@ import {createRoadRouteService} from './opsmap-abc/roadRouteService.js';
 import {createProductionGeocodeBudgetGithubStore} from './opsmap-abc/manualPinGithubStore.js';
 import {stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
 import {readApprovedOsanRegistryRecoveryManifest} from './stageNationalRegistry.js';
+import {CHARTER_OWNER_PUBLISH_ROUTE} from './opsmapCharterPrivateArchive.js';
 
 const archiveRepo='https://api.github.com/repos/mingu0702-droid/freshon-cache';
 const archiveRoots={
@@ -81,7 +82,7 @@ export function primaryMapDispatch(operationalApp) {
       return next();
     }
     if(/^\/opsmap(?:\/|$)/.test(original)||/^\/api\/map-phase2b(?:\/|$)/.test(path)||
-        path==='/api/vehicle-driver-master'||path==='/api/health'||
+        path==='/api/vehicle-driver-master'||path==='/api/health'||original===CHARTER_OWNER_PUBLISH_ROUTE||
         /^\/internal\/opsmap\/scheduled-sync(?:\/|$)/.test(path)){
       const originalUrl=req.url;
       if(path!==original)req.url=req.url.replace(/^\/opsmap/,'');
