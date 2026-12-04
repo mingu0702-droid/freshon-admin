@@ -33,16 +33,7 @@ function syncOpsmapCharterOwnerRates() {
         !/^[A-Za-z0-9+/]{43}=$/.test(key || '')) throw new Error('CHARTER_OWNER_SETUP');
     // Sheets Advanced Service is read-only in this project. The workbook and
     // range are fixed by owner config and are never accepted from callers.
-    const source = Sheets.Spreadsheets.Values.batchGetByDataFilter({
-      dataFilters:[{gridRange:{sheetId:430004,startRowIndex:1,endRowIndex:500,startColumnIndex:35,endColumnIndex:57}}],
-      majorDimension:'ROWS',valueRenderOption:'UNFORMATTED_VALUE',dateTimeRenderOption:'SERIAL_NUMBER'
-    },workbook);
-    const [selected] = source.valueRanges || [];
-    if (source.spreadsheetId !== workbook || source.valueRanges?.length !== 1 ||
-        selected?.valueRange?.range?.replace(/^'단가설정'/,'단가설정')!==charterOwnerRange_ ||
-        selected?.dataFilters?.length!==1 || selected.dataFilters[0].gridRange?.sheetId !== 430004)
-      throw new Error('CHARTER_OWNER_SOURCE_SCOPE');
-    const rows = projectOpsmapCharterOwnerRows_(selected.valueRange.values);
+    const rows = projectOpsmapCharterOwnerRows_(readOpsmapCharterOwnerRange_(workbook));
     const body = JSON.stringify({schema:1,rows});
     const bodySha = charterOwnerDigest_(body);
     const sentAt = Number(properties.getProperty('OPSMAP_CHARTER_LAST_SENT') || 0);
@@ -69,6 +60,28 @@ function syncOpsmapCharterOwnerRates() {
     console.info('CHARTER_OWNER_PUBLISH '+receipt.state+' '+receipt.version);
     return {state:receipt.state};
   } finally {lock.releaseLock();}
+}
+
+function readOpsmapCharterOwnerRange_(workbook) {
+  const source=Sheets.Spreadsheets.get(workbook,{
+    ranges:[charterOwnerRange_],
+    fields:'spreadsheetId,sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(effectiveValue))))'
+  });
+  const [sheet]=source.sheets||[], [grid]=sheet?.data||[];
+  if(source.spreadsheetId!==workbook||source.sheets?.length!==1||sheet.properties?.sheetId!==430004||
+    sheet.properties.title!=='단가설정'||sheet.data?.length!==1||grid.startRow!==1||grid.startColumn!==35||
+    !Array.isArray(grid.rowData)||grid.rowData.length>499)
+    throw new Error('CHARTER_OWNER_SOURCE_SCOPE');
+  const rows=grid.rowData.map(row=>{
+    const values=row?.values||[];
+    if(!Array.isArray(values)||values.length>22)throw new Error('CHARTER_OWNER_SOURCE_SCOPE');
+    return values.map(cell=>{
+      const value=cell?.effectiveValue;
+      return value?.numberValue??value?.stringValue??value?.boolValue??(value?.errorValue?'#ERROR':null);
+    });
+  });
+  while(rows.length>1&&rows.at(-1).every(charterOwnerBlank_))rows.pop();
+  return rows;
 }
 
 function projectOpsmapCharterOwnerRows_(values) {
