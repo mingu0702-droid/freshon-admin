@@ -5311,7 +5311,7 @@
     const query=row.address.trim();
     const code=/^[A-Z]\d{3,}$/i.test(query)?query.toUpperCase():null;
     const input=Phase2bUi.parseAddress(query);
-    if(!code&&!input.base)return null;
+    if(!code&&(!input.base||customerRegistry?.operatingOnly?.()))return null;
     const keys=[query,resolved?.resolvedAddress,resolved?.officialRoad,resolved?.officialLot]
       .filter(address=>address&&Phase2bUi.parseAddress(address).base)
       .map(normalizeSearchAddress);
@@ -5321,14 +5321,14 @@
     for(const candidate of codes){
       const current=currentSearchStore(candidate,index?.records.get(candidate)?.row);
       if(!current||!newAreaRegistered(current)||customerRegistry?.isRetired?.(candidate))continue;
-      if(current.addressChanged||current.searchAddressConflict||current.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'){
-        addressConflict=true;
-        continue;
-      }
       const aliases=storeSearchAddresses(current);
       if(!aliases[0]||!code&&!aliases.some(address=>address&&keys.includes(normalizeSearchAddress(address))))continue;
       const detail=Phase2bUi.parseAddress(aliases[0]).details||current.detailAddress||current.raw?.detailAddress;
       if(!code&&input.details&&normalizeSearchText(input.details)!==normalizeSearchText(detail))continue;
+      if(current.addressChanged||current.searchAddressConflict||current.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'){
+        addressConflict=true;
+        continue;
+      }
       registeredMatches++;
       if(!recentOperationsReport.latest.has(candidate))continue;
       store={row:current,customerCode:candidate,customerName:current.customerName,address:aliases[0],
@@ -6152,6 +6152,14 @@
           return;
         }
         if(!current())return;
+      }
+      if(logistics&&usesNightDispatchOperating()&&customerRegistry?.operatingOnly?.()){
+        progressStage='등록 주소 확인 중';showProgress();
+        await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
+        if(!current()){
+          restart=!retry&&!refreshed&&inputIsCurrent();
+          return;
+        }
       }
       if(logistics&&usesNightDispatchOperating()){
         for(const index of indexes){
