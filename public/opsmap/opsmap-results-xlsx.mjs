@@ -3,7 +3,7 @@ const workbookTypes = {
     title: '순증물류비검토',
     headings: ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '비고'],
     widths: [8, 46, 15, 14, 17, 18, 43],
-    detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 40, 20, 18, 32, 65],
+    detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 40, 20, 18, 32, 65, 47],
     summaryRow: row => [row[0], row[1], row[3], row[4], row[5], row[6], row[9]],
     centerColumns: [1, 3, 4, 5, 6],
     detailCenterColumns: [1, 4, 5, 6, 7, 12],
@@ -107,7 +107,7 @@ function writeSheet(sheet, options) {
       if (workflow === 'area' && Object.hasOwn(statuses, status)) {
         sheet.cell(rowNumber, statusColumn).style(statuses[status]);
       }
-      if (workflow === 'logistics' && status) {
+      if (workflow === 'logistics' && typeof status === 'string' && status) {
         sheet.cell(rowNumber, statusColumn).style(statuses['검토필요']);
       }
     });
@@ -118,8 +118,9 @@ function writeSheet(sheet, options) {
       distances.forEach(([column, format]) =>
         sheet.range(firstRow, column, lastRow, column).style('numberFormat', format));
     }
-    if (workflow === 'logistics' && detail) {
-      sheet.range(firstRow, 9, lastRow, 9).style('numberFormat', '#,##0" m"');
+    if (workflow === 'logistics') {
+      sheet.range(firstRow, statusColumn, lastRow, statusColumn).style('numberFormat', '#,##0');
+      if (detail) sheet.range(firstRow, 9, lastRow, 9).style('numberFormat', '#,##0" m"');
     }
   }
   sheet.freezePanes('A' + firstRow);

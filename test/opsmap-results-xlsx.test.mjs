@@ -6,7 +6,7 @@ import { buildOpsmapResultsXlsx } from '../public/opsmap/opsmap-results-xlsx.mjs
 
 const logisticsHeaders = ['순번', '입력 주소', '검색 주소', '담당 물류센터', '배송예정 호차',
   '배송가능횟수', '배송주기', '최근접 운영 매장', '직선거리', '비고 및 검토 사유',
-  '고객정보', '근거 매장 고객코드', '배차표 기준일·확인 상태', '호차 후보'];
+  '고객정보', '근거 매장 고객코드', '배차표 기준일·확인 상태', '호차 후보', '용차비 산정 근거'];
 const areaHeaders = ['주소(X)', '고객정보(Y)', '판단(BV)', '사유(BW)', '적용일자(BX)', '센터/권역(BY)',
   '가까운 등록 매장의 배차표상 호차', '가까운 등록 매장', '직선거리km', '가까운 등록 매장 고객코드',
   '직선거리m', '최근접 매장 배정 요일', '배차표 기준일·확인 상태', '500m 내 등록 매장 배송요일',
@@ -37,34 +37,41 @@ const cells = (sheet, address) => sheet.range(address).value().map(row => row.ma
 test('logistics XLSX keeps all evidence and text values behind its seven-column result', async () => {
   const details = [
     [1, '서울 검증주소', '서울 검색주소', '오산센터', '00123', '주 6회', '월화수목금토',
-      '운영 매장', 350, '', '=수식처럼 보이는 텍스트', '0000123', '2026-12-05 확인', '00123'],
+      '운영 매장', 350, '', '=수식처럼 보이는 텍스트', '0000123', '2026-12-05 확인', '00123', ''],
     [2, '서울 미확인주소\n상세 주소', '', '', '', '', '', '', '', '주소 확인 필요',
-      '', '', '미확인', '']
+      '', '', '미확인', '', ''],
+    [3, '수원 검증 주소', '', '오산센터', '배송외권역', '', '월수금', '운영 매장', 4321, 162000,
+      '', '0000123', '2026-12-05 확인', '00123', '확인된 수원 단가']
   ];
   const { filename, archive, summary, detail } = await openResults({
     workflow: 'logistics', lookupDate: '2026-12-05', detailHeadings: logisticsHeaders, detailRows: details
   });
   assert.equal(filename, '순증물류비검토.xlsx');
   assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-05');
-  assert.deepEqual(cells(summary, 'A4:G6'), [
+  assert.deepEqual(cells(summary, 'A4:G7'), [
     ['순번', '주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '비고'],
     [1, '서울 검증주소', '오산센터', '00123', '주 6회', '월화수목금토', ''],
-    [2, '서울 미확인주소\n상세 주소', '', '', '', '', '주소 확인 필요']
+    [2, '서울 미확인주소\n상세 주소', '', '', '', '', '주소 확인 필요'],
+    [3, '수원 검증 주소', '오산센터', '배송외권역', '', '월수금', 162000]
   ]);
-  assert.deepEqual(cells(detail, 'A4:N6'), [logisticsHeaders, ...details]);
+  assert.deepEqual(cells(detail, 'A4:O7'), [logisticsHeaders, ...details]);
   assert.equal(detail.cell('K5').formula(), undefined);
   assert.equal(fill(summary.cell('A4')), 'FF17365D');
   assert.equal(summary.cell('A4').style('fontColor').rgb, 'FFFFFFFF');
   assert.equal(fill(summary.cell('A5')), 'FFFFFFFF');
   assert.equal(fill(summary.cell('A6')), 'FFF5F8FC');
   assert.equal(fill(summary.cell('G6')), 'FFFFF1DC');
+  assert.equal(fill(summary.cell('G7')), 'FFFFFFFF');
   assert.equal(summary.cell('B5').style('border').left.style, 'thin');
   assert.equal(summary.cell('B6').style('wrapText'), true);
   assert.equal(summary.cell('F5').style('verticalAlignment'), 'center');
+  assert.equal(summary.cell('G7').style('numberFormat'), '#,##0');
+  assert.equal(detail.cell('J7').style('numberFormat'), '#,##0');
+  assert.equal(summary.cell('E7').value(), undefined);
   assert.equal(summary.column('B').width(), 46);
   assert(summary.row(6).height() > summary.row(5).height());
-  checkTable(archive, 1, 'G', 6);
-  checkTable(archive, 2, 'N', 6);
+  checkTable(archive, 1, 'G', 7);
+  checkTable(archive, 2, 'O', 7);
 });
 
 test('area XLSX projects existing decisions and nearest base vehicle without dropping the 18 original columns', async () => {

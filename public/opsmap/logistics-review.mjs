@@ -1,4 +1,5 @@
 import { fixedDeliveryWeekdays, projectFixedWeekdayValue } from './fixed-delivery-weekdays.mjs?v=20261118-national-master';
+import { addressRegionParts } from './vehicle-picker-regions.js';
 
 const centerLabels = Object.freeze({ osan: '오산센터', yeongnam: '영남센터', honam: '호남센터' });
 const centers = new Set(Object.keys(centerLabels));
@@ -37,9 +38,40 @@ function cycleLabel(days) {
     : days.join('');
 }
 
-function collectCandidates(point, evidence, distanceKm) {
+const customerCodeInput = row => {
+  const value = String(row.originalAddress ?? row.address ?? '').normalize('NFKC').trim().toUpperCase();
+  return /^[A-Z]\d{3,}$/.test(value) ? value : '';
+};
+
+function addressRegion(address) {
+  const region = addressRegionParts(address);
+  if(!region)return null;
+  const parts=region.region.split(' '), last=parts.at(-1);
+  return {province:parts[0],municipality:region.municipality,district:last!==region.municipality&&last.endsWith('구')?last:''};
+}
+
+function territoryRegion(row){
+  const verified=[row.officialRoad,row.officialLot,row.resolvedAddress].map(addressRegion).filter(Boolean);
+  const first=verified[0];
+  if(!first)return addressRegion(row.address);
+  if(!verified.every(region=>region.province===first.province&&region.municipality===first.municipality))return null;
+  const districts=new Set(verified.map(region=>region.district).filter(Boolean));
+  return districts.size>1?null:{...first,district:[...districts][0]||''};
+}
+
+function exactStoredAddress(row, index, distanceKm) {
+  const code = customerCodeInput(row), store = code && index.byCode?.get(code);
+  if (!isRegistered(store) || conflictingLocations(index).has(code) || row.lookupState === 'USER_SELECTED_LOCATION' ||
+      row.customerCode !== code && !(row.nearestStoreCode === code && row.nearestDistanceMeters === 0) ||
+      !(distanceKm(row,store) <= 0.001) || !addressRegion(store.address)) return '';
+  return store.address;
+}
+
+function collectCandidates(point, evidence, distanceKm, outside) {
   const {locationIndex:index, assignments, source} = evidence;
   const candidates = new Map(), visited = new Set(), conflicts = conflictingLocations(index);
+  const districtCenters = new Set(), provinceCenters = new Set();
+  const region = outside && territoryRegion(point);
   const angle = Math.PI / 180;
   for (const radius of geographicRadiiKm) {
     const latPadding = radius / 6371 / angle + 1e-9;
@@ -54,7 +86,7 @@ function collectCandidates(point, evidence, distanceKm) {
       visited.add(code);
       addStore(store, km);
     }
-    if ([...candidates.values()].filter(candidate => candidate.count !== null).length >= 3) break;
+    if (!outside && [...candidates.values()].filter(candidate => candidate.count !== null).length >= 3) break;
   }
 
   // For a sparse territory, the existing new-area result can identify an
@@ -74,6 +106,12 @@ function collectCandidates(point, evidence, distanceKm) {
     if (!centers.has(center) || assignment.baseVehicleSource !== 'FIXED_DISPATCH_PRIMARY' ||
         !['VERIFIED_MASTER','UNASSIGNED'].includes(assignment.baseVehicleState) ||
         assignment.baseVehicleVersion !== source.version || assignment.baseVehicleStale) return;
+    const storeRegion = region && addressRegion(store.address);
+    const sameProvince = storeRegion && storeRegion.province === region.province;
+    const sameDistrict = sameProvince && storeRegion.municipality === region.municipality &&
+      (!region.district || storeRegion.district === region.district);
+    const scopeRank = sameDistrict ? 2 : sameProvince ? 1 : 0;
+    if (scopeRank) (scopeRank === 2 ? districtCenters : provinceCenters).add(center);
     const schedule = fixedDeliveryWeekdays(assignment, {source});
     const primary = assignment.baseVehicleState === 'VERIFIED_MASTER'
       ? projectFixedWeekdayValue(assignment.baseVehicle, true)
@@ -88,29 +126,40 @@ function collectCandidates(point, evidence, distanceKm) {
     // A candidate carries the schedule of one corroborating store. No days
     // are transferred from another route or stitched across different stores.
     for (const [vehicle, weekdays] of routes) {
-      const count = weekdays.length || null;
+      const count = schedule.status === 'VERIFIED' ? weekdays.length || null : null;
       const reviewReasons = [
-        ...(km > 0.5 ? ['근거 매장까지 직선거리 500m 초과'] : []),
-        ...(!count ? ['해당 호차의 배송요일 확인 필요'] :
+        ...(!weekdays.length ? ['해당 호차의 배송요일 확인 필요'] :
           schedule.unconfirmedDays.length ? ['일부 요일 배정 미확인'] : [])
       ];
       const key = center + ':' + vehicle;
       const candidate = { key, center, centerLabel:centerLabels[center], vehicle, weekdays, count,
-        frequency:count === null ? '' : '주 ' + count + '회', cycle:cycleLabel(weekdays),
+        frequency:count === null ? '' : '주 ' + count + '회', cycle:count === null ? '' : cycleLabel(weekdays),
         distanceMeters:Math.round(km * 1000), nearestStore:store.customerName || '',
         nearestStoreCode:store.customerCode, lat:store.lat, lng:store.lng, reviewReasons,
-        km, primary:vehicle === primary };
+        ...(outside && {referenceAddress:store.address}),
+        scopeRank, outsideRadius:km > 0.5, km, primary:vehicle === primary };
       const old = candidates.get(key);
       if (!old || compareCandidates(candidate, old) < 0) candidates.set(key, candidate);
     }
   }
 
-  return [...candidates.values()].sort(compareCandidates).slice(0, maxCandidates)
-    .map(({km,primary,...candidate}) => candidate);
+  const rank = districtCenters.size ? 2 : 1;
+  const possible = districtCenters.size ? districtCenters : provinceCenters;
+  const confirmedCenter = outside && possible.size === 1 ? [...possible][0] : null;
+  if(outside)for(const candidate of candidates.values()){
+    candidate.territoryQualified = candidate.scopeRank === rank && candidate.center === confirmedCenter;
+  }
+  const outsideReason = outside && !confirmedCenter ? (possible.size > 1 ?
+    '동일 행정구역의 담당 물류센터가 여러 곳입니다' : '동일 행정구역의 담당 물류센터 확인 필요') : '';
+  const ordered=[...candidates.values()].sort(compareCandidates);
+  const selection=outside?[...ordered.filter(candidate=>candidate.territoryQualified).slice(0,maxCandidates),
+    ...ordered.filter(candidate=>!candidate.territoryQualified).slice(0,maxCandidates)]:ordered.slice(0,maxCandidates);
+  return {outsideReason,candidates:selection.map(({km,primary,scopeRank,...candidate})=>candidate)};
 }
 
 function compareCandidates(a, b) {
-  return Number(a.count === null) - Number(b.count === null) || a.km - b.km ||
+  return Number(b.territoryQualified === true) - Number(a.territoryQualified === true) || b.scopeRank - a.scopeRank ||
+    Number(a.count === null) - Number(b.count === null) || a.km - b.km ||
     Number(b.primary) - Number(a.primary) || a.nearestStoreCode.localeCompare(b.nearestStoreCode) ||
     a.key.localeCompare(b.key);
 }
@@ -122,38 +171,62 @@ export function reviewLogisticsRow(row, evidence = {}, {
 } = {}) {
   const shared = [];
   const queryConfirmed = row.lookupStatus === 'SUCCESS' && isPoint(row) && !row.candidates?.length;
+  const outside = row.decision === 'X' && row.eligibilityBasis === 'NIGHT_DISPATCH_90D_500M_OUTSIDE';
   if (!queryConfirmed) shared.push(row.reason || '주소 위치 확인 필요');
   if (row.lookupState === 'USER_SELECTED_LOCATION') shared.push('직접 지정한 위치의 주소 확인 필요');
   if (row.facility) shared.push('특수시설의 차량 진입 확인 필요');
   if (queryConfirmed && row.decision === 'X' && row.evidence === '기존 지역·시설·배송동선 제외 규칙')
     shared.push('기존 배송 제외 규칙 확인' + (row.reason ? ' · ' + row.reason : ''));
-  if (!operatingComplete) shared.push('최근 90일 야간 확정배차 기간 확인 필요');
+  if (!operatingComplete && !outside) shared.push('최근 90일 야간 확정배차 기간 확인 필요');
 
   const source = evidence.source;
   const currentMaster = /^[a-f0-9]{64}$/.test(source?.version || '') && !source?.stale && !source?.lastError;
   const hasLocations = typeof evidence.locationIndex?.query === 'function' && typeof distanceKm === 'function';
-  let logisticsCandidates = [];
+  let logisticsCandidates = [], logisticsExactRegisteredAddress = '';
   if (queryConfirmed) {
     if (!currentMaster) shared.push('최신 기준호차 원장 확인 필요');
     if (!hasLocations || !row.nearestStoreCode) shared.push('인접 운영 매장 좌표 확인 필요');
     if (hasLocations && currentMaster) {
-      logisticsCandidates = collectCandidates(row, evidence, distanceKm);
+      const found = collectCandidates(row, evidence, distanceKm, outside);
+      logisticsCandidates = found.candidates;
+      if(found.outsideReason)shared.push(found.outsideReason);
+      logisticsExactRegisteredAddress = exactStoredAddress(row, evidence.locationIndex, distanceKm);
       if (!logisticsCandidates.length && row.nearestStoreCode) shared.push('인접 운영 매장의 기준호차 확인 필요');
     }
   }
-  return selectLogisticsCandidate({...row,logisticsCandidates,logisticsSharedReasons:shared,
-    logisticsSourceVersion:sourceVersion}, logisticsCandidates[0]?.key || '');
+  const options = outside ? logisticsCandidates.filter(candidate => candidate.territoryQualified) : logisticsCandidates;
+  return selectLogisticsCandidate({...row,logisticsCandidates,logisticsSharedReasons:shared,logisticsOutside:outside,
+    logisticsExactRegisteredAddress,logisticsSourceVersion:sourceVersion}, options[0]?.key || '');
 }
 
 export function selectLogisticsCandidate(row, key) {
   const selected = row.logisticsCandidates?.find(candidate => candidate.key === key);
-  if (key && !selected) return row;
+  if (key && (!selected || row.logisticsOutside && !selected.territoryQualified)) return row;
   const reasons = [...new Set([...(row.logisticsSharedReasons || []), ...(selected?.reviewReasons || [])])];
+  if (selected?.outsideRadius && !row.logisticsOutside) reasons.push('근거 매장까지 직선거리 500m 초과');
   if (!selected && !reasons.length) reasons.push('확인된 호차 없음');
-  return {...row,logisticsSelected:selected?.key || '',reviewStatus:reasons.length ? 'REVIEW' : 'READY',
+  const reviewStatus = reasons.length ? 'REVIEW' : row.logisticsOutside ? 'OUTSIDE' : 'READY';
+  return {...row,logisticsSelected:selected?.key || '',reviewStatus,
     reviewReason:reasons.join(' · ')};
 }
 
+export function applyLogisticsCharterRate(row, estimator, optedIn = row.logisticsEstimateNormal === true) {
+  const center = row.logisticsCandidates?.find(candidate => candidate.key === row.logisticsSelected)?.center;
+  const availableForReview = center === 'osan' && ['READY','OUTSIDE'].includes(row.reviewStatus);
+  const exactCode=customerCodeInput(row);
+  const address = exactCode ? row.logisticsExactRegisteredAddress : row.resolvedAddress || row.officialRoad || row.officialLot || row.address;
+  const charterRate = availableForReview && estimator && address ? estimator(address, center, {
+    ...(!exactCode&&{officialRoad:row.officialRoad,officialLot:row.officialLot})
+  }) : null;
+  const validSnapshot = /^[a-f0-9]{64}$/.test(charterRate?.version || '') &&
+    typeof charterRate?.verifiedAt === 'string' && Number.isFinite(Date.parse(charterRate.verifiedAt));
+  const amount = validSnapshot && Number.isSafeInteger(charterRate?.amount) && charterRate.amount > 0
+    ? charterRate.amount : null;
+  const logisticsEstimateNormal = row.reviewStatus === 'READY' && amount !== null && optedIn;
+  return {...row,logisticsEstimateNormal,charterRate,logisticsCanEstimateNormal:row.reviewStatus === 'READY' && amount !== null,
+    logisticsEstimateAmount:row.reviewStatus === 'OUTSIDE' || logisticsEstimateNormal ? amount : null};
+}
+
 if (typeof window === 'object') {
-  window.MapLogisticsReview = Object.freeze({reviewLogisticsRow, selectLogisticsCandidate});
+  window.MapLogisticsReview = Object.freeze({reviewLogisticsRow, selectLogisticsCandidate, applyLogisticsCharterRate});
 }

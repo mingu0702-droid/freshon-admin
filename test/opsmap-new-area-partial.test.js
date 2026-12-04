@@ -12,7 +12,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsNotes,logisticsWorkCells,
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
       periodRows=rows;periodMeta={startDate:state.rangeStart,endDate:state.rangeEnd,complete:false,...meta};
@@ -24,6 +24,7 @@ const exposure = `
     ready(){dateReady=true;},generation(value){snapshotMeta={source:'STAGE_VERIFIED_REGISTRY',sourceGeneration:value};},manual:point=>manualDraft.add(point),
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
       generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
+    confirmFullNationwide(version,generation,codes){newAreaFullRegistry={version,generation,codes:new Set(codes)};},
     setJudge:fn=>judgeNewAreaRow=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
@@ -40,7 +41,7 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   const node=id=>{if(!nodes.has(id))nodes.set(id,batchDomNode());return nodes.get(id);};
   let calls=0;
   const window={addEventListener(){},VEHICLE_AREA_DATA:{vehicles:[]},ManualWaypoints:globalThis.ManualWaypoints,KAKAO_MAP_CONFIG:{allowExternalAddressLookup:false},kakaoGeocoder:{addressSearch(){calls++;throw Error('EXTERNAL_LOOKUP_FORBIDDEN');}}};
-  window.MapCustomerRegistry={create:()=>({currentVersion:()=>window.registryVersion})};
+  window.MapCustomerRegistry={create:()=>({currentVersion:()=>window.registryVersion,isRetired:()=>false})};
   window.MapFixedDeliveryWeekdays=fixedWeekdays;
   if(nightDispatch)window.MapRecentOperations=recentOperations;
   window.location=location;
@@ -48,6 +49,18 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   vm.runInContext(newAreaTestRuntime,ctx);
   return {...window.test,node,externalCalls:()=>calls,window};
 }
+test('outside logistics keeps the verified cycle without asserting a frequency or assuming another center rate',()=>{
+  const f=fixture();
+  for(const [center,centerLabel] of [['osan','오산센터'],['yeongnam','영남센터'],['honam','호남센터']]){
+    const route={key:center+':101',center,centerLabel,vehicle:'101',frequency:'주 3회',cycle:'월수금'};
+    const row={logisticsCandidates:[route],logisticsSelected:route.key,reviewStatus:'OUTSIDE',logisticsEstimateAmount:null};
+    assert.deepEqual(Array.from(f.logisticsWorkCells(row)),[centerLabel,'배송외권역','','월수금']);
+    assert.equal(f.logisticsNotes(row),'단가 확인 필요');
+    assert.equal(f.logisticsNotes({...row,reviewStatus:'READY'}),'');
+    assert.equal(f.logisticsNotes({...row,reviewStatus:'REVIEW',reviewReason:'배송요일 확인 필요'}),'배송요일 확인 필요');
+  }
+});
+
 test('500 m includes an undelivered fixed registration and preserves legacy exclusions',()=>{
   const f=fixture();f.setup([],{},[{...near,lastDeliveryDate:''}]);f.generation('a'.repeat(64));
   const at=meters=>({lat:near.lat+meters/6371000*180/Math.PI,lng:near.lng});
@@ -132,6 +145,11 @@ test('regional evidence rules out remote coordinate gaps but holds gaps near a b
   const d=ui.areaMissingLocationEnvelope('대구 서구 합성로 1');
   const i=ui.areaMissingLocationEnvelope('인천광역시 연수구 합성로 1');
   assert.ok(d&&i);
+  assert.deepEqual(ui.areaMissingLocationEnvelope('41197 대구 동구 건물번호 미확인'),d);
+  assert.deepEqual(ui.areaMissingLocationEnvelope('전남광주 광산구 합성로 1'),ui.areaMissingLocationEnvelope('광주 광산구 합성로 1'));
+  assert.deepEqual(ui.areaMissingLocationEnvelope('전남광주 순천시 합성로 1'),ui.areaMissingLocationEnvelope('전남 순천시 합성로 1'));
+  assert.ok(ui.areaMissingLocationEnvelope('부산광역시 합성대로1길 1'));
+  assert.ok(ui.areaMissingLocationEnvelope('세종특별자치시, 합성대로1길 1'));
   assert.equal(ui.areaMissingLocationEnvelope('확인할 수 없는 주소'),null);
   const point={lat:35.86,lng:128.55};
   const coverage={dispatchComplete:true,missingEnvelopes:new Map([[i,19]]),unlocatedRegion:0};
@@ -149,12 +167,22 @@ test('regional evidence rules out remote coordinate gaps but holds gaps near a b
   assert.equal(outside[3],'500m 초과 · 주변 좌표 확인 필요 · 최근접 직선 829m');
 });
 
+test('a locality in the bounding square corner cannot block a verified 500 m circle',()=>{
+  const ui=globalThis.MapPeriodUi, point={lat:35.86,lng:128.55};
+  const corner=[128.5548,35.864,128.555,35.8642];
+  const acrossBorder=[128.553,35.861,128.559,35.866];
+  const coverage={dispatchComplete:true,missingEnvelopes:new Map([[corner,2]]),unlocatedRegion:0};
+  assert.equal(ui.areaLocationCoverage(point,coverage).complete,true);
+  coverage.missingEnvelopes.set(acrossBorder,1);
+  assert.equal(ui.areaLocationCoverage(point,coverage).nearbyUnlocated,1);
+});
+
 test('official postal and locality envelopes narrow a current registered address conservatively',()=>{
   const source=globalThis.MapPeriodUi.prepareAreaLocalityEvidence({
     schema:'opsmap-area-locality-v1',
     counties:{대구광역시동구:[12858000,3585000,12880000,3605000]},
     legal:{'대구광역시동구|신암동':[12861000,3588000,12863000,3591000]},
-    postcodes:{'41197':[12861600,3588200,12862000,3588600]},
+    postcodes:{'41197':[12861600,3588200,12862000,3588600],'12345':[12680000,3745000,12690000,3750000]},
     points:{대구광역시동구아양로7길12:[35.882338,128.617686]}
   });
   const addressHash='a'.repeat(64);
@@ -162,11 +190,67 @@ test('official postal and locality envelopes narrow a current registered address
     customerRegistryAddressHash:addressHash,customerRegistryStatus:'ACTIVE',coordinateStatus:'MISSING'};
   assert.deepEqual(source.forStore(row),[128.61,35.88,128.63,35.91]);
   assert.deepEqual(source.forStore({...row,postalEvidence:{addressHash,postalCode:'41197'}}),[128.616,35.882,128.62,35.886]);
+  assert.equal(source.forStore({...row,postalEvidence:{addressHash,postalCode:'12345'}}),null);
+  assert.deepEqual(source.forStore({...row,postalEvidence:{addressHash:'b'.repeat(64),postalCode:'12345'}}),[128.61,35.88,128.63,35.91]);
   assert.deepEqual(source.forStore({...row,address:'대구 동구 아양로7길 12'}),[128.58,35.85,128.8,36.05]);
   assert.deepEqual(source.forStore({...row,address:'대구 동구 주소 상세 미확인'}),[128.58,35.85,128.8,36.05]);
   assert.equal(source.verifiedBuilding(row).lat,35.882338);
   assert.equal(source.verifiedBuilding({...row,customerRegistryAddressHash:'b'.repeat(64)}),null);
   assert.equal(source.verifiedBuilding({...row,coordinateStatus:'CONFIRMED'}),null);
+});
+
+test('a town and village narrow a locality only when their official envelopes intersect',()=>{
+  const source=globalThis.MapPeriodUi.prepareAreaLocalityEvidence({
+    schema:'opsmap-area-locality-v1',counties:{경상남도창녕군:[12830000,3500000,12980000,3690000]},
+    legal:{'경상남도창녕군|남지읍':[12840000,3520000,12880000,3550000],
+      '경상남도창녕군|남지리':[12840000,3510000,12860000,3530000],
+      '경상남도창녕군|다른리':[12850000,3560000,12880000,3570000]},postcodes:{},points:{}
+  });
+  assert.deepEqual(source.forStore({address:'경남 창녕군 남지읍 남지리 100'}),[128.4,35.2,128.6,35.3]);
+  assert.deepEqual(source.forStore({address:'경남 창녕군 남지읍 다른리 100'}),[128.3,35,129.8,36.9]);
+});
+
+test('unique official lot evidence requires the active current address hash and a missing coordinate',()=>{
+  const hash='a'.repeat(64), address='경남 창녕군 남지읍 남지리 100';
+  const source=globalThis.MapPeriodUi.prepareAreaLocalityEvidence({
+    schema:'opsmap-area-locality-v1',counties:{경상남도창녕군:[12830000,3500000,12980000,3690000]},
+    legal:{},postcodes:{50357:[12840000,3520000,12880000,3550000]},
+    addressPostcodes:{'경상남도창녕군남지읍남지리100':'50357'},
+    points:{'경상남도창녕군남지읍남지리100':[35.26,128.48]}
+  });
+  const active={address,currentAddressHash:hash,customerRegistryAddressHash:hash,customerRegistryStatus:'ACTIVE',coordinateStatus:'MISSING'};
+  assert.equal(source.verifiedBuilding(active)?.lng,128.48);
+  assert.deepEqual(source.forStore(active),[128.4,35.2,128.8,35.5]);
+  assert.equal(source.verifiedBuilding({...active,coordinateStatus:'CONFLICT'}),null);
+  const changed={...active,customerRegistryAddressHash:'b'.repeat(64)};
+  assert.equal(source.verifiedBuilding(changed),null);
+  assert.deepEqual(source.forStore(changed),[128.3,35,129.8,36.9]);
+});
+
+test('an unlinked dispatch code only stops blocking a local absence with the matching full national registry',()=>{
+  const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true});
+  const generation='a'.repeat(64),version='b'.repeat(64),retainedCode='S990088';
+  const registry=[{...near,customerRegistryStatus:'ACTIVE',originalAddressHash:generation,currentAddressHash:generation,
+    coordinateStatus:'CONFIRMED',coordinateEvidence:'SOURCE',raw:{centerGroup:'osan',nationalRegistry:true}}];
+  f.setup(registry,{},registry);f.generation(generation);f.publishNationwide(registry,version);
+  const latest=new Map(registry.map(row=>[row.customerCode,'2026-11-02']));
+  latest.set(retainedCode,'2026-11-02');
+  f.operating({version,latest,complete:true});
+  const address={address:'경기도 화성시 합성로 99'},point={lat:near.lat+.011,lng:near.lng};
+  assert.equal(f.judgeNewAreaPoint(address,point).locationReviewGaps.unlinkedCustomers,1);
+  f.confirmFullNationwide('c'.repeat(64),generation,[near.customerCode]);
+  assert.equal(f.judgeNewAreaPoint(address,point).decision,'검토');
+  f.confirmFullNationwide(version,'c'.repeat(64),[near.customerCode]);
+  assert.equal(f.judgeNewAreaPoint(address,point).decision,'검토');
+  f.confirmFullNationwide(version,generation,[near.customerCode,retainedCode]);
+  assert.equal(f.judgeNewAreaPoint(address,point).decision,'검토');
+  // A full projection of the same registry refreshes the comparison index.
+  f.confirmFullNationwide(version,generation,[near.customerCode]);
+  const outside=f.judgeNewAreaPoint(address,point);
+  assert.equal(outside.decision,'X');
+  assert.equal(outside.eligibilityBasis,'NIGHT_DISPATCH_90D_500M_OUTSIDE');
+  assert.ok(latest.has(retainedCode));
+  assert.equal(f.judgeNewAreaPoint({address:'제주특별자치도 합성로 2'},point).eligibilityBasis,undefined);
 });
 test('completed visits, archive coverage, and nearby dispatch vehicles cannot decide O/X',()=>{
   const f=fixture(), request={address:'경기도 화성시 합성로 2'};

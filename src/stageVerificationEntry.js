@@ -45,6 +45,7 @@ import {createOpsmapDispatchReferenceReader,mountOpsmapDispatchReference} from '
 import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader} from './opsmapDispatchOverlaps.js';
 import {createStageWmsDispatchExportReader} from './opsmapWmsDispatchExport.js';
 import {createStageDriverContacts} from './stageDriverContacts.js';
+import {createCharterRateReader,mountCharterRates,readOsanCharterRateSheet} from './opsmapCharterRates.js';
 import {archivedDatedDispatch,DATED_DELIVERY_CONTRACT,retainDatedDriverEvidence,vehicleId} from './datedDeliveryContract.js';
 import {createKakaoCoordinateConnection} from './opsmap-abc/kakaoCoordinateConnection.js';
 import {createOfficialAddressLookup,createTemporaryOfficialAddressLookup,readStageOfficialAddressSupplement,readStageOfficialAddressReview} from './opsmapOfficialAddressLookup.js';
@@ -606,6 +607,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
+      if (primary) mountCharterRates(router,{requireStaff,
+        read:createCharterRateReader({readSheet:()=>readOsanCharterRateSheet({env:stage,fetchImpl,now}),now,
+          report:evidence=>console.info(JSON.stringify({component:'opsmap-charter-rates',...evidence}))})});
       mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {
