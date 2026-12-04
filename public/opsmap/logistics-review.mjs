@@ -252,7 +252,8 @@ export function applyLogisticsCharterRate(row, estimator) {
     typeof charterRate?.verifiedAt === 'string' && Number.isFinite(Date.parse(charterRate.verifiedAt));
   const amount = validSnapshot && Number.isSafeInteger(charterRate?.amount) && charterRate.amount > 0
     ? charterRate.amount : null;
-  return {...row,logisticsEstimateNormal:normal && amount !== null,charterRate,logisticsEstimateAmount:amount};
+  return {...row,logisticsEstimateNormal:normal && amount !== null,charterRate,logisticsEstimateAmount:amount,
+    logisticsCharterRateUnconfirmed:availableForReview && amount === null};
 }
 
 if (typeof window === 'object') {

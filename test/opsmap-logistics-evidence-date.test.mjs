@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import '../public/opsmap/map-period-ui.js';
 
-const {logisticsDecisionBasis,logisticsJejuAddress}=globalThis.MapPeriodUi;
+const {logisticsDecisionBasis,isJejuDeliveryAddress}=globalThis.MapPeriodUi;
 
 test('logistics shows the source observation day and the 90-day dispatch window independently',()=>{
   const actual={startDate:'2026-09-05',endDate:'2026-12-03',complete:true};
@@ -24,7 +24,7 @@ test('logistics never replaces unknown dates with the refresh day or an unverifi
 
 test('explicit Jeju addresses are recognized without treating business names as a region',()=>{
   for(const address of ['제주특별자치도 제주시 중앙로 1','제주시 중앙로 1','서귀포시 중앙로 1'])
-    assert.equal(logisticsJejuAddress(address),true);
+    assert.equal(isJejuDeliveryAddress(address),true);
   for(const address of ['서울 강남구 제주식당','제주돼지 서울역점','제주지점 서울'])
-    assert.equal(logisticsJejuAddress(address),false);
+    assert.equal(isJejuDeliveryAddress(address),false);
 });

@@ -131,7 +131,7 @@
   }
   function regionForAddress(address) {
     const province=String(address||'').trim().split(/\s+/)[0];
-    if (/^(제주|제주도|제주특별자치도)$/.test(province)) return '제주도';
+    if (isJejuDeliveryAddress(address)) return '제주도';
     if (/^(부산|대구|울산)(광역시)?$|^경(상)?[남북](도)?$/.test(province)) return '영남권';
     if (/^광주(광역시)?$|^전(라)?[남북](도)?$|^전북특별자치도$/.test(province)) return '호남권';
     return '';
@@ -162,7 +162,7 @@
     const status=day&&dispatchStale===false?'배정 자료 확인':'최신 배정 미확인';
     return `배차표 기준일 ${day||'미확인'} · ${status}`;
   }
-  function logisticsJejuAddress(address) {
+  function isJejuDeliveryAddress(address) {
     return /^(?:제주(?:특별자치도|도)?|제주시|서귀포시)(?:\s|$)/.test(String(address||'').normalize('NFKC').trim());
   }
   function logisticsDecisionBasis(report, master) {
@@ -384,6 +384,6 @@
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
     regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaTsv,
-    areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence, logisticsJejuAddress, logisticsDecisionBasis,
+    areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence, isJejuDeliveryAddress, logisticsDecisionBasis,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);

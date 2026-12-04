@@ -150,6 +150,9 @@ test('the recorded Boryeong 102 itinerary automatically uses the official three-
   assert.equal(result.reviewStatus,'READY');
   assert.equal(result.reviewReason,'');
   assert.equal(result.logisticsSelected,'osan:102');
+  const unavailable=applyLogisticsCharterRate(result,null);
+  assert.equal(unavailable.logisticsEstimateAmount,null);
+  assert.equal(unavailable.logisticsCharterRateUnconfirmed,true);
   const supportingRoute=result.logisticsCandidates[0];
   assert.deepEqual([supportingRoute.nearestStoreCode,supportingRoute.distanceMeters,supportingRoute.frequency,supportingRoute.cycle],
     ['S194327',3447,'주 3회','화목토']);

@@ -5458,7 +5458,7 @@
     const checked=newAreaCoordinate(point);
     const logistics=newAreaWorkflow==='logistics';
     const text=row.address+' '+(row.customer||'');
-    const jeju=logistics&&[row.address,checked?.address,point?.officialRoad,point?.officialLot].some(MapPeriodUi.logisticsJejuAddress);
+    const jeju=[row.address,checked?.address,point?.officialRoad,point?.officialLot].some(MapPeriodUi.isJejuDeliveryAddress);
     const exception=jeju?'제주도':legacyException(text)||(checked?.address?legacyException(checked.address+' '+(row.customer||'')):'');
     const base={...row,...point,...checked,address:row.address,customer:row.customer,originalAddress:row.originalAddress,originalCustomer:row.originalCustomer,
       resolvedAddress:point?.address,lookupStatus:checked?'SUCCESS':'DEFERRED',
@@ -6051,7 +6051,7 @@
         const decisionStarted=performance.now();
         let result;
         try {
-          if(logistics&&!row.inputAmbiguous&&MapPeriodUi.logisticsJejuAddress(row.address))result=judgeNewAreaPoint(row,null,batch);
+          if(!row.inputAmbiguous&&MapPeriodUi.isJejuDeliveryAddress(row.address))result=judgeNewAreaPoint(row,null,batch);
           else if(retainedPoints.has(index)) result=judgeNewAreaPoint(row,retainedPoints.get(index),batch);
           else if(row.inputAmbiguous) result=await judgeNewAreaRow(row,signal,batch);
           else if(batch.stageRows) result=await judgeStoredBatchAreaRow(row,batch.stageRows.get(index),batch);
@@ -6085,7 +6085,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261205-charter-six-columns');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261205-charter-jeju');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;
@@ -6096,7 +6096,7 @@
       if (stage) {
         progressStage='저장 주소 확인 중';showProgress();
         const requested=indexes.filter(index=>!retainedPoints.has(index)&&!rows[index].inputAmbiguous&&
-          !(logistics&&MapPeriodUi.logisticsJejuAddress(rows[index].address)));
+          !MapPeriodUi.isJejuDeliveryAddress(rows[index].address));
         const addressStarted=performance.now();
         setupMs=addressStarted-started;
         const useSingle=requested.length===1&&(rows.length===1||allowProvider);
@@ -6345,7 +6345,7 @@
     if(cost!=='')return cost;
     if(row.reviewReason)return row.reviewReason;
     if(row.charterRate?.reason)return row.charterRate.reason;
-    if(row.reviewStatus==='OUTSIDE')return '단가 확인 필요';
+    if(row.logisticsCharterRateUnconfirmed||row.reviewStatus==='OUTSIDE')return '단가 확인 필요';
     return logisticsCandidate(row)?'':'호차 또는 위치 확인 필요';
   }
   function logisticsCost(row) {
