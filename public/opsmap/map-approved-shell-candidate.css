@@ -109,7 +109,7 @@
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable{min-width:860px}
 #areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable{min-width:990px}
 .areaBatchTable th,.areaBatchTable td{box-sizing:border-box;vertical-align:top;border-bottom:1px solid var(--line);padding:8px 9px;line-height:1.45;overflow-wrap:anywhere}
-.areaBatchTable th{position:sticky;top:0;z-index:1;background:#f4f7fb;font-weight:700;vertical-align:middle}
+.areaBatchTable th{position:sticky;top:0;z-index:1;background:#f4f7fb;font-weight:700;vertical-align:middle;text-align:left}
 .areaBatchTable th:first-child,.areaBatchTable td:first-child{width:48px;text-align:center}
 .areaBatchTable th:nth-child(2){width:24%}
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable th:nth-child(3){width:8%}
