@@ -9,6 +9,7 @@ import {fixedEnvelope} from '../src/fixedVehicleStore.js';
 import {opsmapScheduleConfig,verifyOpsmapScheduleReceipt} from '../src/opsmapScheduledRun.js';
 import {createPrimaryOperationalMap,primaryMapDispatch,primaryOperationalEnv} from '../src/productionOpsmapPromotion.js';
 import {stageFixedMasterStorage} from '../src/stageFixedMasterSync.js';
+import {CHARTER_OWNER_PUBLISH_ROUTE} from '../src/opsmapCharterPrivateArchive.js';
 
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const stage={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN};
@@ -113,10 +114,12 @@ test('promotion dispatch preserves legacy pin and photo operations and unrelated
   const forwarded=[],passed=[];
   const middleware=primaryMapDispatch(req=>forwarded.push(req.url));
   for(const path of ['/opsmap/','/opsmap/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync',
+    CHARTER_OWNER_PUBLISH_ROUTE,CHARTER_OWNER_PUBLISH_ROUTE+'/unconfigured',
     '/api/map-phase2b/private/manual-pins','/opsmap/api/map-phase2b/private/delivery-photos/discover','/api/uploads']){
     const request={path,url:path};
     middleware(request,{},()=>passed.push(request.url));
   }
-  assert.deepEqual(forwarded,['/opsmap/','/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync']);
-  assert.deepEqual(passed,['/opsmap/api/map-phase2b/private/manual-pins','/opsmap/api/map-phase2b/private/delivery-photos/discover','/api/uploads']);
+  assert.deepEqual(forwarded,['/opsmap/','/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync',CHARTER_OWNER_PUBLISH_ROUTE]);
+  assert.deepEqual(passed,[CHARTER_OWNER_PUBLISH_ROUTE+'/unconfigured','/opsmap/api/map-phase2b/private/manual-pins',
+    '/opsmap/api/map-phase2b/private/delivery-photos/discover','/api/uploads']);
 });
