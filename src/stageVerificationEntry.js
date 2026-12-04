@@ -46,6 +46,7 @@ import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader} f
 import {createStageWmsDispatchExportReader} from './opsmapWmsDispatchExport.js';
 import {createStageDriverContacts} from './stageDriverContacts.js';
 import {createCharterRateReader,mountCharterRates,readOsanCharterRateSheet} from './opsmapCharterRates.js';
+import {configuredCharterArchive,mountCharterOwnerPublish} from './opsmapCharterPrivateArchive.js';
 import {archivedDatedDispatch,DATED_DELIVERY_CONTRACT,retainDatedDriverEvidence,vehicleId} from './datedDeliveryContract.js';
 import {createKakaoCoordinateConnection} from './opsmap-abc/kakaoCoordinateConnection.js';
 import {createOfficialAddressLookup,createTemporaryOfficialAddressLookup,readStageOfficialAddressSupplement,readStageOfficialAddressReview} from './opsmapOfficialAddressLookup.js';
@@ -509,6 +510,15 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     }});
   const app = express(), router = express.Router();
   mountOpsmapWmsOfficialRoundHandoff(app,{env:stage,clock:opsmapScheduleConfig(stage),fetchImpl,now});
+  const charterLink=primary?configuredCharterArchive({env:stage,fetchImpl,now}):null;
+  const charterLog=evidence=>console.info(JSON.stringify({component:'opsmap-charter-rates',...evidence}));
+  const charterRates=primary?createCharterRateReader({
+    readSheet:()=>readOsanCharterRateSheet({env:stage,fetchImpl,now}),
+    readPublished:stage.OPSMAP_CHARTER_OWNER_LINK==='1'?
+      ()=>{if(!charterLink)throw Error('CHARTER_RATES_ARCHIVE_CONFIG');return charterLink.archive.read();}:undefined,
+    now,report:charterLog}):null;
+  if(charterLink?.publishKey)mountCharterOwnerPublish(app,{archive:charterLink.archive,key:charterLink.publishKey,
+    now,invalidate:charterRates.invalidate,report:charterLog});
   async function readScheduleRegistry() {
     if (validation.active()) return validation.active();
     const pending=refreshBaseline() || fileRestorePending || scheduledRefresh;
@@ -607,9 +617,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
-      if (primary) mountCharterRates(router,{requireStaff,
-        read:createCharterRateReader({readSheet:()=>readOsanCharterRateSheet({env:stage,fetchImpl,now}),now,
-          report:evidence=>console.info(JSON.stringify({component:'opsmap-charter-rates',...evidence}))})});
+      if(charterRates)mountCharterRates(router,{requireStaff,read:charterRates});
       mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {

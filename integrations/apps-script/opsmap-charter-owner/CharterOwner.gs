@@ -1,0 +1,108 @@
+const charterOwnerRange_ = '단가설정!AJ2:BE500';
+const charterOwnerOrigin_ = 'https://freshon-admin-1.onrender.com';
+const charterOwnerRoute_ = '/internal/opsmap/charter-rates/owner-publish';
+const charterOwnerHeartbeatMs_ = 30 * 60 * 1000;
+const charterOwnerApproved_ = value => value === '승인' || value === true;
+const charterOwnerBlank_ = value => value == null || value === '';
+
+function installOpsmapCharterOwnerSync() {
+  const accepted = syncOpsmapCharterOwnerRates();
+  const lock=LockService.getScriptLock();
+  if(!lock.tryLock(1000))throw new Error('CHARTER_OWNER_BUSY');
+  try {
+    const timers = ScriptApp.getProjectTriggers().filter(trigger =>
+      trigger.getHandlerFunction() === 'syncOpsmapCharterOwnerRates' && trigger.getEventType() === ScriptApp.EventType.CLOCK);
+    if (timers.length > 1) throw new Error('CHARTER_OWNER_TRIGGER_DUPLICATE');
+    if (!timers.length) ScriptApp.newTrigger('syncOpsmapCharterOwnerRates').timeBased().everyMinutes(5).create();
+  } finally {lock.releaseLock();}
+  console.info('CHARTER_OWNER_SYNC_READY ' + accepted.state);
+}
+
+function syncOpsmapCharterOwnerRates() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) throw new Error('CHARTER_OWNER_BUSY');
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    let setup;
+    try {setup=JSON.parse(properties.getProperty('OPSMAP_CHARTER_SETUP')||'{}');}
+    catch {throw new Error('CHARTER_OWNER_SETUP');}
+    if(!setup||typeof setup!=='object'||Array.isArray(setup))throw new Error('CHARTER_OWNER_SETUP');
+    const {workbook,owner:expectedOwner,key}=setup;
+    const owner = Session.getEffectiveUser().getEmail().toLowerCase();
+    if (!owner || expectedOwner?.toLowerCase() !== owner || !/^[A-Za-z0-9_-]{15,128}$/.test(workbook || '') ||
+        !/^[A-Za-z0-9+/]{43}=$/.test(key || '')) throw new Error('CHARTER_OWNER_SETUP');
+    // Sheets Advanced Service is read-only in this project. The workbook and
+    // range are fixed by owner config and are never accepted from callers.
+    const source = Sheets.Spreadsheets.Values.batchGetByDataFilter({
+      dataFilters:[{gridRange:{sheetId:430004,startRowIndex:1,endRowIndex:500,startColumnIndex:35,endColumnIndex:57}}],
+      majorDimension:'ROWS',valueRenderOption:'UNFORMATTED_VALUE',dateTimeRenderOption:'SERIAL_NUMBER'
+    },workbook);
+    const [selected] = source.valueRanges || [];
+    if (source.spreadsheetId !== workbook || source.valueRanges?.length !== 1 ||
+        selected?.valueRange?.range?.replace(/^'단가설정'/,'단가설정')!==charterOwnerRange_ ||
+        selected?.dataFilters?.length!==1 || selected.dataFilters[0].gridRange?.sheetId !== 430004)
+      throw new Error('CHARTER_OWNER_SOURCE_SCOPE');
+    const rows = projectOpsmapCharterOwnerRows_(selected.valueRange.values);
+    const body = JSON.stringify({schema:1,rows});
+    const bodySha = charterOwnerDigest_(body);
+    const sentAt = Number(properties.getProperty('OPSMAP_CHARTER_LAST_SENT') || 0);
+    const now = Date.now();
+    if (properties.getProperty('OPSMAP_CHARTER_LAST_HASH') === bodySha && now - sentAt < charterOwnerHeartbeatMs_)
+      return {state:'VERIFIED_NOOP'};
+    const issuedAt = new Date(now).toISOString();
+    const signed = JSON.stringify(['opsmap-charter-owner-v1',charterOwnerOrigin_,charterOwnerRoute_,issuedAt,bodySha]);
+    const signature = charterOwnerHex_(Utilities.computeHmacSha256Signature(
+      Utilities.newBlob(signed).getBytes(),Utilities.base64Decode(key)));
+    const response = UrlFetchApp.fetch(charterOwnerOrigin_+charterOwnerRoute_,{
+      method:'post',contentType:'application/json',payload:body,followRedirects:false,muteHttpExceptions:true,
+      headers:{'X-Opsmap-Charter-Issued-At':issuedAt,'X-Opsmap-Charter-Body-Sha256':bodySha,'X-Opsmap-Charter-Signature':signature}
+    });
+    if(response.getResponseCode()!==200)throw new Error('CHARTER_OWNER_PUBLISH_HTTP_'+response.getResponseCode());
+    const receipt=JSON.parse(response.getContentText());
+    if(!['VERIFIED_PUBLISHED','VERIFIED_NOOP'].includes(receipt?.state)||!/^[a-f0-9]{64}$/.test(receipt?.version||'')||
+      !Number.isFinite(Date.parse(receipt?.verifiedAt)))throw new Error('CHARTER_OWNER_READBACK');
+    properties.setProperties({OPSMAP_CHARTER_LAST_HASH:bodySha,OPSMAP_CHARTER_LAST_SENT:String(now)});
+    console.info('CHARTER_OWNER_PUBLISH '+receipt.state+' '+receipt.version);
+    return {state:receipt.state};
+  } finally {lock.releaseLock();}
+}
+
+function projectOpsmapCharterOwnerRows_(values) {
+  const expected=['구분','기준권역','톤수','기본운임','적용 시작일','적용 종료일','적용 승인',
+    '유형','조건','톤수','기준 금액','가산','포함 착지','추가 착지 단가','방식','우선순위·예외','시작일','종료일','사용','승인','근거'];
+  if (!Array.isArray(values) || values.length < 3 || values.length >= 499 ||
+      !expected.every((cell,index)=>values[0][index]===cell)) throw new Error('CHARTER_OWNER_SOURCE_HEADER');
+  const businessTypes=new Set(['지역 기본','톤수·착지','권역수당','신규 권역수당','기간 할증','주소 예외']);
+  const rows=[expected];
+  for (let index=1;index<values.length;index++){
+    const original=values[index];
+    if(!Array.isArray(original))throw new Error('CHARTER_OWNER_SOURCE_ROW');
+    const [periodKind,,periodTon,,,,periodApproval,type,condition,ton]=original;
+    const period = charterOwnerApproved_(periodApproval) && periodKind!=='척차' &&
+      ['',null,undefined,'1톤','*'].includes(periodTon);
+    if(period&&!['용차','지역 기본','공통'].includes(periodKind))throw new Error('CHARTER_OWNER_PERIOD_TYPE');
+    let current = businessTypes.has(type) && original[18]==='사용' &&
+      (charterOwnerBlank_(original[19])||charterOwnerApproved_(original[19])) &&
+      (charterOwnerBlank_(original[16])&&charterOwnerBlank_(original[17])||charterOwnerApproved_(original[19])) &&
+      (type!=='기간 할증'&&type!=='신규 권역수당'||charterOwnerApproved_(original[19]));
+    if(type==='주소 예외')current=current&&/^인천\s*\/\s*영종도\s*\/\s*인천(?:광역시|시)? (?:중구|영종구) \S+ \d+(?:-\d+)?$/.test(condition||'');
+    if(type==='톤수·착지')current=current&&ton==='1톤'&&['*','용차'].includes(condition);
+    if(type==='지역 기본')current=current&&['',null,undefined,'1톤','*'].includes(ton);
+    if(type==='권역수당'||type==='신규 권역수당'||type==='기간 할증')current=current&&['1톤','1*','*'].includes(ton);
+    // Preserve the source row numbers for workbook citations without copying
+    // unrelated rows, owner notes, customer names or driver settlement detail.
+    const row=Array.from({length:20},(_,i)=>
+      (i<7?period:current)?original[i]??null:null);
+    rows.push(row);
+  }
+  while(rows.length>1&&rows.at(-1).every(charterOwnerBlank_))rows.pop();
+  return rows;
+}
+
+function charterOwnerDigest_(body) {
+  return charterOwnerHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,body,Utilities.Charset.UTF_8));
+}
+
+function charterOwnerHex_(bytes) {
+  return bytes.map(byte=>(byte&255).toString(16).padStart(2,'0')).join('');
+}

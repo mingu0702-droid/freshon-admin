@@ -177,28 +177,37 @@ export async function readOsanCharterRateSheet({env=process.env,fetchImpl=fetch,
   return match.valueRange.values;
 }
 
-export function createCharterRateReader({readSheet=readOsanCharterRateSheet,now=Date.now,report=()=>{}}={}) {
-  let lastVerified, pending, refreshAfter=0, lastFailure;
-  return async () => {
-    if (now() >= refreshAfter) {
-      pending ??= Promise.resolve().then(readSheet).then(values => {
-        const verified=projectCharterRateSheet(values,now());
-        const changed=lastVerified?.version!==verified.version || lastFailure;
-        lastVerified=verified;
-        lastFailure=null;
-        refreshAfter=now()+5*60000;
-        if (changed) report({state:'VERIFIED',version:verified.version,verifiedAt:verified.verifiedAt});
-      }).catch(error=>{
-        const code=/^CHARTER_RATES_[A-Z0-9_]+$/.test(error?.message || '') ? error.message : 'CHARTER_RATES_UPSTREAM';
-        if (lastFailure!==code) report({state:lastVerified?'LAST_VERIFIED_RETAINED':'UNAVAILABLE',code,
-          version:lastVerified?.version||null,verifiedAt:lastVerified?.verifiedAt||null});
-        lastFailure=code;
-        refreshAfter=now()+30000;
-      }).finally(()=>{pending=null;});
-      await pending;
-    }
-    return {snapshot:lastVerified||null,stale:!!lastVerified&&!!lastFailure,day:kstDay(now()),error:lastFailure||null};
+export function createCharterRateReader({readSheet=readOsanCharterRateSheet,readPublished,now=Date.now,report=()=>{}}={}) {
+  let lastVerified, pending, refreshAfter=0, lastFailure, sourceStale=false, revision=0;
+  function refresh() {
+    if(pending)return pending;
+    const expected=revision;
+    pending=Promise.resolve().then(async()=>{
+      const received=readPublished?await readPublished():{snapshot:projectCharterRateSheet(await readSheet(),now())};
+      if(expected!==revision)return;
+      const verified=received?.snapshot;
+      if(!verified)throw failure('ARCHIVE_EMPTY');
+      const stale=received.stale===true;
+      const changed=lastVerified?.version!==verified.version||lastFailure||sourceStale!==stale;
+      lastVerified=verified;sourceStale=stale;lastFailure=null;
+      refreshAfter=now()+5*60_000;
+      if(changed)report({state:stale?'LAST_VERIFIED_RETAINED':'VERIFIED',version:verified.version,verifiedAt:verified.verifiedAt});
+    }).catch(error=>{
+      if(expected!==revision)return;
+      const code=/^CHARTER_RATES_[A-Z0-9_]+$/.test(error?.message||'')?error.message:'CHARTER_RATES_UPSTREAM';
+      if(lastFailure!==code)report({state:lastVerified?'LAST_VERIFIED_RETAINED':'UNAVAILABLE',code,
+        version:lastVerified?.version||null,verifiedAt:lastVerified?.verifiedAt||null});
+      lastFailure=code;refreshAfter=now()+30_000;
+    }).finally(()=>{pending=null;});
+    return pending;
+  }
+  const read=async()=>{
+    if(now()>=refreshAfter)await refresh();
+    if(!refreshAfter)await refresh();
+    return {snapshot:lastVerified||null,stale:!!lastVerified&&(sourceStale||!!lastFailure),day:kstDay(now()),error:lastFailure||null};
   };
+  read.invalidate=()=>{revision++;refreshAfter=0;};
+  return read;
 }
 
 export function mountCharterRates(app,{requireStaff,read=createCharterRateReader()}={}) {
