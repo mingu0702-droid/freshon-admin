@@ -5716,7 +5716,7 @@
     const weekdays=(row.nearestDispatch||[]).map(item=>vehicleLabel(item.vehicle)+' '+MapPeriodUi.areaDispatchDays(item)).join(' ')||'미확인';
     const distance=Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters.toLocaleString('ko-KR')+'m':'—';
     return {
-      values:`<td><span class="judgeBadge ${kind}">${label}</span></td><td data-area-nearest>${esc(row.nearestStore||'—')}</td>
+      values:`<td><span class="judgeBadge ${kind}">${label}</span></td><td data-area-nearest>${areaBatchStoreName(row.nearestStore,located&&row.nearestStoreCode)}</td>
         <td data-area-nearest-vehicles>${esc(vehicle)}</td><td>${distance}</td><td data-area-nearest-weekdays>${esc(weekdays)}</td>`,
       notes:`<div>${esc(row.reason||row.evidence||'—')}</div>
         <details><summary>조회 근거</summary>
@@ -5729,7 +5729,11 @@
     };
   }
 
-  function logisticsBatchCells(row) {
+  function areaBatchStoreName(name,canLocate){
+    return name&&canLocate?`<button type="button" data-area-store aria-label="${esc(name)} 지도에서 보기">${esc(name)}</button>`:esc(name||'—');
+  }
+
+  function logisticsBatchCells(row,located) {
     const selected=logisticsCandidate(row);
     const candidates=row.logisticsCandidates||[];
     const vehicle=candidates.length>1?`<select data-logistics-candidate aria-label="배송예정 호차">
@@ -5739,7 +5743,7 @@
     const meters=selected?.distanceMeters??row.nearestDistanceMeters;
     return {
       values:`<td>${esc(selected?.centerLabel||'—')}</td><td>${vehicle}</td><td>${esc(selected?.frequency||'미확인')}</td>
-        <td>${esc(selected?.cycle||'미확인')}</td><td>${esc(selected?.nearestStore||row.nearestStore||'—')}</td>
+        <td>${esc(selected?.cycle||'미확인')}</td><td>${areaBatchStoreName(selected?.nearestStore||row.nearestStore,located&&(selected?.nearestStoreCode||row.nearestStoreCode))}</td>
         <td>${Number.isFinite(meters)?meters.toLocaleString('ko-KR')+'m':'—'}</td>`,
       notes:`<div>${esc(row.reviewReason|| (selected?'검증된 기준호차·요일':'호차 또는 위치 확인 필요'))}</div>`
     };
@@ -5755,7 +5759,7 @@
     const canLookUp=stageAddressBatchEnabled()&&row.lookupState==='SOURCE_NOT_COVERED'&&unifiedAddressQuery(row.address)&&
       completeAddressRegion(NewAreaRequests.addressQuery(row.address))&&NewAreaRequests.addressQueries(row.address).length===1&&
       window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true;
-    const fields=newAreaWorkflow==='logistics'?logisticsBatchCells(row):areaBatchCells(row,located);
+    const fields=newAreaWorkflow==='logistics'?logisticsBatchCells(row,located):areaBatchCells(row,located);
     template.innerHTML = `<tr class="areaBatchEntry" data-area-index="${index}" data-location-state="${esc(row.lookupState||'')}">
       <td><button type="button" class="judgeCard batchResult" data-judged="${index}" aria-label="${index+1}번 ${located?'지도 보기':'위치 확인'}">${index+1}</button></td>
       <td>${esc(row.originalAddress??row.address)}${row.customer?`<div class="areaInquiryHint">${esc(row.customer)}</div>`:''}</td>
@@ -5769,7 +5773,9 @@
         <button type="submit" class="tiny">이 행 재조회</button>
       </form></details></td></tr>`;
     const entry = template.content.firstElementChild;
-    const button = entry.querySelector?.('button') || entry;
+    const button = entry.querySelector?.('[data-judged]') || entry;
+    const mapStore=entry.querySelector?.('[data-area-store]');
+    if(mapStore)mapStore.onclick=()=>button.click();
     bindNewAreaDatedDispatch(entry,row);
     bindNearbyRegistered(entry,row);
     const edit=entry.querySelector?.('.areaRowEdit form');

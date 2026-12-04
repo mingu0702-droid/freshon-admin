@@ -56,6 +56,7 @@ try{
     assert.match(await page.locator('#newAreaBatchResults').innerText(),/배송 가능 \(O\)/);
     assert.doesNotMatch(await page.locator('#newAreaBatchResults').innerText(),/(?:30|40|50)km|참고 배차호차/);
     assert.match(await page.locator('#newAreaBatchResults [data-area-nearest-weekdays]').first().innerText(),/101호 월 122호 수/);
+    assert.equal(await page.getByRole('button',{name:'합성 배송처 지도에서 보기'}).count(),1);
     await page.getByText('조회 근거',{exact:true}).first().click();
     assert.match(await page.locator('#newAreaBatchResults [data-area-fixed-weekdays]').first().innerText(),/월 수/);
     assert.equal(await page.locator('#newAreaBatchRadius').count(),0);

@@ -105,6 +105,7 @@
 .areaBatchTable tbody tr:last-child td{border-bottom:0}
 .areaBatchTable tr:nth-child(even){background:#fbfcff}
 .areaBatchTable .judgeCard{padding:4px 6px;color:var(--blue);font-size:12px;min-height:28px;margin:0}
+.areaBatchTable [data-area-store]{padding:0;border:0;background:none;color:var(--blue);font:inherit;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
 .areaBatchTable .judgeBadge{white-space:nowrap;display:inline-block}
 .areaBatchTable .areaInquiryHint{margin-top:4px;color:var(--muted);font-size:11px}
 .areaBatchTable details{margin-top:5px;padding:0;border:0}

@@ -229,7 +229,7 @@ test('60 independent X/Y rows retain CRLF, tabs, quotes, phones and units with n
   const exported=globalThis.MapPeriodUi.areaExportRows(f.state.newAreaResults,'2026-11-03');
   assert.deepEqual(Array.from(exported,row=>Array.from(row).slice(0,2)),cells.map(({x,y})=>[x,y]));
   assert.match(f.node('#newAreaBatchStatus').textContent,/처리 60 · 위치 확인 60 .*후보·입력 검토 0 · 자료 범위 밖 0 · 권한·한도 0 · 조회 실패 0/);
-  assert.match(f.node('#newAreaBatchResults').innerHTML,/data-area-nearest>합성 저장매장<\/td>/);
+  assert.match(f.node('#newAreaBatchResults').innerHTML,/data-area-nearest><button[^>]+>합성 저장매장<\/button><\/td>/);
   assert.doesNotMatch(f.node('#newAreaBatchResults').innerHTML,/참고 배차호차/);
   assert.equal(JSON.stringify(f.saved()),original,'REST coordinates never mutate the saved snapshot');
 });
