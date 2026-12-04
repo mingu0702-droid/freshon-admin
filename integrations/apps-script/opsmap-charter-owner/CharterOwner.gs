@@ -47,7 +47,11 @@ function syncOpsmapCharterOwnerRates() {
     const bodySha = charterOwnerDigest_(body);
     const sentAt = Number(properties.getProperty('OPSMAP_CHARTER_LAST_SENT') || 0);
     const now = Date.now();
-    if (properties.getProperty('OPSMAP_CHARTER_LAST_HASH') === bodySha && now - sentAt < charterOwnerHeartbeatMs_)
+    const local = new Date(now+9*60*60*1000);
+    const minutes = local.getUTCHours()*60+local.getUTCMinutes();
+    const working = minutes>=13*60+50 || minutes<7*60;
+    if (properties.getProperty('OPSMAP_CHARTER_LAST_HASH') === bodySha &&
+        (!working || now - sentAt < charterOwnerHeartbeatMs_))
       return {state:'VERIFIED_NOOP'};
     const issuedAt = new Date(now).toISOString();
     const signed = JSON.stringify(['opsmap-charter-owner-v1',charterOwnerOrigin_,charterOwnerRoute_,issuedAt,bodySha]);
