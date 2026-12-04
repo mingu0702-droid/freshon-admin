@@ -5291,7 +5291,7 @@
     const controller=new AbortController(), flight={controller};
     newAreaLocalityLoad=flight;
     flight.task=(async()=>{
-        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261205-public-localities',location.href);
+        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261205-aligned-localities',location.href);
       const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
       if(!response.ok||!response.body)return null;
       const body=response.body.pipeThrough(new DecompressionStream('gzip'));
