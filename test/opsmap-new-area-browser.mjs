@@ -8,7 +8,10 @@ import {chromium} from 'playwright';
 import XLSX from 'xlsx';
 
 const base=path.resolve('public/opsmap'),app=express();
-const html=fs.readFileSync(path.join(base,'map-phase2b-preview.html'),'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
+const template=fs.readFileSync(path.join(base,'map-phase2b-preview.html'),'utf8');
+assert.equal(template.match(/href="(map-phase2b-runtime\.js[^"]+)"/)?.[1],
+  template.match(/data-src="(map-phase2b-runtime\.js[^"]+)"/)?.[1]);
+const html=template.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,'');
 const row={customerCode:'S990001',customerName:'합성 배송처',address:'경기도 화성시 합성로 1',lat:37.2,lng:127,deliveryPattern:'월수금',lastDeliveryDate:'2026-11-02'};
 const version='a'.repeat(64),checkedAt='2026-09-24T04:37:59.102Z',basis='FIXED_DISPATCH_PRIMARY';
 const assignment={customerCode:row.customerCode,baseVehicle:'101',baseVehicleGroup:'osan',baseVehicleState:'VERIFIED_MASTER',
