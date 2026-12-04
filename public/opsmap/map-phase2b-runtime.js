@@ -6333,6 +6333,7 @@
 
   function logisticsWorkCells(row) {
     if(row.logisticsJejuExcluded)return ['','배송불가','',''];
+    if(row.reviewStatus==='REVIEW')return ['','','',''];
     const route=logisticsCandidate(row);
     const outside=row.reviewStatus==='OUTSIDE';
     return [route?.centerLabel||'',outside?'배송외권역':route?.vehicle||'',outside?'':route?.frequency||'',route?.cycle||''];
@@ -6342,8 +6343,10 @@
     if(row.logisticsJejuExcluded)return '제주도 배송 제외';
     const cost=logisticsCost(row);
     if(cost!=='')return cost;
+    if(row.reviewReason)return row.reviewReason;
+    if(row.charterRate?.reason)return row.charterRate.reason;
     if(row.reviewStatus==='OUTSIDE')return '단가 확인 필요';
-    return row.reviewReason||(logisticsCandidate(row)?'':'호차 또는 위치 확인 필요');
+    return logisticsCandidate(row)?'':'호차 또는 위치 확인 필요';
   }
   function logisticsCost(row) {
     const amount=row.logisticsEstimateAmount;
