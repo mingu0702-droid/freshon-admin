@@ -380,7 +380,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal}={})=>{
     const checked=new Set(), rows=new Map();
     let sourceReadState='NOT_REQUESTED';
-    const key=scope&&JSON.stringify([scope.date,scope.center]);
+    const key=scope?.center==='osan'&&JSON.stringify([scope.date,scope.center]);
     if(key&&(!cached.get(key)||cached.get(key).retainUntil<=now())&&!(historyRetryAfter.get(key)>now())){
       try {
         await loadCenter(scope.date,scope.center,signal);
@@ -394,8 +394,8 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     }
     if(signal?.aborted)throw signal.reason;
     for(const [scopeKey,slot] of cached){
-      const [date]=JSON.parse(scopeKey);
-      if(date<startDate||date>endDate||slot.retainUntil<=now())continue;
+      const [date,center]=JSON.parse(scopeKey);
+      if(center!=='osan'||date<startDate||date>endDate||slot.retainUntil<=now())continue;
       checked.add(date);
       if(scopeKey===key)sourceReadState=slot.error?'LAST_VERIFIED_RETAINED':'VERIFIED_ROSTER';
       for(const entry of slot.value.rows){

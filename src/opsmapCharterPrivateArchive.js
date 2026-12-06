@@ -119,19 +119,15 @@ export function configuredStageCharterValidation({env=process.env,now=Date.now}=
 export function mountCharterOwnerPublish(app,{archive,key,audience=PRIMARY_ORIGIN,now=Date.now,invalidate=()=>{},report=()=>{}}){
   if(!archive||!Buffer.isBuffer(key)||key.length!==32||![PRIMARY_ORIGIN,STAGE_ORIGIN].includes(audience))return false;
   const parse=express.raw({type:'application/json',limit,inflate:false});
-  const stage=audience===STAGE_ORIGIN;
-  const acceptedStageRuns=new Map();
   let currentRequest;
   app.post(CHARTER_OWNER_PUBLISH_ROUTE,(req,res)=>{
     res.set('Cache-Control','no-store');
     if(req.url!==CHARTER_OWNER_PUBLISH_ROUTE)return res.status(404).end();
     const issuedAt=req.get('X-Opsmap-Charter-Issued-At'),bodySha=req.get('X-Opsmap-Charter-Body-Sha256'),
       signature=req.get('X-Opsmap-Charter-Signature'),time=Date.parse(issuedAt);
-    const clockRun=stage?req.get('X-Opsmap-Charter-Clock-Run'):null;
     if(!Number.isFinite(time)||issuedAt!==new Date(time).toISOString()||Math.abs(now()-time)>receiptAgeMs||
-      !digest(bodySha)||!digest(signature)||stage&&!digest(clockRun))return res.status(403).json({error:'CHARTER_HANDOFF_REJECTED'});
-    const signed=JSON.stringify(['opsmap-charter-owner-v1',audience,CHARTER_OWNER_PUBLISH_ROUTE,issuedAt,bodySha,
-      ...(stage?[clockRun]:[])]);
+      !digest(bodySha)||!digest(signature))return res.status(403).json({error:'CHARTER_HANDOFF_REJECTED'});
+    const signed=JSON.stringify(['opsmap-charter-owner-v1',audience,CHARTER_OWNER_PUBLISH_ROUTE,issuedAt,bodySha]);
     if(!timingSafeEqual(createHmac('sha256',key).update(signed).digest(),Buffer.from(signature,'hex')))
       return res.status(403).json({error:'CHARTER_HANDOFF_REJECTED'});
     if(!req.is('application/json')||req.get('Content-Encoding')&&req.get('Content-Encoding')!=='identity')
@@ -155,24 +151,10 @@ export function mountCharterOwnerPublish(app,{archive,key,audience=PRIMARY_ORIGI
         try{body=JSON.parse(req.body.toString('utf8'));}catch{return res.status(400).json({error:'CHARTER_HANDOFF_BODY'});}
         if(!body||body.schema!==1||Object.keys(body).length!==2||!Array.isArray(body.rows))
           return res.status(400).json({error:'CHARTER_HANDOFF_BODY'});
-        if(stage&&acceptedStageRuns.has(clockRun))return res.json(acceptedStageRuns.get(clockRun));
         saving=true;
         const result=await archive.publish(body.rows,issuedAt);
-        if(result.state==='VERIFIED_PUBLISHED')invalidate();
-        if(stage){
-          const {snapshot}=await archive.read();
-          const region=snapshot.regionalRates??[];
-          const receipt={...result,clockRun,sourceIssuedAt:issuedAt,receivedAt:new Date(now()).toISOString(),
-            osan:snapshot.rates.length,yeongnam:region.filter(r=>r.center==='yeongnam').length,
-            honam:region.filter(r=>r.center==='honam').length,uljin:region.find(r=>r.center==='yeongnam'&&r.area==='울진')?.amount??null};
-          while(acceptedStageRuns.size>=48)acceptedStageRuns.delete(acceptedStageRuns.keys().next().value);
-          acceptedStageRuns.set(clockRun,receipt);
-          report({event:'STAGE_CLOCK_RECEIPT',...receipt});
-          if(!res.destroyed)res.json(receipt);
-        }else{
-          if(result.state==='VERIFIED_PUBLISHED')report(result);
-          if(!res.destroyed)res.json(result);
-        }
+        if(result.state==='VERIFIED_PUBLISHED'){invalidate();report(result);}
+        if(!res.destroyed)res.json(result);
       }catch(error){
         const code=/^CHARTER_RATES_[A-Z0-9_]+$/.test(error?.code||error?.message||'')?
           error.code||error.message:'CHARTER_RATES_ARCHIVE_UNAVAILABLE';

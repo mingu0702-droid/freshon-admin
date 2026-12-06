@@ -59,20 +59,14 @@ test('the short-lived Stage tariff handoff accepts only the Stage audience and e
   t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
   const url='http://127.0.0.1:'+server.address().port+CHARTER_OWNER_PUBLISH_ROUTE;
   const body=JSON.stringify({schema:1,rows:currentSheet()});
-  const seen=[];
-  const send=(audience,clockRun='a'.repeat(64))=>{
+  const send=audience=>{
     const issuedAt=new Date(clock).toISOString(), bodySha=createHash('sha256').update(body).digest('hex');
-    const signature=createHmac('sha256',key).update(JSON.stringify(['opsmap-charter-owner-v1',audience,CHARTER_OWNER_PUBLISH_ROUTE,issuedAt,bodySha,clockRun])).digest('hex');
+    const signature=createHmac('sha256',key).update(JSON.stringify(['opsmap-charter-owner-v1',audience,CHARTER_OWNER_PUBLISH_ROUTE,issuedAt,bodySha])).digest('hex');
     return fetch(url,{method:'POST',body,headers:{'content-type':'application/json','x-opsmap-charter-issued-at':issuedAt,
-      'x-opsmap-charter-body-sha256':bodySha,'x-opsmap-charter-signature':signature,'x-opsmap-charter-clock-run':clockRun}});
+      'x-opsmap-charter-body-sha256':bodySha,'x-opsmap-charter-signature':signature}});
   };
   assert.equal((await send(PRIMARY_ORIGIN)).status,403);
-  const first=await send(STAGE_ORIGIN);
-  assert.equal(first.status,200);
-  seen.push(await first.json());
-  assert.equal(seen[0].clockRun,'a'.repeat(64));
-  assert.deepEqual(await (await send(STAGE_ORIGIN)).json(),seen[0]);
-  assert.equal((await (await send(STAGE_ORIGIN,'b'.repeat(64))).json()).state,'VERIFIED_NOOP');
+  assert.equal((await send(STAGE_ORIGIN)).status,200);
   assert.equal((await setup.archive.read()).snapshot.rates.length,5);
   clock+=60_001;
   assert.equal(setup.active(),false);

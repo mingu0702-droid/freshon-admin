@@ -125,6 +125,11 @@
       shell(target.kind === 'history' ? '최근 배송기사 이력' : '출입·배송 메모');
       node('button', '로그아웃').onclick = logout;
       if (target.kind === 'history') {
+        if (payload.meta?.recordState === 'DELIVERY_CENTER_UNSUPPORTED') {
+          surface.dataset.state = 'unsupported';
+          node('p', '최근 배송기사 이력은 오산센터에서 지원합니다.');
+          return;
+        }
         if (payload.meta?.complete === false) {
           surface.dataset.state = 'not-ready';
           node('p', '기사 이력이 아직 준비되지 않았습니다. 기사 없음으로 판단하지 마세요.');

@@ -65,7 +65,7 @@ export function mountProductionMapApi(app,{
   callHub=verifiedHubRead,authOptions={},secret=process.env.HUB_API_SECRET,
   publicDir,getSnapshotWorkerState=()=>({}),readBaseVehicleMaster,sharedReadModel,sharedCoordinateSupplement,sharedBaseCache,
   hybridEnabled=()=>process.env.MAP_HYBRID_90DAY_ENABLED==='true',hybridReadIndexedDay,hybridUiReadiness,hybridReadDateCatalog,hybridReadDatePage,hybridReadVerifiedDayText,hybridStoredIoEnabled=false,hubPublicationCutover=null,
-  mountPrivateExtensions,getShadowCoverageState,shadowCoverageFormat,getLocalDataEvidence,readRecordedRoadRoute,roadRouteService,roadRouteBudget,readStoredStaffHistory,addressLookupService,externalBatchAddressApproved=false,readObservedStoreAddress,readApprovedCoordinateSearch,readArchivedAssignments,readStageStoreDetail
+  mountPrivateExtensions,getShadowCoverageState,shadowCoverageFormat,getLocalDataEvidence,readRecordedRoadRoute,roadRouteService,roadRouteBudget,readStoredStaffHistory,isStaffHistoryCenterUnsupported,addressLookupService,externalBatchAddressApproved=false,readObservedStoreAddress,readApprovedCoordinateSearch,readArchivedAssignments,readStageStoreDetail
 }){
   const mapStaff=createMapStaffAuth(authOptions);
   const env=authOptions.env||process.env;
@@ -288,6 +288,12 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     req.historyBudget.check();
     let storedMeta=null;
     let data;
+    if(await isStaffHistoryCenterUnsupported?.(customerCode)){
+      req.historyBudget.check();
+      return mapStaff.requireStaff(req,res,()=>res.json({ok:true,data:[],meta:{
+        complete:false,coverageComplete:false,recordState:'DELIVERY_CENTER_UNSUPPORTED',startDate,endDate
+      }}));
+    }
     if(stageReadModelEnabled){
       try{data=stageReadModel.history({customerCode,startDate,endDate});}
       catch(error){

@@ -4,9 +4,6 @@ const charterOwnerRoute_ = '/internal/opsmap/charter-rates/owner-publish';
 const charterOwnerHeartbeatMs_ = 30 * 60 * 1000;
 const charterOwnerApproved_ = value => value === '승인' || value === true;
 const charterOwnerBlank_ = value => value == null || value === '';
-const charterStageOrigin_ = 'https://freshon-admin-stage-preview-template.onrender.com';
-const charterStageTrial_ = '__STAGE_VALIDATION_ID__';
-const charterStageUntil_ = '__STAGE_VALIDATION_UNTIL__';
 
 function installOpsmapCharterOwnerSync() {
   const accepted = syncOpsmapCharterOwnerRates();
@@ -21,17 +18,7 @@ function installOpsmapCharterOwnerSync() {
   console.info('CHARTER_OWNER_SYNC_READY ' + accepted.state);
 }
 
-function syncOpsmapCharterOwnerRates(event) {
-  let stageHandoff;
-  const result=syncOpsmapCharterOwnerRatesPrimary_(event?.triggerUid?handoff=>{stageHandoff=handoff;}:null);
-  if(stageHandoff) {
-    try {sendOpsmapCharterStageTrial_(event,stageHandoff);}
-    catch (_) {console.info('CHARTER_OWNER_STAGE_TRIAL_FAILED');}
-  }
-  return result;
-}
-
-function syncOpsmapCharterOwnerRatesPrimary_(captureStage) {
+function syncOpsmapCharterOwnerRates() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) throw new Error('CHARTER_OWNER_BUSY');
   try {
@@ -51,7 +38,6 @@ function syncOpsmapCharterOwnerRatesPrimary_(captureStage) {
     const bodySha = charterOwnerDigest_(body);
     const sentAt = Number(properties.getProperty('OPSMAP_CHARTER_LAST_SENT') || 0);
     const now = Date.now();
-    if(captureStage&&now<Date.parse(charterStageUntil_))captureStage({body,bodySha,key});
     const local = new Date(now+9*60*60*1000);
     const minutes = local.getUTCHours()*60+local.getUTCMinutes();
     const working = minutes>=13*60+50 || minutes<7*60;
@@ -74,29 +60,6 @@ function syncOpsmapCharterOwnerRatesPrimary_(captureStage) {
     console.info('CHARTER_OWNER_PUBLISH '+receipt.state+' '+receipt.version);
     return {state:receipt.state};
   } finally {lock.releaseLock();}
-}
-
-function sendOpsmapCharterStageTrial_(event,{body,bodySha,key}) {
-  const now=Date.now(), expiry=Date.parse(charterStageUntil_);
-  if(!/^[a-f0-9]{32}$/.test(charterStageTrial_)||!Number.isFinite(expiry)||expiry<=now||expiry-now>4*60*60*1000)return;
-  const triggers=ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='syncOpsmapCharterOwnerRates'&&
-    t.getEventType()===ScriptApp.EventType.CLOCK);
-  if(triggers.length!==1||String(triggers[0].getUniqueId())!==String(event.triggerUid))return;
-  const sign=(value,bytes)=>Utilities.computeHmacSha256Signature(Utilities.newBlob(value).getBytes(),bytes);
-  const stageKey=sign(JSON.stringify(['opsmap-stage-charter-key-v1',charterStageOrigin_,charterStageTrial_,charterStageUntil_]),Utilities.base64Decode(key));
-  const issuedAt=new Date(now).toISOString();
-  const runId=charterOwnerDigest_(JSON.stringify([charterStageTrial_,String(event.triggerUid),Math.floor(now/300000)]));
-  const signature=charterOwnerHex_(sign(JSON.stringify(['opsmap-charter-owner-v1',charterStageOrigin_,
-    charterOwnerRoute_,issuedAt,bodySha,runId]),stageKey));
-  const response=UrlFetchApp.fetch(charterStageOrigin_+charterOwnerRoute_,{
-    method:'post',contentType:'application/json',payload:body,followRedirects:false,muteHttpExceptions:true,
-    headers:{'X-Opsmap-Charter-Issued-At':issuedAt,'X-Opsmap-Charter-Body-Sha256':bodySha,
-      'X-Opsmap-Charter-Signature':signature,'X-Opsmap-Charter-Clock-Run':runId}
-  });
-  if(response.getResponseCode()!==200)throw Error('CHARTER_STAGE_TRIAL_HTTP');
-  const receipt=JSON.parse(response.getContentText());
-  if(receipt.clockRun!==runId)throw Error('CHARTER_STAGE_TRIAL_RECEIPT');
-  console.info('CHARTER_OWNER_STAGE_TRIAL_RECEIPT '+runId+' '+receipt.state);
 }
 
 function readOpsmapCharterOwnerRange_(workbook) {

@@ -86,6 +86,28 @@ test('staff history reads one shared dated roster and never assigns another cust
   assert.equal(calls,1);
 });
 
+test('staff history ignores non-Osan rosters and switches to the newly verified Osan date',async()=>{
+  const providerReads=[];
+  const next='2026-05-17';
+  const read=createStageDatedDeliveryReader({env:{...env,MAP_STAFF_SESSION_SECRET:'x'.repeat(43)},syncCenters:{osan:'1',honam:'4'},fetchImpl(url){
+    const center=url.searchParams.get('logisticsCenterId');
+    const requestedDay=url.searchParams.get('enteringDatedAtBetween').slice(0,10);
+    providerReads.push([center,requestedDay]);
+    return response([{...tasks[0],id:providerReads.length,enteringDatedAt:requestedDay,
+      logisticsCenterId:Number(center),driverPhone:'01055551234',driverName:center==='1'?'오산 검증기사':'호남 검증기사'}],1,1);
+  }});
+  const query={customerCode:'S1',startDate:'2026-05-01',endDate:next};
+  await read.readContract(date,'honam',null);
+  const honam=await read.readStaffHistory({...query,scope:{date,center:'honam'}});
+  assert.deepEqual(honam.data,[]);
+  assert.deepEqual(honam.meta.checkedRecordDates,[]);
+  assert.deepEqual((await read.readStaffHistory({...query,scope:{date,center:'osan'}})).data.map(row=>row.deliveryDate),[date]);
+  const updated=await read.readStaffHistory({...query,scope:{date:next,center:'osan'}});
+  assert.deepEqual(updated.data.map(row=>[row.deliveryDate,row.driverName]),[[next,'오산 검증기사'],[date,'오산 검증기사']]);
+  assert.deepEqual(await read.readStaffHistory({...query,scope:{date:next,center:'osan'}}),updated);
+  assert.deepEqual(providerReads,[['4',date],['1',date],['1',next]]);
+});
+
 test('one staff roster deadline includes the retry and differs from a provider HTTP 504',async t=>{
   let providerCalls=0;
   const upstream=createStageDatedDeliveryReader({env,fetchImpl:()=>{
