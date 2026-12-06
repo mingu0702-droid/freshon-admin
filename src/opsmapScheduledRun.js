@@ -317,7 +317,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
       fullJob?[jobFile,'scheduled',settings]:[jobFile,'fixed-scheduled'];
     if(signal)args.unshift('--max-old-space-size=144','--max-semi-space-size=8');
     if(signal&&['national','recent-delivery','recent-orders'].includes(input.scheduledKind))args.unshift('--expose-gc');
-    const processHandle=launch(process.execPath,args,{env,stdio:['pipe',sourceJobs?'pipe':'ignore','pipe'],windowsHide:true});
+    const {OPSMAP_CHARTER_REPO_KEY_B64: tariffKey,...workerEnv}=env;
+    const processHandle=launch(process.execPath,args,{env:workerEnv,stdio:['pipe',sourceJobs?'pipe':'ignore','pipe'],windowsHide:true});
     let settle, jobResult, stopReason;
     const completion=new Promise(resolve=>{settle=resolve;});
     const stop=reason=>{stopReason??=reason;processHandle.kill('SIGKILL');};

@@ -1,6 +1,7 @@
 import express from 'express';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
+import {createOpsmapCharterGitArchive} from './opsmapCharterGitArchive.js';
 import {projectCharterRateSheet} from './opsmapCharterRates.js';
 import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN} from './stageScope.js';
 
@@ -76,6 +77,12 @@ export function configuredCharterArchive({env=process.env,fetchImpl=fetch,now=Da
   if(env.RENDER_SERVICE_ID!==PRIMARY_SERVICE||env.RENDER_EXTERNAL_URL!==PRIMARY_ORIGIN||
       opsmapArchiveSite(env)!=='primary'||env.OPSMAP_CHARTER_OWNER_LINK!=='1')return null;
   const key=parseKey(env.OPSMAP_CHARTER_ARCHIVE_KEY_B64);
+  if(env.OPSMAP_CHARTER_REPO_KEY_B64!==undefined){
+    if(!key)throw fail('CHARTER_RATES_ARCHIVE_CONFIG');
+    const store=createOpsmapCharterGitArchive(env.OPSMAP_CHARTER_REPO_KEY_B64);
+    return {archive:createCharterArchive({reader:store,writer:store,key,now}),
+      publishKey:parseKey(env.OPSMAP_CHARTER_OWNER_PUBLISH_KEY_B64)};
+  }
   const token=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN;
   if(!key||!token)return null;
   function adapter(token,write){
