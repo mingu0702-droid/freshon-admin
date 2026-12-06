@@ -57,7 +57,8 @@ test('outside logistics keeps the verified cycle without asserting a frequency o
   const f=fixture();
   for(const [center,centerLabel] of [['osan','오산센터'],['yeongnam','영남센터'],['honam','호남센터']]){
     const route={key:center+':101',center,centerLabel,vehicle:'101',frequency:'주 3회',cycle:'월수금'};
-    const row={logisticsCandidates:[route],logisticsSelected:route.key,reviewStatus:'OUTSIDE',logisticsEstimateAmount:null};
+    const row={logisticsCandidates:[route],logisticsSelected:route.key,reviewStatus:'OUTSIDE',logisticsBand:'EXCLUDED',
+      logisticsOutside:true,logisticsCenter:center,logisticsWeek:{cycle:'월수금'},logisticsEstimateAmount:null};
     assert.deepEqual(Array.from(f.logisticsWorkCells(row)),[centerLabel,'배송외권역','','월수금']);
     assert.equal(f.logisticsNotes(row),'단가 확인 필요');
     assert.equal(f.logisticsNotes({...row,reviewStatus:'READY'}),'');
@@ -69,12 +70,14 @@ test('logistics only shows six result cells and keeps Jeju exclusion separate fr
   const f=fixture();
   const route={key:'osan:101',centerLabel:'오산센터',vehicle:'101',frequency:'주 3회',cycle:'월수금'};
   const row={address:' 경기도 화성시 합성로 2 '.trim(),logisticsCandidates:[route],logisticsSelected:route.key,
-    reviewStatus:'READY',nearestStore:'상세에만 표시',nearestDistanceMeters:420,logisticsEstimateAmount:250000};
+    reviewStatus:'READY',logisticsBand:'WITHIN_1KM',logisticsCenter:'osan',logisticsWeek:{frequency:'주 3회',cycle:'월수금'},
+    nearestStore:'상세에만 표시',nearestDistanceMeters:420,logisticsEstimateAmount:250000,logisticsWeeklyEstimateAmount:750000};
   const html=f.logisticsRow(row);
   assert.equal((html.match(/<td>/g)||[]).length,6);
   assert.match(html,/<details class="areaLogisticsDetails"><summary>경기도 화성시 합성로 2<\/summary>/);
   assert.match(html,/상세에만 표시.*\n.*직선거리 420m/u);
   assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>101<\/td><td>주 3회<\/td><td>월수금<\/td>\s*<td>250,000<\/td>/u);
+  assert.match(html,/주간 예상 용차비 750,000원/u);
   assert.doesNotMatch(html,/data-logistics-estimate/u);
   const jeju={...row,address:'제주특별자치도 제주시 법원로 1',logisticsJejuExcluded:true,reviewStatus:'UNDELIVERABLE'};
   assert.deepEqual(Array.from(f.logisticsWorkCells(jeju)),['','배송불가','','']);
@@ -84,7 +87,7 @@ test('logistics only shows six result cells and keeps Jeju exclusion separate fr
   assert.deepEqual(detail.slice(3,10),['','배송불가','','','','','제주도 배송 제외']);
   const rejected=f.logisticsRow(jeju);
   assert.match(rejected,/<\/details><\/td><td><\/td><td>배송불가<\/td><td><\/td><td><\/td>\s*<td><\/td>/u);
-  assert.doesNotMatch(rejected,/250,000|상세에만 표시|직선거리 420m/u);
+  assert.doesNotMatch(rejected,/250,000|750,000|상세에만 표시|직선거리 420m/u);
 });
 
 test('logistics finds an exact operating address without a verified pin, but holds shared or changed addresses',()=>{

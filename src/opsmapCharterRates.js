@@ -8,6 +8,9 @@ const scope = 'https://www.googleapis.com/auth/spreadsheets.readonly';
 const gridRange = {sheetId, startRowIndex:1, endRowIndex:500, startColumnIndex:35, endColumnIndex:57};
 const periodHeader = ['구분','기준권역','톤수','기본운임','적용 시작일','적용 종료일','적용 승인'];
 const currentHeader = ['유형','조건','톤수','기준 금액','가산','포함 착지','추가 착지 단가','방식','우선순위·예외','시작일','종료일','사용','승인','근거'];
+const regionalHeader = ['센터','지역','회당 용차단가','적용 여부','비고'];
+const regionalStart = 398; // Row 400 in the existing AJ2:BE500 owner feed.
+const regionalProvinces={영남:new Set(['부산','대구','울산','경북','경남']),호남:new Set(['광주','전북','전남'])};
 const provinces = new Set('서울 부산 대구 인천 광주 대전 울산 경기 강원 충북 충남 세종 전북 전남 경북 경남 제주'.split(' '));
 const splitTerms = value => String(value || '').split('/').map(value => value.trim()).filter(Boolean);
 const clean = value => typeof value === 'string' ? value.normalize('NFKC').trim() : '';
@@ -68,6 +71,24 @@ export function projectCharterRateSheet(values, now = Date.now()) {
   }
   if (![...periodHeader,...currentHeader].every((title,index) => values[0][index] === title)) throw failure('SHEET_HEADER');
   const rates = [], tonRules = [], zones = [], exceptions = [], periodSurcharges = [];
+  const regionalRows=values.slice(regionalStart);
+  const hasRegionalTable=regionalRows[0]?.[0]==='센터';
+  const regionalRates=[];
+  if(hasRegionalTable){
+    if(!regionalHeader.every((title,i)=>regionalRows[0][i]===title))throw failure('REGIONAL_HEADER');
+    const seen=new Set();
+    for(const [i,row] of regionalRows.slice(1).entries()){
+      const [center,region,amount,use,note]=row;
+      if([center,region,amount,use,note].every(isEmpty))continue;
+      const [province,area,...extra]=splitTerms(region);
+      const key=[center,province,area].join('/');
+      if(!regionalProvinces[center]?.has(province)||!/^[가-힣]{1,12}$/.test(area||'')||extra.length||
+        !['사용','미사용'].includes(use)||seen.has(key))throw failure('REGIONAL_ROW');
+      seen.add(key);
+      const fee=number(amount,1);
+      if(use==='사용')regionalRates.push({center:center==='영남'?'yeongnam':'honam',province,area,amount:fee,cell:'AL'+(401+i)});
+    }
+  }
   for (const [index,row] of values.slice(1).entries()) {
     const rowNumber = index + 3;
     const [kind,periodArea,periodTon,periodAmount,periodStart,periodEnd,periodApproval] = row;
@@ -125,7 +146,7 @@ export function projectCharterRateSheet(values, now = Date.now()) {
   }
   if (!rates.some(rule => !rule.period) || !tonRules.length) throw failure('SHEET_INCOMPLETE');
   exceptions.sort((a,b)=>b.priority-a.priority);
-  const data = {rates,tonRules,zones,exceptions,periodSurcharges};
+  const data = {rates,tonRules,zones,exceptions,periodSurcharges,...(hasRegionalTable&&{regionalRates})};
   return {...data,version:createHash('sha256').update(JSON.stringify(data)).digest('hex'),verifiedAt:new Date(now).toISOString()};
 }
 

@@ -298,8 +298,8 @@
     }
     return {forStore,verifiedBuilding};
   }
-  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0}) {
-    const radians=Math.PI/180, angle=0.5/6371;
+  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0}, radiusKm=0.5) {
+    const radians=Math.PI/180, angle=radiusKm/6371;
     const latitude=point.lat*radians;
     // The fast rectangle check includes both sides of administrative borders.
     const lat=angle/radians+1e-9, lng=Math.asin(Math.sin(angle)/Math.cos(latitude))/radians+1e-9;

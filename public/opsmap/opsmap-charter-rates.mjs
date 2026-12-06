@@ -1,6 +1,9 @@
 import {addressRegionParts} from './vehicle-picker-regions.js';
 
 const centerCodes = new Set(['011', 'osan', '오산', '오산센터']);
+const regionalCenters = Object.freeze({'012':'yeongnam',yeongnam:'yeongnam',영남:'yeongnam',영남센터:'yeongnam',
+  '013':'honam',honam:'honam',호남:'honam',호남센터:'honam'});
+const regionalLabels = Object.freeze({yeongnam:'영남',honam:'호남'});
 const clean = value => String(value ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ');
 const provinceName = value => value.replace(/(?:특별자치[도시]|특별시|광역시|[도시])$/, '')
   .replace(/^경기도?$/, '경기').replace(/^강원도?$/, '강원')
@@ -90,11 +93,28 @@ function zoneAllowance(rules, place, day, stopFee) {
   return {...first, amount:first.mode === '최소보정' ? Math.max(first.amount - stopFee, 0) : first.amount};
 }
 
+function regionalAddress(value) {
+  const parsed=addressRegionParts(clean(value));
+  if(!parsed)return null;
+  const [administration,...rest]=parsed.region.split(' ');
+  const province=administration==='전남광주통합특별시'?
+    rest.includes('광주광역시')||parsed.municipality.endsWith('구')?'광주':'전남':provinceName(administration);
+  const district=rest.at(-1);
+  const specialty=({마산합포구:'마산',마산회원구:'마산',진해구:'진해'})[district];
+  const area=province==='경남'&&parsed.municipality==='창원시'&&specialty?specialty:
+    ['부산','울산','광주'].includes(province)||province==='대구'&&parsed.municipality!=='군위군'?
+      province:areaName(parsed.municipality);
+  return {province,area};
+}
+
 export function createCharterRateEstimator(payload) {
   const snapshot = payload?.snapshot;
   const day = payload?.day || kstDay(Date.now());
   const meta = {version:snapshot?.version || null, verifiedAt:snapshot?.verifiedAt || null, stale:payload?.stale === true};
   const rates = new Map();
+  const regionalRates = new Map((snapshot?.regionalRates||[]).map(rule=>[
+    [rule.center,rule.province,rule.area].join('/'),rule
+  ]));
   const cache = new Map();
   for (const rule of snapshot?.rates || []) {
     const key = rateKey(rule.province, rule.area);
@@ -103,11 +123,23 @@ export function createCharterRateEstimator(payload) {
   }
   const missing = basis => ({...meta, amount:null, reason:'단가 확인 필요', basis});
   return (address, center, evidence) => {
-    if (!centerCodes.has(String(center || ''))) return missing('담당 센터의 용차 단가 근거 없음');
+    const centerCode=String(center||'');
+    const regional=regionalCenters[centerCode];
+    if (!centerCodes.has(centerCode)&&!regional) return missing('담당 센터의 용차 단가 근거 없음');
     if (!snapshot) return missing('마감장 검증 단가를 읽을 수 없음');
-    const key = [address,evidence?.officialRoad,evidence?.officialLot].map(clean).join('\n');
+    const key = [centerCode,address,evidence?.officialRoad,evidence?.officialLot].map(clean).join('\n');
     if (cache.has(key)) return cache.get(key);
     const result = (() => {
+      if(regional){
+        const areas=[address,evidence?.officialRoad,evidence?.officialLot].map(regionalAddress).filter(Boolean);
+        const area=areas[0];
+        if(!area||areas.some(place=>place.province!==area.province||place.area!==area.area))
+          return missing('주소의 행정구역 확인 필요');
+        const rule=regionalRates.get([regional,area.province,area.area].join('/'));
+        if(!rule||!won(rule.amount)||rule.amount===0)return missing(regionalLabels[regional]+'센터 적용 단가 없음');
+        return {...meta,amount:rule.amount,reason:null,center:regional,rateRegion:rule.province+'/'+rule.area,
+          basis:regionalLabels[regional]+' 용차단가 / '+rule.area+' / '+rule.amount.toLocaleString('ko-KR')+'원 ('+rule.cell+')'};
+      }
       const place = addressParts(address, evidence, snapshot.exceptions, day);
       if (!place) return missing('주소의 행정구역 또는 특수권역 확인 필요');
       const exact = rates.get(rateKey(place.province, place.area));
@@ -132,7 +164,7 @@ export function createCharterRateEstimator(payload) {
         zone.cell && '권역수당 ' + zone.amount.toLocaleString('ko-KR') + '원 (' + zone.cell + ')',
         surcharge.cell && '기간 할증 ' + surcharge.amount.toLocaleString('ko-KR') + '원 (' + surcharge.cell + ')',
         place.exception && '주소 예외 (' + place.exception.cell + ')'].filter(Boolean).join(' · ');
-      return {...meta, amount, basis, reason:null};
+      return {...meta, amount, basis, reason:null,center:'osan',rateRegion:base.province+'/'+base.area};
     })();
     cache.set(key, result);
     return result;

@@ -52,6 +52,48 @@ test('only approved, effective 1-ton changes supersede regular rates',()=>{
   assert.equal(createCharterRateEstimator({snapshot:conflict,day:'2026-12-05'})('경기 오산시 테스트로 10','011').amount,null);
 });
 
+test('the same sheet carries independent center rates and resolves special districts without replacing Osan',()=>{
+  const sheet=currentSheet();
+  sheet.push(policy('지역 기본','경기 / 광주',155000));
+  while(sheet.length<398)sheet.push([]);
+  sheet.push(['센터','지역','회당 용차단가','적용 여부','비고'],
+    ['영남','경북/울진',277000,'사용'],
+    ['영남','대구/대구',181000,'사용'],
+    ['영남','대구/군위',221000,'사용'],
+    ['영남','경남/창원',141000,'사용'],
+    ['영남','경남/마산',142000,'사용'],
+    ['영남','경남/진해',143000,'미사용'],
+    ['호남','광주/광주',151000,'사용']);
+  const snapshot=projectCharterRateSheet(sheet,estimateDate);
+  const estimate=createCharterRateEstimator({snapshot});
+  assert.equal(estimate('경상북도 울진군 울진읍 테스트로 1','yeongnam').amount,277000);
+  assert.equal(estimate('경상북도 울진군 울진읍 테스트로 1','osan').amount,null);
+  assert.equal(estimate('대구광역시 군위군 군위읍 테스트로 1','영남').amount,221000);
+  assert.equal(estimate('경상남도 창원시 마산회원구 테스트로 1','012').amount,142000);
+  assert.equal(estimate('경상남도 창원시 진해구 테스트로 1','012').amount,null);
+  assert.equal(estimate('광주광역시 서구 테스트로 1','honam').amount,151000);
+  assert.equal(estimate('경기도 광주시 테스트로 1','honam').amount,null);
+  assert.equal(estimate('경기도 광주시 테스트로 1','osan').amount,158000);
+  assert.equal(estimate('광주광역시 서구 테스트로 1','honam',{officialLot:'경기도 광주시 테스트동 1'}).amount,null);
+  sheet.push(['영남','경북/울진',300000,'사용']);
+  assert.throws(()=>projectCharterRateSheet(sheet,estimateDate),/CHARTER_RATES_REGIONAL_ROW/);
+});
+
+test('a regional sheet update refreshes the cached single-source quote without restarting',async()=>{
+  const sheet=currentSheet();
+  while(sheet.length<398)sheet.push([]);
+  sheet.push(['센터','지역','회당 용차단가','적용 여부','비고'],['호남','전남/장성',110000,'사용']);
+  let now=estimateDate,reads=0;
+  const read=createCharterRateReader({now:()=>now,readSheet:async()=>{reads++;return sheet;}});
+  const quote=async()=>createCharterRateEstimator(await read())('전라남도 장성군 장성읍 테스트로 1','honam').amount;
+  assert.deepEqual(await Promise.all([quote(),quote()]),[110000,110000]);
+  sheet.at(-1)[2]=115000;
+  assert.equal(await quote(),110000);
+  now+=300001;
+  assert.equal(await quote(),115000);
+  assert.equal(reads,2);
+});
+
 test('shared protected read refreshes updated rates and preserves the last verified version on failure',async()=>{
   let now=estimateDate, calls=0, values=currentSheet();
   const read=createCharterRateReader({now:()=>now,readSheet:async()=>{calls++;return values;}});
