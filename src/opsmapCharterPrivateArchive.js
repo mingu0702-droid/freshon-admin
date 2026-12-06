@@ -2,7 +2,7 @@ import express from 'express';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
 import {projectCharterRateSheet} from './opsmapCharterRates.js';
-import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN} from './stageScope.js';
+import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN,STAGE_ORIGIN} from './stageScope.js';
 
 export const CHARTER_OWNER_PUBLISH_ROUTE='/internal/opsmap/charter-rates/owner-publish';
 const file='latest.json', schema='opsmap-charter-private-v1';
@@ -95,8 +95,29 @@ export function configuredCharterArchive({env=process.env,fetchImpl=fetch,now=Da
     publishKey:writer?parseKey(env.OPSMAP_CHARTER_OWNER_PUBLISH_KEY_B64):null};
 }
 
+// The short-lived Stage validation keeps only the verified tariff projection in
+// memory. It does not use the production archive or its publishing credential.
+export function configuredStageCharterValidation({env=process.env,now=Date.now}={}){
+  if(opsmapArchiveSite(env)!=='stage')return null;
+  const publishKey=parseKey(env.OPSMAP_STAGE_CHARTER_VALIDATION_KEY_B64);
+  const expiresAt=Date.parse(env.OPSMAP_STAGE_CHARTER_VALIDATION_UNTIL||'');
+  if(!publishKey||!Number.isFinite(expiresAt)||expiresAt<=now()||expiresAt-now()>4*60*60_000)return null;
+  let record={value:null,sha:null};
+  const active=()=>{if(expiresAt<=now())throw fail('CHARTER_RATES_STAGE_VALIDATION_EXPIRED');};
+  const store={
+    async read(){active();return record;},
+    async readRaw(){active();return record.value;},
+    async write(filename,value,previous){
+      active();
+      if(filename!==file||previous!==record.sha)throw fail('FIXED_STORE_CONFLICT');
+      record={value,sha:hash(JSON.stringify(value))};
+    }
+  };
+  return {archive:createCharterArchive({reader:store,writer:store,key:randomBytes(32),now}),publishKey,active:()=>now()<expiresAt};
+}
+
 export function mountCharterOwnerPublish(app,{archive,key,audience=PRIMARY_ORIGIN,now=Date.now,invalidate=()=>{},report=()=>{}}){
-  if(!archive||!Buffer.isBuffer(key)||key.length!==32||audience!==PRIMARY_ORIGIN)return false;
+  if(!archive||!Buffer.isBuffer(key)||key.length!==32||![PRIMARY_ORIGIN,STAGE_ORIGIN].includes(audience))return false;
   const parse=express.raw({type:'application/json',limit,inflate:false});
   let currentRequest;
   app.post(CHARTER_OWNER_PUBLISH_ROUTE,(req,res)=>{

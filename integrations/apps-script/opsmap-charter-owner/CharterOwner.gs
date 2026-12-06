@@ -90,8 +90,12 @@ function projectOpsmapCharterOwnerRows_(values) {
   if (!Array.isArray(values) || values.length < 3 || values.length >= 499 ||
       !expected.every((cell,index)=>values[0][index]===cell)) throw new Error('CHARTER_OWNER_SOURCE_HEADER');
   const businessTypes=new Set(['지역 기본','톤수·착지','권역수당','신규 권역수당','기간 할증','주소 예외']);
+  const regionalStart=398; // AJ400 is the first cell of the regional table in AJ2:BE500.
+  const regionalHeader=['센터','지역','회당 용차단가','적용 여부','비고'];
+  const hasRegionalTable=values[regionalStart]?.[0]===regionalHeader[0];
   const rows=[expected];
-  for (let index=1;index<values.length;index++){
+  const osanEnd=hasRegionalTable?regionalStart:values.length;
+  for (let index=1;index<osanEnd;index++){
     const original=values[index];
     if(!Array.isArray(original))throw new Error('CHARTER_OWNER_SOURCE_ROW');
     const [periodKind,,periodTon,,,,periodApproval,type,condition,ton]=original;
@@ -111,6 +115,28 @@ function projectOpsmapCharterOwnerRows_(values) {
     const row=Array.from({length:20},(_,i)=>
       (i<7?period:current)?original[i]??null:null);
     rows.push(row);
+  }
+  if(hasRegionalTable){
+    if(!regionalHeader.every((field,index)=>values[regionalStart][index]===field))
+      throw new Error('CHARTER_OWNER_REGIONAL_HEADER');
+    rows.push(regionalHeader);
+    const provinces={영남:new Set(['부산','대구','울산','경북','경남']),호남:new Set(['광주','전북','전남'])};
+    const seen=new Set();
+    for(let index=regionalStart+1;index<values.length;index++){
+      const entry=values[index];
+      if(!Array.isArray(entry))throw new Error('CHARTER_OWNER_REGIONAL_ROW');
+      const [center,region,amount,use]=entry;
+      if(entry.slice(0,5).every(charterOwnerBlank_)){rows.push([]);continue;}
+      const terms=typeof region==='string'?region.split('/').map(value=>value.trim()):[];
+      const [province,area]=terms;
+      if(terms.length!==2||!provinces[center]?.has(province)||!/^[가-힣]{1,12}$/.test(area||'')||
+          !Number.isSafeInteger(amount)||amount<=0||!['사용','미사용'].includes(use))
+        throw new Error('CHARTER_OWNER_REGIONAL_ROW');
+      const key=[center,province,area].join('/');
+      if(seen.has(key))throw new Error('CHARTER_OWNER_REGIONAL_DUPLICATE');
+      seen.add(key);
+      rows.push([center,region,amount,use]);
+    }
   }
   while(rows.length>1&&rows.at(-1).every(charterOwnerBlank_))rows.pop();
   return rows;

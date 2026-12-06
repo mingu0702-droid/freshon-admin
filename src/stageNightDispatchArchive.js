@@ -312,6 +312,22 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     }
     return {version,endDate,batches};
   };
+  // Select which dated Delivery roster to read. The FreshOn archive never supplies
+  // the history rows, driver identity, or a proof of Delivery completeness.
+  read.latestCustomerScope=async({customerCode,startDate,endDate})=>{
+    const window=await read();
+    const latest=window.rows.find(([code])=>code===customerCode)?.[1];
+    if(!latest||latest<startDate)return null;
+    const end=latest<endDate?latest:endDate;
+    const start=startDate>window.startDate?startDate:window.startDate;
+    for(let at=Date.parse(end);at>=Date.parse(start);at-=dayMs){
+      const date=new Date(at).toISOString().slice(0,10);
+      const centers=[...scopes.get(date)??[]].filter(([,source])=>source.codes.includes(customerCode));
+      if(centers.length===1)return {date,center:centers[0][0]};
+      if(centers.length>1)return null;
+    }
+    return null;
+  };
   return read;
 }
 

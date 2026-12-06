@@ -183,6 +183,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   if (!readers.has('osan')) readers.set('osan',{center:'osan',id:'1',reader:read});
 
   const inflight = new Map(), cached = new Map(), lastReads=new Map();
+  const historyRetryAfter=new Map();
   // Share only pending exact-task reads; never attach contacts to a cached roster.
   let privateDriverReadCount = 0;
   const privateDriverReads = new Map();
@@ -376,6 +377,40 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   };
   readDate.retainedDates=()=>[...cached.keys()].map(key=>JSON.parse(key)).filter(
     ([date,center])=>center==='osan'&&readDate.readRetained(date)).map(([date])=>date);
+  readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal}={})=>{
+    const checked=new Set(), rows=new Map();
+    let sourceReadState='NOT_REQUESTED';
+    const key=scope&&JSON.stringify([scope.date,scope.center]);
+    if(key&&(!cached.get(key)||cached.get(key).retainUntil<=now())&&!(historyRetryAfter.get(key)>now())){
+      try {
+        await loadCenter(scope.date,scope.center,signal);
+        historyRetryAfter.delete(key);
+      } catch (failure) {
+        if(signal?.aborted)throw signal.reason;
+        while(historyRetryAfter.size>=16)historyRetryAfter.delete(historyRetryAfter.keys().next().value);
+        historyRetryAfter.set(key,now()+30_000);
+        sourceReadState=failure.code||'DELIVERY_SOURCE_READ_UNAVAILABLE';
+      }
+    }
+    if(signal?.aborted)throw signal.reason;
+    for(const [scopeKey,slot] of cached){
+      const [date]=JSON.parse(scopeKey);
+      if(date<startDate||date>endDate||slot.retainUntil<=now())continue;
+      checked.add(date);
+      if(scopeKey===key)sourceReadState=slot.error?'LAST_VERIFIED_RETAINED':'VERIFIED_ROSTER';
+      for(const entry of slot.value.rows){
+        if(entry.customerCode!==customerCode||!entry.vehicle||entry.state==='CANCELLED')continue;
+        const deliveryId=deliveryTaskId(entry.taskId);
+        const driverName=entry.driver?.driverIdentity==='VERIFIED'?entry.driver.driverName:null;
+        rows.set(deliveryId,{deliveryId,deliveryDate:date,vehicle:entry.vehicle,driverName,
+          driverPhone:null,kind:entry.state==='COMPLETED'?'COMPLETED':'ASSIGNED'});
+      }
+    }
+    const data=[...rows.values()].sort((a,b)=>b.deliveryDate.localeCompare(a.deliveryDate));
+    return {data,meta:{source:'DELIVERY_ADMIN_DATED_ROSTER',readModel:null,coverage:'VERIFIED_DATED_ROSTERS_RANGE_UNCONFIRMED',
+      coverageComplete:false,checkedRecordDates:[...checked].sort(),recordState:data.length?'DATED_RECORDS_OBSERVED':sourceReadState,
+      projectionLimited:true}};
+  };
   readDate.readContract=async(date,center,vehicle,{signal}={})=>{
     const {value,error}=await loadCenter(date,center,signal);
     if(signal?.aborted)throw cancelledRoster();

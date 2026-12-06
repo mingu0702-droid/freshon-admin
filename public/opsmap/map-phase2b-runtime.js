@@ -6,6 +6,8 @@
   const $$ = (selector) => Array.from(document.querySelectorAll(selector));
   let SOURCE = window.VEHICLE_AREA_DATA || { vehicles: [] };
   const primaryStartup = window.location?.origin==='https://freshon-admin-1.onrender.com'&&document.documentElement?.dataset?.opsmapArchive==='primary';
+  const stageLogisticsValidation=window.location?.origin==='https://freshon-admin-stage-preview-template.onrender.com'&&
+    document.documentElement?.dataset?.opsmapArchive==='stage-validation';
   const archiveView = primaryStartup || window.location?.origin==='https://freshon-admin-stage-preview-template.onrender.com';
   const DEFAULT_PERIOD_CENTER = archiveView?'':'osan';
   const state = { mode: "BASE_60D", connectionLines:false, rangeStart: "", rangeEnd: "", routeDate: "", selectedVehicles: [], driverKey: "", centerFilter: DEFAULT_PERIOD_CENTER, selectedDate: "", latestDate: "", map: null, overlays: [], lines: [], selected: null, virtual: null, currentRows: [], routeRows: [], newAreaResults: [], fitRequested: true, userMovedMap: false, suppressMapEventsUntil: 0, baseRequestId: 0, routeRequestId: 0, searchRequestId: 0, addressRequestId: 0, detailRequestId: 0, todayRequestId: 0 };
@@ -468,7 +470,7 @@
       state.mode === 'BASE_60D' && (primaryStartup || periodBasis === 'vehicle');
   }
   function usesNightDispatchOperating() {
-    return primaryStartup && Boolean(window.MapRecentOperations?.readNightDispatchOperations);
+    return (primaryStartup||stageLogisticsValidation) && Boolean(window.MapRecentOperations?.readNightDispatchOperations);
   }
   function recentOperationsCenter(row) {
     const registered = generalRegistryRows.get(row.customerCode) || storesByCode.get(row.customerCode) || row;
@@ -3257,8 +3259,16 @@
     refreshSelectedDriverContact();
     requestAnimationFrame(positionDetailPopup);
     $(".detailMore")?.addEventListener("toggle", positionDetailPopup);
-    const openStaff = kind => {const trigger=kind==='history'?$("#staffHistory"):$("#staffNotes");trigger.after($("#staffAuxContent"));window.MapStaff?.open({ kind, current:kind==='notes'&&!routeMode, customerCode: row.customerCode, date: routeMode ? state.selectedDate : row.lastDeliveryDate || state.selectedDate,
-      rangeStart: routeMode ? daysBefore(state.selectedDate, 59) : state.rangeStart, rangeEnd: routeMode ? state.selectedDate : state.rangeEnd }, $("#staffAuxContent"), trigger);positionDetailPopup();};
+    const openStaff = kind => {
+      const trigger=kind==='history'?$("#staffHistory"):$("#staffNotes");
+      trigger.after($("#staffAuxContent"));
+      const historyEnd=routeMode&&OpsmapDaily.day(state.selectedDate)?state.selectedDate:daysBefore(localDate(),1);
+      window.MapStaff?.open({kind,current:kind==='notes'&&!routeMode,customerCode:row.customerCode,
+        date:routeMode?state.selectedDate:row.lastDeliveryDate||state.selectedDate,
+        rangeStart:kind==='history'?daysBefore(historyEnd,routeMode?59:89):state.rangeStart,
+        rangeEnd:kind==='history'?historyEnd:state.rangeEnd},$("#staffAuxContent"),trigger);
+      positionDetailPopup();
+    };
     $("#staffHistory")?.addEventListener("click", () => openStaff("history"));
     $("#staffNotes")?.addEventListener("click", () => openStaff("notes"));
     if (innerWidth <= 760) { showMobileMap(); $("#mobileWorkspace").classList.add("collapsed"); }

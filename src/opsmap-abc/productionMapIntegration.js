@@ -65,7 +65,7 @@ export function mountProductionMapApi(app,{
   callHub=verifiedHubRead,authOptions={},secret=process.env.HUB_API_SECRET,
   publicDir,getSnapshotWorkerState=()=>({}),readBaseVehicleMaster,sharedReadModel,sharedCoordinateSupplement,sharedBaseCache,
   hybridEnabled=()=>process.env.MAP_HYBRID_90DAY_ENABLED==='true',hybridReadIndexedDay,hybridUiReadiness,hybridReadDateCatalog,hybridReadDatePage,hybridReadVerifiedDayText,hybridStoredIoEnabled=false,hubPublicationCutover=null,
-  mountPrivateExtensions,getShadowCoverageState,shadowCoverageFormat,getLocalDataEvidence,readRecordedRoadRoute,roadRouteService,roadRouteBudget,readStoredStaffHistory,allowHubStaffHistory=false,addressLookupService,externalBatchAddressApproved=false,readObservedStoreAddress,readApprovedCoordinateSearch,readArchivedAssignments,readStageStoreDetail
+  mountPrivateExtensions,getShadowCoverageState,shadowCoverageFormat,getLocalDataEvidence,readRecordedRoadRoute,roadRouteService,roadRouteBudget,readStoredStaffHistory,addressLookupService,externalBatchAddressApproved=false,readObservedStoreAddress,readApprovedCoordinateSearch,readArchivedAssignments,readStageStoreDetail
 }){
   const mapStaff=createMapStaffAuth(authOptions);
   const env=authOptions.env||process.env;
@@ -288,37 +288,23 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     req.historyBudget.check();
     let storedMeta=null;
     let data;
-    const readHubHistory=()=>readStaffDriverHistory({customerCode,startDate,endDate},async(params,options)=>{
-      const at=performance.now();
-      try {
-        const payload=await callHub('staffDriverHistory',params,{...options,useCache:false,privateRead:true});
-        addHubReadTiming(res,hubRequestProfile(payload));
-        return payload;
-      } finally {
-        const elapsed=performance.now()-at;
-        upstreamMs+=elapsed;
-        addStaffTiming(res,'upstream',elapsed);
-      }
-    },{budget:req.historyBudget,requireDelivery:true});
-    let usedHub=false;
     if(stageReadModelEnabled){
       try{data=stageReadModel.history({customerCode,startDate,endDate});}
       catch(error){
-        if(!['READ_MODEL_NOT_READY','READ_MODEL_RANGE_NOT_READY'].includes(error.message))throw error;
-        if(readStoredStaffHistory){
-          const at=performance.now();
-          const stored=await readStoredStaffHistory({customerCode,startDate,endDate},{budget:req.historyBudget});
-          upstreamMs+=performance.now()-at;addStaffTiming(res,'upstream',performance.now()-at);
-          data=stored.data;storedMeta=stored.meta;
-        }else if(allowHubStaffHistory){
-          data=await readHubHistory();
-          usedHub=true;
-        }else throw error;
+        if(!readStoredStaffHistory||!['READ_MODEL_NOT_READY','READ_MODEL_RANGE_NOT_READY'].includes(error.message))throw error;
+        const at=performance.now();
+        const stored=await readStoredStaffHistory({customerCode,startDate,endDate},{budget:req.historyBudget});
+        upstreamMs+=performance.now()-at;addStaffTiming(res,'upstream',performance.now()-at);
+        data=stored.data;storedMeta=stored.meta;
       }
-    }else{
-      data=await readHubHistory();
-      usedHub=true;
-    }
+    }else data = await readStaffDriverHistory({ customerCode, startDate, endDate }, async (params, options) => {
+      const at = performance.now();
+      try {
+        const payload = await callHub("staffDriverHistory", params, { useCache: false, privateRead: true, ...options });
+        addHubReadTiming(res, hubRequestProfile(payload));
+        return payload;
+      } finally { const elapsed = performance.now() - at; upstreamMs += elapsed; addStaffTiming(res, 'upstream', elapsed); }
+    }, { budget: req.historyBudget, requireDelivery: true });
     addStaffTiming(res, 'parseNormalize', Math.max(0, performance.now() - readAt - upstreamMs));
     req.historyBudget.check();
     const dates = [...new Set(data.map(row => row.deliveryDate))].sort();
@@ -326,7 +312,7 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     for (let at = Date.parse(startDate); at <= Date.parse(endDate); at += 86400000) unconfirmedDates.push(new Date(at).toISOString().slice(0,10));
     // A stored task proves that task, not completeness of a whole business date.
     return mapStaff.requireStaff(req, res, () => res.set('Cache-Control','private, no-store').json({ ok: true, data, meta: { complete: true, ...mapFreshness.coverage(startDate,endDate,'history'),
-      coverage: usedHub ? 'PARTIAL_UNAUDITED' : 'AUDITED_STORED_TASKS_DATE_COMPLETENESS_UNCONFIRMED', availableRecordDates: dates,...(storedMeta?{unconfirmedDates}:{}), startDate, endDate, source: 'Delivery.delivery_admin_raw', readModel:usedHub?null:'Hub.StageReadModel',...storedMeta } }));
+      coverage: stageReadModelEnabled ? 'AUDITED_STORED_TASKS_DATE_COMPLETENESS_UNCONFIRMED' : 'PARTIAL_UNAUDITED', availableRecordDates: dates,...(storedMeta?{unconfirmedDates}:{}), startDate, endDate, source: 'Delivery.delivery_admin_raw', readModel:stageReadModelEnabled?'Hub.StageReadModel':null,...storedMeta } }));
   } catch(error) {
     if(/^HISTORY_[A-Z_]+$/.test(error.code||'')&&[400,409,503].includes(error.status))return res.status(error.status).json({error:error.code,retryable:error.status!==400});
     if(stageReadModelEnabled && /^READ_MODEL_/.test(error.message))return res.status(503).json({error:error.message,retryable:true});

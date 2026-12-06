@@ -46,7 +46,7 @@ import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader,de
 import {createStageWmsDispatchExportReader} from './opsmapWmsDispatchExport.js';
 import {createStageDriverContacts} from './stageDriverContacts.js';
 import {createCharterRateReader,mountCharterRates,readOsanCharterRateSheet} from './opsmapCharterRates.js';
-import {configuredCharterArchive,mountCharterOwnerPublish} from './opsmapCharterPrivateArchive.js';
+import {configuredCharterArchive,configuredStageCharterValidation,mountCharterOwnerPublish} from './opsmapCharterPrivateArchive.js';
 import {archivedDatedDispatch,DATED_DELIVERY_CONTRACT,retainDatedDriverEvidence,vehicleId} from './datedDeliveryContract.js';
 import {createKakaoCoordinateConnection} from './opsmap-abc/kakaoCoordinateConnection.js';
 import {createOfficialAddressLookup,createTemporaryOfficialAddressLookup,readStageOfficialAddressSupplement,readStageOfficialAddressReview} from './opsmapOfficialAddressLookup.js';
@@ -511,13 +511,16 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   const app = express(), router = express.Router();
   mountOpsmapWmsOfficialRoundHandoff(app,{env:stage,clock:opsmapScheduleConfig(stage),fetchImpl,now});
   const charterLink=primary?configuredCharterArchive({env:stage,fetchImpl,now}):null;
+  const stageCharter=exactStageService?configuredStageCharterValidation({env:stage,now}):null;
   const charterLog=evidence=>console.info(JSON.stringify({component:'opsmap-charter-rates',...evidence}));
   const charterRates=primary?createCharterRateReader({
     readSheet:()=>readOsanCharterRateSheet({env:stage,fetchImpl,now}),
     readPublished:stage.OPSMAP_CHARTER_OWNER_LINK==='1'?
       ()=>{if(!charterLink)throw Error('CHARTER_RATES_ARCHIVE_CONFIG');return charterLink.archive.read();}:undefined,
-    now,report:charterLog}):null;
+    now,report:charterLog}):stageCharter?createCharterRateReader({readPublished:stageCharter.archive.read,now,report:charterLog}):null;
   if(charterLink?.publishKey)mountCharterOwnerPublish(app,{archive:charterLink.archive,key:charterLink.publishKey,
+    now,invalidate:charterRates.invalidate,report:charterLog});
+  if(stageCharter)mountCharterOwnerPublish(app,{archive:stageCharter.archive,key:stageCharter.publishKey,audience:STAGE_ORIGIN,
     now,invalidate:charterRates.invalidate,report:charterLog});
   async function readScheduleRegistry() {
     if (validation.active()) return validation.active();
@@ -567,6 +570,11 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   const datedSourceIds=new Set(['1',...String(stage.OPSMAP_STAGE_DELIVERY_DATED_VERIFIED_SOURCE_IDS||'').split(',').map(id=>id.trim())]);
   const readDatedDelivery = createStageDatedDeliveryReader({env:stage,fetchImpl,now,
     syncCenters:Object.fromEntries(Object.entries(SYNC_DELIVERY_SOURCES).filter(([,id])=>datedSourceIds.has(id)))});
+  const readDatedStaffHistory=readNightOperating&&(async(query,{budget})=>{
+    const scope=await readNightOperating.latestCustomerScope(query).catch(()=>null);
+    budget.check();
+    return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal});
+  });
   const dispatchDate=readDatedDelivery.configured?()=>opsmapDispatchDate(now()):undefined;
   app.disable('x-powered-by');
   app.get('/api/health',(_req,res)=>res.json({ok:true,scope:primary?'primary':'stage',release:/^[a-f0-9]{40}$/.test(stage.RENDER_GIT_COMMIT || '') ? stage.RENDER_GIT_COMMIT : null}));
@@ -606,7 +614,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     previewEnabled:()=>true,requireView:(req,res,next)=>staffView(req,res,next),readPhase2bSnapshot:readSnapshot,
     getSnapshotMemory:()=>validation.active() ? validation.active().scheduled?.snapshot || joinedSnapshot?.snapshot || snapshot : snapshot,
     phase2bKstDate:today,phase2bDispatchDate:dispatchDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus:readDatedDelivery,
-    callHub,allowHubStaffHistory:Boolean(archiveSite),readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,cookieName:'__Host-map-staff'},
+    callHub,readStoredStaffHistory:readDatedStaffHistory,readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,cookieName:'__Host-map-staff'},
     sharedBaseCache:base,hybridEnabled:()=>false,roadRouteService,readRecordedRoadRoute,addressLookupService,
     externalBatchAddressApproved:primaryBatchAddressApproved,
     getShadowCoverageState:()=>validation.active() || !postalEnabled && coverageState==='ready' ? 'ready' :
@@ -617,7 +625,10 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
-      if(charterRates)mountCharterRates(router,{requireStaff,read:charterRates});
+      if(charterRates)mountCharterRates(router,{requireStaff,read:stageCharter?()=>{
+        if(stageCharter.active())return charterRates();
+        return {snapshot:null,stale:false,error:'CHARTER_RATES_STAGE_VALIDATION_EXPIRED'};
+      }:charterRates});
       mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {
@@ -944,10 +955,10 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     }
   });
   router.use('/api',(_req,res)=>res.status(404).json({error:'OPSMAP_API_NOT_AVAILABLE'}));
-  const primaryHtml=primary?readFileSync(path.join(publicDir,'map-phase2b-preview.html'),'utf8')
-    .replace('<html','<html data-opsmap-archive="primary"'):null;
-  router.get('/',(_req,res)=>primary?res.set('Cache-Control','private, no-store').type('html').send(primaryHtml):
-    res.sendFile('map-phase2b-preview.html',{root:publicDir}));
+  const archiveHtml=primary||stageCharter&&readNightOperating?readFileSync(path.join(publicDir,'map-phase2b-preview.html'),'utf8')
+    .replace('<html',`<html data-opsmap-archive="${primary?'primary':'stage-validation'}"`):null;
+  router.get('/',(_req,res)=>archiveHtml&&(primary||stageCharter.active())?
+    res.set('Cache-Control','private, no-store').type('html').send(archiveHtml):res.sendFile('map-phase2b-preview.html',{root:publicDir}));
   router.get('/vendor/xlsx.full.min.js',(_req,res)=>res.sendFile(excelBrowserScript,{maxAge:'1h'}));
   router.get('/vendor/xlsx-populate-no-encryption.min.js',
     (_req,res)=>res.sendFile(styledExcelBrowserScript,{maxAge:'1h'}));

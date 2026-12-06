@@ -61,6 +61,31 @@ test('authentication failures, partial pages and wrong dates never become verifi
   await assert.rejects(read(() => response([{...tasks[0], enteringDatedAt:'2026-05-15'}],1,1)), {code:'DELIVERY_SOURCE_IDENTITY_UNVERIFIED'});
 });
 
+test('staff history reads one shared dated roster and never assigns another customer or current driver',async()=>{
+  let calls=0, clock=Date.parse('2026-05-17T00:00:00Z');
+  const read=createStageDatedDeliveryReader({env:{...env,MAP_STAFF_SESSION_SECRET:'x'.repeat(43)},now:()=>clock,
+    fetchImpl(){
+      calls++;
+      return response([
+        {...tasks[0],logisticsCenterId:1,driverName:'검증기사',driverPhone:'01055551234'},
+        {...tasks[1],logisticsCenterId:1,driverName:'다른기사',driverPhone:'01055551235'},
+        {...tasks[2],customer:tasks[0].customer,status:'CANCELLED'}
+      ],3,1);
+    }});
+  const query={startDate:'2026-05-01',endDate:'2026-05-17',scope:{date,center:'osan'}};
+  const [first,other]=await Promise.all(['S1','S2'].map(customerCode=>read.readStaffHistory({...query,customerCode})));
+  assert.equal(calls,1);
+  assert.equal(first.data.length,1);
+  assert.equal(first.data[0].driverName,'검증기사');
+  assert.equal(first.data[0].driverPhone,null);
+  assert.equal(other.data[0].driverName,'다른기사');
+  assert.equal(first.meta.coverageComplete,false);
+  clock+=65_000;
+  assert.deepEqual(await read.readStaffHistory({...query,customerCode:'S1'}),first);
+  assert.deepEqual((await read.readStaffHistory({...query,customerCode:'S9999'})).data,[]);
+  assert.equal(calls,1);
+});
+
 test('one staff roster deadline includes the retry and differs from a provider HTTP 504',async t=>{
   let providerCalls=0;
   const upstream=createStageDatedDeliveryReader({env,fetchImpl:()=>{
