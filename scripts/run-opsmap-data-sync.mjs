@@ -245,6 +245,8 @@ async function runScheduled(job,settingsFile){
     const {receipt}=job;
     const fixedScope=job?.fixedScope;
     const pilotSession=createStagePilotFreshonSession(env);
+    const pilotObservation=pilotSession?value=>console.log(JSON.stringify({component:'opsmap-stage-pilot-source',
+      runId:receipt.runId,kind:job.scheduledKind,...value})):undefined;
     const verifiedChanges=env.OPSMAP_STAGE_NATIONAL_REGISTRY_VERIFIED_CHANGES_APPROVED==='1';
     async function readNightOrderScope() {
       const archive=createStageRecentOperationsStore({env});
@@ -350,6 +352,10 @@ async function runScheduled(job,settingsFile){
     };
     const runRecentOperations=async()=>{
       if (!stageRecentOperationsSyncEnabled(env)) return;
+      if(pilotSession){
+        const {observeStagePilotRecentSource}=await import('../src/opsmapStagePilotSourceEvidence.js');
+        return observeStagePilotRecentSource({env,session:pilotSession,kind:job.scheduledKind,receipt});
+      }
       const component='opsmap-recent-operations-sync';
       try {
         const splitRecent=job.scheduledKind&&opsmapArchiveSite(env)==='primary';
@@ -479,7 +485,7 @@ async function runScheduled(job,settingsFile){
       const {syncStageFreshonWmsDispatch}=await import('../src/stageFreshonWmsWorkbookGate.js');
       const date=night?stageWmsNightDate(receipt):receipt.date;
       const verifyWindow=()=>{if(night)stageWmsNightDate(receipt);};
-      return syncStageFreshonWmsDispatch({env,date,observedAt:new Date().toISOString(),reconcileExisting:night,
+      return syncStageFreshonWmsDispatch({env,date,observedAt:new Date().toISOString(),reconcileExisting:night,onPilotObservation:pilotObservation,
         fetchImpl:(...args)=>{verifyWindow();return fetch(...args);},
         login:pilotSession?.open||(async()=>{
           const {config}=await import('../src/config.js');
@@ -508,7 +514,7 @@ async function runScheduled(job,settingsFile){
       }
       const inputs=await createStageCurrentPostalProjectInputs({env});
       try{
-        const result=await refreshStageCurrentPostalRegistration({store,...inputs,rebind,readRegistry:()=>nationalReader.read(),
+        const result=await refreshStageCurrentPostalRegistration({store,...inputs,rebind,onPilotObservation:pilotObservation,readRegistry:()=>nationalReader.read(),
           readRegistryVersion:async()=> (await nationalStorage.readHead()).value?.current?.version,
           readRegistryRows:version=>readStageNationalRegistryRows(nationalStorage,version),
           fallback:()=>readStageCurrentPostalFallback({env})});

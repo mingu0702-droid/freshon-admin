@@ -3,6 +3,7 @@ import {freshonWmsVehicle as vehicle,verifiedFreshonWmsWorkbookLines as verified
 import {createStageWmsDispatchExportReader,parseOpsmapWmsDispatchExport,publishStageWmsDispatchExport,
   readVerifiedEmptyWmsOfficialRound} from './opsmapWmsDispatchExport.js';
 import {FRESHON_JSON_WMS_FORMAT,createStageWmsReleaseStore,isStageWmsDay,stageWmsError,stageWmsReleaseEnabled} from './stageWmsExportIndex.js';
+import {isStagePilotEnvironment} from './opsmapStagePilotRole.js';
 
 const warehouse='011', pageSize=3000, maxWorkbookBytes=4*1024*1024;
 const sourceUrl='https://mis.freshon.co.kr/bo/wm/dispatch/baecha_list';
@@ -115,9 +116,10 @@ async function freshonWmsTransport({login,fetchImpl}) {
 }
 
 export async function syncStageFreshonWmsDispatch({
-  date,observedAt,login,replaceSha256,reconcileExisting=false,env=process.env,fetchImpl=fetch,archiveFetchImpl=fetch
+  date,observedAt,login,replaceSha256,reconcileExisting=false,env=process.env,fetchImpl=fetch,archiveFetchImpl=fetch,onPilotObservation
 }={}) {
   requestScope(date,env);
+  if(onPilotObservation&&!isStagePilotEnvironment(env))fail('SCOPE');
   if(env.OPSMAP_STAGE_WMS_FRESHON_JSON_PUBLISH_APPROVED!=='1'||
     !createStageWmsReleaseStore({env,fetchImpl:archiveFetchImpl,write:true}))fail('SCOPE');
   if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt))||
@@ -135,16 +137,34 @@ export async function syncStageFreshonWmsDispatch({
   // XLSX release, via the same compare-and-swap used by manual corrections.
   const replacement=reconcileExisting&&!legacy&&entry&&Date.parse(observedAt)>Date.parse(entry.observedAt)
     ? entry.sha256 : replaceSha256;
+  let readback;
   if(entry){
     if(replacement!==undefined&&(legacy||replacement!==entry.sha256||
       Date.parse(observedAt)<=Date.parse(entry.observedAt)))fail('REPLACEMENT');
-    const readback=await reader(date);
+    readback=await reader(date);
     if(!readback)fail('ARCHIVE_READBACK');
-    if(replacement===undefined)return {state:'VERIFIED_NOOP',date,sha256:entry.sha256};
+    if(replacement===undefined&&!onPilotObservation)return {state:'VERIFIED_NOOP',date,sha256:entry.sha256};
   }else if(replacement!==undefined)fail('REPLACEMENT');
   const pinnedDate=Object.keys(manifest).filter(isStageWmsDay).sort().at(-1);
   if(!pinnedDate||!await reader(pinnedDate))fail('ARCHIVE_READBACK');
   const payload=await readFreshonWmsPayload({date,env,readJson:await freshonWmsTransport({login,fetchImpl})});
+  if(onPilotObservation){
+    if(Array.isArray(payload?.data)&&payload.data.length===0){
+      onPilotObservation({date,state:'ZERO_UNCONFIRMED'});
+      return {state:'SOURCE_UNAVAILABLE',date};
+    }
+    const source=collect(payload,date);
+    const before=new Map((readback?.vehicles??[]).map(row=>[vehicle(row.vehicle),[row.amount,row.deliveryCount]]));
+    const changedRoutes=new Set([...before.keys(),...source.routes.keys()]);
+    for(const [route,[amount,count]] of source.routes){
+      const previous=before.get(route);
+      if(previous?.[0]===amount&&previous[1]===count)changedRoutes.delete(route);
+    }
+    onPilotObservation({date,state:'LIVE_MIS_VERIFIED',beforeKnown:!!readback,observed:source.routes.size,
+      priorRoutes:before.size,changedRoutes:changedRoutes.size,detailRows:source.lines.size,
+      deliveryCount:source.count,priorDeliveryCount:readback?.deliveryCount});
+    return {state:readback?'VERIFIED_NOOP':'SOURCE_UNAVAILABLE',date};
+  }
   if((payload?.status===200||payload?.status==='200')&&Array.isArray(payload.data)&&payload.data.length===0){
     const official=await readVerifiedEmptyWmsOfficialRound({date,observedAt,previousObservedAt:entry?.observedAt,
       env,fetchImpl:archiveFetchImpl});

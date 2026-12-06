@@ -41,7 +41,7 @@ const samePoint=(prior,next)=>prior?.lifecycle==='ACTIVE'&&isCurrentPostalPoint(
   ['lat','lng','kind'].every(key=>prior.verifiedLocation[key]===next.verifiedLocation[key]);
 
 export async function refreshStageCurrentPostalRegistration({store,readRegistry,readRegistryVersion,readRegistryRows,
-  readLegacyRegistration,readDetailTiles,binding,fallback,rebind}) {
+  readLegacyRegistration,readDetailTiles,binding,fallback,rebind,onPilotObservation}) {
   if(!store?.writeHead||!store.createObject||!hex.test(binding?.boundary||'')||!hex.test(binding?.release||''))throw fail('SCOPE');
   const registry=await readRegistry();
   const version=registry?.ref?.version;
@@ -59,6 +59,25 @@ export async function refreshStageCurrentPostalRegistration({store,readRegistry,
     seedBytes=seed.bytes;
   }
   if(oldRef.boundary!==binding.boundary||oldRef.release!==binding.release)throw fail('BINDING');
+  if(onPilotObservation){
+    const legacy=await readLegacyRegistration();
+    if(!(legacy instanceof Set))throw fail('LEGACY_BINDING');
+    const candidates=registry.rows.filter(row=>row.lifecycle==='ACTIVE'&&!legacy.has(row.customerCode)&&isCurrentPostalPoint(row));
+    if(!candidates.length)throw fail('REGISTRY');
+    const projection=await projectCurrentPostalRegistration(candidates,legacy,readDetailTiles(candidates));
+    const before=new Map(old.rows);
+    const current=new Map([...projection.assignments].map(([code,entry])=>[code,entry.area]));
+    let added=0,removed=0,changed=0;
+    for(const [code,area] of current){
+      if(!before.has(code))added++;
+      else if(before.get(code)!==area)changed++;
+    }
+    for(const code of before.keys())if(!current.has(code))removed++;
+    await assertVersion();
+    onPilotObservation({state:'LIVE_REGISTRY_GEOMETRY_JOIN',beforeKnown:true,observed:current.size,
+      linked:current.size,priorLinked:before.size,candidates:candidates.length,added,removed,changed});
+    return {state:'VERIFIED_NOOP',registry:version,matchedCount:current.size};
+  }
   if(oldRef.registry===version){
     await assertVersion();
     return {state:'VERIFIED_NOOP',registry:version,matchedCount:old.rows.length};

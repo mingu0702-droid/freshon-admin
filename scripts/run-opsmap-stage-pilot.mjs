@@ -90,25 +90,29 @@ async function registryScope(kind, env, fetchImpl) {
   const seed=createOpsmapDurableGeneration({
     ...stageOpsmapDurableStorage({env,fetchImpl,baselineKey:baseline.baselineKey}),...options
   });
-  const storage=env.OPSMAP_PRIMARY_BASELINE_ONLY_APPROVED === '1' &&
-    !env.OPSMAP_STAGE_SYNC_ARCHIVE_KEY_B64 && !env.OPSMAP_STAGE_SYNC_JOB_SETTINGS_FILE ?
-    null : stageOpsmapDurableStorage({env,fetchImpl});
-  const archive=storage && createOpsmapDurableGeneration({...storage,...options});
   try {
-    const generation=await archive?.read() ?? checkStageVerifiedBaseline(await seed.readBaseline(baseline.ref));
+    const generation=checkStageVerifiedBaseline(await seed.readBaseline(baseline.ref));
+    const national=createStageNationalRegistryStorage({env,fetchImpl});
+    const published=national&&await createStageNationalRegistryReader({store:national}).read();
+    const checkedAt=published?.lastSuccessAt??published?.ref?.checkedAt;
+    const updated=Date.parse(checkedAt);
+    if(!published?.ref?.version||!Array.isArray(published.rows)||published.rows.length!==published.ref.count||
+        !Number.isFinite(updated)||updated>Date.now()||Date.now()-updated>2*86_400_000)
+      throw Error('OPSMAP_STAGE_PILOT_REGISTRY_FRESHNESS');
+    const sourceMatch=published.rows.filter(row=>generation.registry.get(row.customerCode)?.center===row.centerGroup).length;
+    if(!sourceMatch)throw Error('OPSMAP_STAGE_PILOT_REGISTRY_SCOPE');
+    const baselineEvidence={asOf:generation.index.asOf,registered:generation.registry.size,
+      currentRegistryCheckedAt:checkedAt,currentRegistryCount:published.rows.length,sameCenter:sourceMatch};
     const active={registry:generation.registry,ledger:generation.ledger,generation:generation.index.sha256,
       expiresAt:Infinity,counts:{registered:generation.registry.size}};
-    if (kind === 'national') return {registryScope:stageNationalRegistryScope(active)};
+    if (kind === 'national') return {registryScope:stageNationalRegistryScope(active),baselineEvidence};
     const staff=createStageStaffRegistryAsset({env,fetchImpl,coordinateManifest:null});
-    const national=createStageNationalRegistryStorage({env,fetchImpl});
-    if (!staff || !national) throw Error('OPSMAP_STAGE_PILOT_FIXED_SCOPE');
+    if (!staff) throw Error('OPSMAP_STAGE_PILOT_FIXED_SCOPE');
     const additional=await staff.read();
-    const published=await createStageNationalRegistryReader({store:national}).read();
     const fixedScope=stageFixedMasterScope(active,additional,published);
     if (!fixedScope) throw Error('OPSMAP_STAGE_PILOT_FIXED_SCOPE');
-    return {fixedScope};
+    return {fixedScope,baselineEvidence};
   } finally {
-    await archive?.dispose();
     await seed.dispose();
   }
 }
@@ -165,21 +169,40 @@ function worker(pilot, kind, receipt, scopes, signal, observe, onPid) {
 function observeWork(kind) {
   const scopes=new Set();
   const phases=new Map();
-  let result;
+  const observations=new Map();
+  let result, comparison;
+  const counts=(row,keys)=>Object.fromEntries(keys.flatMap(key=>
+    Number.isSafeInteger(row[key])?[ [key,row[key]] ]:[]));
   return {
     observe(row) {
+      if(row.component==='opsmap-stage-pilot-source'&&row.kind===kind){
+        const key=row.center??kind;
+        observations.set(key,{date:row.date,state:row.state,center:row.center,
+          ...counts(row,['before','observed','added','removed','changed','detailRows','priorRoutes','changedRoutes',
+            'deliveryCount','priorDeliveryCount','linked','priorLinked','candidates'])});
+        if(row.beforeKnown===true&&Number.isSafeInteger(row.observed))scopes.add(key);
+      }
+      if(row.component==='opsmap-national-registry-sync'&&['PUBLISHED','VERIFIED_NOOP'].includes(row.state))
+        comparison={count:row.count,changes:row.changes};
+      if(row.component==='opsmap-fixed-master-sync'&&['PUBLISHED','VERIFIED_NOOP'].includes(row.state))
+        comparison=counts(row,['count','matched','changed','unchanged','added','removed','sourceRows']);
       if (row.component === 'opsmap-stage-job-result' && row.job === kind && allowed.has(row.state))
         result={state:row.state,error:/^[A-Z][A-Z0-9_]{1,95}$/.test(row.error || '') ? row.error : null};
       if (row.component === 'opsmap-stage-job-memory' && /^[A-Z0-9_]{1,45}$/.test(row.phase))
         phases.set(row.phase,Object.fromEntries(['rss','heapUsed','external','arrayBuffers','peakRss']
           .filter(key=>Number.isSafeInteger(row[key]) && row[key]>=0 && row[key]<=1024**3)
           .map(key=>[key,row[key]])));
-      if (kind === 'fixed' && row.component === 'opsmap-fixed-master-excel-center' &&
-          ['011','012','013'].includes(row.center) && Number.isSafeInteger(row.sourceRows) && row.sourceRows>0)
-        scopes.add(row.center);
+      if (kind === 'fixed' && row.component === 'opsmap-fixed-master-excel-center' && ['011','012','013'].includes(row.center)) {
+        observations.set(row.center,{center:row.center,state:row.state,...counts(row,['sourceRows','acceptedRows','changedRows'])});
+        if(Number.isSafeInteger(row.sourceRows)&&row.sourceRows>0)scopes.add(row.center);
+      }
       if (kind === 'national' && row.component === 'opsmap-national-registry-source' &&
-          row.state === 'VERIFIED' && centers.includes(row.center) && ['Y','N'].includes(row.status))
-        scopes.add(row.center+':'+row.status);
+          centers.includes(row.center) && ['Y','N'].includes(row.status)) {
+        const key=row.center+':'+row.status;
+        observations.set(key,{center:row.center,registrationState:row.status,state:row.state,reason:row.reason,
+          ...counts(row,['collectedRows','reportedTotal','expectedTotal','pages','page'])});
+        if(row.state==='VERIFIED'&&Number.isSafeInteger(row.collectedRows))scopes.add(key);
+      }
       if (kind === 'recent' && row.component === 'opsmap-freshon-night-dispatch' &&
           ['VERIFIED','ZERO_VERIFIED'].includes(row.state) && centers.includes(row.centerKey))
         scopes.add(row.centerKey);
@@ -191,7 +214,7 @@ function observeWork(kind) {
         scopes.add(row.centerKey);
     },
     summary() {
-      return {result,scopes:[...scopes],phases:Object.fromEntries(phases)};
+      return {result,scopes:[...scopes],phases:Object.fromEntries(phases),observations:[...observations.values()],comparison};
     }
   };
 }
@@ -203,7 +226,7 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
   const controller=new AbortController();
   const active=AbortSignal.any([signal,controller.signal]);
   let sampled=start.bytes, swap=start.swap, count=1, sampling, exitCode=null, failure=null;
-  let childPid, parentRss=start.parentRss, workerRss=null;
+  let childPid,baselineEvidence, parentRss=start.parentRss, workerRss=null;
   const sample=()=> {
     if (sampling) return;
     const status=childPid ? readFile('/proc/'+childPid+'/status','utf8').catch(()=>null) : null;
@@ -221,8 +244,9 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
   try {
     active.throwIfAborted();
     if (!stageSyncHeadroom(start)) throw Error('OPSMAP_JOBS_MEMORY_GUARD');
-    const prepared=await registryScope(kind,env,(input,options={})=>fetchImpl(input,{...options,
+    const {baselineEvidence:baseline,...prepared}=await registryScope(kind,env,(input,options={})=>fetchImpl(input,{...options,
       signal:options.signal ? AbortSignal.any([active,options.signal]) : active}));
+    baselineEvidence=baseline;
     active.throwIfAborted();
     if (!stageSyncHeadroom(await snapshot())) throw Error('OPSMAP_JOBS_MEMORY_GUARD');
     const result=await worker(pilot,kind,receipt,prepared,active,evidence.observe,pid=>{childPid=pid;});
@@ -237,19 +261,19 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
   const peak=await endPhasePeak(peakFd).catch(()=>null);
   const end=await snapshot();
   const memoryEvents=delta(start.events,end.events,memoryFields);
-  const {result,scopes,phases}=evidence.summary();
+  const {result,scopes,phases,observations,comparison}=evidence.summary();
   const error=signal.aborted ? 'OPSMAP_STAGE_PILOT_DEADLINE' :
     controller.signal.reason?.message ?? failure ?? result?.error ?? null;
   const state=error || exitCode !== 0 || !result ? error?.endsWith('DEADLINE') ? 'INTERRUPTED' : 'FAILED' : result.state;
-  const required={fixed:3,national:6,recent:3,'recent-orders':3,'recent-delivery':3}[kind];
-  const sourceObserved=required ? scopes.length===required : state==='PUBLISHED';
+  const required={fixed:3,national:6,recent:3,'recent-orders':3,'recent-delivery':1,wms:1,postal:1}[kind];
+  const sourceObserved=scopes.length===required;
   return {kind,state,error,exitCode,durationMs:Math.round(performance.now()-at),startBytes:start.bytes,endBytes:end.bytes,
     peakSampledBytes:Math.max(sampled,end.bytes),sampleCount:count+1,phaseKernelPeakBytes:peak,aggregateKernelPeakBytes:end.peak,
     memoryEvents,swapPeakSampledBytes:Math.max(swap,end.swap),cpu:delta(start.cpu,end.cpu,cpuFields),
     txBytes:delta(start.network,end.network,['tx']).tx,parentPeakSampledRss:Math.max(parentRss,end.parentRss),
     workerPeakSampledRss:workerRss,
     ...(kind==='wms' ? {wmsEvidence:sourceObserved ? 'MIS_PROJECTION_ONLY' : 'SOURCE_NOT_REOBSERVED'} : {}),
-    scopes,phases,sourceObserved,
+    scopes,phases,sourceObserved,observations,comparison,baselineEvidence,
     verified:!error && exitCode===0 && ['PUBLISHED','VERIFIED_NOOP'].includes(state) && sourceObserved &&
       Object.values(memoryEvents).every(value=>value===0)};
 }
