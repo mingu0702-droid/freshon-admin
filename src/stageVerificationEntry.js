@@ -31,7 +31,7 @@ import {createStageNationalRegistryReader,createStageNationalRegistryStorage,rea
 import {createRecentOperationsReader,createStageRecentOperationsSeed,createStageRecentOperationsStore,
   mountRecentOperations} from './stageRecentOperations.js';
 import {recentOperationsBaseline} from './stageRecentOperationsManifest.js';
-import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from './stageNightDispatchArchive.js';
+import {createStageNightDispatchArchive,createNightDispatchOperatingReader,readStageNightDispatchAudit} from './stageNightDispatchArchive.js';
 import {createStageStoreDetails} from './stageStoreDetails.js';
 import {redactPublicData} from './publicDataSecurity.js';
 import {createStageOperationalPhotoExtension} from './opsmapStagePhotos.js';
@@ -76,6 +76,7 @@ const readActions = new Set([
 ]);
 const officialAddressIndexRoute = '/api/map-phase2b/private/stage-official-address-index';
 const addressDiagnosticRoute = '/api/map-phase2b/private/address-lookup-diagnostic';
+const stageDispatchAuditRoute='/api/map-phase2b/private/stage-logistics-dispatch-audit';
 const readPosts = new Set(['/api/map-phase2b/preview/base-vehicles', '/api/map-phase2b/private/address-lookup', STAGE_BUNDLE_ROUTE, STAGE_ADDRESS_BATCH_ROUTE, officialAddressIndexRoute]);
 const deliveryReadActions = new Set(['routePlan','routeStops','datedAssignments','periodAssignments']);
 const authPosts = new Set(['/api/map-phase2b/auth/login', '/api/map-phase2b/auth/logout']);
@@ -588,7 +589,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     if(primary&&route===STAGE_BUNDLE_ROUTE)return res.status(404).end();
     if (/^\/(?:internal|api\/collector|api\/map-phase2b\/admin)(?:\/|$)/.test(route)) return res.status(404).end();
     if (req.method==='GET' || req.method==='HEAD' || req.method==='POST' && (authPosts.has(route) || readPosts.has(route) ||
-        route===addressDiagnosticRoute&&stageAddressApproved || isRoadRouteRequest(req))) return next();
+        route===addressDiagnosticRoute&&stageAddressApproved ||
+        route===stageDispatchAuditRoute&&stageCharter?.active()&&stageNightArchive || isRoadRouteRequest(req))) return next();
     return res.status(403).json({error:'STAGE_READ_ONLY'});
   });
   let staffView;
@@ -629,6 +631,26 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         if(stageCharter.active())return charterRates();
         return {snapshot:null,stale:false,error:'CHARTER_RATES_STAGE_VALIDATION_EXPIRED'};
       }:charterRates});
+      if(stageCharter&&stageNightArchive&&readNightOperating){
+        let auditRunning=false;
+        router.post(stageDispatchAuditRoute,requireStaff,express.json({limit:'4kb'}),async(req,res)=>{
+          res.set('Cache-Control','private, no-store');
+          if(!stageCharter.active()||req.get('origin')!==STAGE_ORIGIN)return res.sendStatus(403);
+          const codes=req.body?.customerCodes;
+          if(!Array.isArray(codes)||!codes.length||codes.length>24||codes.some(code=>!/^([A-Z])\d{3,12}$/.test(code)))
+            return res.status(400).json({error:'AUDIT_CUSTOMER_SCOPE'});
+          if(auditRunning)return res.sendStatus(429);
+          auditRunning=true;
+          try {
+            const {startDate,endDate}=await readNightOperating();
+            const evidence=await readStageNightDispatchAudit({archive:stageNightArchive,startDate,endDate,
+              customerCodes:codes,cancelled:()=>res.destroyed||!stageCharter.active()});
+            if(!res.destroyed)return requireStaff(req,res,()=>res.json(evidence));
+          } catch {
+            if(!res.destroyed)return res.status(503).json({error:'AUDIT_ARCHIVE_UNAVAILABLE'});
+          } finally {auditRunning=false;}
+        });
+      }
       mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {

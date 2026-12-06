@@ -331,6 +331,31 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   return read;
 }
 
+// Read existing sealed FreshOn snapshots only, projecting the requested codes.
+export async function readStageNightDispatchAudit({archive,startDate,endDate,customerCodes,cancelled=()=>false}){
+  const lookup=new Set(customerCodes),dates=datesFor(endDate,90).filter(date=>date>=startDate);
+  const dateSet=new Set(dates),coverage=new Set(),observations=[];
+  const capture=scopes=>{
+    for(const {date,centerKey,rows} of scopes){
+      if(!dateSet.has(date))continue;
+      coverage.add(date+':'+centerKey);
+      for(const [code,assigned] of rows){
+        if(!lookup.has(code))continue;
+        const vehicles=assigned.filter(vehicle=>vehicle!=='미배정');
+        if(vehicles.length)observations.push({date,center:centerKey,customerCode:code,vehicles});
+      }
+    }
+  };
+  if(dates.some(date=>date<=nightDispatchBaselineEnd)&&!cancelled())capture(await archive.readOperatingBaseline());
+  for(const date of dates){
+    if(cancelled())break;
+    if(date>nightDispatchBaselineEnd)capture(await archive.readDay(date));
+  }
+  return {source:'FRESHON_NIGHT_DISPATCH_SEALED_ARCHIVE',startDate,endDate,observations,
+    verifiedScopes:coverage.size,complete:coverage.size===dates.length*nightDispatchCenters.length,
+    missing:dates.flatMap(date=>nightDispatchCenters.filter(center=>!coverage.has(date+':'+center)).map(center=>({date,center})))};
+}
+
 export function nightDispatchOperations(scopes){
   return scopes.map(({date,centerKey,rows})=>{
     const confirmed=rows.filter(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정'))
