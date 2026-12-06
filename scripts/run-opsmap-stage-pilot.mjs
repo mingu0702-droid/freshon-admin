@@ -166,6 +166,15 @@ function worker(pilot, kind, receipt, scopes, signal, observe, onPid) {
   }).finally(()=>{signal.removeEventListener('abort',stop);stop();});
 }
 
+export function verifyStagePilotRegistryScans(observations) {
+  // The scoped registry collector checks active (Y) records across all
+  // three centers. It preserves the unrelated rows in the existing ledger.
+  return observations.length===centers.length && centers.every(center=>observations.some(row=>
+    row.center===center&&row.registrationState==='Y'&&row.state==='VERIFIED'&&
+    Number.isSafeInteger(row.pages)&&row.pages>0&&Number.isSafeInteger(row.expectedTotal)&&
+    row.expectedTotal>=0&&row.collectedRows===row.expectedTotal));
+}
+
 function observeWork(kind) {
   const scopes=new Set();
   const phases=new Map();
@@ -265,8 +274,8 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
   const error=signal.aborted ? 'OPSMAP_STAGE_PILOT_DEADLINE' :
     controller.signal.reason?.message ?? failure ?? result?.error ?? null;
   const state=error || exitCode !== 0 || !result ? error?.endsWith('DEADLINE') ? 'INTERRUPTED' : 'FAILED' : result.state;
-  const required={fixed:3,national:6,recent:3,'recent-orders':3,'recent-delivery':1,wms:1,postal:1}[kind];
-  const sourceObserved=scopes.length===required;
+  const required={fixed:3,recent:3,'recent-orders':3,'recent-delivery':1,wms:1,postal:1}[kind];
+  const sourceObserved=kind==='national'?verifyStagePilotRegistryScans(observations):scopes.length===required;
   return {kind,state,error,exitCode,durationMs:Math.round(performance.now()-at),startBytes:start.bytes,endBytes:end.bytes,
     peakSampledBytes:Math.max(sampled,end.bytes),sampleCount:count+1,phaseKernelPeakBytes:peak,aggregateKernelPeakBytes:end.peak,
     memoryEvents,swapPeakSampledBytes:Math.max(swap,end.swap),cpu:delta(start.cpu,end.cpu,cpuFields),
