@@ -247,15 +247,21 @@ export function reviewLogisticsRow(row,evidence={},{
   const band=outside?'EXCLUDED':close.length?'WITHIN_1KM':scheduled.length?'WITHIN_5KM':'FAR';
   const selectedStores=band==='WITHIN_1KM'?close:scheduled;
   const candidates=makeRouteCandidates(selectedStores,center,band==='WITHIN_1KM');
+  const selected=candidates.find(route=>route.vehicle===exactAssignment?.baseVehicle)||candidates[0];
+  const week=band==='WITHIN_1KM'?coveredDays(candidates):selected?.weekdays||[];
+  const checkOneKm=band==='WITHIN_5KM'||band==='WITHIN_1KM'&&week.length<6;
+  const nearbyUnlocated=queryConfirmed&&checkOneKm
+    ?evidence.coverageFor?.(row,1)?.nearbyUnlocated||0:0;
   const locality=band==='FAR'&&queryConfirmed&&hasLocations&&
     (evidence.coverageFor?.(row,5)?.complete??evidence.locationCoverageComplete===true);
   if(!candidates.length&&band==='FAR'&&(!locality||unknownNearby))reasons.push('5km 이내 운영 매장 또는 기준호차 자료 확인 필요');
-  if(band==='WITHIN_5KM'&&unknownWithinOne)reasons.push('1km 이내 기준호차 자료 확인 필요');
+  if(band==='WITHIN_5KM'&&(unknownWithinOne||nearbyUnlocated))
+    reasons.push('1km 이내 운영 매장 위치 또는 기준호차 자료 확인 필요');
   if(!candidates.length&&band==='EXCLUDED')reasons.push('담당 권역의 배송주기 확인 필요');
-  const selected=candidates.find(route=>route.vehicle===exactAssignment?.baseVehicle)||candidates[0];
-  const week=band==='WITHIN_1KM'?coveredDays(candidates):selected?.weekdays||[];
-  const scheduleComplete=week.length===6||!unknownWithinOne&&close.length>0&&close.every(entry=>entry.unknown.length===0);
-  if(band==='WITHIN_1KM'&&!scheduleComplete)reasons.push('일부 요일 배정 미확인');
+  const scheduleComplete=week.length===6||
+    queryConfirmed&&!unknownWithinOne&&!nearbyUnlocated&&close.length>0&&close.every(entry=>entry.unknown.length===0);
+  if(band==='WITHIN_1KM'&&!scheduleComplete)reasons.push(nearbyUnlocated||!queryConfirmed?
+    '1km 이내 운영 매장 위치 확인 필요':'일부 요일 배정 미확인');
   return selectLogisticsCandidate({...empty,logisticsCenter:center,logisticsBand:band,
     logisticsOutside:outside,logisticsCandidates:candidates,logisticsSharedReasons:[...new Set(reasons)],
     logisticsWeek:band==='WITHIN_1KM'?summarizeWeek(week,scheduleComplete):null,

@@ -136,8 +136,20 @@ test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support
     [assignment('S10002','101',three('101'))]);
   assert.equal(result.logisticsBand,'WITHIN_5KM');
   assert.equal(result.reviewStatus,'REVIEW');
-  assert.match(result.reviewReason,/1km 이내 기준호차 자료 확인 필요/);
+  assert.match(result.reviewReason,/1km 이내.*기준호차 자료 확인 필요/);
   assert.equal(applyLogisticsCharterRate(result,null).logisticsEstimateAmount,null);
+});
+
+test('a nearby unlocated store prevents confirming a shortfall but cannot undo six verified workdays',()=>{
+  const nearby=store('S10001',700), options={coverageFor:()=>({nearbyUnlocated:1,complete:false})};
+  const partial=review(addressed,[nearby],[assignment('S10001','101',three('101'))],options);
+  assert.equal(partial.logisticsWeek.requiredTrips,null);
+  assert.match(partial.reviewReason,/운영 매장 위치 확인 필요/);
+  assert.equal(applyLogisticsCharterRate(partial,()=>price(100000)).logisticsWeeklyEstimateAmount,null);
+  const all={...three('101'),Tue:'101',Thu:'101',Sat:'101'};
+  const confirmed=review(addressed,[nearby],[assignment('S10001','101',all)],options);
+  assert.equal(confirmed.reviewStatus,'READY');
+  assert.equal(applyLogisticsCharterRate(confirmed,null).logisticsEstimateAmount,0);
 });
 
 
@@ -243,7 +255,7 @@ test('an exact address with incomplete or mismatched fixed data exposes only ver
   assert.equal(partial.logisticsCandidates[0].exactAddressMatch,true);
   assert.equal(partial.logisticsWeek.requiredTrips,null);
   assert.deepEqual(partial.logisticsCandidates[0].routeWeekdays,['월','화','수','목','금']);
-  assert.match(partial.reviewReason,/일부 요일 배정 미확인/);
+  assert.match(partial.reviewReason,/운영 매장 위치 확인 필요/);
   const mismatch=reviewLogisticsRow(input,evidence([],[{...fixed,baseVehicleGroup:'yeongnam'}]));
   assert.equal(mismatch.reviewStatus,'REVIEW');
   assert.deepEqual(mismatch.logisticsCandidates,[]);
@@ -256,7 +268,7 @@ test('an exact address can preserve a verified contract route with complete week
     const match={address,customerCode,center:'osan'};
     const result=reviewLogisticsRow({address,lookupStatus:'DEFERRED',logisticsExactStore:match},
       evidence([], [assignment(customerCode,vehicle,{Mon:vehicle,Wed:vehicle,Fri:vehicle})]));
-    assert.equal(result.reviewStatus,'READY');
+    assert.equal(result.reviewStatus,'REVIEW');
     assert.equal(result.logisticsSelected,'osan:'+vehicle);
     assert.equal(result.logisticsCandidates[0].exactAddressMatch,true);
     assert.equal(result.logisticsCandidates[0].cycle,'월수금');
