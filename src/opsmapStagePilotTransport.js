@@ -110,17 +110,43 @@ function cleanEnvironment(original) {
   return env;
 }
 
+export async function verifyStagePilotReadCredential(readToken, explicitStageToken, deadlineAt, fetchImpl=fetch) {
+  const signal=AbortSignal.timeout(Math.max(1,Math.min(8_000,deadlineAt-Date.now())));
+  const headers={Authorization:'Bearer '+readToken,Accept:'application/vnd.github+json',
+    'X-GitHub-Api-Version':'2022-11-28'};
+  const read=pathname=>fetchImpl(github+pathname,{method:'GET',headers,redirect:'error',signal});
+  const fail=()=>error('OPSMAP_PILOT_READ_CREDENTIAL_UNVERIFIED');
+  const check=await read(repo);
+  if(!check.ok)throw fail();
+  const info=await check.json();
+  const repository=repo.slice('/repos/'.length);
+  if(info.private!==true||info.full_name?.toLowerCase()!==repository||info.permissions?.pull!==true)throw fail();
+  if(info.permissions?.push===false&&info.permissions?.admin===false)return;
+
+  // The repository role can show push/admin for the owner even when a
+  // fine-grained token was restricted by GitHub. Verify the token's own access.
+  const mergeSettings=['allow_merge_commit','allow_rebase_merge','allow_squash_merge','allow_auto_merge','delete_branch_on_merge'];
+  if(!explicitStageToken||!/^github_pat_[A-Za-z0-9_]+$/.test(readToken)||
+      mergeSettings.some(key=>Object.hasOwn(info,key)))throw fail();
+  const [accessible,administration]=await Promise.all([
+    read('/user/repos?visibility=private&per_page=2'),
+    read(repo+'/actions/permissions')
+  ]);
+  if(!accessible.ok||/rel="next"/.test(accessible.headers.get('link')||'')||administration.status!==403||
+      administration.headers.get('x-accepted-github-permissions')!=='administration=read')throw fail();
+  const [repositories,denial]=await Promise.all([accessible.json(),administration.json()]);
+  if(!Array.isArray(repositories)||repositories.length!==1||
+      repositories[0]?.full_name?.toLowerCase()!==repository||repositories[0]?.private!==true||
+      denial.message!=='Resource not accessible by personal access token')throw fail();
+}
+
 export async function createStagePilotRuntime(originalEnv,scratchDir,deadlineAt) {
   guardInstance(originalEnv);
-  const readToken=originalEnv.OPSMAP_STAGE_SYNC_READ_TOKEN||originalEnv.OPSMAP_SHADOW_GITHUB_READ_TOKEN||
-    originalEnv.OPSMAP_SNAPSHOT_STORE_TOKEN;
+  const explicitToken=originalEnv.OPSMAP_STAGE_SYNC_READ_TOKEN;
+  const readToken=explicitToken||originalEnv.OPSMAP_SHADOW_GITHUB_READ_TOKEN||originalEnv.OPSMAP_SNAPSHOT_STORE_TOKEN;
   if(!readToken||readToken===originalEnv.OPSMAP_STAGE_SYNC_WRITE_TOKEN||readToken===originalEnv.GITHUB_TOKEN)
     throw error('OPSMAP_PILOT_READ_CREDENTIAL_REQUIRED');
-  const check=await fetch(github+repo,{headers:{Authorization:'Bearer '+readToken},redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(8000,deadlineAt-Date.now())))});
-  if(!check.ok)throw error('OPSMAP_PILOT_READ_CREDENTIAL_UNVERIFIED');
-  const info=await check.json();
-  if(info.private!==true||info.permissions?.push!==false||info.permissions?.admin!==false)
-    throw error('OPSMAP_PILOT_READ_CREDENTIAL_UNVERIFIED');
+  await verifyStagePilotReadCredential(readToken,Boolean(explicitToken),deadlineAt);
   const env={...cleanEnvironment(originalEnv),OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN:readToken,
     OPSMAP_STAGE_SYNC_READ_TOKEN:readToken,OPSMAP_SHADOW_GITHUB_READ_TOKEN:readToken,OPSMAP_SNAPSHOT_STORE_TOKEN:readToken,
     OPSMAP_STAGE_SYNC_WRITE_TOKEN:scratchToken,OPSMAP_STAGE_WMS_DISPATCH_EXPORT_ARCHIVE_WRITE_TOKEN:scratchToken,
