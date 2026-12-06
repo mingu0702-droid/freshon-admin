@@ -18,7 +18,7 @@ function diagnostic(code,details={}){
   };
 }
 
-export async function runStageFixedMaster({env=process.env,receipt,scope,skipRefresh,log=console.info}) {
+export async function runStageFixedMaster({env=process.env,receipt,scope,skipRefresh,workerRecovery=false,log=console.info}) {
   if(!scope) throw Error('FIXED_MASTER_DAILY_SCOPE_UNAVAILABLE');
   const emit=(component,evidence)=>log(JSON.stringify({component,runId:receipt.runId,...evidence}));
   const store=stageFixedMasterStorage({env,write:true,retryReads:true,
@@ -31,7 +31,7 @@ export async function runStageFixedMaster({env=process.env,receipt,scope,skipRef
       emit('opsmap-fixed-master-excel-center',{center,sourceRows}),
       onRetry:({code,...details})=>emit('opsmap-fixed-master-read-retry',diagnostic(code,details))});
   try{
-    const result=await syncStageFixedMaster({store,receipt,scope,readMaster,loadBaseline:baseline.load,skipRefresh});
+    const result=await syncStageFixedMaster({store,receipt,scope,readMaster,loadBaseline:baseline.load,skipRefresh,workerRecovery});
     emit('opsmap-fixed-master-sync',result);
     return result;
   }catch(error){

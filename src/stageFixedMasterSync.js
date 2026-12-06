@@ -224,7 +224,7 @@ function verifyProjection(result, scope, baseline, observedAt, skipRefresh) {
 
 // Callers authenticate the signed schedule or explicitly approved Stage recovery.
 // The reservation and verified pointer share a CAS so a late process cannot publish over a new run.
-export async function syncStageFixedMaster({store, receipt, scope: input, readMaster, loadBaseline, skipRefresh=new Set(), now=Date.now}) {
+export async function syncStageFixedMaster({store, receipt, scope: input, readMaster, loadBaseline, skipRefresh=new Set(), workerRecovery=false, now=Date.now}) {
   if (!hash.test(receipt?.runId || '') || receipt.date!==kstDay(now())) throw fail('FIXED_MASTER_DAILY_RECEIPT');
   const scope=validateFixedMasterScope(input), codes=new Set(scope.codes);
   const {head,sha}=await readHead(store);
@@ -232,8 +232,11 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   const today=head.lastSuccess?.date===receipt.date ||
     validTime(head.lastSuccess?.at)&&kstDay(Date.parse(head.lastSuccess.at))===receipt.date;
   if (today) return {state:'ALREADY_VERIFIED',runId};
-  if (old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
-  if (old?.runId===runId || sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
+  // A signed collector retry may take over its own expired queue lease. The
+  // head CAS and startedAt check fence the abandoned process from publishing.
+  const takeover=workerRecovery&&sameDay&&old.runId===runId&&old.state==='RUNNING'&&old.count===1;
+  if (!takeover&&old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
+  if (old?.runId===runId&&!takeover || sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
     return {state:'RETRY_HELD',runId};
   }
   const attempt={runId,date:receipt.date,count:sameDay?old.count+1:1,startedAt:nowISO(now()),state:'RUNNING'};

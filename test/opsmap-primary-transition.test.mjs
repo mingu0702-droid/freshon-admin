@@ -136,3 +136,22 @@ test('promotion dispatch preserves legacy pin and photo operations and unrelated
   assert.deepEqual(passed,[CHARTER_OWNER_PUBLISH_ROUTE+'/unconfigured','/opsmap/api/map-phase2b/private/manual-pins',
     '/opsmap/api/map-phase2b/private/delivery-photos/discover','/api/uploads']);
 });
+
+test('the primary tariff writer remains available after collection ownership moves',async()=>{
+  const key=Buffer.alloc(32,9).toString('base64');
+  const env={...approved(),OPSMAP_CHARTER_OWNER_LINK:'1',OPSMAP_CHARTER_ARCHIVE_KEY_B64:key,
+    OPSMAP_CHARTER_OWNER_PUBLISH_KEY_B64:key,OPSMAP_PRIMARY_SYNC_OWNER:'0',
+    OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED:'0',OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:'revoked-collection-writer'};
+  const offline=()=>assert.fail('credential checks must not contact the archive');
+  assert.equal(configuredCharterArchive({env,fetchImpl:offline}).publishKey,null);
+  for(const token of [env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN]){
+    const config=configuredCharterArchive({env:{...env,OPSMAP_CHARTER_ARCHIVE_WRITE_TOKEN:token},fetchImpl:offline});
+    assert.equal(config.publishKey,null);
+    await assert.rejects(config.archive.publish([],new Date().toISOString()),/ARCHIVE_WRITE_DISABLED/);
+  }
+  assert.deepEqual(configuredCharterArchive({env:{...env,OPSMAP_CHARTER_ARCHIVE_WRITE_TOKEN:'dedicated-tariff-writer'},
+    fetchImpl:offline}).publishKey,Buffer.alloc(32,9));
+  assert.equal(configuredCharterArchive({env:{...env,...stage,OPSMAP_PRIMARY_COLLECTOR_APPROVED:'1',
+    OPSMAP_PRIMARY_SYNC_OWNER:'1',OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED:'1',
+    OPSMAP_CHARTER_ARCHIVE_WRITE_TOKEN:'dedicated-tariff-writer'},fetchImpl:offline}),null);
+});

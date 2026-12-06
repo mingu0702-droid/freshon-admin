@@ -1,0 +1,83 @@
+import express from 'express';
+import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
+import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun.js';
+import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
+import {createStageWmsReleaseStore} from './stageWmsExportIndex.js';
+import {opsmapPrimaryCollector,primaryScheduledArchiveEnv} from './stageScope.js';
+import {stageFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
+import {createStageNationalRegistryReader,createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
+import {createStageStaffRegistryAsset} from './stageStaffRegistryAsset.js';
+
+const requiredApprovals=[
+  'OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED',
+  'OPSMAP_STAGE_RECENT_OPERATIONS_DELIVERY_APPROVED',
+  'OPSMAP_STAGE_RECENT_OPERATIONS_ORDERS_APPROVED',
+  'OPSMAP_STAGE_CURRENT_POSTAL_REFRESH_APPROVED',
+  'OPSMAP_STAGE_CURRENT_POSTAL_REFRESH_WRITE_APPROVED',
+  'OPSMAP_STAGE_WMS_FRESHON_VALIDATION_APPROVED',
+  'OPSMAP_STAGE_WMS_FRESHON_JSON_PUBLISH_APPROVED',
+  'OPSMAP_STAGE_WMS_NIGHT_SLOT_APPROVED'
+];
+
+const dailyJobs=['fixed','national','recent','recent-delivery','recent-orders','recent-repair','wms','postal'];
+
+function collectorRegistry({env,fetchImpl}) {
+  const baseline=stageVerifiedBaselineConfig(env);
+  if(!baseline)throw Error('OPSMAP_COLLECTOR_BASELINE_REQUIRED');
+  const baselineOnly=env.OPSMAP_PRIMARY_BASELINE_ONLY_APPROVED==='1'&&
+    !env.OPSMAP_STAGE_SYNC_ARCHIVE_KEY_B64&&!env.OPSMAP_STAGE_SYNC_JOB_SETTINGS_FILE;
+  const options={readOnlyView:true,retainCoverageFiles:false};
+  const configured=baselineOnly?null:stageOpsmapDurableStorage({env,fetchImpl});
+  const seed=stageOpsmapDurableStorage({env,fetchImpl,baselineKey:baseline.baselineKey});
+  return async () => {
+    const durable=configured&&createOpsmapDurableGeneration({...configured,...options});
+    const original=createOpsmapDurableGeneration({...seed,...options});
+    try {
+      const generation=await durable?.read()??checkStageVerifiedBaseline(await original.readBaseline(baseline.ref));
+      return {registry:generation.registry,ledger:generation.ledger,generation:generation.index.sha256,
+        expiresAt:Infinity,counts:{registered:generation.registry.size}};
+    } finally {
+      await durable?.dispose();
+      await original.dispose();
+    }
+  };
+}
+
+export function createOpsmapCollectorApp({
+  env=process.env, fetchImpl=fetch, now=Date.now, log=console.log, launch, measureMemory, openJobStore,
+  readRegistry=collectorRegistry
+}={}) {
+  if(!opsmapPrimaryCollector(env))throw Error('OPSMAP_COLLECTOR_IDENTITY_REQUIRED');
+  const archive={...env,...primaryScheduledArchiveEnv(env,true)};
+  const clock=opsmapScheduleConfig(archive);
+  if(typeof clock.secret!=='string'||clock.secret.length<32||clock.secret.length>512||
+      !/^\d{1,30}$/.test(clock.scheduleId||'')||!/^[a-f0-9]{64}$/.test(clock.executorHash||'')||
+      clock.secret===env.OPSMAP_STAGE_SYNC_SCHEDULER_SECRET||
+      requiredApprovals.some(key=>archive[key]!=='1'))throw Error('OPSMAP_COLLECTOR_SCHEDULE_CONFIG');
+  const nationalStore=createStageNationalRegistryStorage({env:archive,fetchImpl,now});
+  if(!nationalStore)throw Error('OPSMAP_COLLECTOR_REGISTRY_CONFIG');
+  const activeRegistry=readRegistry({env:archive,fetchImpl});
+  const app=express();
+  let dailyQueue;
+  app.disable('x-powered-by');
+  // Queue observations are already loaded by the worker. Health never reads a ledger.
+  app.get('/api/health',(_req,res)=>res.set('Cache-Control','no-store')
+    .json({ok:true,scope:'collector',...(dailyQueue&&{dailyQueue})}));
+  if(!createStageWmsReleaseStore({env:archive,fetchImpl,official:true})||
+      !mountOpsmapWmsOfficialRoundHandoff(app,{env:archive,clock,fetchImpl,now,log}))
+    throw Error('OPSMAP_COLLECTOR_WMS_HANDOFF_REQUIRED');
+  mountOpsmapScheduledRun(app,{env:archive,now,log,launch,measureMemory,openJobStore,
+    requiredDailyJobs:dailyJobs,observeDailyQueue:state=>{dailyQueue=state;},
+    openDispatchStore:()=>stageFixedMasterStorage({env:archive,fetchImpl,write:true}),
+    readNationalCompletion:receipt=>readStageNationalRegistryCompletion(nationalStore,receipt),
+    readNationalScope:async()=>stageNationalRegistryScope(await activeRegistry()),
+    readFixedScope:async()=>{
+      const staff=createStageStaffRegistryAsset({env:archive,fetchImpl,now,coordinateManifest:null});
+      if(!staff)return null;
+      const active=await activeRegistry();
+      const additional=await staff.read();
+      const published=await createStageNationalRegistryReader({store:nationalStore,now}).read();
+      return stageFixedMasterScope(active,additional,published);
+    }});
+  return app;
+}

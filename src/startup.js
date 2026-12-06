@@ -1,6 +1,10 @@
 import {STAGE_ORIGIN, STAGE_SERVICE} from './stageScope.js';
 
-if (process.env.RENDER_SERVICE_ID === STAGE_SERVICE && process.env.RENDER_EXTERNAL_URL === STAGE_ORIGIN) {
+if (process.env.OPSMAP_PRIMARY_COLLECTOR_APPROVED === '1') {
+  const {createOpsmapCollectorApp} = await import('./opsmapCollector.js');
+  const app = createOpsmapCollectorApp();
+  app.listen(Number(process.env.PORT || 10000), '0.0.0.0', () => app.emit('opsmap-stage-listening'));
+} else if (process.env.RENDER_SERVICE_ID === STAGE_SERVICE && process.env.RENDER_EXTERNAL_URL === STAGE_ORIGIN) {
   const [{createStageVerificationApp,createStageSyncReaders}, {createStageShadowRuntime}, {createStageWmsDispatchExportReader},
     {createStageNightDispatchArchive}] = await Promise.all([
     import('./stageVerificationEntry.js'), import('./shadowCoverage/stageArchive.js'), import('./opsmapWmsDispatchExport.js'),

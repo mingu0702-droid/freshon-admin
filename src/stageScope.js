@@ -26,17 +26,46 @@ export function primaryPreservationEvidence(env) {
 }
 
 export function opsmapArchiveSite(env) {
+  if(env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1')return opsmapPrimaryCollector(env)?'primary':null;
   if(env.RENDER_SERVICE_ID===STAGE_SERVICE&&env.RENDER_EXTERNAL_URL===STAGE_ORIGIN)return 'stage';
-  if(env.RENDER_SERVICE_ID===PRIMARY_SERVICE&&env.RENDER_EXTERNAL_URL===PRIMARY_ORIGIN&&
-      env.OPSMAP_PRIMARY_CUTOVER_APPROVED==='1'&&env.OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED==='1'&&
-      env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN&&primaryPreservationEvidence(env))return 'primary';
+  if(env.RENDER_SERVICE_ID===PRIMARY_SERVICE&&env.RENDER_EXTERNAL_URL===PRIMARY_ORIGIN&&primaryArchiveReadApproved(env))
+    return 'primary';
   return null;
+}
+
+function primaryArchiveReadApproved(env) {
+  return Boolean(
+      env.OPSMAP_PRIMARY_CUTOVER_APPROVED==='1'&&env.OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED==='1'&&
+      env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN&&primaryPreservationEvidence(env));
+}
+
+export function opsmapPrimaryCollector(env) {
+  return env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1'&&
+    env.RENDER_SERVICE_ID===STAGE_SERVICE&&env.RENDER_EXTERNAL_URL===STAGE_ORIGIN&&
+    primaryArchiveReadApproved(env)&&env.OPSMAP_PRIMARY_SYNC_OWNER==='1'&&
+    env.OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED==='1'&&Boolean(env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN)&&
+    env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN!==env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN;
 }
 
 export function opsmapArchiveWriteApproved(env) {
   const site=opsmapArchiveSite(env);
   return site==='stage'||site==='primary'&&env.OPSMAP_PRIMARY_SYNC_OWNER==='1'&&
     env.OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED==='1'&&Boolean(env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN);
+}
+
+export function primaryScheduledArchiveEnv(env, write) {
+  return {
+    OPSMAP_SNAPSHOT_STORE_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
+    OPSMAP_SHADOW_GITHUB_READ_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
+    OPSMAP_STAGE_SYNC_READ_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
+    OPSMAP_STAGE_SYNC_WRITE_TOKEN:write?env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:undefined,
+    OPSMAP_STAGE_WMS_DISPATCH_EXPORT_ARCHIVE_WRITE_TOKEN:write?env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:undefined,
+    OPSMAP_STAGE_SYNC_USE_SNAPSHOT_WRITER:'0',OPSMAP_STAGE_FIXED_MASTER_SOURCE:'excel',
+    OPSMAP_STAGE_SYNC_REMOTE_APPROVED:'1',OPSMAP_STAGE_SYNC_READ_APPROVED:'1',
+    OPSMAP_STAGE_FIXED_MASTER_SYNC_APPROVED:'1',OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    OPSMAP_STAGE_SYNC_EXECUTION_OWNER:'render',OPSMAP_STAGE_SYNC_DURABLE_DISABLED:'0',
+    OPSMAP_STAGE_SYNC_SCHEDULER_APPROVED:write?'1':'0',OPSMAP_STAGE_SYNC_PUBLISH_APPROVED:write?'1':'0'
+  };
 }
 export const STAGE_BUNDLE_ROUTE = '/api/map-phase2b/private/stage-validation-bundle';
 export const STAGE_NEARBY_ROUTE = '/api/map-phase2b/private/stage-nearby-evidence';

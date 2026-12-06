@@ -1,3 +1,5 @@
+import {opsmapArchiveSite} from '../stageScope.js';
+
 const protectedActions=new Set(['customerDetail','staffCustomerDetail','customerSearch','customerRegistry']);
 const execUrl=/^\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
 function protectedEndpoint(raw,secret) {
@@ -9,8 +11,7 @@ function protectedEndpoint(raw,secret) {
   return {url:url.href,secret,isolated:true};
 }
 export function privateReaderEndpoint(action,env=process.env){
-  if(action==='datedAssignments'&&env.RENDER_SERVICE_ID==='srv-da47hugu01pc73etpfa0'&&
-      env.RENDER_EXTERNAL_URL==='https://freshon-admin-stage-preview-template.onrender.com'&&
+  if(action==='datedAssignments'&&opsmapArchiveSite(env)==='stage'&&
       env.OPSMAP_STAGE_DATED_READER_APPROVED==='1'){
     const endpoint=protectedEndpoint(env.OPSMAP_STAGE_DATED_READER_URL,env.OPSMAP_STAGE_DATED_READER_SECRET);
     if(endpoint.url===env.HUB_API_URL||endpoint.secret===env.HUB_API_SECRET||endpoint.secret===env.OPSMAP_PRIVATE_READER_SECRET)

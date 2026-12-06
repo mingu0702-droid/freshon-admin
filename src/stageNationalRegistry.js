@@ -584,16 +584,17 @@ export async function readStageNationalRegistryCompletion(store,receipt) {
 }
 
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
-  nationalRetry=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
+  nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
   const {head,etag}=await readHead(store);
   if (head.lastSuccessAt && kstDay(Date.parse(head.lastSuccessAt))===receipt.date) return {state:'ALREADY_VERIFIED'};
-  if (head.attempt?.state==='RUNNING' && now()-Date.parse(head.attempt.at)<leaseMs) return {state:'BUSY'};
   const sameRun=head.attempt?.id===receipt.runId&&now()-Date.parse(head.attempt.at)<dayMs;
+  const takeover=workerRecovery&&!nationalRetry&&sameRun&&head.attempt.state==='RUNNING'&&!head.attempt.nationalRetry;
+  if (!takeover&&head.attempt?.state==='RUNNING' && now()-Date.parse(head.attempt.at)<leaseMs) return {state:'BUSY'};
   if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||
       !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
-  if(sameRun&&!nationalRetry)return {state:'ALREADY_ATTEMPTED'};
-  const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...(nationalRetry?{nationalRetry}:{})};
+  if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
+  const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{})};
   try {await store.writeHead({...head,attempt},etag);}
   catch(error) {if(error.code==='FIXED_STORE_CONFLICT') return {state:'BUSY'};throw error;}
   async function finish(next) {

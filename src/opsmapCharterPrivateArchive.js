@@ -2,7 +2,7 @@ import express from 'express';
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
 import {projectCharterRateSheet} from './opsmapCharterRates.js';
-import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN,STAGE_ORIGIN} from './stageScope.js';
+import {opsmapArchiveSite,opsmapArchiveWriteApproved,PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN} from './stageScope.js';
 
 export const CHARTER_OWNER_PUBLISH_ROUTE='/internal/opsmap/charter-rates/owner-publish';
 const file='latest.json', schema='opsmap-charter-private-v1';
@@ -73,7 +73,8 @@ export function createCharterArchive({reader,writer,key,now=Date.now}){
 }
 
 export function configuredCharterArchive({env=process.env,fetchImpl=fetch,now=Date.now}={}){
-  if(opsmapArchiveSite(env)!=='primary'||env.OPSMAP_CHARTER_OWNER_LINK!=='1')return null;
+  if(env.RENDER_SERVICE_ID!==PRIMARY_SERVICE||env.RENDER_EXTERNAL_URL!==PRIMARY_ORIGIN||
+      opsmapArchiveSite(env)!=='primary'||env.OPSMAP_CHARTER_OWNER_LINK!=='1')return null;
   const key=parseKey(env.OPSMAP_CHARTER_ARCHIVE_KEY_B64);
   const token=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN;
   if(!key||!token)return null;
@@ -90,7 +91,14 @@ export function configuredCharterArchive({env=process.env,fetchImpl=fetch,now=Da
         return fetchImpl(input,{...options,redirect:'error',signal:AbortSignal.any([options.signal,AbortSignal.timeout(4500)])});
       }});
   }
-  const writer=opsmapArchiveWriteApproved(env)?adapter(env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN,true):null;
+  const dedicatedWriter=env.OPSMAP_CHARTER_ARCHIVE_WRITE_TOKEN;
+  let writeToken;
+  if(dedicatedWriter){
+    if(dedicatedWriter!==token&&dedicatedWriter!==env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN)writeToken=dedicatedWriter;
+  }else if(opsmapArchiveWriteApproved(env)){
+    writeToken=env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN;
+  }
+  const writer=writeToken?adapter(writeToken,true):null;
   return {archive:createCharterArchive({reader:adapter(token,false),writer,key,now}),
     publishKey:writer?parseKey(env.OPSMAP_CHARTER_OWNER_PUBLISH_KEY_B64):null};
 }

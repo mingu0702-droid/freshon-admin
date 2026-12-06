@@ -319,7 +319,8 @@ async function runScheduled(job,settingsFile){
           return createStageNationalRegistryReader({store})?.read();
         })})};
         const value=await syncStageNationalRegistry({store:createStageNationalRegistryStorage({env,write:true}),receipt,
-          ...source,nationalRetry:job.nationalRetry===true,readOfficial:async()=>snapshot.rows,
+          ...source,nationalRetry:job.nationalRetry===true,workerRecovery:job.workerRecovery===true,
+          readOfficial:async()=>snapshot.rows,
           includeCodes:false,release,onPhase:memory});
         console.log(JSON.stringify({component,runId:receipt.runId,state:value.state,count:value.count,
           checkedAt:value.checkedAt,matchedByCenter:value.counts,...(value.changes?{changes:value.changes}:{})}));

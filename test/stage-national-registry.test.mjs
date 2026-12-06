@@ -370,3 +370,29 @@ test('same national registry version retains its verified rows and only rereads 
   assert.equal(reader.lastVerified(),checked);
   assert.deepEqual([headReads,objectReads],[2,1]);
 });
+
+test('collector can recover its abandoned national reservation once and keeps the verified head',async()=>{
+  let tick=Date.parse('2026-11-18T02:00:00Z'), head=null, serial=0, etag=null;
+  const objects=new Map();
+  const store={key:Buffer.alloc(32,9),async readHead(){return {value:structuredClone(head),sha:etag};},
+    async writeHead(value,expected){assert.equal(expected,etag);head=structuredClone(value);etag=(++serial).toString(16).padStart(40,'0');},
+    async readObject(id){return objects.get(id);},async writeObject(id,value){objects.set(id,value);}};
+  const read=async center=>({center,rows:[row(center)],total:1,complete:true});
+  const apply=(receipt,readCenter=read,workerRecovery=false)=>syncStageNationalRegistry({store,receipt,readCenter,workerRecovery,now:()=>tick});
+  const previous=await apply({date:'2026-11-18',runId:'a'.repeat(64)});
+  const run={date:'2026-11-19',runId:'b'.repeat(64)};
+  tick+=day;
+  const entered=Promise.withResolvers(), resume=Promise.withResolvers();
+  const abandoned=apply(run,async center=>{entered.resolve();await resume.promise;return read(center);});
+  await entered.promise;
+  assert.equal(head.current.version,previous.version);
+  assert.equal((await apply(run,()=>assert.fail('an unsigned recovery started a source'))).state,'BUSY');
+  tick+=92_000;
+  assert.equal((await apply(run,read,true)).state,'VERIFIED_NOOP');
+  assert.equal(head.attempt.nationalRetry,true);
+  resume.resolve();
+  await assert.rejects(abandoned,{code:'NATIONAL_REGISTRY_SUPERSEDED'});
+  assert.equal((await apply(run,()=>assert.fail('completed source ran twice'),true)).state,'ALREADY_VERIFIED');
+  assert.equal(head.current.version,previous.version);
+  assert.equal(objects.size,1);
+});

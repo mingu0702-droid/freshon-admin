@@ -31,7 +31,7 @@ async function run() {
     const job=await readInput(FIXED_MASTER_SCOPE_INPUT_LIMIT);
     const receipt=verifyStageScheduledTask(job,opsmapScheduleConfig(env).secret);
     if(job.scheduledKind!=='fixed') throw Error('OPSMAP_JOBS_TASK_AUTH');
-    const result=await runStageFixedMaster({env,receipt,scope:job.fixedScope});
+    const result=await runStageFixedMaster({env,receipt,scope:job.fixedScope,workerRecovery:job.workerRecovery===true});
     console.info(JSON.stringify({component:'opsmap-stage-job-result',runId:receipt.runId,job:'fixed',state:result.state}));
     return;
   }

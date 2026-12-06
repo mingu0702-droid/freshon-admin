@@ -1,4 +1,4 @@
-import {opsmapArchiveSite,opsmapArchiveWriteApproved,primaryPreservationEvidence,PRIMARY_ORIGIN} from './stageScope.js';
+import {opsmapArchiveSite,opsmapArchiveWriteApproved,primaryPreservationEvidence,primaryScheduledArchiveEnv,PRIMARY_ORIGIN} from './stageScope.js';
 import {resolveProductionCredentials} from './productionOpsmapCandidate.js';
 import {createProductionStaffSessionStore} from './opsmap-abc/staffSessionStore.js';
 import {createProductionRoadBudget,productionRoadRouteFlag} from './opsmap-abc/productionRoadBudget.js';
@@ -60,16 +60,7 @@ export function primaryOperationalEnv(env) {
     MAP_STAFF_IDLE_HOURS:env.OPSMAP_AUTH_IDLE_HOURS||'24',MAP_STAFF_MAX_HOURS:env.OPSMAP_AUTH_MAX_HOURS||'168',
     GITHUB_TOKEN:credentials.authToken,GITHUB_CACHE_REPO:env.OPSMAP_AUTH_STORE_REPO,
     OPSMAP_MANUAL_PIN_GITHUB_BRANCH:env.OPSMAP_AUTH_STORE_BRANCH,OPSMAP_PRODUCTION_SESSION_ENABLED:'1',
-    OPSMAP_SNAPSHOT_STORE_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
-    OPSMAP_SHADOW_GITHUB_READ_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
-    OPSMAP_STAGE_SYNC_READ_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
-    OPSMAP_STAGE_SYNC_WRITE_TOKEN:write?env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:undefined,
-    OPSMAP_STAGE_WMS_DISPATCH_EXPORT_ARCHIVE_WRITE_TOKEN:write?env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:undefined,
-    OPSMAP_STAGE_SYNC_USE_SNAPSHOT_WRITER:'0',OPSMAP_STAGE_FIXED_MASTER_SOURCE:'excel',
-    OPSMAP_STAGE_SYNC_REMOTE_APPROVED:'1',OPSMAP_STAGE_SYNC_READ_APPROVED:'1',
-    OPSMAP_STAGE_FIXED_MASTER_SYNC_APPROVED:'1',OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
-    OPSMAP_STAGE_SYNC_EXECUTION_OWNER:'render',OPSMAP_STAGE_SYNC_DURABLE_DISABLED:'0',
-    OPSMAP_STAGE_SYNC_SCHEDULER_APPROVED:write?'1':'0',OPSMAP_STAGE_SYNC_PUBLISH_APPROVED:write?'1':'0'
+    ...primaryScheduledArchiveEnv(env,write)
   };
 }
 

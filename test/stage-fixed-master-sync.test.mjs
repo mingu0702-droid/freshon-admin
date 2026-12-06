@@ -824,3 +824,27 @@ test('the existing Stage receipt route passes only the verified registry scope t
     checkedAt:null,matchedCount:16100,error:null});
   assert.equal(logs.length,4);
 });
+
+test('a signed collector recovery fences the abandoned fixed attempt before publishing',async()=>{
+  const store=memory();
+  let tick=start;
+  const run=receipt(start+24*hour);
+  const publish=(value,readMaster,workerRecovery=false)=>syncStageFixedMaster({store,receipt:value,now:()=>tick,scope,
+    readMaster,workerRecovery,loadBaseline:reader(base()).load});
+  const baseline=await publish(receipt(tick),async()=>source('122'));
+  tick+=24*hour;
+  const entered=Promise.withResolvers(), resume=Promise.withResolvers();
+  const abandoned=publish(run,async()=>{entered.resolve();await resume.promise;return source('206');});
+  await entered.promise;
+  assert.equal((await store.read(head)).value.current.version,baseline.version);
+  assert.equal((await publish(run,()=>assert.fail('an unsigned recovery started a source'))).state,'BUSY');
+  tick+=92_000;
+  const recovered=await publish(run,async()=>source('205'),true);
+  assert.equal(recovered.state,'PUBLISHED');
+  resume.resolve();
+  await assert.rejects(abandoned,{code:'FIXED_STORE_DAILY_SUPERSEDED'});
+  const report=await createStageDailyFixedMasterReader({store}).readObservation(run.date,codes);
+  assert.equal(report.meta.runId,run.runId);
+  assert.equal(report.data[0].baseVehicle,'205');
+  assert.equal((await publish(run,()=>assert.fail('completed source ran twice'),true)).state,'ALREADY_VERIFIED');
+});

@@ -25,6 +25,8 @@ const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_
 const checkpointOnlyFailures=new Set(['OPSMAP_JOBS_MEMORY_GUARD','OPSMAP_JOBS_WORKER_LOST',
   'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_HEAP_EXHAUSTED','OPSMAP_WORKER_UNEXPLAINED_SIGKILL']);
 const retryDelayMs=60_000;
+const recoverableWorkerLoss=new Set(['fixed','national','postal','wms','wms-night']);
+const signedWorkerRecovery=new Set(['fixed','national']);
 const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
 const error=code=>Object.assign(Error(code),{code});
 
@@ -45,14 +47,14 @@ export function stageWmsNightDate(receipt,at=Date.now()) {
   return slot.date;
 }
 
-const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false)=>createHmac('sha256',secret)
+const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false)=>createHmac('sha256',secret)
   .update('opsmap-stage-jobs-task-v1\0')
-  .update(JSON.stringify(checkpointOnly?[receipt,kind,'checkpoint-only']:retry?[receipt,kind,2]:[receipt,kind])).digest();
-export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false) {
-  return taskStamp(receipt,kind,secret,retry,checkpointOnly).toString('hex');
+  .update(JSON.stringify(checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
+export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false) {
+  return taskStamp(receipt,kind,secret,retry,checkpointOnly,workerRecovery).toString('hex');
 }
 export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nationalRetry=false,postalRebind=false,
-  checkpointOnly=false}={},secret,now=Date.now) {
+  checkpointOnly=false,workerRecovery=false}={},secret,now=Date.now) {
   const issued=Date.parse(receipt?.issuedAt);
   if(typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
       !hash.test(receipt?.runId||'')||receipt.date!==kstDay(now())||
@@ -60,7 +62,8 @@ export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nation
       typeof nationalRetry!=='boolean'||nationalRetry&&scheduledKind!=='national'||
       typeof postalRebind!=='boolean'||postalRebind&&(scheduledKind!=='postal'||receipt.date!==registryIncidentDate)||
       typeof checkpointOnly!=='boolean'||checkpointOnly&&scheduledKind!=='recent-delivery'||
-      !timingSafeEqual(Buffer.from(taskProof,'hex'),taskStamp(receipt,scheduledKind,secret,nationalRetry||postalRebind,checkpointOnly))) {
+      typeof workerRecovery!=='boolean'||workerRecovery&&(!signedWorkerRecovery.has(scheduledKind)||nationalRetry||postalRebind||checkpointOnly)||
+      !timingSafeEqual(Buffer.from(taskProof,'hex'),taskStamp(receipt,scheduledKind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery))) {
     throw error('OPSMAP_JOBS_TASK_AUTH');
   }
   if(scheduledKind==='wms-night')stageWmsNightDate(receipt,now());
@@ -110,7 +113,7 @@ export async function stageSyncMemoryEvents() {
 }
 
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
-  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false}={}) {
+  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
@@ -180,15 +183,23 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     throw failure;
   }
-  const output=(runId,kind,state,fields={})=>log(JSON.stringify({component:'opsmap-stage-jobs',runId,job:kind,state,...fields}));
+  const output=(runId,kind,state,fields={})=>{
+    // MIS provides a separate fallback. Only the signed WMS handoff can
+    // certify the official amount and stops from a single round.
+    const misOnly=recoverInterruptedJobs&&(kind==='wms'||kind==='wms-night')&&
+      ['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED'].includes(state);
+    log(JSON.stringify({component:'opsmap-stage-jobs',runId,job:kind,
+      state:misOnly?'MIS_'+state:state,...fields}));
+  };
   function nextAttempt(job,reason,expiresAt) {
     const retryAt=now()+retryDelayMs;
     const eligible=recentKinds.includes(job.kind)&&recentRetry.has(reason)||
-      job.kind==='national'&&reason===registryCountDrift;
+      job.kind==='national'&&reason===registryCountDrift||
+      recoverInterruptedJobs&&reason==='OPSMAP_JOBS_WORKER_LOST'&&recoverableWorkerLoss.has(job.kind);
     return eligible&&(job.attempts??1)<2&&retryAt<expiresAt?retryAt:null;
   }
 
-  async function accept(receipt,plan,{night=false}={}) {
+  async function accept(receipt,plan,{night=false,includeExpiry=false}={}) {
     const date=receipt?.date;
     const slot=night?stageWmsNightWindow(receipt):null;
     if(!dayPattern.test(date||'')||date!==kstDay(now())||!hash.test(receipt.runId||'')||
@@ -206,12 +217,13 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     const accepted=existing.record?.receipt.runId;
     if(!accepted||!night&&accepted!==receipt.runId)throw error('OPSMAP_JOBS_RECEIPT_CONFLICT');
-    return accepted;
+    return includeExpiry?{runId:accepted,expiresAt:existing.record.expiresAt}:accepted;
   }
 
-  async function reserve(date,night) {
+  async function reserve(date,night,observeExpiry) {
     const {record,sha}=await read(date,night);
     if(!record)return {done:true};
+    observeExpiry?.(record.expiresAt);
     const oldLease=record.lease;
     if(oldLease?.until>now())return {nextAt:oldLease.until+1000};
     const national=record.jobs.find(job=>job.kind==='national');
@@ -277,7 +289,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const checkpointOnly=next===checkpointRecovery;
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs,...(checkpointOnly&&{checkpointOnly:true})};
     record.lease=lease;
-    const nationalRetry=next.kind==='national'&&next.attempts===1;
+    const workerRecovery=recoverInterruptedJobs&&next.attempts===1&&next.error==='OPSMAP_JOBS_WORKER_LOST'&&
+      signedWorkerRecovery.has(next.kind);
+    const nationalRetry=next.kind==='national'&&next.attempts===1&&!workerRecovery;
     next.state='RUNNING';
     if(checkpointOnly){
       next.checkpointRecoveryAt??=now();
@@ -291,16 +305,17 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       if(!['FIXED_STORE_WRITE','FIXED_STORE_NETWORK'].includes(problem.code))throw problem;
     }
     await confirmReservation(date,night,lease,record.receipt.runId);
-    return {lease,receipt:record.receipt,memory,nationalRetry,postalRebind:next===postalRebind,checkpointOnly};
+    return {lease,receipt:record.receipt,memory,nationalRetry,postalRebind:next===postalRebind,checkpointOnly,workerRecovery};
   }
 
-  async function drain(date=kstDay(now()),{night=false}={}) {
+  async function drain(date=kstDay(now()),{night=false,observeQueue}={}) {
     if(date!==kstDay(now()))return {done:true};
-    let reservation;
-    try {reservation=await reserve(date,night);}
+    let reservation,expiresAt;
+    try {reservation=await reserve(date,night,value=>{expiresAt=value;});}
     catch(problem) {if(problem.code==='FIXED_STORE_CONFLICT')return {nextAt:now()+1000};throw problem;}
+    if(expiresAt)observeQueue?.({expiresAt,pending:!reservation.done});
     if(!reservation.lease)return reservation;
-    const {receipt,lease,memory,nationalRetry,postalRebind,checkpointOnly}=reservation;
+    const {receipt,lease,memory,nationalRetry,postalRebind,checkpointOnly,workerRecovery}=reservation;
     const controller=new AbortController();
     let heartbeat=null,alive=true,renewing=Promise.resolve(),sampling=null;
     const memorySummary={measured:memory.measured,limitBytes:memory.limit,startBytes:memory.bytes,
@@ -376,7 +391,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     },memorySampleMs);
     memoryWatch.unref?.();
     let result;
-    try {result=await execute({receipt,kind:lease.kind,signal:controller.signal,nationalRetry,postalRebind,checkpointOnly});}
+    try {result=await execute({receipt,kind:lease.kind,signal:controller.signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery});}
     catch(problem){result={state:'FAILED',error:problem.code||problem.message};}
     finally {
       alive=false;

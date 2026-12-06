@@ -61,19 +61,32 @@ function opsmapStageFixedMasterClockTick(event) {
     const signature = stageFixedMasterClockHex_(
       Utilities.computeHmacSha256Signature(signed, secret, Utilities.Charset.UTF_8)
     );
-    const response = UrlFetchApp.fetch(
-      (primary?OPSMAP_PRIMARY_AUDIENCE+'/internal/opsmap/scheduled-sync':OPSMAP_STAGE_CLOCK_ENDPOINT) + (night ? '/wms-night' : ''),
-      {
-        method: 'post',
-        contentType: 'application/json',
-        payload: JSON.stringify({version, origin, triggerId, principal, issuedAt, slot, date, runId, signature,
-          ...(primary?{audience:OPSMAP_PRIMARY_AUDIENCE}:{})}),
-        followRedirects: false,
-        muteHttpExceptions: true
-      }
-    );
+    // Keep the signed primary run identity while changing its delivery address.
+    const collector = primary && properties.getProperty('OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1')==='1';
+    const endpoint = primary && !collector ? OPSMAP_PRIMARY_AUDIENCE+'/internal/opsmap/scheduled-sync' : OPSMAP_STAGE_CLOCK_ENDPOINT;
+    const target = endpoint + (night ? '/wms-night' : '');
+    const options = {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({version, origin, triggerId, principal, issuedAt, slot, date, runId, signature,
+        ...(primary?{audience:OPSMAP_PRIMARY_AUDIENCE}:{})}),
+      followRedirects: false,
+      muteHttpExceptions: true
+    };
+    let response;
+    try { response = UrlFetchApp.fetch(target, options); }
+    catch (failure) { if (!collector) throw failure; }
+    // A cold or restarting Free instance can briefly fail before admission.
+    // Retry the same signed payload once so an uncertain 202 cannot duplicate work.
+    if (collector && (!response || [502,503,504].includes(response.getResponseCode()))) {
+      Utilities.sleep(65_000);
+      response = UrlFetchApp.fetch(target, options);
+    }
     const status = response.getResponseCode();
-    if (hourly && status === 202) properties.setProperty(acknowledgment, String(slot));
+    if (hourly && status === 202) {
+      properties.setProperty(acknowledgment, String(slot));
+      if (collector && !night) opsmapTrackCollectorDaily_(response, runId, time.getTime(), properties);
+    }
     console.log(JSON.stringify({
       component: 'opsmap-stage-fixed-master-dispatch', runId, status, issuedAt,
       ...(hourly ? {purpose: night ? 'WMS_NIGHT' : 'DAILY'} : {})

@@ -79,7 +79,8 @@ test('one Stage-only CLOCK sends the receipt accepted by the existing verifier',
   const [{target,options}]=calls;
   assert.equal(target,url);
   assert.deepEqual(manifest.urlFetchWhitelist,[url,nightUrl,
-    PRIMARY_ORIGIN+OPSMAP_SCHEDULED_ROUTE,PRIMARY_ORIGIN+OPSMAP_WMS_NIGHT_SCHEDULED_ROUTE]);
+    PRIMARY_ORIGIN+OPSMAP_SCHEDULED_ROUTE,PRIMARY_ORIGIN+OPSMAP_WMS_NIGHT_SCHEDULED_ROUTE,
+    PRIMARY_ORIGIN+'/api/health',STAGE_ORIGIN+'/api/health']);
   assert.equal(options.method,'post');
   assert.equal(options.followRedirects,false);
   const receipt=JSON.parse(options.payload);
