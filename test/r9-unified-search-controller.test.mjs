@@ -56,6 +56,51 @@ function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddres
 }
 const store=(customerCode,customerName,address,more={})=>({customerCode,customerName,address,lat:37.5,lng:127.1,vehicle:'101',lastDeliveryDate:'2026-11-02',...more});
 
+test('a selected provider location matches both address forms in the verified registry',async()=>{
+ const road='서울 종로구 합성로 31',lot='서울 종로구 합성동 78-2';
+ const byRoad=store('S990001','합성 도로명',road+' (합성건물)');
+ const byLot=store('S990002','합성 지번',lot+', 2층');
+ const other=store('S990003','합성 인접점','서울 종로구 합성로 310');
+ const {context,selected}=fixture({rows:[other]});
+ const generation='a'.repeat(64),version='b'.repeat(64);
+ const registry=new Map([byRoad,byLot,other].map(row=>[row.customerCode,row]));
+ const temporary=[],choices=[];
+ Object.assign(context,{
+   snapshotMeta:{sourceGeneration:generation},stageRegistrationOnly:()=>true,nationalRegistryPublished:()=>true,
+   customerRegistry:{currentVersion:()=>version,operatingOnly:()=>false,isRetired:code=>code===other.customerCode},
+   generalRegistryRows:registry,newAreaFullRegistry:{version,generation,codes:new Set(registry.keys())},
+   newAreaCoordinate:point=>point,showVirtual:point=>temporary.push(point),
+   showAddressCandidates:(rows,choose,_results,options)=>choices.push({rows,choose,options})
+ });
+ vm.runInContext(['verifiedSearchRegistry','providerAddressKeys','registeredProviderStores','finishAddress',
+   'kakaoAddressForms','interactiveProviderPoint'].map(declaration).join('\n'),context);
+ const result=context.interactiveProviderPoint({rows:[{x:'127.1',y:'37.5',road_address:{address_name:road},
+   address:{address_name:lot},address_name:road,place_name:'합성건물'}],resolution:{kind:'CHOOSE'}},false);
+ assert.equal(result.candidates[0].roadAddress,road);
+ assert.equal(result.candidates[0].jibunAddress,lot);
+ await context.finishAddress(result.candidates[0]);
+ assert.deepEqual(Array.from(choices[0].rows,row=>row.customerCode),['S990001','S990002']);
+ assert.equal(choices[0].options.mapPreview,false);
+ assert.equal(selected.length,0);
+ await choices[0].choose(choices[0].rows[1]);
+ assert.equal(selected.at(-1).customerCode,'S990002');
+ assert.equal(temporary.length,0);
+ const exact=context.interactiveProviderPoint({rows:[{x:'127.1',y:'37.5',road_address_name:road,address_name:lot}],
+   resolution:{kind:'EXACT'}},true);
+ // A refreshed registry can remove one code without changing the provider result.
+ context.generalRegistryRows=new Map([[byRoad.customerCode,byRoad],[other.customerCode,other]]);
+ await context.finishAddress(exact);
+ assert.equal(selected.at(-1).customerCode,'S990001');
+ for(const address of ['서울 종로구 합성로 310','서울 종로구 합성로 32','합성로 31']){
+   await context.finishAddress({...exact,address,roadAddress:address,jibunAddress:undefined});
+   assert.equal(temporary.at(-1)?.address,address);
+ }
+ context.newAreaFullRegistry={...context.newAreaFullRegistry,version:'c'.repeat(64)};
+ await context.finishAddress(exact);
+ assert.equal(temporary.length,4);
+ assert.equal(selected.length,2);
+});
+
 test('map gestures coalesce idle work and keep the out-of-filter selection in the address queue',async()=>{
  const selected=store('S990100','합성 선택점','',{vehicle:'223',lat:null,lng:null}),visible=store('S990101','합성 필터점','',{vehicle:'101'});
  const events=new Map(),frames=new Map(),renders=[],queues=[],distanceLayouts=[];

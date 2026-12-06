@@ -3083,6 +3083,12 @@
       if(cached?.status!=='OFFICIAL'||cached.point?.lat!==point.lat||cached.point?.lng!==point.lng||
          cached.point?.coordinateSource!==point.coordinateSource)return false;
     }
+    if((point.roadAddress||point.jibunAddress)&&verifiedSearchRegistry()?.version!==point.registryMatchVersion){
+      const owner=invalidateUnifiedSearch();
+      cancelAddressLookup();closeUnifiedSearchResults();
+      void finishAddress(point,{owner,trace,customerMatchState:point.customerMatchState});
+      return true;
+    }
     invalidateUnifiedSearch();
     cancelAddressLookup();closeUnifiedSearchResults();
     setSearchState('임시 위치 표시 · 고객정보에 저장하지 않습니다.');
@@ -4004,7 +4010,7 @@
         return selectStore(row,null,true);
       }
       const matchState=candidate.coordinateSource==='KAKAO_PLACE_TEMPORARY'?'UNCONFIRMED':customerMatchState;
-      finishAddress(candidate,{owner,customerMatchState:matchState,trace});
+      return finishAddress(candidate,{owner,customerMatchState:matchState,trace});
     };
     const showRegisteredMatches=()=>{
       if(!registeredMatches.length)return false;
@@ -4059,7 +4065,7 @@
       showAddressCandidates([...registeredMatches,...point.candidates],choose);
       setSearchState(point.truncated?'표시된 후보를 선택하거나 검색어를 구체화해 주세요.':'주소·장소 후보를 선택해 주세요.');return;
     }
-    choose({...point,address:text});
+    return choose({...point,address:text});
   }
 
   async function searchPeriod(text,trace) {
@@ -4251,8 +4257,33 @@
       stageAddressStatus,registeredMatches,customerMatchState:meta?.customerMatchVerified===true&&!rows.length&&!registeredMatches.length?'NOT_IN_MASTER':'UNCONFIRMED'});
   }
 
-  function finishAddress(point,{owner=state.searchRequestId,customerMatchState='UNCONFIRMED',trace}={}) {
-    if(owner!==state.searchRequestId||state.mode!=='BASE_60D')return;
+  function verifiedSearchRegistry() {
+    const proof=newAreaFullRegistry;
+    return proof&&nationalRegistryPublished()&&proof.version===customerRegistry.currentVersion()&&
+      proof.generation===snapshotMeta?.sourceGeneration?proof:null;
+  }
+
+  function providerAddressKeys(point) {
+    return [point.roadAddress,point.jibunAddress].flatMap(address=>{
+      const {base}=Phase2bUi.parseAddress(address);
+      return base&&completeAddressRegion(base)?[normalizeSearchAddress(base)]:[];
+    });
+  }
+
+  function registeredProviderStores(keys,proof) {
+    const {byAddress}=getSearchIndex();
+    const codes=new Set(keys.flatMap(key=>[...(byAddress.get(key)||[])]));
+    return [...codes].flatMap(code=>{
+      const row=generalRegistryRows.get(code);
+      return row&&proof.codes.has(code)&&!customerRegistry.isRetired(code)&&
+        storeSearchAddresses(row).some(address=>address&&keys.includes(normalizeSearchAddress(address)))?[row]:[];
+    });
+  }
+
+  async function finishAddress(point,{owner=state.searchRequestId,customerMatchState='UNCONFIRMED',trace}={}) {
+    const requestId=state.addressRequestId;
+    const active=()=>owner===state.searchRequestId&&requestId===state.addressRequestId&&state.mode==='BASE_60D';
+    if(!active())return;
     const lat=numberOrNull(point?.lat),lng=numberOrNull(point?.lng);
     if(lat===null||lng===null||lat<33||lat>39.5||lng<124||lng>132){setSearchState('위치 좌표를 확인해 주세요.');return;}
     if(point.customerCode){
@@ -4260,8 +4291,31 @@
       if(typeof selectUnifiedSearchStore==='function')return selectUnifiedSearchStore(row,{owner,trace});
       return selectStore(row,null,true);
     }
+    const keys=providerAddressKeys(point);
+    if(keys.length&&primaryStartup&&customerRegistry?.operatingOnly()){
+      await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
+      if(!active())return;
+    }
+    const proof=keys.length?verifiedSearchRegistry():null;
+    const registration=generalRegistryRows;
+    const matches=proof?registeredProviderStores(keys,proof):[];
+    const select=row=>{
+      if(!active())return;
+      if(verifiedSearchRegistry()!==proof||generalRegistryRows!==registration)
+        return finishAddress(point,{owner,customerMatchState,trace});
+      if(temporaryPins.size)clearTemporaryPins();
+      selectUnifiedSearchStore(row,{owner,trace});
+    };
+    if(matches.length===1)return select(matches[0]);
+    if(matches.length>1){
+      showAddressCandidates(matches,select,$('#results'),{mapPreview:false});
+      setSearchState(`같은 주소의 등록 매장 ${matches.length}곳 · 매장을 선택해 주세요.`);
+      trace?.finish('matches');
+      return;
+    }
     const virtual={customerCode:'',customerName:point.placeName||'임시 위치',address:point.address,
-      lat,lng,virtual:true,searchTemporary:true,customerMatchState,
+      lat,lng,virtual:true,searchTemporary:true,customerMatchState,roadAddress:point.roadAddress,
+      jibunAddress:point.jibunAddress,registryMatchVersion:proof?.version,
       coordinateSource:point.coordinateSource||'KAKAO_ADDRESS_TEMPORARY',
       ...(point.kakaoAddressCheck?{kakaoAddressCheck:point.kakaoAddressCheck}:{}),
       coordinateAccuracy:({MAP_CLICK_TEMPORARY:'USER_SELECTED',KAKAO_PLACE_TEMPORARY:'PLACE',OFFICIAL_PUBLIC_PARCEL:'PARCEL',
@@ -4292,11 +4346,13 @@
       attempts.push({ query, ms: Math.round(performance.now() - attemptStarted), candidates: result.length, exact: exact.length });
       if (exact.length > 1) {
         geocodeDiagnostic = `후보 선택 · ${Math.round(performance.now() - started)}ms`;
-        return { candidates: exact.map((row) => ({ lat: Number(row.y), lng: Number(row.x), address: row.road_address?.address_name || row.address_name, geocodeMs: Math.round(performance.now() - started) })) };
+        return { candidates: exact.map(row=>({lat:Number(row.y),lng:Number(row.x),...kakaoAddressForms(row),
+          geocodeMs:Math.round(performance.now()-started)})) };
       }
       if (exact.length !== 1) { if(serverProxy&&!result.zeroResult)break; continue; }
       const row = exact[0];
-      const point = { lat: Number(row.y), lng: Number(row.x), address: row.road_address?.address_name || row.address_name, geocodeMs: Math.round(performance.now() - started), attempts, query };
+      const point = {lat:Number(row.y),lng:Number(row.x),...kakaoAddressForms(row),
+        geocodeMs:Math.round(performance.now()-started),attempts,query};
       if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)||point.lat<33||point.lat>39.5||point.lng<124||point.lng>132) { if(serverProxy)break; continue; }
       if(!serverProxy){while(geocodeCache.size>=128)geocodeCache.delete(geocodeCache.keys().next().value);geocodeCache.set(address, point);}
       geocodeDiagnostic = `성공 · ${point.geocodeMs}ms · ${attempts.length}회 조회`;
@@ -4324,18 +4380,25 @@
       const {kind,road,lot}=result.resolution||{};
       if(kind==='MANUAL')return {verifiedAddressOnly:true,officialRoad:road,officialLot:lot};
       const points=(result.rows||[]).map(row=>newAreaCoordinate({lat:Number(row.y),lng:Number(row.x),
-        address:road||query,placeName:row.place_name,coordinateSource:'OFFICIAL_PUBLIC_BUILDING',coordinateAccuracy:'BUILDING'})).filter(Boolean);
+        address:road||query,roadAddress:road,jibunAddress:lot,placeName:row.place_name,
+        coordinateSource:'OFFICIAL_PUBLIC_BUILDING',coordinateAccuracy:'BUILDING'})).filter(Boolean);
       if(kind==='CHOOSE'&&points.length>=2)return {candidates:points,officialRoad:road,officialLot:lot};
       if(kind==='EXACT'&&points.length===1)return points[0];
     }
     return null;
   }
 
+  function kakaoAddressForms(row) {
+    const roadAddress=row.road_address?.address_name||row.road_address_name;
+    const jibunAddress=row.address?.address_name||(row.address_name!==roadAddress?row.address_name:undefined);
+    return {address:roadAddress||jibunAddress,roadAddress,jibunAddress};
+  }
+
   function interactiveProviderPoint(result,address) {
     if(!Array.isArray(result.rows))return null;
     const candidates=result.rows.map(row=>({
-      lat:Number(row.y),lng:Number(row.x),address:row.road_address?.address_name||row.address_name,
-      placeName:row.place_name,coordinateSource:address?'KAKAO_ADDRESS_TEMPORARY':'KAKAO_PLACE_TEMPORARY'
+      lat:Number(row.y),lng:Number(row.x),...kakaoAddressForms(row),placeName:row.place_name,
+      coordinateSource:address?'KAKAO_ADDRESS_TEMPORARY':'KAKAO_PLACE_TEMPORARY'
     })).filter(newAreaCoordinate);
     if(!candidates.length)return null;
     if(address&&candidates.length===1&&result.resolution?.kind==='EXACT'){
@@ -4428,6 +4491,7 @@
       entry={point,overlay,content,marker,remove};temporaryPins.set(key,entry);
     }else{
       if(entry.point.coordinateSource==='KAKAO_ADDRESS_TEMPORARY'&&row.kakaoAddressCheck)entry.point.kakaoAddressCheck=row.kakaoAddressCheck;
+      entry.point.registryMatchVersion=row.registryMatchVersion;
       if(entry.point.batchComparisonCode!==row.batchComparisonCode){
         clearTemporaryDistance();temporaryDistancePending=true;
         entry.point.batchComparisonCode=row.batchComparisonCode;

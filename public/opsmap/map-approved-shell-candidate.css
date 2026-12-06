@@ -153,6 +153,25 @@
 .approvedShellCandidate .marker.approvedMarker{width:36px;height:36px;filter:none}
 .approvedShellCandidate .marker.approvedMarker.periodCluster{width:44px;height:44px}
 .approvedShellCandidate .marker.approvedMarker.selected .pin{width:40px;height:40px;outline:5px solid #2962ed40}
+.approvedShellCandidate #map .marker.store.selected[data-customer-code]:not([data-customer-code=""]):not(.periodCluster)::before {
+  content: "✓" / "";
+  position: absolute;
+  bottom: calc(100% + 3px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: #163457;
+  color: #fff;
+  font: 700 11px/1 system-ui, sans-serif;
+  pointer-events: none;
+}
 .approvedShellCandidate #packageReadState{font-size:12px;overflow-wrap:anywhere}
 .approvedShellCandidate #sourceRoutePicker{padding:8px;border:1px solid var(--line);margin-top:8px}
 .approvedShellCandidate .manualCoordinates,.approvedShellCandidate .manualActions{display:grid;grid-template-columns:1fr 1fr;gap:6px}
