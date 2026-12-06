@@ -6592,7 +6592,7 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261205-charter-six-columns');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261207-charter-zero-cost');
         if(!current())return;
         const lookupDate=results.find(row=>row.rangeEnd)?.rangeEnd || state.rangeEnd;
         file=await buildOpsmapResultsXlsx({workflow,lookupDate,applyDate:date,

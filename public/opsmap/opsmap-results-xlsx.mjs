@@ -5,7 +5,7 @@ const workbookTypes = {
     widths: [46, 15, 14, 17, 18, 16],
     detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 40, 20, 18, 32, 65, 47],
     summaryRow: row => [row[1], row[3], row[4], row[5], row[6],
-      Number.isSafeInteger(row[9]) && row[9] > 0 ? row[9] : ''],
+      Number.isSafeInteger(row[9]) && row[9] >= 0 ? row[9] : ''],
     centerColumns: [2, 3, 4, 5],
     detailCenterColumns: [1, 4, 5, 6, 7, 12],
     summaryStatus: 6,
