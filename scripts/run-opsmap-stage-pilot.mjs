@@ -1,5 +1,5 @@
 import {spawn} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
+import {createHash,randomBytes} from 'node:crypto';
 import {open, readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {STAGE_ORIGIN, STAGE_SERVICE} from '../src/stageScope.js';
@@ -8,7 +8,7 @@ import {signStageScheduledTask, stageSyncHeadroom} from '../src/stageScheduledJo
 
 const limit = 512 * 1024 ** 2;
 const target = 400 * 1024 ** 2;
-const jobs = ['fixed','recent','national','wms','postal','recent-delivery','recent-orders'];
+const jobs = ['fixed'];
 const outsidePilotScope = ['recent-repair','wms-night'];
 const centers = ['osan','yeongnam','honam'];
 const allowed = new Set(['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED','SOURCE_UNAVAILABLE',
@@ -228,6 +228,51 @@ function observeWork(kind) {
   };
 }
 
+async function readFixedAuditHead(env,fetchImpl) {
+  const [{stageFixedMasterStorage},{validateFixedEnvelope}]=await Promise.all([
+    import('../src/stageFixedMasterSync.js'),import('../src/fixedVehicleStore.js')]);
+  const store=stageFixedMasterStorage({env,fetchImpl});
+  const {value:head}=await store.read('fixed-master-daily-v1/head.json');
+  const ref=head?.current;
+  if(!/^[a-f0-9]{64}$/.test(ref?.version??''))throw Error('OPSMAP_PILOT_FIXED_AUDIT_HEAD');
+  const {value}=await store.read('fixed-master-daily-v1/projection-'+ref.version+'.json');
+  const {envelope}=validateFixedEnvelope(value,{materialize:false});
+  if(envelope.version!==ref.version||envelope.checkedAt!==ref.checkedAt||envelope.count!==ref.count||
+      createHash('sha256').update(JSON.stringify(envelope.rows)).digest('hex')!==ref.rowsHash)
+    throw Error('OPSMAP_PILOT_FIXED_AUDIT_INTEGRITY');
+  return {head,envelope};
+}
+
+function compareFixedAudit(before,{head,envelope},receipt) {
+  if(head.lastSuccess?.runId!==receipt.runId||head.attempt?.state!=='VERIFIED')
+    throw Error('OPSMAP_PILOT_FIXED_AUDIT_RUN');
+  const fields=['baseVehicle','baseVehicleGroup','baseVehicleState','baseVehicleEmptyVerified',
+    'Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  const byField=Object.fromEntries(fields.map(field=>[field,0]));
+  const byCenter={};
+  const prior=new Map(before.envelope.rows.map(row=>[row[0],row]));
+  let added=0,changed=0;
+  const values=tuple=>[tuple[1],tuple[2],tuple[3],tuple[5]===true,
+    ...Array.from({length:7},(_,index)=>tuple[4]?.[index]??null)];
+  for(const row of envelope.rows){
+    const old=prior.get(row[0]);
+    if(!old){added++;continue;}
+    prior.delete(row[0]);
+    const left=values(old),right=values(row);
+    const diff=fields.filter((_,index)=>left[index]!==right[index]);
+    if(diff.length){
+      changed++;
+      byCenter[row[2]]=(byCenter[row[2]]??0)+1;
+      for(const field of diff)byField[field]++;
+    }
+  }
+  const coverage=head.lastSuccess.coverage;
+  return {beforeVersion:before.envelope.version,afterVersion:envelope.version,
+    beforeCount:before.envelope.count,afterCount:envelope.count,added,removed:prior.size,changed,byField,byCenter,
+    retainedUnconfirmed:coverage.retainedUnconfirmedCount,sourceRows:coverage.sourceRows,
+    workbookHashes:coverage.centers.map(({center,sha256})=>({center,sha256}))};
+}
+
 async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
   const start=await snapshot();
   const peakFd=await phasePeak();
@@ -235,7 +280,7 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
   const controller=new AbortController();
   const active=AbortSignal.any([signal,controller.signal]);
   let sampled=start.bytes, swap=start.swap, count=1, sampling, exitCode=null, failure=null;
-  let childPid,baselineEvidence, parentRss=start.parentRss, workerRss=null;
+  let childPid,baselineEvidence,fixedAudit, parentRss=start.parentRss, workerRss=null;
   const sample=()=> {
     if (sampling) return;
     const status=childPid ? readFile('/proc/'+childPid+'/status','utf8').catch(()=>null) : null;
@@ -258,7 +303,9 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
     baselineEvidence=baseline;
     active.throwIfAborted();
     if (!stageSyncHeadroom(await snapshot())) throw Error('OPSMAP_JOBS_MEMORY_GUARD');
+    const before=await readFixedAuditHead(env,fetchImpl);
     const result=await worker(pilot,kind,receipt,prepared,active,evidence.observe,pid=>{childPid=pid;});
+    if(result.exitCode===0&&!result.error)fixedAudit=compareFixedAudit(before,await readFixedAuditHead(env,fetchImpl),receipt);
     exitCode=result.exitCode;
     failure=result.error ?? null;
   } catch (error) {
@@ -282,7 +329,7 @@ async function runJob({env,fetchImpl,pilot,kind,receipt,signal}) {
     txBytes:delta(start.network,end.network,['tx']).tx,parentPeakSampledRss:Math.max(parentRss,end.parentRss),
     workerPeakSampledRss:workerRss,
     ...(kind==='wms' ? {wmsEvidence:sourceObserved ? 'MIS_PROJECTION_ONLY' : 'SOURCE_NOT_REOBSERVED'} : {}),
-    scopes,phases,sourceObserved,observations,comparison,baselineEvidence,
+    scopes,phases,sourceObserved,observations,comparison,baselineEvidence,fixedAudit,
     verified:!error && exitCode===0 && ['PUBLISHED','VERIFIED_NOOP'].includes(state) && sourceObserved &&
       Object.values(memoryEvents).every(value=>value===0)};
 }
