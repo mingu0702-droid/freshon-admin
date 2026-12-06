@@ -140,7 +140,7 @@ export function createStageSyncReaders({env,fetchImpl=fetch,now=Date.now}) {
 
 export function createStageVerificationApp({env = process.env, fetchImpl = fetch, readHub = hubRead, readShadowDirectory, syncReaders,
   readWmsExport = createStageWmsDispatchExportReader({env,fetchImpl}),
-  openScheduledStore = openOpsmapSyncGenerationStore, readVerifiedVehicleRegistration, primaryServices,
+  openScheduledStore = openOpsmapSyncGenerationStore, readVerifiedVehicleRegistration, primaryServices, stageNightArchive,
   now = Date.now, snapshotWaitMs = 2500} = {}) {
   const today=()=>new Date(now()+9*3600000).toISOString().slice(0,10);
   const archiveSite=opsmapArchiveSite(env), primary=archiveSite==='primary';
@@ -222,9 +222,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     approvedRelease:currentPostalRegistrationFallback,
     readRegistry:()=>nationalRegistry.read(),
     readRegistryVersion:async()=> (await syncStorage.nationalRegistry.readHead()).value?.current?.version}) : null;
-  const readNightOperating=primary?createNightDispatchOperatingReader({
-    archive:createStageNightDispatchArchive({env:stage,fetchImpl,now}),now
-  }):undefined;
+  const readNightOperating=createNightDispatchOperatingReader({
+    archive:primary?createStageNightDispatchArchive({env:stage,fetchImpl,now}):exactStageService?stageNightArchive:null,now
+  });
   const readRecentOperations = createRecentOperationsReader({now,
     readSeed:createStageRecentOperationsSeed({env:stage,fetchImpl,manifest:recentOperationsBaseline,
       log:value=>console.info(JSON.stringify({component:'stage-recent-operations-baseline',...value}))}),
@@ -606,7 +606,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     previewEnabled:()=>true,requireView:(req,res,next)=>staffView(req,res,next),readPhase2bSnapshot:readSnapshot,
     getSnapshotMemory:()=>validation.active() ? validation.active().scheduled?.snapshot || joinedSnapshot?.snapshot || snapshot : snapshot,
     phase2bKstDate:today,phase2bDispatchDate:dispatchDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus:readDatedDelivery,
-    callHub,readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,cookieName:'__Host-map-staff'},
+    callHub,allowHubStaffHistory:Boolean(archiveSite),readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,cookieName:'__Host-map-staff'},
     sharedBaseCache:base,hybridEnabled:()=>false,roadRouteService,readRecordedRoadRoute,addressLookupService,
     externalBatchAddressApproved:primaryBatchAddressApproved,
     getShadowCoverageState:()=>validation.active() || !postalEnabled && coverageState==='ready' ? 'ready' :

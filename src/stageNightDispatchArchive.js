@@ -112,12 +112,15 @@ async function decode(value,key,file,date,limit){
   }catch{throw fail();}
 }
 
-export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch,write=false,now=Date.now}={}){
-  if(opsmapArchiveSite(env)!=='primary'||env.OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED!=='1'||
-      write&&!opsmapArchiveWriteApproved(env))return null;
+export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch,write=false,stageReadOnly=false,now=Date.now}={}){
+  const site=opsmapArchiveSite(env);
+  const stageReader=site==='stage'&&stageReadOnly&&!write;
+  if(!stageReader&&(site!=='primary'||env.OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED!=='1'||
+      write&&!opsmapArchiveWriteApproved(env)))return null;
   const repo='mingu0702-droid/freshon-cache',branch='stage/opsmap-snapshots',prefix='opsmap-stage';
   const root='https://api.github.com/repos/'+repo;
-  const token=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,writer=env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN;
+  const token=stageReader?env.OPSMAP_SHADOW_GITHUB_READ_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN;
+  const writer=env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN;
   const encoded=env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64;
   if(!token||write&&(!writer||writer===token)||!/^[A-Za-z0-9+/]{43}=$/.test(encoded||''))return null;
   const key=Buffer.from(hkdfSync('sha256',Buffer.from(encoded,'base64'),context,Buffer.from('asset-encryption'),32));

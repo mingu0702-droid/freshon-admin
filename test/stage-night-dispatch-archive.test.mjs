@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {PRIMARY_ORIGIN,PRIMARY_SERVICE} from '../src/stageScope.js';
+import {PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
 import {collectStageNightDispatch,collectStageNightDispatchRun,createStageNightDispatchArchive,
   createNightDispatchOperatingReader,nightDispatchCenters,nightDispatchOperations} from '../src/stageNightDispatchArchive.js';
 import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
@@ -95,6 +95,23 @@ test('the private retry checkpoint is conditionally written and independently va
   await assert.rejects(()=>archive.saveCheckpoint(date,[{...pending[0],date:'2026-11-25'}],sha),/CHECKPOINT_INVALID/);
   stored.through='2026-11-27';
   await assert.rejects(()=>archive.readCheckpoint(),/ARCHIVE_SCOPE/);
+});
+
+test('Stage can read the sealed archive with its existing reader and cannot publish',async()=>{
+  const env={...primaryEnv(),RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,
+    OPSMAP_SHADOW_GITHUB_READ_TOKEN:'stage-reader'};
+  const fetchImpl=async(input,options)=>{
+    assert.equal(options.headers.Authorization,'Bearer stage-reader');
+    assert.equal(options.method??'GET','GET');
+    const url=new URL(input);
+    return url.pathname.endsWith('/freshon-cache') ? Response.json({private:true}) : new Response(null,{status:404});
+  };
+  assert.equal(createStageNightDispatchArchive({env,now,fetchImpl}),null);
+  assert.equal(createStageNightDispatchArchive({env,now,fetchImpl,stageReadOnly:true,write:true}),null);
+  const archive=createStageNightDispatchArchive({env,now,fetchImpl,stageReadOnly:true});
+  assert.equal(archive.saveDay,undefined);
+  assert.equal(archive.saveCheckpoint,undefined);
+  assert.deepEqual(await archive.readDay(date),[]);
 });
 
 test('covered 90-day dates are skipped and an interrupted date only recollects missing centers',async()=>{
