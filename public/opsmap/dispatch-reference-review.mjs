@@ -135,20 +135,22 @@ export function createDispatchScreenReview({bridge,readFixedArea}) {
       '<button type="button" data-compare-action="store" data-code="'+escape(stop.customerCode)+'" data-vehicle="'+escape(stop.vehicle)+'">'+
       escape(label(stop.vehicle)+' '+stop.name)+' · '+escape(stop.customerCode)+'</button>').join('')+'</div>':'';
     if(!row) return shared?'<section class="dispatch-compare-selection"><h3>같은 위치의 매장</h3>'+shared+'</section>':'';
-    const address=bridge.dispatchReferenceRegisteredAddress?.(row.customerCode,row.point);
+    const onMap=Boolean(view.compactOverview&&row.point);
+    if(onMap&&!other)return '';
+    const address=onMap?null:bridge.dispatchReferenceRegisteredAddress?.(row.customerCode,row.point);
     const stopAmount=route?.displayAmounts?.get(row.customerCode);
     const hint=!other?'비교호차를 선택하세요.':!view.model.sameWmsExport||!route?.detail||!other.detail||!Number.isSafeInteger(stopAmount)?
       '검증된 상세 금액이 필요합니다.':!nearest?'비교호차 매장 거리를 확인할 수 없습니다.':
       nearest.km>.5?'500m 이내 이관 후보가 아닙니다.':!move?'복수 호차에 배정됐거나 이관 금액을 대조할 수 없습니다.':'';
-    const shop='<strong class="dispatch-compare-store-name">'+escape(row.name)+'</strong><p>'+escape(row.customerCode)+' · '+
-      escape(address||'등록 주소 미확인')+'</p>';
+    const shop='<strong class="dispatch-compare-store-name">'+escape(row.name)+'</strong>'+
+      (onMap?'':'<p>'+escape(row.customerCode)+' · '+escape(address||'등록 주소 미확인')+'</p>');
     if(!other)return '<section class="dispatch-compare-selection"><h3>매장 상세</h3>'+shared+shop+
       '<dl><div><dt>확정호차</dt><dd>'+escape(label(row.vehicle))+'</dd></div><div><dt>배송금액</dt><dd>'+money(stopAmount)+
       '</dd></div><div><dt>우편번호</dt><dd>'+escape(row.postalCode||'미확인')+'</dd></div></dl>'+
       (row.point?'':'<p>지도 위치 미확인</p>')+'</section>';
     return '<section class="dispatch-compare-selection"><h3>이관할 매장</h3>'+shared+
       shop+
-      '<dl><div><dt>배송금액</dt><dd>'+money(stopAmount)+'</dd></div><div><dt>확정 → 이관</dt><dd>'+
+      '<dl>'+(onMap?'':'<div><dt>배송금액</dt><dd>'+money(stopAmount)+'</dd></div>')+'<div><dt>확정 → 이관</dt><dd>'+
       escape(label(route?.vehicle))+' → '+escape(label(other?.vehicle))+'</dd></div><div><dt>상대 호차 최근접</dt><dd>'+
       (nearest?escape(nearest.stop.name)+' · <strong>'+meters(nearest.km)+'</strong> 직선':'미확인')+'</dd></div></dl>'+
       (move?'<button class="dispatch-compare-add" type="button" data-compare-action="draft" aria-pressed="'+Boolean(activeDraft)+'">'+

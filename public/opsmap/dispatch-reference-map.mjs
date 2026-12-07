@@ -135,12 +135,17 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const {lat,lng}=selection.point;
     const pixel=map().getProjection().containerPointFromCoords(new (sdk().LatLng)(lat,lng));
     const width=mapNode.clientWidth,height=mapNode.clientHeight;
+    pinCard.style.maxHeight='';
     const cardWidth=pinCard.offsetWidth,cardHeight=pinCard.offsetHeight;
     pinCard.style.visibility=pixel.x<0||pixel.x>width||pixel.y<0||pixel.y>height?'hidden':'visible';
     const left=Math.max(8,Math.min(width-cardWidth-8,pixel.x-cardWidth/2));
-    const above=pixel.y-cardHeight-46;
+    const aboveSpace=Math.max(0,pixel.y-58-8),belowSpace=Math.max(0,height-pixel.y-14-8);
+    const above=aboveSpace>=cardHeight||aboveSpace>=belowSpace;
+    const available=above?aboveSpace:belowSpace;
+    const shownHeight=Math.min(cardHeight,available);
+    pinCard.style.maxHeight=available+'px';
     pinCard.style.left=left+'px';
-    pinCard.style.top=Math.max(8,Math.min(height-cardHeight-8,above>=8?above:pixel.y+13))+'px';
+    pinCard.style.top=Math.max(8,above?pixel.y-58-shownHeight:pixel.y+14)+'px';
   }
 
   function queuePinCard() {

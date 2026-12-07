@@ -92,9 +92,9 @@ if (tabs && sidebar && bridge) {
           rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261208-wms-view',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
-        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261208-wms-route-count');
+        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261208-wms-pin-detail');
         if (opening!==attempt||!session()) return;
-        const createReview=comparisonEnabled?(await import('./dispatch-reference-review.mjs?v=20261126-v4-readable')).createDispatchScreenReview:null;
+        const createReview=comparisonEnabled?(await import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail')).createDispatchScreenReview:null;
         if (opening!==attempt||!session()) return;
         const screenReview=createReview?.({bridge,readFixedArea});
         feature=mountDispatchReference({workspace,sidebar,bridge,readDay,readPeriod,readOutline,screenReview,

@@ -247,6 +247,7 @@ try{
   }
   await page.locator('[data-dispatch-customer="S9010"]').click();
   assert.match(await page.locator('.dispatch-pin-card').innerText(),/현재 기준호차\s*315호/);
+  assert.equal(await page.locator('.dispatch-compare-selection').count(),0);
   await resetCameraFits();
   await postal('01235').click();
   await waitForBoundaryFit('01235');
