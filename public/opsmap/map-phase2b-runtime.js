@@ -4050,7 +4050,7 @@
       if(window.KakaoMapsAdapter?.geocoder)window.kakaoGeocoder ||= window.KakaoMapsAdapter.geocoder();
       trace?.mark('externalStart');
       try {point=await lookupInteractiveLocation(text,controller.signal,{allowExternal:externalAllowed,allowOfficial:officialAllowed,
-        addressQueries,addressChecked:findPlaceAfterAddressMiss,timeout:10000,trace});}
+        addressQueries,addressChecked:findPlaceAfterAddressMiss,administrativePlaces:place,timeout:10000,trace});}
       catch(failure){error=failure;}
       finally{trace?.mark('externalEnd');signal?.removeEventListener('abort',abort);if(addressController===controller)addressController=null;}
     }
@@ -4063,6 +4063,27 @@
       }
       if(registeredMatches.length)closeUnifiedSearchResults();
       if(!isSilentRequestError(error)){waitForSearchMapPoint(text,{owner,customerMatchState,reason:NewAreaRequests.message(error)});trace?.finish('error');}
+      return;
+    }
+    if(point?.administrativeChoices){
+      showAddressCandidates(point.administrativeChoices.map(area=>({
+        placeName:area.name,address:area.label,administrativeQuery:area.label
+      })),candidate=>{if(active())void searchExternalAddress(candidate.administrativeQuery,{owner,signal,trace});},$('#results'),{mapPreview:false});
+      setSearchState('같은 이름의 행정구역이 있습니다 · 상위 지역을 확인하고 선택해 주세요.');
+      trace?.finish('matches');
+      return;
+    }
+    if(point?.administrativeUnverified){
+      closeUnifiedSearchResults();
+      setSearchState('대표 행정기관 위치를 확인하지 못했습니다 · 상위 지역이나 도로명주소를 입력해 주세요.');
+      trace?.finish('unresolved');
+      return;
+    }
+    if(point?.administrativeArea)return choose(point);
+    if(point?.candidates?.every(candidate=>candidate.administrativeArea)){
+      showAddressCandidates(point.candidates,choose,$('#results'),{mapPreview:false});
+      setSearchState('대표 행정기관 후보를 선택해 주세요.');
+      trace?.finish('matches');
       return;
     }
     if(!point||point.verifiedAddressOnly){
@@ -4301,6 +4322,15 @@
       if(typeof selectUnifiedSearchStore==='function')return selectUnifiedSearchStore(row,{owner,trace});
       return selectStore(row,null,true);
     }
+    if(point.administrativeArea){
+      const reference={customerCode:'',customerName:point.placeName,address:point.address,lat,lng,virtual:true,
+        searchTemporary:true,administrativeArea:point.administrativeArea,coordinateSource:'KAKAO_ADMINISTRATIVE_REFERENCE',
+        coordinateAccuracy:'ADMINISTRATIVE_REFERENCE'};
+      trace?.mark('coordinates');
+      showVirtual(reference,trace);
+      setSearchState('행정구역 대표 위치 · 실제 신규 매장은 도로명주소로 조회해 주세요.');
+      return;
+    }
     const keys=providerAddressKeys(point);
     if(keys.length&&primaryStartup&&customerRegistry?.operatingOnly()){
       await loadVerifiedRegisteredMap(initialRequestId,0,{full:true});
@@ -4405,12 +4435,19 @@
   }
 
   function interactiveProviderPoint(result,address) {
-    if(!Array.isArray(result.rows))return null;
+    const resolution=result?.resolution;
+    if(resolution?.kind==='ADMINISTRATIVE_CHOICES'&&Array.isArray(resolution.areas)&&resolution.areas.length>1)
+      return {administrativeChoices:resolution.areas};
+    if(resolution?.kind==='ADMINISTRATIVE_UNVERIFIED')return {administrativeUnverified:true};
+    if(!Array.isArray(result?.rows))return null;
+    const area=resolution?.kind==='ADMINISTRATIVE_OFFICE'?resolution.area:null;
     const candidates=result.rows.map(row=>({
       lat:Number(row.y),lng:Number(row.x),...kakaoAddressForms(row),placeName:row.place_name,
-      coordinateSource:address?'KAKAO_ADDRESS_TEMPORARY':'KAKAO_PLACE_TEMPORARY'
+      ...(area?{administrativeArea:area}:{}),
+      coordinateSource:area?'KAKAO_ADMINISTRATIVE_REFERENCE':address?'KAKAO_ADDRESS_TEMPORARY':'KAKAO_PLACE_TEMPORARY'
     })).filter(newAreaCoordinate);
     if(!candidates.length)return null;
+    if(area&&candidates.length===1)return candidates[0];
     if(address&&candidates.length===1&&result.resolution?.kind==='EXACT'){
       // An exact result can be reused only by its existing temporary pin.
       return {...candidates[0],kakaoAddressCheck:{sourceGeneration:snapshotMeta?.sourceGeneration,
@@ -4419,7 +4456,7 @@
     return {candidates,truncated:result.resolution?.kind==='TRUNCATED'};
   }
 
-  async function lookupInteractiveLocation(text, signal, {allowExternal=true,allowOfficial=true,timeout,trace,addressChecked=false,
+  async function lookupInteractiveLocation(text, signal, {allowExternal=true,allowOfficial=true,timeout,trace,addressChecked=false,administrativePlaces=false,
     addressQueries=unifiedAddressQuery(text)?NewAreaRequests.addressQueries(text,Phase2bUi.addressVariants):[],assertExternalCurrent}={}) {
     const geocoder=window.kakaoGeocoder;
     const address=addressQueries.length>0;
@@ -4461,8 +4498,8 @@
       if(!result?.zeroResult)return official;
     }
     if(config.allowExternalPlaceLookup===true){
-      const result=await lookup(addressQueries[0]||text,'place');
-      if(result?.rows?.length)return interactiveProviderPoint(result,false);
+      const result=await lookup(addressQueries[0]||text,administrativePlaces&&!address?'interactive-place':'place');
+      if(result?.rows?.length||result?.resolution?.kind?.startsWith('ADMINISTRATIVE_'))return interactiveProviderPoint(result,false);
     }
     return official;
   }
@@ -4471,14 +4508,14 @@
     const lat=numberOrNull(row?.lat),lng=numberOrNull(row?.lng);
     if(!state.map||lat===null||lng===null||lat<33||lat>39.5||lng<124||lng>132){setSearchState('지도와 위치 좌표를 확인해 주세요.');return;}
     cancelAddressLookup();closeUnifiedSearchResults();
-    const key=JSON.stringify([lat,lng,Phase2bUi.addressLookupText(row.address)]);
+    const key=JSON.stringify([lat,lng,Phase2bUi.addressLookupText(row.address),...(row.administrativeArea?[row.administrativeArea]:[])]);
     let entry=temporaryPins.get(key);
     if(!entry){
       const point={...row,customerCode:'',lat,lng,virtual:true,searchTemporary:true,temporaryKey:key,
         customerMatchState:row.customerMatchState||'UNCONFIRMED'};
       const marker=markerElement(point,null,'virtual');
       marker.dataset.searchTemporaryPin='true';
-      marker.setAttribute('aria-label','임시 위치 · '+(point.address||''));
+      marker.setAttribute('aria-label',(point.administrativeArea?'행정기관 대표 위치 · ':'임시 위치 · ')+(point.address||''));
       marker.querySelector('.pinShape')?.setAttribute('preserveAspectRatio','none');
       const remove=document.createElement('button');
       remove.type='button';
@@ -4523,13 +4560,13 @@
       temporaryDistancePending=true;
     }
     temporaryDetailPoint=row;
-    const locationBasis=row.userSelectedLocation||row.coordinateSource==='MAP_CLICK_TEMPORARY'?'직접 지정 · 위치 검토 필요':({OFFICIAL_PUBLIC_BUILDING:'공식 자료 건물 위치',OFFICIAL_PUBLIC_ADDRESS:'공식 주소 대표점',
+    const locationBasis=row.administrativeArea?'행정구역 대표 위치 · '+(row.customerName||row.administrativeArea):row.userSelectedLocation||row.coordinateSource==='MAP_CLICK_TEMPORARY'?'직접 지정 · 위치 검토 필요':({OFFICIAL_PUBLIC_BUILDING:'공식 자료 건물 위치',OFFICIAL_PUBLIC_ADDRESS:'공식 주소 대표점',
       OFFICIAL_PUBLIC_PARCEL:'공식 필지 대표점',STAGE_PRESERVED_COORDINATE:'저장 좌표'})[row.coordinateSource];
     $('#detailSection').classList.add('open');$('#detail').className='detailCard';
     $('#detailSection').setAttribute('data-temporary-inspection','');
     const canRemove=temporaryPins.get(row.temporaryKey)?.point===row;
     $('#detail').innerHTML=window.MapNewAreaDetailPanel.shell({address:row.address||row.customerName,locationBasis,canRemove,
-      allowBatch:state.mode==='BASE_60D',navigationMarkup:navigationPointActions(row),distanceMarkup:temporaryDistanceActions()});
+      allowBatch:state.mode==='BASE_60D'&&!row.administrativeArea,navigationMarkup:navigationPointActions(row),distanceMarkup:temporaryDistanceActions()});
     $('#detailClose').onclick=closeMapDetail;
     if(canRemove)$('#removeTemporaryPin').onclick=()=>removeTemporaryPin(row);
     bindTemporaryDistanceActions();

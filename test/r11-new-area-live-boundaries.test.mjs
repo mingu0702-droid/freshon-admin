@@ -546,3 +546,28 @@ test('customer lookup failure allows only the approved official evidence, even w
  assert.equal(await f.lookupInteractiveLocation('서울역',undefined,options),null);
  assert.equal(f.queries.length,2);
 });
+test('only interactive bare-region search accepts administrative choices and representative coordinates',async()=>{
+  const modes=[];
+  const f=fixture({lookup:(text,callback,{mode})=>{
+    modes.push({mode,text});
+    if(mode==='place')return callback([],'ZERO_RESULT');
+    if(text==='울진')return callback([],'OK',{resolution:{kind:'ADMINISTRATIVE_CHOICES',areas:[
+      {name:'울진군',label:'경상북도 울진군'},{name:'울진읍',label:'경상북도 울진군 울진읍'}
+    ]}});
+    if(text==='울진읍')return callback([{place_name:'울진읍사무소',address_name:'경북 울진군 울진읍 10',x:'129.4',y:'36.99'}],
+      'OK',{resolution:{kind:'ADMINISTRATIVE_OFFICE',area:'경상북도 울진군 울진읍'}});
+    return callback([],'OK',{resolution:{kind:'ADMINISTRATIVE_UNVERIFIED',area:'경기도 오산시'}});
+  }});
+  f.window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
+  const choices=await f.lookupInteractiveLocation('울진',undefined,{administrativePlaces:true});
+  assert.equal(choices.administrativeChoices.length,2);
+  assert.equal(choices.candidates,undefined);
+  const point=await f.lookupInteractiveLocation('울진읍',undefined,{administrativePlaces:true});
+  assert.equal(point.coordinateSource,'KAKAO_ADMINISTRATIVE_REFERENCE');
+  assert.equal(point.administrativeArea,'경상북도 울진군 울진읍');
+  assert.equal(point.address,'경북 울진군 울진읍 10');
+  const unresolved=await f.lookupInteractiveLocation('오산',undefined,{administrativePlaces:true});
+  assert.equal(unresolved.administrativeUnverified,true);
+  assert.equal(await f.lookupInteractiveLocation('울진읍'),null);
+  assert.deepEqual(modes.map(entry=>entry.mode),['interactive-place','interactive-place','interactive-place','place']);
+});

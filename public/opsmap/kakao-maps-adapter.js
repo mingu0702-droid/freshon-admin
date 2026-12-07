@@ -95,6 +95,7 @@
   const proxy={serverProxy:true,get blockedReason(){return blockedReason;},addressSearch(query,callback,{signal,mode}={}){
    if(signal?.aborted)return;
    const key=(mode||'exact')+':'+String(query||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim(),owner=epoch;
+   if(cache.get(key)?.expiresAt<=Date.now())cache.delete(key);
    if(!inflight.has(key)&&!cache.has(key)){
     const controller=new AbortController(),flight={controller,subscribers:0};
     flight.task=fetch('/api/map-phase2b/private/address-lookup',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(mode?{query,mode}:{query}),signal:controller.signal})
@@ -117,7 +118,11 @@
        clientParseMs,githubReads:github?Number(github[1]):NaN,githubWrites:github?Number(github[2]):NaN};
       if(!response.ok||payload?.ok!==true)throw Object.assign(Error('LOOKUP_FAILED'),{code:/^[A-Z_]+$/.test(payload?.error||'')?payload.error:response.status===401?'GEOCODE_SESSION_EXPIRED':'GEOCODER_FAILED',status:response.status,providerHttp:Number.isInteger(payload?.providerHttp)?payload.providerHttp:null,timing});
       const data={...payload.data,timing};
-      if(!mode&&!controller.signal.aborted&&owner===epoch&&data.status==='OK'){while(cache.size>=512)cache.delete(cache.keys().next().value);cache.set(key,data);}
+      const region=mode==='interactive-place'&&['ADMINISTRATIVE_OFFICE','ADMINISTRATIVE_CHOICES'].includes(data.resolution?.kind);
+      if((!mode||region)&&!controller.signal.aborted&&owner===epoch&&data.status==='OK'){
+       while(cache.size>=512)cache.delete(cache.keys().next().value);
+       cache.set(key,region?{...data,expiresAt:Date.now()+120_000}:data);
+      }
       return data;
      })
      .finally(()=>{if(inflight.get(key)===flight)inflight.delete(key);});inflight.set(key,flight);
