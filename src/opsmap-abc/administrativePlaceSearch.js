@@ -8,6 +8,7 @@ const provinceNames={
   전북특별자치도:['전북','전라북도'], 전라남도:['전남'], 경상북도:['경북'],
   경상남도:['경남'], 제주특별자치도:['제주','제주도']
 };
+const requestedRegionAliases=new Map([['부산','부산광역시'],['오산','경기도오산시']]);
 const compact=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,'');
 const stripSuffix=name=>name.replace(/[시군구읍면동]$/,'');
 let catalogue;
@@ -65,12 +66,8 @@ export function matchAdministrativeAreas(query){
   const {byFull,byName,byStem}=administrativeCatalogue();
   const exact=byFull.get(normalized)||byName.get(normalized);
   if(exact?.length)return exact;
-  const matches=byStem.get(normalized)||[];
-  const metro=matches.filter(area=>area.kind==='metro');
-  if(metro.length)return metro;
-  const cities=matches.filter(area=>area.kind==='시');
-  if(cities.length)return cities;
-  return matches;
+  const requested=requestedRegionAliases.get(normalized);
+  return (requested&&byFull.get(requested))||byStem.get(normalized)||[];
 }
 
 function acceptedInstitutionNames(area){

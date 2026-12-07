@@ -27,6 +27,12 @@ function connection(documents=[]){
   return {service,calls,store};
 }
 
+test('same-name city, metro, and township remain distinct when no requested alias resolves them',()=>{
+  assert.deepEqual(matchAdministrativeAreas('광주').map(area=>area.label),['광주광역시','경기도 광주시']);
+  assert.deepEqual(matchAdministrativeAreas('파주').map(area=>area.label),['경기도 파주시','경기도 파주시 파주읍']);
+  assert.deepEqual(matchAdministrativeAreas('경기 파주시').map(area=>area.label),['경기도 파주시']);
+});
+
 test('administrative directory resolves shorthand and exact parent-qualified names',()=>{
   for(const [term,label,officeName] of [
     ['부산','부산광역시','부산광역시청'],
