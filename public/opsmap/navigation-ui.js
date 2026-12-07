@@ -188,6 +188,7 @@
   }
   const resolve=value=>lookup.normalize(value)?lookup.resolve(value,all()):[];
   const status=text=>{const node=$('#plannerStatus');node.hidden=!text;node.textContent=text;};
+  let pendingRegionalRole;
   function refreshPointActions(){
     const candidate=bridge.state.selected||bridge.state.virtual;
     document.querySelectorAll('#detail [data-nav-pick]').forEach(button=>button.disabled=!lookup.located(candidate));
@@ -197,8 +198,15 @@
     if(!button)return;
     const candidate=bridge.state.selected||bridge.state.virtual;
     if(!candidate)return;
-    choosePoint(button.dataset.navPick,candidate);
     const feedback=$('#detail [data-nav-feedback]');
+    const role=button.dataset.navPick;
+    if(candidate.administrativeArea&&(pendingRegionalRole?.candidate!==candidate||pendingRegionalRole.role!==role||pendingRegionalRole.expires<Date.now())){
+      pendingRegionalRole={candidate,role,expires:Date.now()+20000};
+      if(feedback)feedback.textContent='차량 접근이 확인되지 않은 지역 대표 위치입니다. 지도에서 위치를 확인한 뒤 같은 버튼을 다시 누르세요.';
+      return;
+    }
+    pendingRegionalRole=null;
+    choosePoint(role,candidate);
     if(feedback)feedback.textContent=$('#plannerStatus').textContent;
   }
   $('#detail').addEventListener('click',onPointClick);

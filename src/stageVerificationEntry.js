@@ -17,6 +17,7 @@ import {createRoadRouteService,isRoadRouteRequest} from './opsmap-abc/roadRouteS
 import {createStageRoadBudget,createStageSharedRoadFreeOnly,createStageSharedRoadTrial} from './opsmap-abc/productionRoadBudget.js';
 import {createRecordedRoadRouteReader} from './opsmap-abc/recordedRoadRoute.js';
 import {staffStoreDetail} from './opsmap-abc/mapStaffDetail.js';
+import {createOfficialAdminBoundaryQuery} from './officialAdminBoundaryQuery.js';
 import {addStaffTiming} from './opsmap-abc/staffLatency.js';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
 import {createManualPinGithubStore,createStageGeocodeBudgetStore} from './manualPinGithubStore.js';
@@ -587,6 +588,11 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   app.use('/opsmap',router);
   app.use((req,res,next)=>req.path.startsWith('/api/') ? router(req,res,next) : next());
   router.use(compression());
+  // The bundled index contains only public SGIS and ePOST locality data.
+  router.get('/assets/administrative-regions-v1.json',(_req,res)=>{
+    res.set('Cache-Control','public, max-age=86400');
+    return res.sendFile(path.join(publicDir,'assets','administrative-regions-v1.json'));
+  });
   router.use((req,res,next)=>{
     let route;
     try {route=decodeURIComponent(req.path).toLowerCase().replace(/\/$/,'');} catch {return res.status(400).end();}
@@ -597,6 +603,15 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     return res.status(403).json({error:'STAGE_READ_ONLY'});
   });
   let staffView;
+  const regionalBoundary=createOfficialAdminBoundaryQuery();
+  router.get('/api/map-phase2b/private/administrative-region-boundary/:code',
+    (req,res,next)=>staffView(req,res,next),async(req,res)=>{
+      res.set('Cache-Control','private, no-store');
+      try{
+        const geometry=await regionalBoundary.byCode(req.params.code);
+        return staffView(req,res,()=>geometry?res.json({geometry}):res.status(404).end());
+      }catch{return res.status(503).end();}
+    });
   // This endpoint checks the durable staff session before and after its read.
   // Mount it ahead of the legacy page gates so those checks are not repeated.
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),

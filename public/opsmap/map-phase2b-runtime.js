@@ -3931,7 +3931,9 @@
     clearTemporaryContext();
   }
 
-  function disposeTemporaryPin({point,overlay,marker,remove}) {
+  function disposeTemporaryPin({point,overlay,marker,remove,boundaryRequest,boundaries}) {
+    boundaryRequest?.abort();
+    for(const boundary of boundaries||[])boundary.setMap(null);
     temporaryPins.delete(point.temporaryKey);
     NewAreaRequests.forgetTemporary(point.address,point);
     marker.onclick=null;
@@ -4052,7 +4054,7 @@
       if(window.KakaoMapsAdapter?.geocoder)window.kakaoGeocoder ||= window.KakaoMapsAdapter.geocoder();
       trace?.mark('externalStart');
       try {point=await lookupInteractiveLocation(text,controller.signal,{allowExternal:externalAllowed,allowOfficial:officialAllowed,
-        addressQueries,addressChecked:findPlaceAfterAddressMiss,administrativePlaces:place,timeout:10000,trace});}
+        addressQueries,addressChecked:findPlaceAfterAddressMiss,timeout:10000,trace});}
       catch(failure){error=failure;}
       finally{trace?.mark('externalEnd');signal?.removeEventListener('abort',abort);if(addressController===controller)addressController=null;}
     }
@@ -4065,27 +4067,6 @@
       }
       if(registeredMatches.length)closeUnifiedSearchResults();
       if(!isSilentRequestError(error)){waitForSearchMapPoint(text,{owner,customerMatchState,reason:NewAreaRequests.message(error)});trace?.finish('error');}
-      return;
-    }
-    if(point?.administrativeChoices){
-      showAddressCandidates(point.administrativeChoices.map(area=>({
-        placeName:area.name,address:area.label,administrativeQuery:area.label
-      })),candidate=>{if(active())void searchExternalAddress(candidate.administrativeQuery,{owner,signal,trace});},$('#results'),{mapPreview:false});
-      setSearchState('같은 이름의 행정구역이 있습니다 · 상위 지역을 확인하고 선택해 주세요.');
-      trace?.finish('matches');
-      return;
-    }
-    if(point?.administrativeUnverified){
-      closeUnifiedSearchResults();
-      setSearchState('대표 행정기관 위치를 확인하지 못했습니다 · 상위 지역이나 도로명주소를 입력해 주세요.');
-      trace?.finish('unresolved');
-      return;
-    }
-    if(point?.administrativeArea)return choose(point);
-    if(point?.candidates?.every(candidate=>candidate.administrativeArea)){
-      showAddressCandidates(point.candidates,choose,$('#results'),{mapPreview:false});
-      setSearchState('대표 행정기관 후보를 선택해 주세요.');
-      trace?.finish('matches');
       return;
     }
     if(!point||point.verifiedAddressOnly){
@@ -4110,6 +4091,43 @@
     const controller=unifiedSearchController=new AbortController(),signal=controller.signal;
     const code=/^[A-Z]\d{3,}$/i.test(text)?text.toUpperCase():null;
     const address=unifiedAddressQuery(text)||/^\d{19}$/.test(text);
+    const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
+    if(!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text)){
+      trace.mark('regionIndexStart');
+      const regions=await window.OpsmapAdministrativeRegions.match(text).catch(()=>[]);
+      trace.mark('regionIndexEnd');
+      if(!active())return;
+      if(regions.length){
+        const choose=async region=>{
+          if(!active())return;
+          closeUnifiedSearchResults();
+          const mapReady=state.map?Promise.resolve():initMap();
+          trace.mark('regionMapStart');
+          let point=region;
+          if(!Number.isFinite(region.lat)){
+            setSearchState('행정구역 위치 확인 중',true);
+            await mapReady;
+            await window.KakaoMapsAdapter?.refreshAddressLookup?.();
+            trace.mark('externalStart');
+            try{
+              const result=window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup&&await NewAreaRequests.lookup(
+                window.kakaoGeocoder,region.label,{signal,mode:'region',timeout:7000});
+              const item=result?.resolution?.kind==='ADMINISTRATIVE_REGION'&&result.rows[0];
+              if(item)point={...region,lat:Number(item.y),lng:Number(item.x),provider:true};
+            }catch(error){if(!active())return;}
+            trace.mark('externalEnd');
+          }
+          await mapReady;
+          trace.mark('regionMapReady');
+          if(!active())return;
+          if(!Number.isFinite(point.lat)){setSearchState('이 행정구역의 대표 좌표를 확인하지 못했습니다. 도로명주소로 검색해 주세요.');trace.finish('unresolved');return;}
+          return finishAddress({...point,administrativeArea:region.label,placeName:region.label,address:region.label},{owner,trace});
+        };
+        if(regions.length===1)return choose(regions[0]);
+        showAddressCandidates(regions.map(region=>({...region,placeName:region.name,address:region.label})),choose,$('#results'),{mapPreview:false});
+        setSearchState('같은 이름의 행정구역이 있습니다 · 지역을 선택해 주세요.');trace.finish('matches');return;
+      }
+    }
     const keywordCandidatesAllowed=()=>!code&&!address&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
       window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup===true;
     const lookupText=address?(NewAreaRequests.addressQuery(text,Phase2bUi.addressVariants)||Phase2bUi.addressLookupText(text)):text;
@@ -4120,7 +4138,6 @@
       renderResults(rows,{owner,trace});
       return true;
     };
-    const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
     let evidenceError=null,stageAddressStatus='';
     const canPrepare=stageLookup&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
       completeAddressRegion(lookupText)&&lookupText.length<=200&&
@@ -4338,7 +4355,8 @@
     }
     if(point.administrativeArea){
       const reference={customerCode:'',customerName:point.placeName,address:point.address,lat,lng,virtual:true,
-        searchTemporary:true,administrativeArea:point.administrativeArea,coordinateSource:'KAKAO_ADMINISTRATIVE_REFERENCE',
+        searchTemporary:true,administrativeArea:point.administrativeArea,regionBounds:point.bounds,regionCode:point.code,
+        coordinateSource:point.provider?'KAKAO_ADMINISTRATIVE_REFERENCE':'SGIS_ADMINISTRATIVE_REFERENCE',
         coordinateAccuracy:'ADMINISTRATIVE_REFERENCE'};
       trace?.mark('coordinates');
       showVirtual(reference,trace);
@@ -4449,19 +4467,12 @@
   }
 
   function interactiveProviderPoint(result,address) {
-    const resolution=result?.resolution;
-    if(resolution?.kind==='ADMINISTRATIVE_CHOICES'&&Array.isArray(resolution.areas)&&resolution.areas.length>1)
-      return {administrativeChoices:resolution.areas};
-    if(resolution?.kind==='ADMINISTRATIVE_UNVERIFIED')return {administrativeUnverified:true};
     if(!Array.isArray(result?.rows))return null;
-    const area=resolution?.kind==='ADMINISTRATIVE_OFFICE'?resolution.area:null;
     const candidates=result.rows.map(row=>({
       lat:Number(row.y),lng:Number(row.x),...kakaoAddressForms(row),placeName:row.place_name,
-      ...(area?{administrativeArea:area}:{}),
-      coordinateSource:area?'KAKAO_ADMINISTRATIVE_REFERENCE':address?'KAKAO_ADDRESS_TEMPORARY':'KAKAO_PLACE_TEMPORARY'
+      coordinateSource:address?'KAKAO_ADDRESS_TEMPORARY':'KAKAO_PLACE_TEMPORARY'
     })).filter(newAreaCoordinate);
     if(!candidates.length)return null;
-    if(area&&candidates.length===1)return candidates[0];
     if(address&&candidates.length===1&&result.resolution?.kind==='EXACT'){
       // An exact result can be reused only by its existing temporary pin.
       return {...candidates[0],kakaoAddressCheck:{sourceGeneration:snapshotMeta?.sourceGeneration,
@@ -4470,7 +4481,7 @@
     return {candidates,truncated:result.resolution?.kind==='TRUNCATED'};
   }
 
-  async function lookupInteractiveLocation(text, signal, {allowExternal=true,allowOfficial=true,timeout,trace,addressChecked=false,administrativePlaces=false,
+  async function lookupInteractiveLocation(text, signal, {allowExternal=true,allowOfficial=true,timeout,trace,addressChecked=false,
     addressQueries=unifiedAddressQuery(text)?NewAreaRequests.addressQueries(text,Phase2bUi.addressVariants):[],assertExternalCurrent}={}) {
     const geocoder=window.kakaoGeocoder;
     const address=addressQueries.length>0;
@@ -4512,8 +4523,8 @@
       if(!result?.zeroResult)return official;
     }
     if(config.allowExternalPlaceLookup===true){
-      const result=await lookup(addressQueries[0]||text,administrativePlaces&&!address?'interactive-place':'place');
-      if(result?.rows?.length||result?.resolution?.kind?.startsWith('ADMINISTRATIVE_'))return interactiveProviderPoint(result,false);
+      const result=await lookup(addressQueries[0]||text,'place');
+      if(result?.rows?.length)return interactiveProviderPoint(result,false);
     }
     return official;
   }
@@ -4529,7 +4540,7 @@
         customerMatchState:row.customerMatchState||'UNCONFIRMED'};
       const marker=markerElement(point,null,'virtual');
       marker.dataset.searchTemporaryPin='true';
-      marker.setAttribute('aria-label',(point.administrativeArea?'행정기관 대표 위치 · ':'임시 위치 · ')+(point.address||''));
+      marker.setAttribute('aria-label',(point.administrativeArea?'행정구역 대표 위치 · ':'임시 위치 · ')+(point.address||''));
       marker.querySelector('.pinShape')?.setAttribute('preserveAspectRatio','none');
       const remove=document.createElement('button');
       remove.type='button';
@@ -4550,6 +4561,20 @@
       const overlay=new kakao.maps.CustomOverlay({position:markerPosition(point),content,clickable:true,xAnchor:.5,yAnchor:1,zIndex:45});
       overlay.setMap(state.map);
       entry={point,overlay,content,marker,remove};temporaryPins.set(key,entry);
+      if(point.regionCode&&kakao.maps.Polygon){
+        const request=entry.boundaryRequest=new AbortController();
+        fetch('/api/map-phase2b/private/administrative-region-boundary/'+point.regionCode,{credentials:'same-origin',signal:request.signal})
+          .then(response=>response.ok?response.json():null).then(payload=>{
+            if(temporaryPins.get(key)!==entry||!payload?.geometry)return;
+            const {type,coordinates}=payload.geometry;
+            const polygons=type==='Polygon'?[coordinates]:type==='MultiPolygon'?coordinates:[];
+            entry.boundaries=polygons.map(rings=>new kakao.maps.Polygon({
+              path:rings.map(ring=>ring.map(([lng,lat])=>new kakao.maps.LatLng(lat,lng))),
+              strokeWeight:3,strokeColor:'#2563eb',strokeOpacity:.95,fillOpacity:0
+            }));
+            for(const boundary of entry.boundaries)boundary.setMap(state.map);
+          }).catch(()=>{});
+      }
     }else{
       if(entry.point.coordinateSource==='KAKAO_ADDRESS_TEMPORARY'&&row.kakaoAddressCheck)entry.point.kakaoAddressCheck=row.kakaoAddressCheck;
       entry.point.registryMatchVersion=row.registryMatchVersion;
@@ -4614,7 +4639,12 @@
     }
     if(!keepViewport&&innerWidth<=760)showMobileMap();
     if(!keepViewport)trace?.mark('map');
-    if(focus)focusMapPoint(row,{zoom:true,key:'search-temporary',nearby:activeArea,onSettled:neighborhood?()=>{
+    if(focus&&row.regionBounds?.length===4){
+      const [west,south,east,north]=row.regionBounds;
+      const bounds=new kakao.maps.LatLngBounds();
+      bounds.extend(new kakao.maps.LatLng(south,west));bounds.extend(new kakao.maps.LatLng(north,east));
+      moveMapForDrill(()=>state.map.setBounds(bounds,...(mapCamera?.fitPadding()||[64,32,28,32])));
+    }else if(focus)focusMapPoint(row,{zoom:true,key:'search-temporary',nearby:activeArea,onSettled:neighborhood?()=>{
       if(searchNeighborhood!==neighborhood)return;
       scheduleTemporaryRemoveButtons();
       trace?.record('mapSettled');

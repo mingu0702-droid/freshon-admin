@@ -80,9 +80,17 @@ export function createOfficialAdminBoundaryQuery({directory=bundled,overviewDire
   }
   return {type:'FeatureCollection',metadata:{...renderIndex.manifest.metadata,coverage:'QUERY',sourceCoverage:'NATIONWIDE',partialCoverage:false,sourceFeatureCount:index.manifest.featureCount,queryPointCount:points.length,matchedPointCount:matches.size,unmatchedPointCount:points.length-matches.size,geometryIncluded:geometry,displayDetail:geometry?detail:null,pointJoinGeometry:'FULL_RESOLUTION'},matches:joins,...(geometry&&detail==='overview'?{queryPoints:points}:{}),features:[...selected.values()].sort((a,b)=>a.properties.adm_cd.localeCompare(b.properties.adm_cd))};
  }
- return (points,options={})=>{
+ const run=(points,options={})=>{
   validateBoundaryQuery({points,...options});
   if(queued>=3)return Promise.reject(Object.assign(Error('ADMIN_BOUNDARIES_BUSY'),{status:503}));
   queued++;const result=tail.then(()=>query(points,options));tail=result.catch(()=>{}).finally(()=>{queued--;});return result;
  };
+ run.byCode=async code=>{
+  if(!/^\d{8}$/.test(code))return null;
+  const index=await loadOverview(await loadIndex());
+  const entry=index.manifest.entries.find(row=>row.code===code);
+  if(!entry||entry.jsonBytes>256*1024)return null;
+  return (await loadShard(entry.shard,index)).get(code)?.geometry??null;
+ };
+ return run;
 }

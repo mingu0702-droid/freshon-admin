@@ -17,7 +17,7 @@ const rows=[
  {customerCode:'B990004',customerName:'합성 미확인 매장',lat:null,lng:null,vehicle:'202'},
  {customerCode:'S990005',customerName:'합성 주소변경 매장',lat:37.54,lng:127.04,vehicle:'172'}
 ].map(row=>({...row,address:'',lastDeliveryDate:day,coordinateSource:'SYNTHETIC_GPS'}));
-const scripts=['phase2b-ui-helpers.js','map-period-ui.js','map-view-policy.js','road-route-ui.js','new-area-requests.js','new-area-detail-panel.js','new-area-viewport.js','manual-waypoints.js','manual-road-route-ui.js','map-dot-ui.js','opsmap-daily.js','recent-searches.js','map-phase2b-runtime.js','map-approved-shell-candidate.js','navigation-ui.js'];
+const scripts=['phase2b-ui-helpers.js','map-period-ui.js','map-view-policy.js','road-route-ui.js','new-area-requests.js','new-area-detail-panel.js','new-area-viewport.js','manual-waypoints.js','manual-road-route-ui.js','map-dot-ui.js','opsmap-daily.js','recent-searches.js','administrative-region-search.js','map-phase2b-runtime.js','map-approved-shell-candidate.js','navigation-ui.js'];
 const fixture=`
 window.VEHICLE_AREA_DATA={vehicles:${JSON.stringify(['101','122','172','202'].map(vehicle=>({vehicle,group:'osan',customers:[]})))}};
 window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:false};window.fixturePurges=[];window.fixtureOverlays=[];window.fixtureGeocodes=0;
@@ -62,7 +62,8 @@ const server=http.createServer((req,res)=>{
   res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(data));return;
  }
  if(u.pathname==='/'||u.pathname==='/opsmap/'){res.writeHead(200,{'content-type':'text/html'});res.end(html);return;}
- const file=path.join(root,path.basename(u.pathname));
+ const file=u.pathname.endsWith('/assets/administrative-regions-v1.json')?
+  path.join(root,'assets','administrative-regions-v1.json'):path.join(root,path.basename(u.pathname));
  if(fs.existsSync(file)&&fs.statSync(file).isFile()){res.writeHead(200,{'content-type':file.endsWith('.css')?'text/css':/\.m?js$/.test(file)?'application/javascript':'application/octet-stream'});res.end(fs.readFileSync(file));}
  else{res.writeHead(404);res.end();}
 });
@@ -207,26 +208,7 @@ try{
  }
  for(const width of [1440,390]){
   await page.setViewportSize({width,height:900});
-  await page.evaluate(firstSearch=>{
-   KAKAO_MAP_CONFIG.allowExternalAddressLookup=!firstSearch;
-   KAKAO_MAP_CONFIG.allowExternalPlaceLookup=!firstSearch;
-   KakaoMapsAdapter.refreshAddressLookup=async()=>{
-    KAKAO_MAP_CONFIG.allowExternalAddressLookup=true;
-    KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
-   };
-   window.fixtureAdministrativeCalls=[];
-   window.kakaoGeocoder={serverProxy:true,addressSearch(query,callback,{mode}){
-    window.fixtureAdministrativeCalls.push({query,mode});
-    if(mode!=='interactive-place')return callback([], 'ZERO_RESULT');
-    if(query==='울진')return callback([], 'OK',{resolution:{kind:'ADMINISTRATIVE_CHOICES',areas:[
-     {name:'울진군',label:'경상북도 울진군'}, {name:'울진읍',label:'경상북도 울진군 울진읍'}
-    ]}});
-    if(query==='경상북도 울진군 울진읍')return callback([
-     {place_name:'울진읍사무소',address_name:'경북 울진군 울진읍 읍내리 21',x:'129.4',y:'36.99'}
-    ], 'OK',{resolution:{kind:'ADMINISTRATIVE_OFFICE',area:query}});
-    callback([], 'ZERO_RESULT');
-   }};
-  },width===1440);
+  const before=searchCalls;
   await search('울진');
   const candidates=page.locator('#results [data-address-candidate]');
   await candidates.nth(1).waitFor({state:'visible'});
@@ -235,11 +217,15 @@ try{
    !await virtual()&&await page.locator('[aria-label^="지도에서 위치 후보"]').count()===0);
   await page.screenshot({path:path.join(output,`administrative-choices-${width}.png`)});
   await candidates.nth(1).click();
-  await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.coordinateSource==='KAKAO_ADMINISTRATIVE_REFERENCE');
-  check(`selected administrative office at ${width} is marked as a reference`,
-   await page.locator('[data-search-temporary-pin][aria-label^="행정기관 대표 위치"]').count()===1&&
+  await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.coordinateSource==='SGIS_ADMINISTRATIVE_REFERENCE');
+  check(`selected administrative region at ${width} uses the official point without a provider lookup`,
+   await page.locator('[data-search-temporary-pin][aria-label^="행정구역 대표 위치"]').count()===1&&
    await page.locator('.newAreaTemporaryPanel').innerText().then(t=>t.includes('행정구역 대표 위치'))&&
-   await page.evaluate(()=>window.fixtureAdministrativeCalls.length===2&&MapUiLocalBridge.navigationStores().length===5));
+   before===searchCalls&&await page.evaluate(()=>MapUiLocalBridge.navigationStores().length===5));
+  await page.locator('#detail [data-nav-pick="destination"]').click();
+  check(`regional navigation at ${width} asks for vehicle access confirmation`,await page.locator('[data-nav-feedback]').innerText().then(t=>t.includes('차량 접근이 확인되지 않은')));
+  await page.locator('#detail [data-nav-pick="destination"]').click();
+  check(`regional navigation at ${width} sends the region name and representative coordinate`,await page.locator('#plannerEnd').inputValue().then(t=>t.includes('울진읍')));
   await page.screenshot({path:path.join(output,`administrative-reference-${width}.png`)});
   await page.locator('#clearQuery').click();
  }
