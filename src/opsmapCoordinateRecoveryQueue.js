@@ -110,7 +110,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !store?.read || !store?.commit || typeof readInputs !== 'function') throw Error('COORDINATE_QUEUE_CONFIG');
   const snapshot = await store.read();
-  const input = await readInputs(snapshot.checkpoint);
+  const input = await readInputs(snapshot.checkpoint,snapshot.ledger);
   if (!Array.isArray(input?.stores) || input.stores.length > 30_000 ||
       !syncHash(input.registryVersion) || !syncHash(input.dispatchVersion) ||
       !syncHash(input.evidenceVersion) || input.complete !== true) throw Error('COORDINATE_QUEUE_INCOMPLETE');
@@ -136,7 +136,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   let newlyMissing = 0;
   const lastRecoveryAt = old.lastRecoveryAt ?? null;
   for (const [code, target] of plan.targets) {
-    const key = syncDigest([target.reason, target.addressHash, input.evidenceVersion]);
+    const key = syncDigest([target.row?'RESOLVE_POINT':target.reason, target.addressHash, input.evidenceVersion]);
     const prior = old.jobs?.[code];
     const job = prior?.key === key ? {...prior} : {key, firstSeen:date, attempts:0, nextAt:0, status:target.reason};
     if (!prior) newlyMissing++;

@@ -51,7 +51,7 @@ test('boots all three centers once, protects imported points and manually pinned
   }};
   const history={async scanCoordinateHistory(visit){
     initialReads++;
-    for(const [customerCode,centerKey] of [['S1','osan'],['S2','yeongnam'],['S3','honam'],['S4','honam']]){
+    for(const [customerCode,centerKey] of [['S1','osan'],['S2','yeongnam'],['S3','osan'],['S4','honam']]){
       visit({date:'2026-11-01',centerKey,source:'freshon_orders',rows:[{customerCode,evidence:'order_confirmed'}]});
     }
     return {version:sha};
@@ -60,10 +60,10 @@ test('boots all three centers once, protects imported points and manually pinned
     if(day!==date)return null;
     return {version:sha,async read(){
       fetchedWms++;
-      return {official:data(WMS_OFFICIAL_ROUND_SOURCE,[vehicle('1',[stop('S1'),stop('S8')])])};
+      return {official:data(WMS_OFFICIAL_ROUND_SOURCE,[vehicle('1',[stop('S1'),stop('S3'),stop('S8')])])};
     }};
   }};
-  let rows=[body('S1','osan'),body('S2','yeongnam'),body('S3','honam'),body('S4','honam')];
+  let rows=[body('S1','osan'),body('S2','yeongnam'),body('S3','osan'),body('S4','honam')];
   const national={read:()=>({rows,ref:{version:syncDigest(rows)}})};
   async function readBaselinePoints(){
     baselineReads++;
@@ -86,11 +86,12 @@ test('boots all three centers once, protects imported points and manually pinned
   assert.equal(repeat.archives.history,0);
   assert.equal(repeat.archives.baseline,0);
   assert.equal(repeat.archives.operationsScope,0);
+  assert.equal(repeat.result.unresolved,1);
   rows=[...rows,body('S5','honam','경기도 오산시 경기대로 127')];
   const increment=await run();
   assert.equal(increment.result.todayRecovered,2);
   assert.deepEqual(Object.keys(snapshot.ledger.records),['S3','S5']);
-  assert.deepEqual([initialReads,baselineReads,fetchedWms,catalogQueries,commits],[1,1,1,2,2]);
+  assert.deepEqual([initialReads,baselineReads,fetchedWms,catalogQueries,commits],[1,1,1,2,3]);
   assert.equal(increment.providerCalls,0);
   t.diagnostic('3 isolated executions: '+(performance.now()-started).toFixed(2)+' ms, '+
     (increment.peakRss/1024**2).toFixed(2)+' MiB peak process RSS, '+increment.providerCalls+' upstream APIs');

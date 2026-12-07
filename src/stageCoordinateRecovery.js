@@ -4,6 +4,7 @@ import {recoveryCustomerCode,runCoordinateRecoveryBatch} from './opsmapCoordinat
 import {recentOperationsCenters} from './stageRecentOperations.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
+import {createFixedCoordinateResolver} from './fixedStoreCoordinates.js';
 
 const oneDay=86_400_000, kst=9*3600_000;
 const dayAt=at=>new Date(at).toISOString().slice(0,10);
@@ -51,7 +52,7 @@ export async function runPublishedCoordinateRecovery({
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
   const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,async readInputs(old){
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));
@@ -110,6 +111,7 @@ export async function runPublishedCoordinateRecovery({
       baseline={version:baselineVersion,points:await readBaselinePoints()};
     }
     const allBindings={}, stores=[], currentPoints=new Map();
+    const recovered=createFixedCoordinateResolver(ledger);
     const dated=[...observed.values()].flatMap(set=>set.stops);
     const datedCodes=new Set(dated.map(row=>row.customerCode));
     for(const row of registry.rows){
@@ -119,7 +121,8 @@ export async function runPublishedCoordinateRecovery({
       const previousPoint=baseline?.points[row.customerCode];
       const point=existingPoint(row);
       const locatedInBaseline=previousPoint?.[0]===row.addressHash;
-      if(point||locatedInBaseline)currentPoints.set(row.customerCode,{center:row.centerGroup,hash:row.addressHash});
+      if(point||locatedInBaseline||recovered.get(row.customerCode,row.addressHash))
+        currentPoints.set(row.customerCode,{center:row.centerGroup,hash:row.addressHash});
       const alreadyProtected=previousPoint?.[1]===true;
       const previous=recent?.allBindings?.[row.customerCode];
       const previousCandidate=old?.bindings?.[row.customerCode];
@@ -135,7 +138,7 @@ export async function runPublishedCoordinateRecovery({
       return point?.center!==center||point.hash!==deliveryAddressHash;
     };
     const deliveries=dated.filter(missing);
-    for(const entry of observed.values())entry.stops=entry.stops.filter(missing);
+    for(const [date,entry] of observed)observed.set(date,{...entry,stops:entry.stops.filter(missing)});
     return {stores,deliveries,registryVersion:registry.ref.version,
       dispatchVersion:syncDigest([...observed].map(([date,entry])=>[date,entry.version]).sort()),
       complete:true,evidenceVersion,
