@@ -117,6 +117,10 @@
         </div>
       </details>
       <section class="block"><button id="openOperations" class="ghost operationsButton">연결 상태</button><div id="operationsPanel" hidden></div></section>
+      <section id="recentSearchSection" class="recentSearches" aria-labelledby="recentSearchHeading" hidden>
+        <div class="recentSearchHeader"><h2 id="recentSearchHeading">최근 검색목록</h2><button type="button" class="recentSearchClear" data-recent-search-clear>전체 삭제</button></div>
+        <ul></ul>
+      </section>
       <section id="periodStoreListSection" class="block"><div class="label">매장 목록 <span id="periodStoreListCount" class="mini"></span><button id="togglePeriodList" class="tiny" aria-expanded="false" aria-controls="periodStoreList">펼치기</button></div><div id="periodStoreList" class="resultList"></div><button id="periodListMore" class="ghost" hidden>매장 더 보기</button></section>
       <details id="manualRouteTool" class="tool"><summary>경로 설정 <span class="mini">자동차</span></summary><div class="toolBody">
         <p class="hint">입력한 순서대로 출발·경유·도착지를 연결합니다. 첫 지점은 출발, 마지막 지점은 도착입니다.</p>
@@ -157,7 +161,7 @@
   <link rel="stylesheet" href="approved-ui.css?v=20261028-r5">
   <link rel="stylesheet" href="map-local-integration.css?v=20261028-r5">
 
-  <script type="application/x-map-staff" data-src="map-dot-ui.js?v=20261115-staff"></script>
+  <script type="application/x-map-staff" data-src="map-dot-ui.js?v=20261208-recent-search"></script>
   <script type="application/x-map-staff" data-src="map-driver-contact.js?v=20261116-substitute"></script>
   <script type="application/x-map-staff" data-src="customer-registry.js?v=20261203-operating-startup"></script>
   <script type="application/x-map-staff" data-src="map-address-locations.js?v=20261106-stale-gps"></script>
@@ -165,11 +169,13 @@
   <script type="application/x-map-staff" data-src="opsmap-daily.js?v=20261203-scope-freshness"></script>
   <script type="application/x-map-staff" data-module="1" data-src="fixed-delivery-weekdays.mjs?v=20261118-national-master"></script>
   <script type="application/x-map-staff" data-module="1" data-src="recent-operations.mjs?v=20261202-night-dispatch-scope"></script>
+  <link rel="stylesheet" href="recent-searches.css?v=1">
+  <script type="application/x-map-staff" data-src="recent-searches.js?v=1"></script>
   <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=20261207-dated-staff-history"></script>
 
 <link rel="stylesheet" href="approved-site-source.css?v=20261028-r5">
 <link rel="stylesheet" href="map-approved-shell-candidate.css?v=20261207-pin-contour">
-<script type="application/x-map-staff" data-src="map-approved-shell-candidate.js?v=20261205-area-logistics"></script>
+<script type="application/x-map-staff" data-src="map-approved-shell-candidate.js?v=20261208-recent-search"></script>
 <link rel="stylesheet" href="navigation-ui.css?v=20261125-road-summary-top">
 <script type="application/x-map-staff" data-src="navigation-ui.js?v=20261125-road-summary-top"></script>
 <link rel="stylesheet" href="daily-route-arrival.css?v=20261127-arrival">

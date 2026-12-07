@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import os from 'node:os';
 import {chromium} from 'playwright';
 
 // Independent candidate UI/runtime check. Every source, identity and SDK is synthetic.
@@ -16,7 +17,7 @@ const rows=[
  {customerCode:'B990004',customerName:'합성 미확인 매장',lat:null,lng:null,vehicle:'202'},
  {customerCode:'S990005',customerName:'합성 주소변경 매장',lat:37.54,lng:127.04,vehicle:'172'}
 ].map(row=>({...row,address:'',lastDeliveryDate:day,coordinateSource:'SYNTHETIC_GPS'}));
-const scripts=['phase2b-ui-helpers.js','map-period-ui.js','map-view-policy.js','road-route-ui.js','new-area-requests.js','new-area-detail-panel.js','manual-waypoints.js','manual-road-route-ui.js','map-dot-ui.js','opsmap-daily.js','map-phase2b-runtime.js','map-approved-shell-candidate.js','navigation-ui.js'];
+const scripts=['phase2b-ui-helpers.js','map-period-ui.js','map-view-policy.js','road-route-ui.js','new-area-requests.js','new-area-detail-panel.js','new-area-viewport.js','manual-waypoints.js','manual-road-route-ui.js','map-dot-ui.js','opsmap-daily.js','recent-searches.js','map-phase2b-runtime.js','map-approved-shell-candidate.js','navigation-ui.js'];
 const fixture=`
 window.VEHICLE_AREA_DATA={vehicles:${JSON.stringify(['101','122','172','202'].map(vehicle=>({vehicle,group:'osan',customers:[]})))}};
 window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:false};window.fixturePurges=[];window.fixtureOverlays=[];window.fixtureGeocodes=0;
@@ -32,7 +33,7 @@ class Geocoder{addressSearch(text,callback){window.fixtureGeocodes++;setTimeout(
 window.kakao={maps:{LatLng:Coord,LatLngBounds:Bounds,Point:class{constructor(x,y){this.x=x;this.y=y}},Map:FixtureMap,CustomOverlay:Overlay,Circle:Overlay,Polygon:Overlay,Polyline:Overlay,services:{Geocoder,Places:class{},Status:{OK:'OK',ZERO_RESULT:'ZERO_RESULT'}},event:{addListener(o,n,f){(o.listeners||={})[n]??=[];o.listeners[n].push(f)},removeListener(){}}}};
 window.KakaoMapsAdapter={ready:()=>Promise.resolve(),reset(){}};`;
 let html=fs.readFileSync(path.join(root,'map-phase2b-preview.html'),'utf8').replace(/<script\b[\s\S]*?<\/script>/gi,'');
-html=html.replace('</body>','<script>'+fixture+'</script>'+scripts.map(f=>'<script src="'+f+'"></script>').join('')+'</body>');
+html=html.replace('</body>','<script>'+fixture+'</script>'+scripts.map(f=>'<script src="'+f+'"></script>').join('')+'<script>MapDotUi.mount();</script></body>');
 let searchCalls=0;
 const server=http.createServer((req,res)=>{
  const u=new URL(req.url,'http://127.0.0.1');
@@ -50,6 +51,7 @@ const server=http.createServer((req,res)=>{
    if(compact==='서울강남구수동대로7')found=[rows[0]];
    if(compact==='서울강남구변경된길900')found=[rows[4]];
    if(delayed)found=[rows[1]];
+   if(q==='password=test-only-fixture')found=[rows[0]];
    data={ok:true,data:found.map(r=>r.customerCode==='S990005'?{...r,lat:null,lng:null,addressChanged:true,resolutionStatus:'ADDRESS_CHANGED_REVIEW_REQUIRED'}:r),meta:{source:'SYNTHETIC_CURRENT_CUSTOMER',customerMatchVerified:true,matchedBy:compact.includes('합성대로')?'ADDRESS':'NAME'}};
    if(delayed){setTimeout(()=>{if(!res.destroyed){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(data));}},450);return;}
   }else if(u.pathname.endsWith('/assignments')){const date=u.searchParams.get('date')==='latest'?day:u.searchParams.get('date');data={ok:true,data:rows.map(r=>({...r,deliveryDate:date})),meta:{complete:true,date,reviewOnly:true}};}
@@ -74,6 +76,10 @@ try{
  const search=async value=>{await page.locator('#query').fill(value);await page.locator('#searchBtn').click();};
  const selected=code=>page.waitForFunction(c=>MapUiLocalBridge.state.selected?.customerCode===c,code);
  const virtual=()=>page.evaluate(()=>MapUiLocalBridge.state.virtual?.searchTemporary===true);
+ const recent=target=>target.locator('#recentSearchSection .recentSearchRun').allTextContents();
+ check('empty history does not use sidebar space',await page.locator('#recentSearchSection').isHidden());
+ await page.locator('#query').fill('입력 중인 합성 검색');
+ check('typing alone does not populate history',await page.locator('#recentSearchSection').isHidden());
  const initial=await page.evaluate(()=>({count:MapUiLocalBridge.navigationStores().length,coordinates:MapUiLocalBridge.navigationStores().map(r=>[r.customerCode,r.lat,r.lng])}));
  await search('S990001');await selected('S990001');
  check('code selects existing manual coordinate before historical GPS',await page.evaluate(()=>MapUiLocalBridge.state.selected.lat===37.511&&MapUiLocalBridge.state.selected.lng===127.011&&MapUiLocalBridge.state.selected.coordinateSource==='MANUAL_PIN'));
@@ -137,11 +143,68 @@ try{
  }
  await page.locator('#clearQuery').click();const final=await page.evaluate(()=>({count:MapUiLocalBridge.navigationStores().length,coordinates:MapUiLocalBridge.navigationStores().map(r=>[r.customerCode,r.lat,r.lng])}));
  assert.deepEqual(final,initial);checks.push('all original rows and coordinates remain unchanged');
+ const terms=await recent(page);
+ check('history contains up to five confirmed terms and omits failed or superseded queries',
+  terms.length===5&&new Set(terms).size===5&&terms[0]==='합성 공동'&&
+  terms.every(term=>!['원동380-38','원천조회실패','늦은 검색 결과','입력 중인 합성 검색'].includes(term)));
+ await page.locator('#recentSearchSection').scrollIntoViewIfNeeded();
+ check('recent searches occupy the previous list position and fit the 390px layout',await page.evaluate(()=>{
+   const section=document.querySelector('#recentSearchSection');
+   const header=document.querySelector('.recentSearchHeader');
+   const list=section.querySelector('ul');
+   return section.nextElementSibling?.id==='periodStoreListSection'&&
+     section.getBoundingClientRect().right<=innerWidth&&
+     section.scrollWidth<=section.clientWidth+1&&
+     getComputedStyle(header).display==='flex'&&getComputedStyle(list).listStyleType==='none';
+ }));
+ await page.screenshot({path:path.join(output,'recent-search-390.png')});
+ await page.getByRole('button',{name:'S990001',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='S990001');
+ await selected('S990001');
+ check('history button repeats the normal search and moves it to the top',(await recent(page))[0]==='S990001');
+ await page.setViewportSize({width:1440,height:960});
+ await page.locator('#recentSearchSection').scrollIntoViewIfNeeded();
+ await page.screenshot({path:path.join(output,'recent-search-1440.png')});
+ await search('password=test-only-fixture');
+ await page.waitForFunction(()=>JSON.parse(document.querySelector('#map').dataset.searchMetrics||'{}').kind==='store');
+ check('credential-shaped input is not saved even when a result resolves',
+  !(await recent(page)).includes('password=test-only-fixture')&&
+  await page.evaluate(()=>!localStorage.getItem('opsmap:recent-searches:v1').includes('test-only-fixture')));
+ await page.getByRole('button',{name:'S990001 검색기록 삭제',exact:true}).click();
+ check('single delete preserves the remaining history',!(await recent(page)).includes('S990001')&&(await recent(page)).length===4);
+ await page.getByRole('button',{name:'전체 삭제',exact:true}).click();
+ check('clear all deletes local storage and hides the list',await page.locator('#recentSearchSection').isHidden()&&
+  await page.evaluate(()=>localStorage.getItem('opsmap:recent-searches:v1')===null));
  await search('서울 중구 합성로 701');await page.locator('#map').click({position:{x:200,y:180}});await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.searchTemporary===true);
  await page.evaluate(()=>window.dispatchEvent(new Event('map-navigation-logout')));check('logout clears temporary position',!await virtual()&&await page.locator('[data-search-temporary-pin]').count()===0);
  await page.reload();await page.waitForFunction(()=>window.MapUiLocalBridge?.isDataReady());check('page reload never restores temporary coordinate',!await virtual()&&await page.locator('[data-search-temporary-pin]').count()===0);
  check('no remote geocoding or writes',external.length===0&&await page.evaluate(()=>window.fixtureGeocodes)===0&&requests.every(r=>r.method!=='PUT'&&r.method!=='DELETE'&&!/manual-pins/.test(r.path)));
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'opsmap-recent-profile-'));
+ const openProfile=()=>chromium.launchPersistentContext(profile,{headless:true,
+  executablePath:process.env.OPSMAP_TEST_CHROMIUM||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
+ let persisted;
+ try {
+  persisted=await openProfile();
+  await persisted.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
+  let reopened=persisted.pages()[0];
+  await reopened.goto(origin+'/opsmap/');
+  await reopened.waitForFunction(()=>window.MapUiLocalBridge?.isDataReady());
+  await reopened.locator('#query').fill('S990002');
+  await reopened.locator('#searchBtn').click();
+  await reopened.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='S990002');
+  await persisted.close();
+  persisted=await openProfile();
+  await persisted.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
+  reopened=persisted.pages()[0];
+  await reopened.goto(origin+'/opsmap/');
+  await reopened.waitForFunction(()=>window.MapUiLocalBridge?.isDataReady());
+  assert.deepEqual(await recent(reopened),['S990002']);
+  check('browser restart restores history only in the original profile',!(await recent(page)).includes('S990002'));
+ } finally {
+  await persisted?.close();
+  fs.rmSync(profile,{recursive:true,force:true,maxRetries:3});
+ }
  check('no JavaScript errors',errors.length===0);
- const result={scope:'LOCAL_EDGE_SYNTHETIC_SDK_AND_CUSTOMERS_NOT_PRODUCTION',pass:checks.length,fail:0,checks,externalRequests:external.length,sourceWrites:0,geocodeCalls:0,searchCalls,errors};fs.writeFileSync(path.join(output,'RESULT.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
+ const result={scope:'LOCAL_BROWSER_SYNTHETIC_SDK_AND_CUSTOMERS_NOT_PRODUCTION',pass:checks.length,fail:0,checks,externalRequests:external.length,sourceWrites:0,geocodeCalls:0,searchCalls,errors};fs.writeFileSync(path.join(output,'RESULT.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }catch(error){await page?.screenshot({path:path.join(output,'failure.png')});const state=await page?.evaluate(()=>({status:document.querySelector('#searchState')?.textContent,pending:document.querySelector('#map')?.getAttribute('data-search-position-pending'),clicks:window.fixtureMapClicks,clickListeners:window.MapUiLocalBridge?.state.map?.listeners?.click?.length,virtual:window.MapUiLocalBridge?.state.virtual,searchOwner:window.MapUiLocalBridge?.state.searchRequestId,addressOwner:window.MapUiLocalBridge?.state.addressRequestId}));console.error(JSON.stringify({completed:checks,errors,external,state}));throw error;}
 finally{await browser?.close();await new Promise(r=>server.close(r));}

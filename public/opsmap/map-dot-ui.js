@@ -40,6 +40,13 @@
     if(status.textContent!==text)status.textContent=text;
     status.dataset.state=state||'unknown';
   }
+  function placeStoreLists(context) {
+    const recent=$('#recentSearchSection'),stores=$('#periodStoreListSection');
+    if(recent&&recent.previousElementSibling!==context)context.after(recent);
+    const anchor=recent||context;
+    if(stores.previousElementSibling!==anchor)anchor.after(stores);
+  }
+
   function arrangeNavigation(){
     if(!mounted)return false;
     const daily=window.MapUiLocalBridge.state.mode==='DATE_ROUTE',planner=$('#waypointPlanner'),summary=$('#navigationSummary'),visits=$('#runListTool'),workspace=$('#navigationWorkspace'),context=$('#generalMapContext');
@@ -53,7 +60,7 @@
       if(summary.parentNode!==planner)planner.append(summary);
       if(planner.previousElementSibling!==$('.generalCenters'))$('.generalCenters').after(planner);
       if(context.previousElementSibling!==planner)planner.after(context);
-      if($('#periodStoreListSection').previousElementSibling!==context)context.after($('#periodStoreListSection'));
+      placeStoreLists(context);
       planner.hidden=false;visits.hidden=true;
     }
     return true;
@@ -64,7 +71,7 @@
     // Keep the history/next-page controllers' original container and IDs.
     context.className='dotQueryActions';scroll.querySelector('.generalCenters').after(context);
     // The pre-shell mobile controller may have moved this into its hidden sheet.
-    context.after($('#periodStoreListSection'));
+    placeStoreLists(context);
     document.querySelectorAll('option[value="other"]').forEach(n=>n.remove());
     const planner=$('#waypointPlanner');planner.querySelector('.sectiontitle .muted').textContent='자동차';
     const summary=$('#navigationSummary');summary.querySelector('h2').textContent='도로 경로 결과';

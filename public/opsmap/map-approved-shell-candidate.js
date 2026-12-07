@@ -1,7 +1,7 @@
   // Approved Site design shell connected to preserved local controllers; no remote write.
 (() => {
   const $=selector=>document.querySelector(selector),bridge=window.MapUiLocalBridge;
-  const retainedStyles=['approved-site-source.css','map-approved-shell-candidate.css','map-staff.css','map-staff-entry.css','map-dot-ui.css','navigation-ui.css','opsmap-delivery-photos.css','manual-map-pins.css','map-performance.css'];
+  const retainedStyles=['approved-site-source.css','map-approved-shell-candidate.css','map-staff.css','map-staff-entry.css','map-dot-ui.css','recent-searches.css','navigation-ui.css','opsmap-delivery-photos.css','manual-map-pins.css','map-performance.css'];
   for(const sheet of [...document.styleSheets])if(!retainedStyles.some(name=>sheet.href?.includes(name)))sheet.disabled=true;
   document.body.classList.add('approvedShellCandidate','layout-B');
   const header=document.createElement('header');header.id='approvedSiteHeader';

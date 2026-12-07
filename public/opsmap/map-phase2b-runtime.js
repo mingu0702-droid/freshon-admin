@@ -3655,7 +3655,7 @@
 
   function afterSearchPaint(work) { requestAnimationFrame(()=>setTimeout(work,0)); }
 
-  function startSearchTrace(event) {
+  function startSearchTrace(event, text) {
     const id=++searchSequence, started=performance.now(), stages={input:Math.round(started-(searchInputAt??started))};
     const eventAt=event?.timeStamp;
     const fromEvent=Number.isFinite(eventAt)&&eventAt>0&&eventAt<=started;
@@ -3668,7 +3668,9 @@
       if(phase==='completeResult'&&fromEvent)stages.eventToResult=Math.round(performance.now()-eventAt);
       publish();
     }},count(name,value){stages[name]=value;publish();},finish(result){
+      const confirmed=!kind&&id===searchSequence&&['store','temporary','matches'].includes(result);
       kind=result;mark('total');publish();
+      if(confirmed)recentSearches?.record(text);
       requestAnimationFrame(()=>{mark('frame');publish();});
     }};
   }
@@ -3888,7 +3890,7 @@
     if(state.mode!=='BASE_60D')return;
     const key=text.replace(/\s+/g,' ');
     if(searchFlight?.key===key)return searchFlight.task;
-    const trace=startSearchTrace(event);
+    const trace=startSearchTrace(event,text);
     if(temporaryPins.size&&reuseVisibleAddressSearch(text,trace))return;
     const task=searchPeriod(text,trace).finally(()=>{if(searchFlight?.task===task)searchFlight=null;});
     searchFlight={key,task};
@@ -4094,7 +4096,9 @@
     }
     if(point.candidates){
       showAddressCandidates([...registeredMatches,...point.candidates],choose);
-      setSearchState(point.truncated?'표시된 후보를 선택하거나 검색어를 구체화해 주세요.':'주소·장소 후보를 선택해 주세요.');return;
+      setSearchState(point.truncated?'표시된 후보를 선택하거나 검색어를 구체화해 주세요.':'주소·장소 후보를 선택해 주세요.');
+      trace?.finish('matches');
+      return;
     }
     return choose({...point,address:text});
   }
@@ -4232,7 +4236,9 @@
         if(evidence?.status==='OFFICIAL_ADDRESS_AMBIGUOUS'&&evidence.points?.length){
           showAddressCandidates(evidence.points.map((point,index)=>({...point,address:text,placeName:`공식 위치 후보 ${index+1}`,
             coordinateSource:'OFFICIAL_PUBLIC_BUILDING'})),point=>finishAddress(point,{owner,trace}));
-          setSearchState('주소 위치 후보를 선택해 주세요.');return;
+          setSearchState('주소 위치 후보를 선택해 주세요.');
+          trace.finish('matches');
+          return;
         }
         if(generation&&['ADDRESS_NOT_MATCHED','OFFICIAL_ADDRESS_UNAVAILABLE','OFFICIAL_ADDRESS_INDEX_UNAVAILABLE','OFFICIAL_COORDINATE_UNVERIFIED'].includes(evidence.status)){
           stageAddressStatus=evidence.status;
@@ -6960,6 +6966,13 @@
   activateSheet("stores");
   if (innerWidth <= 760) showMobileMap();
   bindEvents();
+  const recentSearches=window.OpsmapRecentSearches?.mount($('#recentSearchSection'),text=>{
+    if(state.mode!=='BASE_60D')return;
+    const input=$('#query');
+    input.value=text;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    void search();
+  });
   // Local design shell uses the same controllers; it cannot authorize API calls.
   window.MapUiLocalBridge={
     state,
