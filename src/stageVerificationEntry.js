@@ -45,6 +45,7 @@ import {createStageDatedDeliveryReader} from './stageDatedDelivery.js';
 import {createOpsmapDispatchReferenceReader,mountOpsmapDispatchReference} from './opsmapDispatchReference.js';
 import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader,dedicatedWmsCustomerCodes} from './opsmapDispatchOverlaps.js';
 import {createStageWmsDispatchExportReader,measureWms} from './opsmapWmsDispatchExport.js';
+import {createWmsOfficialBuildingIndex} from './opsmapWmsOfficialBuildings.js';
 import {createStageDriverContacts} from './stageDriverContacts.js';
 import {createCharterRateReader,mountCharterRates,readOsanCharterRateSheet} from './opsmapCharterRates.js';
 import {configuredCharterArchive,configuredStageCharterValidation,mountCharterOwnerPublish} from './opsmapCharterPrivateArchive.js';
@@ -296,6 +297,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   const officialIndex = createTemporaryOfficialAddressLookup({sha256:stage.OPSMAP_STAGE_OFFICIAL_ADDRESS_INDEX_SHA256});
   const supplementalOfficialIndex=readStageOfficialAddressSupplement(stage,{onReject:()=>
     console.warn(JSON.stringify({component:'stage-official-address-supplement',state:'REJECTED'}))});
+  let wmsOfficialBuildings=null;
+  if(archiveSite)try {wmsOfficialBuildings=createWmsOfficialBuildingIndex();}
+  catch {console.warn(JSON.stringify({component:'wms-official-building-index',state:'UNAVAILABLE'}));}
   const supplementalOfficialReview=readStageOfficialAddressReview(stage,{onReject:()=>
     console.warn(JSON.stringify({component:'stage-official-address-review',state:'REJECTED'}))});
   let preservedOfficialIndex = null, coverageOfficialIndex = null;
@@ -914,6 +918,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           readRetainedDated:readDatedDelivery.readRetained,
           retainedDatedDates:readDatedDelivery.retainedDates,
           readWmsExport,
+          readCurrentRegistry:nationalRegistry?()=>nationalRegistry.read():undefined,
+          officialBuildings:{resolve:query=>wmsOfficialBuildings?.resolve(query)??supplementalOfficialIndex?.resolve(query)??null},
           readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,
         });
         const readDispatchOverlaps=createOpsmapDispatchOverlapsReader({

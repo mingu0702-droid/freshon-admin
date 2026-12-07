@@ -1,4 +1,4 @@
-import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-address-proof';
+import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
 import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261208-wms-unlocated';
 
@@ -171,6 +171,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const facts=[
       ['고객코드',stop.customerCode],['주소',stop.address||
         (registered?bridge.dispatchReferenceRegisteredAddress?.(stop.customerCode,stop.point):null)||'미확인'],
+      ...(stop.coordinateSource==='OFFICIAL_ADDRESS_BUILDING'?[['위치 근거','공식 건물 좌표 · 출입구 미확인']]:[]),
       ['조회일 확정호차',route&&model.routeVerified?vehicleLabel(stop.vehicle):'미확인'],
       ['현재 기준호차',schedule?.stale?'이전 확인 '+vehicleLabel(schedule.vehicle):vehicleLabel(schedule?.vehicle||
         (registered?stop.vehicle:bridge.dispatchReferenceFixedVehicle?.(stop.customerCode)))],

@@ -1,5 +1,6 @@
 import {createRequire} from 'node:module';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {officialAddressSha256} from './opsmapOfficialAddressLookup.js';
 import {isStageWmsDay,stageWmsError} from './stageWmsExportIndex.js';
 
 export const FRESHON_JSON_WMS_SOURCE='WMS_CONFIRMED_DISPATCH_FRESHON_JSON';
@@ -149,7 +150,7 @@ export function decodeFreshonWmsDispatch(bytes,{date,observedAt}) {
       if(route==='미배정'||!addressHash||addressHash!==prior.addressHash||!customerName||
         customerName!==prior.customerName||base==='미배정'||prior.bases.has('미배정')||prior.bases.has(base))fail('CUSTOMER_SPLIT');
       prior.amount=add(prior.amount,amount);prior.bases.add(base);
-    }else group.set(customerCode,{customerCode,amount,addressHash,customerName,bases:new Set([base])});
+    }else group.set(customerCode,{customerCode,amount,addressHash,officialAddressSha256:officialAddressSha256(address),customerName,bases:new Set([base])});
   }
   const vehicles=[...proof.routes].map(([vehicle,[amount,deliveryCount]])=>({vehicle,amount,deliveryCount,
     detailTotal:amount,difference:0,details:[...customers.get(vehicle).values()].map(({bases,...entry})=>entry)}));

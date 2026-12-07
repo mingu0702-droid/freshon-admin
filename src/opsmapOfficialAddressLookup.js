@@ -34,6 +34,11 @@ export function officialAddressKey(value) {
   return [aliases.get(province) || province, ...parts].join('');
 }
 
+export function officialAddressSha256(value) {
+  const key=officialAddressKey(value);
+  return key ? sha256(key) : null;
+}
+
 export function createOfficialAddressLookup(buffer, {sha256: expected, allowMixed = false, allowStored = false} = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length > 512 * 1024 || !digest.test(expected || '') || sha256(buffer) !== expected) {
     throw Error('OFFICIAL_ADDRESS_INDEX_DIGEST');
@@ -57,7 +62,7 @@ export function createOfficialAddressLookup(buffer, {sha256: expected, allowMixe
     rows.set(row.addressSha256, Object.freeze({lat:row.lat, lng:row.lng, buildingSha256:row.buildingSha256,
       ...(mixed?{coordinateKind:row.coordinateKind}:{})}));
   }
-  const find=query=>{const key=officialAddressKey(query);return key?{addressSha256:sha256(key),point:rows.get(sha256(key))}:null;};
+  const find=query=>{const addressSha256=officialAddressSha256(query);return addressSha256?{addressSha256,point:rows.get(addressSha256)}:null;};
   return Object.freeze({lookup(query) {
     const point=find(query)?.point;return point?Object.freeze({lat:point.lat,lng:point.lng,
       ...(point.coordinateKind?{coordinateKind:point.coordinateKind}:{})}):null;
