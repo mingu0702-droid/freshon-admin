@@ -72,6 +72,13 @@ test('shared restored location reaches existing map and logistics customer regis
   assert.equal(mapRow?.lat,37.03);
   assert.equal(mapRow?.centerGroup,'osan');
   assert.equal(mapRow?.coordinateStatus,'CONFIRMED');
+  assert.equal(mapRow.coordinateRecoverySource,'SHARED_FIXED_COORDINATE_LEDGER');
+  const nextVersion='f'.repeat(64);
+  await registry.installVerifiedComplete({contract:'customer-registry-v1',version:nextVersion,sourceVersion:nextVersion,mode:'FULL',
+    complete:true,deletionPolicy:'EXPLICIT_ONLY',afterCursor:null,nextCursor:null,total:1,rows:[{...row,nationalRegistry:true}]},()=>true);
+  assert.equal(registry.merge([mapRow])[0].lat,null);
+  assert.equal(registry.merge([{...mapRow,coordinateSource:'MANUAL_PIN'}])[0].lat,37.03);
+
 
   const signedAlias=officialAddressSha256(row.basicAddress);
   const wms={date:day,observedAt:day+'T01:00:00Z',source:WMS_OFFICIAL_ROUND_SOURCE,sourceComplete:true,

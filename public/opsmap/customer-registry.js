@@ -5,6 +5,7 @@
   const code = value => typeof value === 'string' && /^[A-Z]\d{1,20}$/.test(value);
   const registrationCenters = new Set(['yeongnam', 'honam']);
   const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const recoverySource = 'SHARED_FIXED_COORDINATE_LEDGER';
   const validText = (value, length) => typeof value === 'string' && value.length <= length && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
   const automatic = row => /^(?:KAKAO_ADDRESS_LIVE|KAKAO_ADDRESS_TEMPORARY|KAKAO_BUILDING_EXACT_ADDRESS|KAKAO_ADDRESS_REVALIDATION|AUTO_ADDRESS|ADDRESS_GEOCODE|GEOCODE_AUTO)$/.test(row.coordinateSource || '');
   const failure = message => Object.assign(Error(message), {code: message});
@@ -110,7 +111,8 @@
           addressHash: currentHash, ...(search ? {coordinateSearch: search} : {}),
           ...(row.centerGroup ? {centerGroup: row.centerGroup} : {}),
           ...(row.nationalRegistry===true ? {nationalRegistry:true} : {}),
-          ...(location ? {verifiedLocation: Object.freeze({addressHash:currentHash,lat:location.lat,lng:location.lng,kind:location.kind})} : {}),
+          ...(location ? {verifiedLocation: Object.freeze({addressHash:currentHash,lat:location.lat,lng:location.lng,kind:location.kind}),
+            ...(row.nationalRegistry===true&&row.coordinateRecoverySource===recoverySource?{coordinateRecoverySource:recoverySource}:{})} : {}),
           sourceUpdatedAt: row.sourceUpdatedAt || '', lifecycle: row.lifecycle});
       }
       if (bulk) {
@@ -251,6 +253,12 @@
         const row = observed || {customerCode: record.customerCode, customerOnly: true, deliveryObserved: false,
           vehicle: '', baseVehicle: '', baseVehicleGroup: '', baseVehicleState: 'UNKNOWN', lastDeliveryDate: '',
           history: [], relations: [], deliveryCount90d: null, lat: null, lng: null, coordinateSource: '', coordinateStatus: 'MISSING'};
+        // An old overlay point must be re-applied only by the current validated registry response.
+        if (row.coordinateRecoverySource === recoverySource && row.coordinateSource === 'STAGE_REGISTERED_OFFICIAL') {
+          Object.assign(row,{lat:null,lng:null,latitude:null,longitude:null,coordinateStatus:'MISSING',
+            coordinateSource:'',coordinateAccuracy:'',coordinateEvidence:''});
+          delete row.coordinateRecoverySource;
+        }
         const previousAddress = row.address || row.customerAddress || row.basicAddress || '';
         const previousHash = row.currentAddressHash || row.customerRegistryAddressHash || '';
         const changed = !!previousHash && previousHash !== record.addressHash || !!previousAddress && normalize(previousAddress) !== normalize(record.basicAddress);
@@ -290,7 +298,8 @@
           Object.assign(row, {lat,lng,latitude:lat,longitude:lng,originalAddressHash:addressHash,
             coordinateAddressHash:addressHash,coordinateSource:'STAGE_REGISTERED_OFFICIAL',coordinateAccuracy:kind,
             coordinateEvidence:'STAGE_REGISTRY_POINT',coordinateStatus:'CONFIRMED',
-            addressChanged:false,resolutionStatus:''});
+            addressChanged:false,resolutionStatus:'',
+            ...(record.coordinateRecoverySource===recoverySource?{coordinateRecoverySource:recoverySource}:{})});
         }
         merged.set(record.customerCode, row);
       }

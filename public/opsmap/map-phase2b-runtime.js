@@ -396,7 +396,7 @@
       if(item.periodAggregate?.verified===true)row.periodAggregate=item.periodAggregate;
       if(item.historyCoverage)row.historyCoverage=item.historyCoverage;
       if(item.currentMasterStatus)row.currentMasterStatus=item.currentMasterStatus;
-      for(const key of ['customerOnly','deliveryObserved','staffRegistrationOnly','currentAddressHash','originalAddressHash','customerRegistryAddressHash','customerRegistryStatus','customerRegistryUpdatedAt','customerRegistryVersion','customerLifecycle','coordinateSearch','coordinateEvidence','addressChanged','coordinateStatus','resolutionStatus','addressLocationKey'])if(item[key]!==undefined)row[key]=item[key];
+      for(const key of ['customerOnly','deliveryObserved','staffRegistrationOnly','currentAddressHash','originalAddressHash','customerRegistryAddressHash','customerRegistryStatus','customerRegistryUpdatedAt','customerRegistryVersion','customerLifecycle','coordinateSearch','coordinateEvidence','coordinateRecoverySource','addressChanged','coordinateStatus','resolutionStatus','addressLocationKey'])if(item[key]!==undefined)row[key]=item[key];
       row.driverKey = item.driverKey || "";
       row.driverIdentity = item.driverIdentity || '';
       row.driverName = item.driverName || "";

@@ -62,9 +62,9 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
       registryCodes.add(row.customerCode);
       if (operatingCodes && !operatingCodes.has(row.customerCode)) continue;
       codes.add(row.customerCode);
-      const {customerCode, customerName, basicAddress, addressHash, sourceUpdatedAt, lifecycle, centerGroup, verifiedLocation} = row;
+      const {customerCode, customerName, basicAddress, addressHash, sourceUpdatedAt, lifecycle, centerGroup, verifiedLocation, coordinateRecoverySource} = row;
       registryRows.push({customerCode, customerName, basicAddress, addressHash, sourceUpdatedAt, lifecycle,
-        centerGroup, ...(verifiedLocation ? {verifiedLocation} : {}), nationalRegistry:true});
+        centerGroup, ...(verifiedLocation ? {verifiedLocation,...(coordinateRecoverySource?{coordinateRecoverySource}:{})} : {}), nationalRegistry:true});
     }
     const sourceRows = [];
     for (const row of snapshot.rows) {
