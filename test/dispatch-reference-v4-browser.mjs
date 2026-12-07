@@ -340,7 +340,11 @@ try{
   overlapState='VERIFIED';detailStatus=0;
   let releaseDay;
   dayGate=new Promise(resolve=>{releaseDay=resolve;});
+  const beforeDuplicate=requests.length;
   await tab.click();
+  const lookup=page.getByRole('button',{name:'조회',exact:true});
+  await lookup.click();
+  await lookup.click();
   await postal('01234').click();
   await page.locator('[data-dispatch-customer="S9010"]').waitFor();
   await overlap.getByText('WMS 확인 필요',{exact:true}).first().waitFor();
@@ -348,6 +352,9 @@ try{
   await resetCameraFits();
   releaseDay();
   await overlap.getByText('당일 배차 없음',{exact:true}).waitFor();
+  const buffered=requests.slice(beforeDuplicate);
+  assert.equal(buffered.filter(([route])=>route.endsWith('dispatch-reference-day')).length,1);
+  assert.equal(buffered.filter(([route,query])=>route.endsWith('dispatch-reference-overlaps')&&!query.includes('postalCode=')).length,1);
   assert.deepEqual(await cameraFits(),[],'late WMS results preserve the focused boundary without a fleet fit');
   assert.equal(await postal('01234').getAttribute('aria-expanded'),'true');
   assert.equal(await roster.getByRole('button').count(),110);
