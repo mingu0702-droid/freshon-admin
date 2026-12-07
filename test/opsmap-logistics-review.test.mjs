@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/map-period-ui.js';
-import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
+import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,logisticsUnlocatedStore,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
 
 const version='a'.repeat(64);
 const addressed={address:'경기도 수원시 장안구 수성로 1',lookupStatus:'SUCCESS',lookupState:'STORED_VERIFIED',
@@ -175,12 +175,39 @@ test('a nearby unlocated store prevents confirming a shortfall but cannot undo s
   const nearby=store('S10001',700), options={coverageFor:()=>({nearbyUnlocated:1,complete:false})};
   const partial=review(addressed,[nearby],[assignment('S10001','101',three('101'))],options);
   assert.equal(partial.logisticsWeek.requiredTrips,null);
+  assert.equal(partial.logisticsWeek.observedCycle,'월수금');
+  assert.deepEqual(partial.logisticsWeek.uncoveredDays,['화','목','토']);
   assert.match(partial.reviewReason,/운영 매장 위치 확인 필요/);
-  assert.equal(applyLogisticsCharterRate(partial,()=>price(100000)).logisticsWeeklyEstimateAmount,null);
+  const rated=applyLogisticsCharterRate(partial,()=>price(240000));
+  assert.equal(rated.logisticsWeeklyEstimateAmount,null);
+  assert.equal(rated.logisticsEstimateAmount,null);
+  assert.equal(rated.logisticsReferenceAmount,240000);
+  assert.equal(rated.logisticsTentativeWeeklyAmount,720000);
   const all={...three('101'),Tue:'101',Thu:'101',Sat:'101'};
   const confirmed=review(addressed,[nearby],[assignment('S10001','101',all)],options);
   assert.equal(confirmed.reviewStatus,'READY');
   assert.equal(applyLogisticsCharterRate(confirmed,null).logisticsEstimateAmount,0);
+});
+
+test('unlocated comparison only counts recently dispatched eligible customers, once across intersecting envelopes',()=>{
+  const row=store('S10001',0), fixed=assignment(row.customerCode,'101',three('101'));
+  const source={version,stale:false};
+  const active=logisticsUnlocatedStore(row,fixed,source,'2026-12-07');
+  assert.deepEqual(active.weekdays,['월','수','금']);
+  assert.equal(active.latest,'2026-12-07');
+  assert.equal(logisticsUnlocatedStore(row,fixed,source,undefined),null);
+  assert.equal(logisticsUnlocatedStore({...row,customerName:'(중단) 매장'},fixed,source,active.latest),null);
+  assert.equal(logisticsUnlocatedStore(row,assignment(row.customerCode,'오산신규',{}),source,active.latest),null);
+  assert.equal(logisticsUnlocatedStore(row,undefined,source,active.latest).canResolve,false);
+  const boxes=new Map([
+    [[126.998,37.498,127.002,37.502],[active,{...active,customerCode:'S10002',center:'honam'}]],
+    [[126.999,37.499,127.001,37.501],[active]]
+  ]);
+  const evidence={dispatchComplete:true,missingEnvelopes:boxes,missingStores:boxes,unlocatedRegion:0,center:'osan'};
+  const pending=MapPeriodUi.areaLocationCoverage(addressed,evidence,1);
+  assert.deepEqual(pending.stores,[active]);
+  assert.equal(pending.nearbyUnlocated,1);
+  assert.equal(MapPeriodUi.areaLocationCoverage(addressed,{...evidence,recovered:new Set([active.customerCode])},1).complete,true);
 });
 
 

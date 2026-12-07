@@ -298,23 +298,32 @@
     }
     return {forStore,verifiedBuilding};
   }
-  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0}, radiusKm=0.5) {
+  function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0,
+      missingStores, center, recovered}, radiusKm=0.5) {
     const radians=Math.PI/180, angle=radiusKm/6371;
     const latitude=point.lat*radians;
     // The fast rectangle check includes both sides of administrative borders.
     const lat=angle/radians+1e-9, lng=Math.asin(Math.sin(angle)/Math.cos(latitude))/radians+1e-9;
     let nearbyUnlocated=0;
-    for(const [[west,south,east,north],count] of missingEnvelopes){
+    const stores=missingStores&&new Map();
+    for(const [box,count] of missingEnvelopes){
+      const [west,south,east,north]=box;
       if(point.lng+lng<west||point.lng-lng>east||point.lat+lat<south||point.lat-lat>north)continue;
       const deltaLng=Math.max(west-point.lng,point.lng-east,0)*radians;
       const nearestLatitude=Math.max(south*radians,Math.min(north*radians,
         Math.atan2(Math.sin(latitude),Math.cos(latitude)*Math.cos(deltaLng))));
       const haversine=Math.sin((latitude-nearestLatitude)/2)**2+
         Math.cos(latitude)*Math.cos(nearestLatitude)*Math.sin(deltaLng/2)**2;
-      if(haversine<=Math.sin((angle+1e-11)/2)**2)nearbyUnlocated+=count;
+      if(haversine>Math.sin((angle+1e-11)/2)**2)continue;
+      if(stores){
+        for(const store of missingStores.get(box)||[]){
+          if(!(center&&store.center&&store.center!==center)&&!recovered?.has(store.customerCode))stores.set(store.customerCode,store);
+        }
+      }else nearbyUnlocated+=count;
     }
+    if(stores)nearbyUnlocated=stores.size;
     return {complete:dispatchComplete&&nearbyUnlocated===0&&unlocatedRegion===0&&unlinkedCustomers===0,
-      dispatchComplete,nearbyUnlocated,unlocatedRegion,unlinkedCustomers};
+      dispatchComplete,nearbyUnlocated,unlocatedRegion,unlinkedCustomers,...(stores&&{stores:[...stores.values()]})};
   }
   function areaVehicleLabel({vehicle,center}) {
     const depot={osan:'오산',yeongnam:'영남',honam:'호남'}[center]||'센터 미확인';

@@ -95,6 +95,17 @@ export function logisticsOperatingCenter(row, assignment, source) {
   const schedule=fixedDeliveryWeekdays(assignment,{source});
   return schedule.byDay.some(day=>day.key!=='Sun'&&validRoute(day.route))?assignment.baseVehicleGroup:null;
 }
+
+export function logisticsUnlocatedStore(row, assignment, source, latest) {
+  if(!latest||explicitlyStopped(row)||row.customerRegistryStatus==='DELETED'||row.geocodeStatus==='INACTIVE'||
+     row.deliveryOnly||row.raw?.deliveryOnly)return null;
+  const trusted=!source?.stale&&!source?.lastError&&confirmedAssignment(assignment,source);
+  const schedule=trusted?fixedDeliveryWeekdays(assignment,{source}):null;
+  if(schedule?.status==='NO_DELIVERY')return null;
+  return {customerCode:row.customerCode,customerName:row.customerName,address:row.address,
+    center:trusted?assignment.baseVehicleGroup:null,vehicle:trusted?assignment.baseVehicle:'',
+    weekdays:schedule?.days.filter(day=>day!=='일')||[],latest,canResolve:!!schedule?.days.length};
+}
 const regionKey = (region, district = '') => [region.province,region.municipality,district].join('/');
 
 export function createLogisticsTerritoryIndex(rows, registeredCenter) {
@@ -184,9 +195,11 @@ function coveredDays(routes) {
 }
 
 function summarizeWeek(weekdays, complete) {
-  const missingDays=complete?[...dayOrder].filter(day=>!weekdays.includes(day)):[];
-  return {weekdays,missingDays,requiredTrips:complete?missingDays.length:null,
-    frequency:complete?'주 '+weekdays.length+'회':'',cycle:complete?cycleLabel(weekdays):''};
+  const uncoveredDays=[...dayOrder].filter(day=>!weekdays.includes(day));
+  const missingDays=complete?uncoveredDays:[];
+  return {weekdays,complete,missingDays,requiredTrips:complete?missingDays.length:null,
+    frequency:complete?'주 '+weekdays.length+'회':'',cycle:complete?cycleLabel(weekdays):'',
+    observedCycle:weekdays.length?cycleLabel(weekdays):'',uncoveredDays:weekdays.length?uncoveredDays:[]};
 }
 
 export function reviewLogisticsRow(row,evidence={},{
@@ -202,7 +215,7 @@ export function reviewLogisticsRow(row,evidence={},{
   const empty={...row,logisticsSourceVersion:sourceVersion,logisticsExactRegisteredAddress:exactAddress,
     logisticsCandidates:[],logisticsNearbyRoutes:[],logisticsSharedReasons:[],logisticsSelected:'',logisticsCenter:null,
     logisticsBand:null,logisticsOutside:false,logisticsJejuExcluded:false,logisticsWeek:null,
-    logisticsRouteStores:[],reviewStatus:'REVIEW',reviewReason:''};
+    logisticsRouteStores:[],logisticsUnlocatedStores:[],reviewStatus:'REVIEW',reviewReason:''};
   if(isJejuDelivery(row,exactAddress))return {...empty,logisticsJejuExcluded:true,logisticsExactRegisteredAddress:'',
     reviewStatus:'UNDELIVERABLE',reviewReason:'제주도 배송불가'};
   const reasons=[];
@@ -280,9 +293,9 @@ export function reviewLogisticsRow(row,evidence={},{
   const selected=candidates.find(route=>route.vehicle===exactAssignment?.baseVehicle)||candidates[0];
   const week=band==='WITHIN_1KM'?coveredDays(candidates):selected?.weekdays||[];
   const checkOneKm=band==='WITHIN_5KM'||band==='WITHIN_1KM'&&week.length<6;
-  const nearbyUnlocated=queryConfirmed&&checkOneKm
-    ?evidence.coverageFor?.(row,1)?.nearbyUnlocated||0:0;
-  const farCoverage=band==='FAR'&&queryConfirmed&&hasLocations?evidence.coverageFor?.(row,5):null;
+  const nearCoverage=queryConfirmed&&checkOneKm?evidence.coverageFor?.(row,1,center):null;
+  const nearbyUnlocated=nearCoverage?.nearbyUnlocated||0;
+  const farCoverage=band==='FAR'&&queryConfirmed&&hasLocations?evidence.coverageFor?.(row,5,center):null;
   const locality=band==='FAR'&&queryConfirmed&&hasLocations&&
     (farCoverage?.complete??evidence.locationCoverageComplete===true);
   if(!candidates.length&&band==='FAR'&&(!locality||unknownNearby))reasons.push('5km 이내 운영 매장 또는 기준호차 자료 확인 필요');
@@ -303,6 +316,7 @@ export function reviewLogisticsRow(row,evidence={},{
   reasons.push(...coverageNotes);
   return selectLogisticsCandidate({...empty,logisticsCenter:center,logisticsBand:band,
     logisticsOutside:outside,logisticsCandidates:candidates,logisticsSharedReasons:[...new Set(reasons)],
+    logisticsUnlocatedStores:(nearCoverage||farCoverage)?.stores||[],
     logisticsNearbyRoutes:band==='WITHIN_1KM'?makeRouteCandidates(
       scheduled.filter(entry=>!entry.exact&&entry.km>1),center,false):[],
     logisticsWeek:band==='WITHIN_1KM'?summarizeWeek(week,scheduleComplete):null,
@@ -346,11 +360,15 @@ export function applyLogisticsCharterRate(row, estimator) {
   const amount=noCost?0:valid&&!review?rate.amount:null;
   const weekly=noCost?0:amount!==null&&['WITHIN_1KM','WITHIN_5KM'].includes(band)&&week?.requiredTrips>0?
     amount*week.requiredTrips:null;
+  // An uncovered weekday in a partial schedule is evidence for a provisional maximum, not a confirmed deficit.
+  const trialTrips=review&&band==='WITHIN_1KM'&&week?.uncoveredDays?.length;
+  const provisional=referenceAmount!==null&&trialTrips>0?referenceAmount*trialTrips:null;
   return {...row,charterRate:rate,logisticsEstimateAmount:amount,logisticsReferenceAmount:referenceAmount,logisticsWeeklyEstimateAmount:weekly,
+    logisticsTentativeWeeklyAmount:Number.isSafeInteger(provisional)?provisional:null,
     logisticsCharterRateUnconfirmed:requestRate&&!valid};
 }
 
 
 if (typeof window === 'object') {
-  window.MapLogisticsReview = Object.freeze({createLogisticsTerritoryIndex, logisticsOperatingCenter, reviewLogisticsRow, selectLogisticsCandidate, applyLogisticsCharterRate});
+  window.MapLogisticsReview = Object.freeze({createLogisticsTerritoryIndex, logisticsOperatingCenter, logisticsUnlocatedStore, reviewLogisticsRow, selectLogisticsCandidate, applyLogisticsCharterRate});
 }
