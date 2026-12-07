@@ -265,7 +265,7 @@ async function readRecentOperationsChunks(value,key,consume=()=>{}) {
   if(digest.digest('hex')!==value.version)throw rejected();
 }
 
-async function compactRecentOperations(value,key,metadataOnly) {
+async function compactRecentOperations(value,key,metadataOnly,visit) {
   const metadata={}, scopes=new Map();
   let rowCount=0;
   const parse=nationalRegistryEnvelope('days',null,raw=>{
@@ -275,6 +275,7 @@ async function compactRecentOperations(value,key,metadataOnly) {
     if(scopes.size>=810||scopes.has(key)||(rowCount+=scope.rows.length)>850000)throw rejected();
     scopes.set(key,{date:scope.date,source:scope.source,rows:scope.rows.length,
       ...(!metadataOnly&&{raw:JSON.stringify(scope)})});
+    visit?.(scope);
   },{rawRows:true,acceptField(key,value){
     if(!['startDate','endDate','recovery'].includes(key)||Object.hasOwn(metadata,key))throw rejected();
     metadata[key]=value;
@@ -417,7 +418,7 @@ export function createStageRecentOperationsSeed({env=process.env,fetchImpl=fetch
   };
 }
 
-export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetch,now=Date.now,write=false,withSha=false}={}) {
+export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetch,now=Date.now,write=false,withSha=false,coordinateHistory=false}={}) {
   if (!stageRecentOperationsSyncEnabled(env) || env.OPSMAP_STAGE_SYNC_REMOTE_APPROVED!=='1' ||
       write && (!opsmapArchiveWriteApproved(env)||env.OPSMAP_STAGE_SYNC_PUBLISH_APPROVED!=='1')) return null;
   const token=write ? env.OPSMAP_STAGE_SYNC_WRITE_TOKEN ||
@@ -439,7 +440,7 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
         /^source-\d{4}-\d{2}-\d{2}-(delivery_admin|freshon_orders)-(osan|yeongnam|honam)\.json$/.test(file.slice(prefix.length));
       const recoveryClaim=file.startsWith(prefix+'repair-') && /^repair-\d{4}-\d{2}-\d{2}\.json$/.test(file.slice(prefix.length));
       const blob=address.startsWith(root+'/git/blobs/') && codeRevision.test(address.slice((root+'/git/blobs/').length));
-      const read=method==='GET' && ((file===currentFile || write&&(daily||sourceScope)) && url.searchParams.size===1 && url.searchParams.get('ref')===branch ||
+      const read=method==='GET' && ((file===currentFile || (write||coordinateHistory)&&daily||(write||coordinateHistory)&&sourceScope) && url.searchParams.size===1 && url.searchParams.get('ref')===branch ||
         !url.search && (address===root || (write||withSha)&&blob));
       const update=write && method==='PUT' && (file===currentFile || daily || sourceScope || allowRepair&&recoveryClaim) && !url.search &&
         JSON.parse(options.body).branch===branch;
@@ -463,6 +464,21 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
     return {outcome,evidence};
   }
   return {
+    ...(coordinateHistory?{readCoordinateScope:readScope,async scanCoordinateHistory(visit) {
+      const value=await client.readRaw(currentFile,maxPackedBytes+1024);
+      if(!value)return null;
+      const ledger=await compactRecentOperations(value,key,true,visit);
+      return {startDate:ledger.startDate,endDate:ledger.endDate,version:value.version};
+    }}:{}),
+    ...(write||coordinateHistory?{async readDay(date) {
+      if(!isDay(date))throw rejected();
+      const value=await client.readRaw(prefix+'day-'+date+'.json',maxPackedBytes+1024);
+      if(!value)return null;
+      const ledger=await openRecentOperations(value,key);
+      const envelopeEnd=date<RECENT_OPERATIONS_BASELINE_END?RECENT_OPERATIONS_BASELINE_END:date;
+      if (ledger.endDate!==envelopeEnd || ledger.days.some(day=>day.date!==date)) throw rejected();
+      return ledger.days;
+    }}:{}),
     async readCompact({metadataOnly=false}={}) {
       if(!write&&!withSha){
         const value=await client.readRaw(currentFile,maxPackedBytes+1024);
@@ -502,14 +518,6 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
         try {await client.write(prefix+'repair-'+date+'.json',{runId},null);return true;}
         catch(error) {if(error.code==='FIXED_STORE_CONFLICT')return false;throw error;}
       }}:{}),
-      async readDay(date) {
-        const value=await client.readRaw(prefix+'day-'+date+'.json',maxPackedBytes+1024);
-        if (!value) return null;
-        const ledger=await openRecentOperations(value,key);
-        const envelopeEnd=date<RECENT_OPERATIONS_BASELINE_END?RECENT_OPERATIONS_BASELINE_END:date;
-        if (ledger.endDate!==envelopeEnd || ledger.days.some(day=>day.date!==date)) throw rejected();
-        return ledger.days;
-      },
       async writeDay(date, days) {
         if (!isDay(date) || days.some(day=>day.date!==date)) throw rejected();
         const endDate=date<RECENT_OPERATIONS_BASELINE_END?RECENT_OPERATIONS_BASELINE_END:date;

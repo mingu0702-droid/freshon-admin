@@ -110,7 +110,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !store?.read || !store?.commit || typeof readInputs !== 'function') throw Error('COORDINATE_QUEUE_CONFIG');
   const snapshot = await store.read();
-  const input = await readInputs();
+  const input = await readInputs(snapshot.checkpoint);
   if (!Array.isArray(input?.stores) || input.stores.length > 30_000 ||
       !syncHash(input.registryVersion) || !syncHash(input.dispatchVersion) ||
       !syncHash(input.evidenceVersion) || input.complete !== true) throw Error('COORDINATE_QUEUE_INCOMPLETE');
@@ -181,7 +181,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     todayNew:(old.date === date ? old.metrics?.todayNew ?? 0 : 0) + newlyMissing,
     todayRecovered, lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
   const checkpoint = {date, todayRecovered, lastRecoveryAt:metrics.lastRecoveryAt, bindings:plan.bindings, jobs, metrics,
-    registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion};
-  await store.commit({version:snapshot.version, ledger, checkpoint});
+    registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion,
+    ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint})};
+  if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
+    await store.commit({version:snapshot.version, ledger, checkpoint});
   return metrics;
 }

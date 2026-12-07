@@ -45,7 +45,7 @@ function sameCaptureBody(bytes,receipt) {
 }
 
 export function mountOpsmapWmsOfficialRoundHandoff(app,{
-  env=process.env,clock,fetchImpl=fetch,now=Date.now,publish=publishStageWmsOfficialRound,log
+  env=process.env,clock,fetchImpl=fetch,now=Date.now,publish=publishStageWmsOfficialRound,log,pauseBackground,resumeBackground
 }={}) {
   if(env.OPSMAP_STAGE_WMS_OFFICIAL_ROUND_HANDOFF_APPROVED!=='1'||
       env.OPSMAP_STAGE_WMS_OFFICIAL_ROUND_PUBLISH_APPROVED!=='1'||
@@ -86,6 +86,7 @@ export function mountOpsmapWmsOfficialRoundHandoff(app,{
         const round=sameCaptureBody(req.body,receipt);
         if(!round)return res.status(400).json({error:'WMS_HANDOFF_BODY_REJECTED'});
         request.publishing=true;
+        pauseBackground?.();
         const result=await publish({round,date:receipt.date,reconcileExisting:true,env,fetchImpl});
         if(['PUBLISHED','UNCHANGED','VERIFIED_NOOP'].includes(result.state))
           log?.(JSON.stringify({component:'opsmap-collector-wms-official-round',state:result.state,date:receipt.date}));
@@ -99,6 +100,7 @@ export function mountOpsmapWmsOfficialRoundHandoff(app,{
         });
       }finally{
         release();
+        if(request.publishing&&resumeBackground)setImmediate(resumeBackground);
       }
     });
   });

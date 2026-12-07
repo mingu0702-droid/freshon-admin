@@ -7,6 +7,7 @@ import {opsmapPrimaryCollector,primaryScheduledArchiveEnv} from './stageScope.js
 import {stageFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
 import {createStageNationalRegistryReader,createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
 import {createStageStaffRegistryAsset} from './stageStaffRegistryAsset.js';
+import {createCoordinateRecoveryPriority} from './opsmapCoordinateRecoveryPriority.js';
 
 const requiredApprovals=[
   'OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED',
@@ -58,15 +59,22 @@ export function createOpsmapCollectorApp({
   if(!nationalStore)throw Error('OPSMAP_COLLECTOR_REGISTRY_CONFIG');
   const activeRegistry=readRegistry({env:archive,fetchImpl});
   const app=express();
-  let dailyQueue;
+  let dailyQueue,scheduled;
+  const recovery=createCoordinateRecoveryPriority({env:archive,launch,measureMemory,now,log});
+  let officialHandoffActive=false;
+  const coordinateRecovery=recovery?{pause:recovery.pause,request(){
+    if(!officialHandoffActive)recovery.request();
+  }}:null;
   app.disable('x-powered-by');
   // Queue observations are already loaded by the worker. Health never reads a ledger.
   app.get('/api/health',(_req,res)=>res.set('Cache-Control','no-store')
     .json({ok:true,scope:'collector',...(dailyQueue&&{dailyQueue})}));
   if(!createStageWmsReleaseStore({env:archive,fetchImpl,official:true})||
-      !mountOpsmapWmsOfficialRoundHandoff(app,{env:archive,clock,fetchImpl,now,log}))
+      !mountOpsmapWmsOfficialRoundHandoff(app,{env:archive,clock,fetchImpl,now,log,
+        ...(recovery&&{pauseBackground(){officialHandoffActive=true;recovery.pause();},
+          resumeBackground(){officialHandoffActive=false;scheduled?.resumeBackgroundAfterOfficialPublish();}})}))
     throw Error('OPSMAP_COLLECTOR_WMS_HANDOFF_REQUIRED');
-  mountOpsmapScheduledRun(app,{env:archive,now,log,launch,measureMemory,openJobStore,
+  scheduled=mountOpsmapScheduledRun(app,{env:archive,now,log,launch,measureMemory,openJobStore,coordinateRecovery,
     requiredDailyJobs:dailyJobs,observeDailyQueue:state=>{dailyQueue=state;},
     openDispatchStore:()=>stageFixedMasterStorage({env:archive,fetchImpl,write:true}),
     readNationalCompletion:receipt=>readStageNationalRegistryCompletion(nationalStore,receipt),

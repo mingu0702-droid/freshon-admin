@@ -55,7 +55,7 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
       if(now()-lastRead<60_000)return Promise.resolve(result);
       pending??=(async()=>{
         const value=await client.readRaw(file,maxWire+1024);
-        const next=value?.version===result?.contentVersion?result:unpack(value,key);
+        const next=value && value.version===result?.contentVersion?result:unpack(value,key);
         result=next;
         lastRead=now();
         return result;

@@ -1,0 +1,162 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {EventEmitter,once} from 'node:events';
+import {PassThrough} from 'node:stream';
+import {createCoordinateRecoveryPriority} from '../src/opsmapCoordinateRecoveryPriority.js';
+import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
+import {confirmedRecoveryStops,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
+import {FRESHON_JSON_WMS_SOURCE} from '../src/stageFreshonWmsDispatch.js';
+import {WMS_OFFICIAL_ROUND_SOURCE} from '../src/stageWmsOfficialRound.js';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
+import {officialAddressKey,OFFICIAL_BUILDING_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
+import {syncDigest,syncSha256} from '../src/opsmapSyncGeneration.js';
+import {PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
+
+const date='2026-12-08', at=Date.parse(date+'T06:30+09:00'), sha='a'.repeat(64);
+const clear={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
+const empty={...clear,sha256:syncDigest(clear)};
+const preservation=JSON.stringify({schema:1,destination:PRIMARY_ORIGIN,legacyRegistryVerified:true,legacyRegistryUnconfirmed:0,
+  legacyFixedUnconfirmed:0,stagePinsUnconfirmed:0,legacyRegistryChecked:1,legacyFixedChecked:1,
+  ...Object.fromEntries(['operationsArchive','wmsArchive','legacySnapshotArchive','legacyAuthArchive','legacyPinsArchive','stagePinsArchive']
+    .map(key=>[key,'a'.repeat(40)]))});
+const env={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,OPSMAP_PRIMARY_COLLECTOR_APPROVED:'1',
+  OPSMAP_PRIMARY_CUTOVER_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN:'fixture-read',
+  OPSMAP_PRIMARY_SYNC_OWNER:'1',OPSMAP_PRIMARY_ARCHIVE_WRITE_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:'fixture-write',
+  OPSMAP_PRIMARY_PRESERVATION_JSON:preservation,OPSMAP_PRIMARY_PRESERVATION_SHA256:syncSha256(preservation),
+  OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64:Buffer.alloc(32,1).toString('base64'),OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED:'1'};
+const primary={...env,RENDER_SERVICE_ID:PRIMARY_SERVICE,RENDER_EXTERNAL_URL:PRIMARY_ORIGIN,OPSMAP_PRIMARY_COLLECTOR_APPROVED:'0'};
+const address='경기도 오산시 경기대로 123';
+const addressHash=coordinateAddressHash(address);
+const stop=(customerCode,hash=addressHash)=>({customerCode,addressHash:hash,amount:100});
+const data=(source,vehicles)=>({source,date,sourceComplete:true,center:'osan',observedAt:new Date(at).toISOString(),vehicles});
+const vehicle=(code,details)=>({vehicle:code,details});
+const body=(code,centerGroup,addressText=address)=>({customerCode:code,centerGroup,lifecycle:'ACTIVE',
+  basicAddress:addressText,addressHash:coordinateAddressHash(addressText)});
+
+test('official address is tied to delivery date, center, unique customer code and signed route',()=>{
+  const official=data(WMS_OFFICIAL_ROUND_SOURCE,[vehicle('1',[stop('S1',null),stop('S2'),stop('S3'),stop('S4')]),
+    vehicle('2',[stop('S4'),stop('S5',null)])]);
+  const freshon=data(FRESHON_JSON_WMS_SOURCE,[vehicle('1',[{...stop('S1'),amount:999},stop('S2',sha),stop('S5')])]);
+  const result=confirmedRecoveryStops({official,freshon},date);
+  assert.deepEqual(Object.fromEntries(result.map(row=>[row.customerCode,row.deliveryAddressHash])),
+    {S1:addressHash,S2:null,S3:addressHash,S4:null,S5:null});
+  assert.throws(()=>confirmedRecoveryStops({official:{...official,sourceComplete:false},freshon},date),/WMS_UNVERIFIED/);
+});
+
+test('boots all three centers once, protects imported points and manually pinned addresses, then reads increments only',async t=>{
+  let snapshot={version:null,ledger:empty,checkpoint:null}, commits=0, initialReads=0, baselineReads=0, fetchedWms=0, catalogQueries=0;
+  const state={read:()=>snapshot,commit({version,ledger,checkpoint}){
+    assert.equal(version,snapshot.version);
+    snapshot={version:String(++commits),ledger,checkpoint};
+  }};
+  const history={async scanCoordinateHistory(visit){
+    initialReads++;
+    for(const [customerCode,centerKey] of [['S1','osan'],['S2','yeongnam'],['S3','honam'],['S4','honam']]){
+      visit({date:'2026-11-01',centerKey,source:'freshon_orders',rows:[{customerCode,evidence:'order_confirmed'}]});
+    }
+    return {version:sha};
+  },async readDay(){return [];},async readCoordinateScope(){return {outcome:{state:'NO_ACCEPTED_EVIDENCE'}};}};
+  const wms={async coordinateEvidenceVersion(day){
+    if(day!==date)return null;
+    return {version:sha,async read(){
+      fetchedWms++;
+      return {official:data(WMS_OFFICIAL_ROUND_SOURCE,[vehicle('1',[stop('S1'),stop('S8')])])};
+    }};
+  }};
+  let rows=[body('S1','osan'),body('S2','yeongnam'),body('S3','honam'),body('S4','honam')];
+  const national={read:()=>({rows,ref:{version:syncDigest(rows)}})};
+  async function readBaselinePoints(){
+    baselineReads++;
+    return {S1:[addressHash,false,37.1,127],S2:[addressHash,false,37.1,127],S4:[sha,true,37.1,127]};
+  }
+  const catalog={async resolveMany(addresses){
+    catalogQueries+=addresses.length;
+    return {resolve:query=>({lat:37.1,lng:127,addressSha256:syncSha256(officialAddressKey(query)),buildingSha256:sha,
+      evidenceSource:'OFFICIAL_ADDRESS_DATA',sourceDataset:OFFICIAL_BUILDING_SOURCE,datasetDate:'2026-08-01',datasetSha256:sha,indexSha256:sha,
+      measurementKind:'BUILDING_LOCATION'})};
+  }};
+  const run=()=>runPublishedCoordinateRecovery({state,national,history,wms,catalog,baselineVersion:sha,readBaselinePoints,
+    evidenceVersion:sha,now:()=>at});
+  const started=performance.now();
+  const first=await run();
+  assert.equal(first.result.todayRecovered,1);
+  assert.equal(first.result.unresolved,1);
+  assert.deepEqual(Object.keys(snapshot.ledger.records),['S3']);
+  const repeat=await run();
+  assert.equal(repeat.archives.history,0);
+  assert.equal(repeat.archives.baseline,0);
+  assert.equal(repeat.archives.operationsScope,0);
+  rows=[...rows,body('S5','honam','경기도 오산시 경기대로 127')];
+  const increment=await run();
+  assert.equal(increment.result.todayRecovered,2);
+  assert.deepEqual(Object.keys(snapshot.ledger.records),['S3','S5']);
+  assert.deepEqual([initialReads,baselineReads,fetchedWms,catalogQueries,commits],[1,1,1,2,2]);
+  assert.equal(increment.providerCalls,0);
+  t.diagnostic('3 isolated executions: '+(performance.now()-started).toFixed(2)+' ms, '+
+    (increment.peakRss/1024**2).toFixed(2)+' MiB peak process RSS, '+increment.providerCalls+' upstream APIs');
+
+});
+
+test('only the collector can write its encrypted checkpoint, readback uses CAS and primary is read-only',async()=>{
+  let payload=null,sha=null,serial=0;
+  const fetchImpl=async(url,options)=>{
+    const u=new URL(url);
+    assert.equal(u.hostname,'api.github.com');
+    if(!u.pathname.includes('/contents/'))return Response.json({private:true});
+    assert.match(u.pathname,/coordinate-recovery-v1\/current\.json$/);
+    if(options.method==='PUT'){
+      assert.equal(options.headers.Authorization,'Bearer fixture-write');
+      const data=JSON.parse(options.body);
+      if((data.sha??null)!==sha)return new Response(null,{status:409});
+      payload=JSON.parse(Buffer.from(data.content,'base64').toString());
+      assert.equal(JSON.stringify(payload).includes('private product'),false);
+      sha=(++serial).toString(16).padStart(40,'0');
+      return Response.json({ok:true});
+    }
+    if(!payload)return new Response(null,{status:404});
+    if(options.headers.Accept==='application/vnd.github.raw+json'){
+      assert.equal(options.headers.Authorization,'Bearer fixture-read');
+      return Response.json(payload);
+    }
+    return Response.json({sha,content:Buffer.from(JSON.stringify(payload)).toString('base64')});
+  };
+  const store=createStageCoordinateRecoveryStore({env,write:true,fetchImpl});
+  const base=await store.read();
+  assert.equal(base.ledger.sha256,empty.sha256);
+  const checkpoint={note:'private product'};
+  await store.commit({version:base.version,ledger:base.ledger,checkpoint});
+  await assert.rejects(store.commit({version:base.version,ledger:base.ledger,checkpoint}),/FIXED_STORE_CONFLICT/);
+  assert.equal(createStageCoordinateRecoveryStore({env:primary,write:true,fetchImpl}),null);
+  const reader=createStageCoordinateRecoveryStore({env:primary,fetchImpl});
+  assert.equal(typeof reader.commit,'undefined');
+  assert.equal((await reader.read()).checkpoint.note,checkpoint.note);
+});
+
+test('coordinate worker is preempted for official work and guarded by measured cgroup headroom',async()=>{
+  const make=used=>({bytes:used*1024*1024,limit:512*1024*1024,measured:'cgroup'});
+  const events=new EventEmitter();
+  const reports=[];
+  let launches=0;
+  const recovery=createCoordinateRecoveryPriority({env,measureMemory:async()=>make(150),
+    launch(){
+      launches++;
+      const p=new EventEmitter();
+      p.stdout=new PassThrough();
+      p.kill=()=>{queueMicrotask(()=>p.emit('close',null));};
+      queueMicrotask(()=>events.emit('launch'));
+      return p;
+    },
+    log:value=>{reports.push(JSON.parse(value));events.emit('report');}});
+  const launched=once(events,'launch');
+  recovery.request();
+  await launched;
+  const preempted=once(events,'report');
+  recovery.pause();
+  await preempted;
+  assert.equal(launches,1);
+  assert.equal(reports[0].reason,'OFFICIAL_WORK');
+  const blocked=once(events,'report');
+  createCoordinateRecoveryPriority({env,measureMemory:async()=>make(350),
+    launch:()=>assert.fail('insufficient cgroup headroom'),log:value=>events.emit('report',JSON.parse(value))}).request();
+  assert.equal((await blocked)[0].state,'DEFERRED_MEMORY');
+});

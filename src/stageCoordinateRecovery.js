@@ -1,0 +1,146 @@
+import {WMS_OFFICIAL_ROUND_SOURCE} from './stageWmsOfficialRound.js';
+import {FRESHON_JSON_WMS_SOURCE} from './stageFreshonWmsDispatch.js';
+import {recoveryCustomerCode,runCoordinateRecoveryBatch} from './opsmapCoordinateRecoveryQueue.js';
+import {recentOperationsCenters} from './stageRecentOperations.js';
+import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
+
+const oneDay=86_400_000, kst=9*3600_000;
+const dayAt=at=>new Date(at).toISOString().slice(0,10);
+const existingPoint=row=>row.verifiedLocation?.addressHash===row.addressHash?row.verifiedLocation:null;
+const publishError=code=>Object.assign(Error(code),{code});
+
+function keyedStops(edition){
+  const byCode=new Map();
+  for(const {vehicle,details} of edition.vehicles)for(const {customerCode,addressHash} of details){
+    if(recoveryCustomerCode(customerCode)!==customerCode)continue;
+    const stop={vehicle,addressHash};
+    byCode.set(customerCode,byCode.has(customerCode)?null:stop);
+  }
+  return byCode;
+}
+
+export function confirmedRecoveryStops({official,freshon}, date){
+  if(official?.source!==WMS_OFFICIAL_ROUND_SOURCE||official.date!==date||official.center!=='osan'||
+      official.sourceComplete!==true)throw publishError('COORDINATE_WMS_UNVERIFIED');
+  const day=edition=>Math.floor((Date.parse(edition.observedAt)+kst)/oneDay);
+  const alternate=freshon?.source===FRESHON_JSON_WMS_SOURCE&&freshon.date===date&&freshon.center==='osan'&&
+      freshon.sourceComplete===true&&day(freshon)===day(official)?keyedStops(freshon):new Map();
+  const output=[];
+  for(const [customerCode,value] of keyedStops(official)){
+    if(value?.vehicle==='미배정')continue;
+    const other=alternate.get(customerCode);
+    const sameVehicle=Boolean(value&&other&&value.vehicle===other.vehicle);
+    if(!value) {
+      output.push({customerCode,date,center:'osan',finalized:true,deliveryAddressHash:null});
+      continue;
+    }
+    const own=syncHash(value.addressHash)?value.addressHash:null;
+    // Monetary mismatches cannot resolve or disprove the delivery address.
+    // A conflict between the two independently signed address claims is held.
+    const supplemented=sameVehicle&&syncHash(other.addressHash)?other.addressHash:null;
+    output.push({customerCode,date,center:'osan',finalized:true,
+      deliveryAddressHash:own&&supplemented&&own!==supplemented?null:own||supplemented});
+  }
+  return output;
+}
+
+export async function runPublishedCoordinateRecovery({
+  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50
+}){
+  const started=now(), kstNow=started+kst;
+  const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
+  const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,async readInputs(old){
+    const recent=old?.archive;
+    const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
+    const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));
+    const observed=new Map(Object.entries(recent?.wms||{}).filter(([date])=>date>=oldest));
+    function visit(scope){
+      if(scope.date<oldest||scope.date>through||!['freshon_orders','wms_dispatch','delivery_admin'].includes(scope.source)||
+          !recentOperationsCenters.includes(scope.centerKey))return;
+      for(const row of scope.rows){
+        if(!['order_confirmed','dispatch_confirmed','delivery_completed'].includes(row.evidence)||
+            recoveryCustomerCode(row.customerCode)!==row.customerCode)continue;
+        const key=scope.centerKey+':'+row.customerCode;
+        if((active.get(key)||'')<scope.date)active.set(key,scope.date);
+      }
+      if(active.size>90_000)throw publishError('COORDINATE_ACTIVITY_SCOPE');
+    }
+    let historyVersion=recent?.historyVersion;
+    if(!syncHash(historyVersion)){
+      archives.history++;
+      const initial=await history.scanCoordinateHistory(visit);
+      if(!syncHash(initial?.version))throw publishError('COORDINATE_HISTORY_UNAVAILABLE');
+      historyVersion=initial.version;
+    }
+    for(const date of [dayAt(kstNow-2*oneDay),dayAt(kstNow-oneDay)]){
+      const daily=date+':day';
+      if(!scopes.has(daily)){
+        archives.operationsDay++;
+        const rows=await history.readDay(date);
+        for(const scope of rows||[])visit(scope);
+        if(rows)scopes.add(daily);
+      }
+      for(const centerKey of recentOperationsCenters)for(const source of ['freshon_orders','delivery_admin']){
+        const id=[date,centerKey,source].join(':');
+        if(scopes.has(id))continue;
+        archives.operationsScope++;
+        const saved=await history.readCoordinateScope({date,centerKey,source});
+        if(saved?.evidence)visit(saved.evidence);
+        if(saved)scopes.add(id);
+      }
+    }
+    for(const date of [dayAt(kstNow-oneDay),through,dayAt(kstNow+oneDay)]){
+      archives.wmsIndex++;
+      const release=await wms.coordinateEvidenceVersion(date);
+      if(!release||observed.get(date)?.version===release.version)continue;
+      archives.wmsRelease++;
+      const stops=confirmedRecoveryStops(await release.read(),date);
+      observed.set(date,{version:release.version,stops});
+    }
+    archives.registry++;
+    const registry=await national.read();
+    if(!syncHash(registry?.ref?.version)||!Array.isArray(registry.rows)||registry.rows.length>30_000)
+      throw publishError('COORDINATE_REGISTRY_UNAVAILABLE');
+
+    let baseline=recent?.baseline;
+    if (baselineVersion&&baseline?.version!==baselineVersion) {
+      archives.baseline++;
+      baseline={version:baselineVersion,points:await readBaselinePoints()};
+    }
+    const allBindings={}, stores=[], currentPoints=new Map();
+    const dated=[...observed.values()].flatMap(set=>set.stops);
+    const datedCodes=new Set(dated.map(row=>row.customerCode));
+    for(const row of registry.rows){
+      if(row.lifecycle!=='ACTIVE'||recoveryCustomerCode(row.customerCode)!==row.customerCode||
+          coordinateAddressHash(row.basicAddress)!==row.addressHash)continue;
+      allBindings[row.customerCode]=row.addressHash;
+      const previousPoint=baseline?.points[row.customerCode];
+      const point=existingPoint(row);
+      const locatedInBaseline=previousPoint?.[0]===row.addressHash;
+      if(point||locatedInBaseline)currentPoints.set(row.customerCode,{center:row.centerGroup,hash:row.addressHash});
+      const alreadyProtected=previousPoint?.[1]===true;
+      const previous=recent?.allBindings?.[row.customerCode];
+      const previousCandidate=old?.bindings?.[row.customerCode];
+      if(!active.has(row.centerGroup+':'+row.customerCode)&&!datedCodes.has(row.customerCode)&&
+          !previousCandidate&&(!recent||previous===row.addressHash))continue;
+      const coordinates=point??(locatedInBaseline?{lat:previousPoint[2],lng:previousPoint[3]}:null);
+      stores.push({...row,...(coordinates?{lat:coordinates.lat,lng:coordinates.lng}:{}),
+        ...(alreadyProtected&&{manualProtected:true}),currentAddressHash:row.addressHash,
+        ...(previous&&previous!==row.addressHash&&!coordinates&&{addressChanged:true})});
+    }
+    const missing=({customerCode,center,deliveryAddressHash})=>{
+      const point=currentPoints.get(customerCode);
+      return point?.center!==center||point.hash!==deliveryAddressHash;
+    };
+    const deliveries=dated.filter(missing);
+    for(const entry of observed.values())entry.stops=entry.stops.filter(missing);
+    return {stores,deliveries,registryVersion:registry.ref.version,
+      dispatchVersion:syncDigest([...observed].map(([date,entry])=>[date,entry.version]).sort()),
+      complete:true,evidenceVersion,
+      archiveCheckpoint:{historyVersion,scopes:[...scopes].sort(),activity:Object.fromEntries(active),
+        allBindings,wms:Object.fromEntries(observed),...(baseline&&{baseline})}};
+  }});
+  return {result,archives,elapsedMs:Math.max(0,now()-started),peakRss:process.resourceUsage().maxRSS*1024,providerCalls:0};
+}

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHmac} from 'node:crypto';
-import {once} from 'node:events';
+import {EventEmitter,once} from 'node:events';
+import {PassThrough} from 'node:stream';
 import {mkdtemp,readFile,rmdir,unlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -386,4 +387,41 @@ test('the restarted collector signs only the unfinished fixed task and keeps the
   assert(!events.some(event=>event.job==='wms'&&event.state==='PUBLISHED'));
   const last=files.get('fixed-master-daily-v1/primary-jobs-'+date+'.json').value;
   assert.deepEqual(last.jobs.map(job=>[job.kind,job.attempts]),[['postal',1],['fixed',2],['wms',1]]);
+});
+
+test('signed morning receipt preempts coordinate background without changing the official queue', {timeout:5000},async t=>{
+  const {store,files}=privateStore(),seen=new EventEmitter(),children=[];
+  let memory=150;
+  const app=createOpsmapCollectorApp({env:{...fixtureEnv,OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED:'1'},
+    now:()=>morning,openJobStore:()=>store,measureMemory:async()=>memoryMiB(memory),
+    readRegistry:()=>()=>assert.fail('blocked official worker must not load the register'),
+    fetchImpl:()=>assert.fail('test must not contact a provider'),
+    log(line){
+      const value=JSON.parse(line);
+      if(value.component==='opsmap-coordinate-recovery')seen.emit('result',value);
+    },
+    launch(_executable,args){
+      assert.match(args.at(-1),/run-stage-coordinate-recovery\.mjs$/);
+      const child=new EventEmitter();
+      child.stdout=new PassThrough();
+      child.kill=()=>queueMicrotask(()=>child.emit('close',null));
+      children.push(child);
+      queueMicrotask(()=>seen.emit('launched'));
+      return child;
+    }});
+  const server=app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+  const launched=once(seen,'launched');
+  app.emit('opsmap-stage-listening');
+  await launched;
+  memory=350;
+  const finished=once(seen,'result');
+  const response=await fetch('http://127.0.0.1:'+server.address().port+OPSMAP_SCHEDULED_ROUTE,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(sign(morning))});
+  assert.equal(response.status,202);
+  assert.equal((await finished)[0].reason,'OFFICIAL_WORK');
+  const queued=files.get('fixed-master-daily-v1/primary-jobs-'+date+'.json').value;
+  assert.deepEqual(queued.jobs.map(job=>job.kind),['fixed','recent','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
+  assert.equal(children.length,1);
 });

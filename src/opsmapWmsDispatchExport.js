@@ -348,6 +348,16 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
   };
   read.dates=Object.keys(manifest??{}).filter(date=>dayKey.test(date));
   read.verifyWorkbook=verifyWorkbook;
+  read.coordinateEvidenceVersion=async date=>{
+    if(!isStageWmsDay(date))return null;
+    const matches=await seek(date);
+    const official=matches.find(({entry})=>entry.format===WMS_OFFICIAL_ROUND_FORMAT);
+    if(!official)return null;
+    const freshon=matches.find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
+    return {version:official.entry.sha256+':'+(freshon?.entry.sha256||''),
+      async read(){return {official:await readEntry(date,official.entry,official.store),
+        freshon:freshon?await readEntry(date,freshon.entry,freshon.store):null};}};
+  };
   read.addressEvidence=async date=>{
     const candidate=(await seek(date)).find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
     return candidate?readEntry(date,candidate.entry,candidate.store):null;
