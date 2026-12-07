@@ -5,7 +5,7 @@
   const stage = primary || location.origin === 'https://freshon-admin-stage-preview-template.onrender.com';
   const preloadedScripts = new Set([...document.querySelectorAll('link[data-map-staff-preload]')].map(link => link.getAttribute('href')));
   let session = null, epoch = 0, timer = null, booted = false, booting = null, lastActivityCheck = 0, checking = null, checkingOwner = -1, confirming = null, confirmingOwner = -1, signingOut = null, logoutRequired = false;
-  let recoveryTimer = null, initialSnapshot;
+  let recoveryTimer = null, initialSnapshot, loggingIn = false;
   const requests = new Set(), purges = new Set();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('map-staff-session') : null;
   const entry = document.createElement('section'); entry.id = 'mapStaffEntry';
@@ -97,7 +97,13 @@
     // A map401 during bootstrap must not await its own enclosing check().
     if (confirming && confirmingOwner===epoch) return confirming;
     const owner=epoch;confirmingOwner=owner;
-    confirming=auth('session', activity ? {headers:{'x-map-staff-activity':'1'}} : {}).finally(()=>{if(confirmingOwner===owner)confirming=null;});
+    const request = () => auth('session', activity ? {headers:{'x-map-staff-activity':'1'}} : {});
+    confirming=request().catch(async error=>{
+      if(!primary||owner!==epoch||logoutRequired||![500,502,503,504].includes(error.status))throw error;
+      await new Promise(resolve=>setTimeout(resolve,400));
+      if(owner!==epoch||logoutRequired)throw error;
+      return request();
+    }).finally(()=>{if(confirmingOwner===owner)confirming=null;});
     return confirming;
   }
   async function loadData(owner) {
@@ -230,19 +236,19 @@
     } finally { if (booting === attempt) booting = null; }
   }
   async function check({activity = false, retryOnce = true} = {}) {
-    if (logoutRequired) return null;
+    if (logoutRequired || loggingIn) return null;
     if (checking && checkingOwner===epoch) return checking;
     const owner = epoch;
     checkingOwner=owner;
     checking = (async () => {
       try {
         const value = await confirmSession(activity);
-        if (owner !== epoch) return null;
+        if (owner !== epoch || loggingIn) return null;
         if (!value.authenticated) { await revoke(value.reason === 'SESSION_UNAVAILABLE' ? '서버 재시작 또는 세션 종료로 다시 로그인이 필요합니다.' : '직원 로그인 후 지도를 사용할 수 있습니다.'); return null; }
         if (session) { deadline(value); return session; }
         await accept(value); return session;
       } catch (error) {
-        if (owner === epoch) await unavailable(error,retryOnce);
+        if (owner === epoch && !loggingIn) await unavailable(error,retryOnce);
         return null;
       } finally { if(checkingOwner===owner)checking = null; }
     })();
@@ -315,7 +321,9 @@
   };
   form.addEventListener('submit', async event => {
     event.preventDefault(); if (submit.disabled || booting || logoutRequired) return;
-    submit.disabled = true; const owner = epoch;
+    submit.disabled = true; loggingIn = true; const owner = ++epoch;
+    initialSnapshot?.controller.abort(); initialSnapshot = null;
+    message.textContent = '직원 인증을 확인하고 있습니다.';
     let body = JSON.stringify({ id: account.value, password: password.value }); password.value = '';
     try {
       const value = await auth('login', { method: 'POST', body }); body = '';
@@ -329,7 +337,7 @@
           : error.status === 403 && error.code === 'ORIGIN_REJECTED' ? '현재 접속 주소에서 로그인을 허용하지 않습니다. 직원용 지도 주소를 확인해 주세요.'
           : error.status >= 500 ? '로그인 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'
             : '로그인 응답을 확인하지 못했습니다. 연결 상태를 확인한 후 다시 시도해 주세요.';
-    } finally { body = ''; password.value = ''; if (!session && !logoutRequired) submit.disabled = false; }
+    } finally { loggingIn = false; body = ''; password.value = ''; if (!session && !logoutRequired) submit.disabled = false; }
   });
   for (const name of ['pointerdown', 'keydown', 'wheel', 'touchstart']) document.addEventListener(name, event => {
     if (session && event.isTrusted && Date.now()-lastActivityCheck>=ACTIVITY_THROTTLE_MS) { lastActivityCheck=Date.now();void check({activity:true}); }

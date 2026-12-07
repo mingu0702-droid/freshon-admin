@@ -126,3 +126,44 @@ test('passive startup overlaps repository and session reads without passing a pe
  await revoked;
  assert.equal(await startup,null);
 });
+
+test('production replaces a session after one transient CAS failure and preserves other sessions',async()=>{
+  const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'synthetic-only',
+    OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43)};
+  const concurrent=createProductionStaffSessionStore({env,fetchImpl:g.fetch});
+  const old='a'.repeat(64),next='b'.repeat(64),other='c'.repeat(64),fp='d'.repeat(64);
+  const session={expiresAt:Date.now()+60_000,idleExpiresAt:Date.now()+30_000};
+  await concurrent.set(old,session,fp);
+  let puts=0;
+  const writer=createProductionStaffSessionStore({env,fetchImpl:async(url,options)=>{
+    if(options.method==='PUT'&&++puts===1)await concurrent.set(other,session,fp);
+    return g.fetch(url,options);
+  }});
+  assert.equal(await writer.replace(old,next,session,fp),true);
+  assert.equal(puts,2);
+  assert.equal(await writer.get(old,fp),null);
+  assert.deepEqual(await writer.get(next,fp),session);
+  assert.deepEqual(await writer.get(other,fp),session);
+});
+
+test('production checks for an already committed replacement after a lost response',async()=>{
+  const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'synthetic-only',
+    OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43)};
+  const old='a'.repeat(64),next='b'.repeat(64),fp='d'.repeat(64);
+  const session={expiresAt:Date.now()+60_000,idleExpiresAt:Date.now()+30_000};
+  await createProductionStaffSessionStore({env,fetchImpl:g.fetch}).set(old,session,fp);
+  let puts=0,failProof=false;
+  const writer=createProductionStaffSessionStore({env,fetchImpl:async(url,options)=>{
+    if(failProof&&!url.includes('/contents/')){
+      failProof=false;return new Response('{}',{status:503});
+    }
+    const result=await g.fetch(url,options);
+    if(options.method==='PUT'){puts++;return new Response('{}',{status:503});}
+    return result;
+  }});
+  assert.equal(await writer.replace(old,next,session,fp),true);
+  assert.equal(puts,1);
+  assert.equal(await writer.get(old,fp),null);
+  failProof=true;
+  assert.deepEqual(await writer.get(next,fp),session);
+});
