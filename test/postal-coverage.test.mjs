@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { gzipSync, inflateRawSync } from 'node:zlib';
 import express from 'express';
-import { applyPostalAssignmentReview, classifyPostalZone, createScope, encodePostalTileResponse,
+import { applyPostalAssignmentReview, classifyPostalZone, createPostalRuntime, createScope, encodePostalTileResponse,
   POSTAL_DENSITY_HIGH } from '../src/shadowCoverage/postal.js';
 import { mountPostalCoverage } from '../src/shadowCoverage/postalRoutes.js';
 import { datesFor } from '../src/shadowCoverage/coverageFiles.js';
@@ -355,6 +359,53 @@ test('postal history rejects customer identifiers in the request URL', async t =
     assert.equal(rejected.status, 400);
     assert.deepEqual(await rejected.json(), { ok:false, error:'POSTAL_QUERY_INVALID' });
   }
+});
+
+test('WMS reads share the verified assignment index and reject stale generations without reading overview data',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'postal-assignment-runtime-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const sha=data=>createHash('sha256').update(data).digest('hex');
+  const areas=Buffer.alloc(POSTAL_AREA_BYTES);
+  areas.writeUInt32LE(1234);
+  const tiers=Object.fromEntries(['national','regional','detail'].map(tier=>[tier,[{
+    id:tier+'-0-0-0',box:zone.bbox,count:1,rawBytes:64,bytes:40,sha256:'d'.repeat(64)
+  }]]));
+  const manifest=Buffer.from(JSON.stringify({schema:'opsmap-postal-geometry-v1',count:1,source:{url:'https://fixture.test'},
+    areas:{sha256:sha(areas),bytes:areas.length},tiers}));
+  const generation='a'.repeat(64),catalog='b'.repeat(64),boundary=sha(manifest),asOf='2026-12-07';
+  const empty=[0,0,0,0],centers={all:[],osan:[],yeongnam:[],honam:[]};
+  const periods=Object.fromEntries([30,60,90].map(days=>[days,{start:datesFor(asOf,days)[0],end:asOf,
+    observed:centers,unverified:centers,missing:[],recorded:empty,unplaced:empty,unplacedBoundary:empty,
+    complete:0,unavailableCodes:[[],[],[],[]],unidentified:0,rows:[],states:[],
+    statusSummary:{confirmedNewActive:0,newUnknown:0,held:0,newZero:0}}]));
+  const compressed=gzipSync(JSON.stringify({schema:'opsmap-postal-release-v1',generation,catalog,boundary,asOf,
+    sourceObservedAt:asOf+'T10:00:00Z',stores:[['S1234',1234,true,0],['S5678',1234,true,0]],periods}));
+  const release=sha(compressed);
+  const review=Buffer.from(JSON.stringify({schema:'opsmap-postal-assignment-review-v1',generation,boundary,release,
+    previousMismatch:['S5678'],unresolved:[],addressMismatch:[]}));
+  await Promise.all([writeFile(join(folder,'postal-release.json.gz'),compressed),writeFile(join(folder,'postal-assignment-review.json'),review)]);
+  let reads=0,head=generation;
+  const runtime=createPostalRuntime({appRoot:process.cwd(),boundarySha256:boundary,releaseSha256:release,reviewSha256:sha(review),
+    readPublication:()=>({index:{sha256:head,catalog:{sha256:catalog},asOf}}),
+    assetSource:{config:{generation},assignments:()=>{
+      reads++;
+      return {directory:folder,review:folder,manifest,areas};
+    },base:()=>assert.fail('The cold WMS lookup does not need overview packs')},
+    readCurrentRegistration:{dispatchPostcodes({registry,hasArea,hasLegacyCode}){
+      assert.equal(hasArea(1234),true);
+      assert.equal(hasLegacyCode('S1234'),true);
+      return {registryVersion:registry,postcodes:new Map([['S1234','01234']])};
+    }}
+  });
+  const timing={};
+  const [daily,overlap]=await Promise.all([runtime.dispatchPostcodes(['S1234','S5678','S9999'],generation,timing),
+    runtime.dispatchOverlapPostcodes({generation,registry:'c'.repeat(64)})]);
+  assert.deepEqual(daily,new Map([['S1234','01234']]));
+  assert.deepEqual(overlap.postcodes,daily);
+  assert.equal(reads,1);
+  assert(Number.isFinite(timing.wmsPostalAssets));
+  head='d'.repeat(64);
+  await assert.rejects(runtime.dispatchPostcodes(['S1234'],generation),/POSTAL_GENERATION_MISMATCH/);
 });
 
 test('supplemental postal registration route is opt-in and session-protected', async t => {

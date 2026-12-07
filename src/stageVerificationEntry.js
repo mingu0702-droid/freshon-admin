@@ -44,7 +44,7 @@ import {createCoverageStatusReader} from './shadowCoverage/storeStatus.js';
 import {createStageDatedDeliveryReader} from './stageDatedDelivery.js';
 import {createOpsmapDispatchReferenceReader,mountOpsmapDispatchReference} from './opsmapDispatchReference.js';
 import {createDispatchPostalEvidenceReader,createOpsmapDispatchOverlapsReader,dedicatedWmsCustomerCodes} from './opsmapDispatchOverlaps.js';
-import {createStageWmsDispatchExportReader} from './opsmapWmsDispatchExport.js';
+import {createStageWmsDispatchExportReader,measureWms} from './opsmapWmsDispatchExport.js';
 import {createStageDriverContacts} from './stageDriverContacts.js';
 import {createCharterRateReader,mountCharterRates,readOsanCharterRateSheet} from './opsmapCharterRates.js';
 import {configuredCharterArchive,configuredStageCharterValidation,mountCharterOwnerPublish} from './opsmapCharterPrivateArchive.js';
@@ -914,7 +914,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           readRetainedDated:readDatedDelivery.readRetained,
           retainedDatedDates:readDatedDelivery.retainedDates,
           readWmsExport,
-          readPostcodes:(codes,generation)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation) : null,
+          readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,
         });
         const readDispatchOverlaps=createOpsmapDispatchOverlapsReader({
           getPublication(){
@@ -928,9 +928,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           readDedicatedCodes:async date=>dedicatedWmsCustomerCodes(await readWmsExport(date),date),
           readPostalEvidence:createDispatchPostalEvidenceReader({env:stage,appRoot:coverageAppRoot})
         });
-        const readOverlaps=async scope=>{
-          if(!validation.active())await readScheduleRegistry();
-          return readDispatchOverlaps(scope);
+        const readOverlaps=async (scope,timing)=>{
+          if(!validation.active())await measureWms(timing,'overlapPublicationRestore',readScheduleRegistry);
+          return readDispatchOverlaps(scope,timing);
         };
         mountOpsmapDispatchReference(router,{requireStaff,read,readOverlaps,today,onDay:({date,route,amounts})=>{
           if (!(readWmsExport.hasVerifiedSource?.(date)??readWmsExport.dates?.includes(date))) return;

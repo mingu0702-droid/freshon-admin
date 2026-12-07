@@ -7,6 +7,7 @@ import {opsmapArchiveSite} from './stageScope.js';
 import {isStageWmsDay} from './stageWmsExportIndex.js';
 import {fixedDeliveryWeekdays} from '../public/opsmap/fixed-delivery-weekdays.mjs';
 import {isDedicatedDispatchVehicle} from '../public/opsmap/dispatch-reference-dedicated.mjs';
+import {measureWms} from './opsmapWmsDispatchExport.js';
 
 const contract='opsmap-dispatch-overlaps-v1';
 const center='osan';
@@ -102,11 +103,12 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
   let saved,lastFixed;
   const pending=new Map();
 
-  async function build(date) {
+  async function build(date,timing) {
     const publication=getPublication?.();
     const postalGeneration=postalGenerationFor(publication);
     if(!hash.test(postalGeneration||''))throw unavailable();
-    const registry=await readRegistry?.();
+    const daily=date&&readDedicatedCodes?measureWms(timing,'overlapDedicated',()=>readDedicatedCodes(date)).catch(()=>null):null;
+    const registry=await measureWms(timing,'overlapRegistry',()=>readRegistry?.());
     const registryVersion=registry?.ref?.version;
     if(!hash.test(registryVersion||'')||!Array.isArray(registry.rows)||registry.rows.length>maxRows)throw unavailable();
     const rows=registry.rows.filter(row=>row.lifecycle==='ACTIVE'&&row.centerGroup===center);
@@ -114,10 +116,10 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
     if(!rows.length||registryCodes.size!==rows.length||[...registryCodes].some(code=>!customer.test(code)))throw unavailable();
     const previousFixed=lastFixed;
     const [fixed,postal,evidence,dayDedicatedCodes]=await Promise.all([
-      readFixed?.([...registryCodes],previousFixed?.transferVersion),
-      readPostcodes?.({registry:registryVersion,generation:postalGeneration}),
-      readPostalEvidence?.(registry),
-      date&&readDedicatedCodes?Promise.resolve().then(()=>readDedicatedCodes(date)).catch(()=>null):null
+      measureWms(timing,'overlapFixed',()=>readFixed?.([...registryCodes],previousFixed?.transferVersion)),
+      measureWms(timing,'overlapPostcodes',()=>readPostcodes?.({registry:registryVersion,generation:postalGeneration})),
+      measureWms(timing,'overlapPostalEvidence',()=>readPostalEvidence?.(registry)),
+      daily
     ]);
     if(getPublication()!==publication)throw changed();
     if(postal?.registryVersion!==registryVersion||!(postal?.postcodes instanceof Map)||
@@ -136,8 +138,12 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
     const dayCodesVersion=digest([...new Set(dayCodes)].sort());
     if(saved?.registry===registry&&saved.publication===publication&&saved.fixed===fixedData&&
         saved.postcodes===postal.postcodes&&saved.evidence===evidence&&saved.date===date&&
-        saved.dayCodesVersion===dayCodesVersion)return saved.value;
+        saved.dayCodesVersion===dayCodesVersion){
+      if(timing)timing.overlapModelReuse=0;
+      return saved.value;
+    }
 
+    const joinStarted=performance.now();
     const fixedRows=new Map(fixedData.data.map(row=>[row.customerCode,row]));
     if(fixedRows.size!==registryCodes.size||[...registryCodes].some(code=>!fixedRows.has(code)))throw unavailable();
     const counts={registeredStores:rows.length,verifiedFixedStores:0,verifiedPostalStores:0,eligibleStores:0};
@@ -182,13 +188,20 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
     const value={...meta,excludedCustomerCodes,candidates:details.map(({stores,...summary})=>summary),
       details:new Map(details.map(item=>[item.postalCode,item]))};
     saved={registry,publication,fixed:fixedData,postcodes:postal.postcodes,evidence,date,dayCodesVersion,value};
+    if(timing)timing.overlapProject=performance.now()-joinStarted;
     return value;
   }
 
-  return async ({postalCode,version,date}={})=>{
+  return async ({postalCode,version,date}={},timing)=>{
     if(date!==undefined&&!isStageWmsDay(date))throw unavailable();
-    if(!pending.has(date))pending.set(date,build(date).finally(()=>{pending.delete(date);}));
-    const {details,candidates,excludedCustomerCodes,...meta}=await pending.get(date);
+    const existing=pending.get(date);
+    let job;
+    if(existing)job=measureWms(timing,'overlapInFlight',()=>existing);
+    else {
+      job=build(date,timing).finally(()=>{pending.delete(date);});
+      pending.set(date,job);
+    }
+    const {details,candidates,excludedCustomerCodes,...meta}=await job;
     if(postalCode===undefined)return {...meta,candidates,excludedCustomerCodes};
     if(version!==meta.version)throw changed();
     const candidate=details.get(postalCode);
@@ -198,7 +211,10 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
 }
 
 export function mountOpsmapDispatchOverlaps(app,{requireStaff,read,today=todayKorea}) {
-  app.get('/api/map-phase2b/private/dispatch-reference-overlaps',requireStaff,async(req,res)=>{
+  // The mounted map gate still checks the durable session before the read and
+  // just before sending the response. An independent mount needs both checks.
+  const withOverlapStaff=(req,res,next)=>res.locals.staffReadResponseGuard===true?next():requireStaff(req,res,next);
+  app.get('/api/map-phase2b/private/dispatch-reference-overlaps',withOverlapStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie');
     const query=new URLSearchParams(req.originalUrl.split('?').slice(1).join('?'));
     const postalCode=query.get('postalCode')??undefined, version=query.get('version')??undefined, date=query.get('date')??undefined;
@@ -210,14 +226,14 @@ export function mountOpsmapDispatchOverlaps(app,{requireStaff,read,today=todayKo
       return res.status(400).json({error:'DISPATCH_OVERLAPS_QUERY_INVALID'});
     }
     try {
-      const result=await read({postalCode,version,date});
+      const result=await read({postalCode,version,date},res.locals.staffTiming);
       if(res.destroyed||res.writableEnded)return;
-      return requireStaff(req,res,()=>res.json(result));
+      return withOverlapStaff(req,res,()=>res.json(result));
     } catch(error) {
       if(res.destroyed||res.writableEnded)return;
       const known=error?.message==='DISPATCH_OVERLAPS_VERSION_CHANGED'||
         error?.message==='DISPATCH_OVERLAPS_NOT_FOUND';
-      return requireStaff(req,res,()=>res.status(known?error.status:503)
+      return withOverlapStaff(req,res,()=>res.status(known?error.status:503)
         .json({state:'UNAVAILABLE',error:known?error.message:'DISPATCH_OVERLAPS_UNAVAILABLE'}));
     }
   });

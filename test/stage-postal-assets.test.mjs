@@ -17,8 +17,8 @@ const names = {
   history: ['details-index.json.gz', 'customer-history.bin']
 };
 
-function archive(pack, paths) {
-  const bodies = paths.map(name => Buffer.from(`${pack}/${name}`));
+function archive(pack, paths, files={}) {
+  const bodies = paths.map(name => files[name] ?? Buffer.from(`${pack}/${name}`));
   const header = Buffer.from(JSON.stringify({ schema: 1, pack, files: paths.map((name, at) => ({
     name, bytes: bodies[at].length, sha256: sha(bodies[at])
   })) }));
@@ -151,5 +151,53 @@ test('unsupported and corrupted ranges fail closed and permit the original verif
     assert.equal(ranges,1);
     assert.deepEqual(await readFile(join(await assets.tiles('detail'),names.detail[0])),bytes);
     assert.equal(packs,1);
+  }
+});
+
+test('WMS assignment ranges authenticate both exact files and do not fetch the overview pack',async t=>{
+  const {tmp,env,blobs}=await fixture(t);
+  const areas=Buffer.alloc(144,7);
+  const manifest=Buffer.from(JSON.stringify({areas:{bytes:areas.length,sha256:sha(areas)}}));
+  blobs.core=archive('core',names.core,{
+    'geometry/manifest.json':manifest,
+    'geometry/areas.bin':areas,
+    'overview/overview-tiles.gz':Buffer.alloc(80_000,4)
+  });
+  const config=JSON.parse(env.OPSMAP_SHADOW_POSTAL_REMOTE_CONFIG);
+  config.boundary=sha(manifest);
+  config.packs.core={bytes:blobs.core.length,sha256:sha(blobs.core)};
+  env.OPSMAP_SHADOW_POSTAL_REMOTE_CONFIG=JSON.stringify(config);
+  for(const corrupt of [false,true]){
+    const calls=[];
+    const source=createStagePostalAssets({env,tempRoot:tmp,log:()=>{},fetchImpl:async(url,options)=>{
+      const parsed=new URL(url),pack=parsed.pathname.split('/').at(-1).split('.')[0],blob=blobs[pack];
+      const range=options.headers.Range;
+      calls.push({pack,range});
+      if(!range)return new Response(blob);
+      assert.equal(parsed.hostname,'raw.githubusercontent.com');
+      const [,start,end]=range.match(/^bytes=(\d+)-(\d+)$/).map(Number);
+      const data=Buffer.from(blob.subarray(start,end+1));
+      if(corrupt&&start)data[0]^=0xff;
+      return new Response(data,{status:206,headers:{
+        'Content-Range':`bytes ${start}-${end}/${blob.length}`,'Content-Length':data.length
+      }});
+    }});
+    const [first,second]=await Promise.all([source.assignments(),source.assignments()]);
+    assert.deepEqual(first,second);
+    assert.equal(calls.filter(x=>x.pack==='core'&&x.range).length,2);
+    assert.equal(calls.filter(x=>x.pack==='release').length,1);
+    if(corrupt){
+      assert.equal(calls.filter(x=>x.pack==='core'&&!x.range).length,1);
+      assert.equal(first.manifest,undefined);
+      assert.deepEqual(await readFile(join(first.geometry,'areas.bin')),areas);
+    }else{
+      assert.equal(calls.filter(x=>x.pack==='core'&&!x.range).length,0);
+      assert.deepEqual(first.manifest,manifest);
+      assert.deepEqual(first.areas,areas);
+      assert.equal(first.geometry,undefined);
+      const full=await source.base();
+      assert.equal(full.directory,first.directory);
+      assert.equal(calls.filter(x=>x.pack==='core'&&!x.range).length,1);
+    }
   }
 });

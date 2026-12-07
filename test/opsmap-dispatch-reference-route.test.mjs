@@ -303,7 +303,8 @@ test('the full production middleware validates the durable session twice and tim
   const app=express();
   const origin='https://staff-fixture.test';
   const lease=new Map();
-  let validations=0,reads=0;
+  const validationOptions=[];
+  let reads=0,revokeDuringRead=false;
   const password='synthetic-wms-test-password';
   const env={MAP_STAFF_ID:'fixture',MAP_STAFF_PASSWORD_HASH:await createStaffPasswordHash(password),
     MAP_STAFF_SESSION_SECRET:'m'.repeat(43),MAP_STAFF_ORIGIN:origin,OPSMAP_STAGE_VERIFY_ONLY:'1'};
@@ -311,15 +312,21 @@ test('the full production middleware validates the durable session twice and tim
   read.day=(_date,timing)=>{
     reads++;
     timing.wmsProject=1;
-    if(reads===2)lease.clear();
+    if(revokeDuringRead)lease.clear();
     return {date};
   };
+  const readOverlaps=async (query,timing)=>{
+    reads++;
+    timing.overlapPostcodes=2;
+    if(revokeDuringRead)lease.clear();
+    return query.date;
+  };
   mountProductionMapApi(app,{authOptions:{env,sessionStore:{
-    async get(key){validations++;return lease.get(key);},
+    async get(key,_fingerprint,options){validationOptions.push(options);return lease.get(key);},
     async set(key,value){lease.set(key,value);}
   }},previewEnabled:()=>true,requireView:(_req,_res,next)=>next(),phase2bKstDate:()=>date,
     callHub:async()=>assert.fail('No external API call is needed'),
-    mountPrivateExtensions:({requireStaff})=>mountOpsmapDispatchReference(app,{requireStaff,read,today:()=>date})});
+    mountPrivateExtensions:({requireStaff})=>mountOpsmapDispatchReference(app,{requireStaff,read,readOverlaps,today:()=>date})});
   const listener=app.listen(0,'127.0.0.1');
   await once(listener,'listening');
   t.after(()=>new Promise(resolve=>listener.close(resolve)));
@@ -328,14 +335,23 @@ test('the full production middleware validates the durable session twice and tim
     body:JSON.stringify({id:'fixture',password})});
   assert.equal(login.status,200);
   const options={headers:{origin,cookie:login.headers.get('set-cookie').split(';')[0]}};
-  const endpoint=base+'/private/dispatch-reference-day?date='+date;
-  const success=await fetch(endpoint,options);
+  const day=base+'/private/dispatch-reference-day?date='+date;
+  const overlap=base+'/private/dispatch-reference-overlaps?date='+date;
+  const success=await fetch(day,options);
   assert.deepEqual(await success.json(),{date});
   assert.match(success.headers.get('server-timing'),/session;dur=[\d.]+.*wmsProject;dur=1.00/);
   assert.match(success.headers.get('x-app-uptime-ms'),/^\d+$/);
-  assert.equal(validations,2);
-  const revoked=await fetch(endpoint,options);
+  assert.equal(validationOptions.length,2);
+  const candidates=await fetch(overlap,options);
+  assert.equal(await candidates.json(),date);
+  assert.match(candidates.headers.get('server-timing'),/session;dur=[\d.]+.*overlapPostcodes;dur=2.00/);
+  assert.equal(validationOptions.length,4);
+  assert(validationOptions.every(value=>value.parallelContents===true && value.parallelValidation===false));
+  revokeDuringRead=true;
+  const revoked=await fetch(overlap,options);
   assert.equal(revoked.status,401);
   assert.deepEqual(await revoked.json(),{error:'STAFF_LOGIN_REQUIRED'});
-  assert.equal(validations,4);
+  assert.equal(validationOptions.length,6);
+  assert.equal((await fetch(day,options)).status,401);
+  assert.equal(reads,3);
 });

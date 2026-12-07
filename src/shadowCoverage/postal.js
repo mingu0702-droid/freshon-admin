@@ -294,7 +294,7 @@ export function createScope(release, codes, areas, days, center, totalAreas) {
 export function createPostalRuntime({ directory, boundarySha256, releaseSha256, appRoot, readDirectory, readPublication, detailsDirectory, detailsIndexSha256, readFixed, readOperations, readConfirmedDispatch, readCurrentRegistration,
   overviewDirectory, overviewSha256, reviewDirectory, reviewSha256, assetSource,
   now = Date.now } = {}) {
-  let loaded, loadFlight, indexFlight, resolvedIndex, indexChecked = 0, scope, bulk = 0;
+  let loaded, loadFlight, assignments, assignmentFlight, indexFlight, resolvedIndex, indexChecked = 0, scope, bulk = 0;
   let storeDetails;
   let operationsLedger, operationsEnd, operationsScopes = new Map();
   let confirmedVersion;
@@ -305,10 +305,10 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
   const detailGeometryLimit = 4 * 1024 * 1024;
   let tileBytes = 0, reads = 0, detailGeometryBytes = 0;
 
-  async function assets() {
-    if (loaded) return loaded;
-    if (!loadFlight) loadFlight = (async () => {
-      const remote = await assetSource?.base();
+  async function assignmentAssets(full=false) {
+    if (assignments) return assignments;
+    if (!assignmentFlight) assignmentFlight = (async () => {
+      const remote = await (!full && assetSource?.assignments ? assetSource.assignments() : assetSource?.base());
       const rootDirectory = remote?.directory ?? directory;
       const reviewRoot = remote?.review ?? reviewDirectory;
       if (!isAbsolute(rootDirectory || '') || !sha.test(boundarySha256 || '') || !sha.test(releaseSha256 || '')) {
@@ -316,8 +316,11 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       }
       if (!isAbsolute(reviewRoot || '') || !sha.test(reviewSha256 || '')) throw Error('POSTAL_ASSIGNMENT_REVIEW_UNCONFIGURED');
       const root = await privateCoverageDirectory(rootDirectory, appRoot);
-      const geometry = remote ? await privateCoverageDirectory(remote.geometry, appRoot) : join(root, 'geometry');
-      const manifest = JSON.parse(await verifiedRead(join(geometry, 'manifest.json'), boundarySha256, 1024 * 1024));
+      const geometry = remote?.geometry ? await privateCoverageDirectory(remote.geometry, appRoot) :
+        !remote ? join(root,'geometry') : null;
+      const manifestBytes = remote?.manifest ?? await verifiedRead(join(geometry,'manifest.json'),boundarySha256,1024 * 1024);
+      if (remote?.manifest) requireValid(manifestBytes.length <= 1024 * 1024 && hash(manifestBytes) === boundarySha256);
+      const manifest = JSON.parse(manifestBytes);
       requireValid(manifest.schema === 'opsmap-postal-geometry-v1' && Number.isInteger(manifest.count) &&
         manifest.count > 0 && manifest.count <= 50000 &&
         typeof manifest.source?.url === 'string' && manifest.source.url.startsWith('https://') &&
@@ -337,17 +340,33 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         }
         requireValid(count === manifest.count);
       }
-      const [areas, compressed, overview, review] = await Promise.all([
-        verifiedRead(join(geometry,'areas.bin'),manifest.areas.sha256,manifest.areas.bytes,manifest.areas.bytes),
+      if (remote?.areas) requireValid(remote.areas.length === manifest.areas.bytes && hash(remote.areas) === manifest.areas.sha256);
+      const [areas, compressed, review, overview] = await Promise.all([
+        remote?.areas ?? verifiedRead(join(geometry,'areas.bin'),manifest.areas.sha256,manifest.areas.bytes,manifest.areas.bytes),
         verifiedRead(join(root,'postal-release.json.gz'),releaseSha256,1024 * 1024),
-        openOverview(remote?.overview ?? overviewDirectory,overviewSha256,appRoot,boundarySha256,tiles),
         privateCoverageDirectory(reviewRoot,appRoot)
           .then(folder => verifiedRead(join(folder,'postal-assignment-review.json'),reviewSha256,512 * 1024))
           .then(JSON.parse).catch(() => { throw Error('POSTAL_ASSIGNMENT_REVIEW_INVALID'); }),
+        full ? openOverview(remote?.overview ?? overviewDirectory,overviewSha256,appRoot,boundarySha256,tiles) : undefined,
       ]);
       const release = JSON.parse(await gunzip(compressed, { maxOutputLength: maxReleaseBytes }));
       const codes = applyPostalAssignmentReview(review,release,releaseSha256,checkRelease(release,boundarySha256,areas));
-      return loaded = { manifest, tiles, areas, release, codes, geometry, overview };
+      return assignments = { manifest,tiles,areas,release,codes,geometry,overviewFolder:remote?.overview,...(full&&{overview}) };
+    })().finally(() => { assignmentFlight = null; });
+    return assignmentFlight;
+  }
+
+  async function assets() {
+    if (loaded) return loaded;
+    if (!loadFlight) loadFlight = (async () => {
+      const opened = await assignmentAssets(true);
+      // WMS can use the narrow asset read, while the coverage map still opens
+      // the full approved overview. Both paths keep the same assignment index.
+      const remote = assetSource?.assignments && !opened.geometry ? await assetSource.base() : null;
+      const geometry = remote ? await privateCoverageDirectory(remote.geometry,appRoot) : opened.geometry;
+      const overview = Object.hasOwn(opened,'overview') ? opened.overview :
+        await openOverview(remote?.overview ?? opened.overviewFolder ?? overviewDirectory,overviewSha256,appRoot,boundarySha256,opened.tiles);
+      return loaded = Object.assign(opened,{geometry,overview});
     })().finally(() => { loadFlight = null; });
     return loadFlight;
   }
@@ -370,11 +389,12 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
     return indexFlight;
   }
 
-  async function verifiedRelease(expected, timing) {
+  async function verifiedRelease(expected, timing, assignmentsOnly=false) {
+    if (!assetSource && !isAbsolute(directory || '')) throw Error('POSTAL_DATA_UNCONFIGURED');
     const started = performance.now();
     const publication = activeIndex();
     if (assetSource && (await publication).index.sha256 !== assetSource.config.generation) throw Error('POSTAL_GENERATION_MISMATCH');
-    const [opened, { index }] = await Promise.all([assets(), publication]);
+    const [opened, { index }] = await Promise.all([assignmentsOnly ? assignmentAssets() : assets(), publication]);
     if (timing) timing.postal_source = performance.now() - started;
     const { release } = opened;
     if (expected && expected !== index.sha256) throw Error('COVERAGE_GENERATION_CHANGED');
@@ -688,14 +708,16 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       return {...data,generation};
     },
     async dispatchOverlapPostcodes({generation,registry}) {
-      const opened=await verifiedRelease(generation);
+      const opened=await verifiedRelease(generation,undefined,true);
       const data=await readCurrentRegistration?.dispatchPostcodes?.({registry,...currentRegistrationSource(opened)});
       const {index}=await activeIndex();
       if(index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
       return data;
     },
-    async dispatchPostcodes(customerCodes,generation) {
-      const {codes} = await verifiedRelease(generation);
+    async dispatchPostcodes(customerCodes,generation,timing) {
+      const started=performance.now();
+      const {codes} = await verifiedRelease(generation,undefined,true);
+      if(timing)timing.wmsPostalAssets=performance.now()-started;
       const result = new Map();
       for (const code of customerCodes) {
         const match = codes.get(code);

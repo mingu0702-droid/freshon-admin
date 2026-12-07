@@ -150,8 +150,9 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const started = performance.now();
     // Ordinary/background map reads do not manufacture employee activity.
     // Only the explicit same-origin activity check below renews the idle lease.
-    const mapStartup=req.method==='GET'&&req.path==='/api/map-phase2b/private/map-startup';
-    let session;try{session=await readSession(req,false,mapStartup);}catch(error){return storeUnavailable(res,error);}
+    const parallelContents=req.method==='GET'&&['/api/map-phase2b/private/map-startup',
+      '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps'].includes(req.path);
+    let session;try{session=await readSession(req,false,parallelContents);}catch(error){return storeUnavailable(res,error);}
     addStaffTiming(res, 'session', performance.now() - started);
     if (!session) return res.status(401).json({ error: 'STAFF_LOGIN_REQUIRED' });
     res.locals.sensitiveAuthenticated = true;

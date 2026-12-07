@@ -125,7 +125,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
         row.addressHash&&publication?.registry?.get(row.customerCode)?.addressHash===row.addressHash).map(row=>row.customerCode)))]);
       const needsPostcodes=codes.length>0&&readPostcodes&&publication?.postalGeneration;
       const postcodes=needsPostcodes
-        ? await measureWms(timing,'wmsPostcodes',()=>readPostcodes(codes,publication.postalGeneration)).catch(()=>null)
+        ? await measureWms(timing,'wmsPostcodes',()=>readPostcodes(codes,publication.postalGeneration,timing)).catch(()=>null)
         : null;
       let completion;
       if(includeCompleted){

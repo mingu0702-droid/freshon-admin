@@ -111,7 +111,7 @@ export function createStagePostalAssets({ env = process.env, fetchImpl = fetch, 
   if (!token || key.length !== 32 || key.toString('base64') !== encodedKey) throw Error('POSTAL_ASSET_CONFIG');
   const installed = new Map(), pending = new Map(), retryAfter = new Map();
   const layouts = new WeakMap();
-  let temporary, remoteRetryAfter = 0;
+  let temporary, remoteRetryAfter = 0, assignmentCore;
   let rangeRetryAfter = 0;
   const request = name => fetchImpl(dataUrl + name + '?ref=' + config.ref, { method: 'GET', redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw+json', 'Accept-Encoding': 'identity' },
@@ -194,35 +194,84 @@ export function createStagePostalAssets({ env = process.env, fetchImpl = fetch, 
     return layouts.get(tiles);
   }
 
+  async function archiveRange(pack, start, length, signal=AbortSignal.timeout(5_000)) {
+    const end = start + length - 1;
+    const expected = 'bytes ' + start + '-' + end + '/' + config.packs[pack].bytes;
+    const response = await fetchImpl(rawDataUrl + config.ref + '/opsmap-stage/postal-v1/' + pack + '.bin', {
+      method:'GET', redirect:'error', signal,
+      headers:{ Authorization:'Bearer ' + token, 'Accept-Encoding':'identity', Range:'bytes=' + start + '-' + end }
+    });
+    if (response.status !== 206 || response.headers.get('content-range') !== expected ||
+        Number(response.headers.get('content-length')) !== length || !response.body) {
+      await response.body?.cancel();
+      throw Error('POSTAL_ASSET_RANGE_UNAVAILABLE');
+    }
+    const bytes = Buffer.allocUnsafe(length);
+    let offset = 0;
+    for await (const chunk of response.body) {
+      if (offset + chunk.length > bytes.length) throw Error('POSTAL_ASSET_RANGE_INVALID');
+      bytes.set(chunk,offset);
+      offset += chunk.length;
+    }
+    if (offset !== length) throw Error('POSTAL_ASSET_RANGE_INVALID');
+    return bytes;
+  }
+
+  async function readAssignmentCore() {
+    const full = async () => {
+      const core = await read('core');
+      return {geometry:join(core,'geometry'),overview:join(core,'overview')};
+    };
+    if (installed.has('core') || pending.has('core') || now() < remoteRetryAfter) {
+      return full();
+    }
+    const started = performance.now();
+    try {
+      // The header describes offsets only. Independently pinned hashes prove the
+      // returned manifest and area index; the overview archive is never needed.
+      const total = config.packs.core.bytes;
+      const signal=AbortSignal.timeout(2_500);
+      const prefix = await archiveRange('core',0,Math.min(total,1024),signal);
+      const size = prefix.readUInt32LE(0);
+      if (!size || size + 4 > prefix.length) throw Error('POSTAL_ASSET_FORMAT');
+      const header = JSON.parse(prefix.subarray(4,4 + size).toString('utf8'));
+      if (header.schema !== 1 || header.pack !== 'core') throw Error('POSTAL_ASSET_FORMAT');
+      const start = 4 + size;
+      checkFiles('core',header.files,total - start);
+      const [manifestFile,areasFile] = header.files;
+      if (manifestFile.name !== 'geometry/manifest.json' || manifestFile.sha256 !== config.boundary ||
+          areasFile.name !== 'geometry/areas.bin' || manifestFile.bytes > MiB || areasFile.bytes > 2 * MiB) {
+        throw Error('POSTAL_ASSET_FORMAT');
+      }
+      const length = manifestFile.bytes + areasFile.bytes;
+      const data = await archiveRange('core',start,length,signal);
+      const manifest = data.subarray(0,manifestFile.bytes);
+      const areas = data.subarray(manifestFile.bytes);
+      if (hash(manifest) !== config.boundary) throw Error('POSTAL_ASSET_INTEGRITY');
+      const expectedAreas = JSON.parse(manifest.toString('utf8')).areas;
+      if (expectedAreas?.bytes !== areas.length || expectedAreas.sha256 !== areasFile.sha256 ||
+          hash(areas) !== expectedAreas.sha256) throw Error('POSTAL_ASSET_INTEGRITY');
+      log({component:'opsmap-postal-assignment-range', bytes:prefix.length + data.length,
+        ms:Math.round(performance.now() - started)});
+      return {manifest,areas};
+    } catch {
+      log({component:'opsmap-postal-assignment-range',state:'FULL_PACK_FALLBACK'});
+      return full();
+    }
+  }
+
   async function viewportTile(tile, tiles) {
     const pack = tile.id.split('-',1)[0];
     if (!geometryPacks.has(pack) || installed.has(pack) || pending.has(pack) ||
         now() < Math.max(rangeRetryAfter,remoteRetryAfter)) return null;
     const range = geometryLayout(pack,tiles)?.get(tile.id + '.gz');
     if (!range || range.bytes !== tile.bytes || range.sha256 !== tile.sha256) return null;
-    const end = range.start + range.bytes - 1;
-    const expected = 'bytes ' + range.start + '-' + end + '/' + config.packs[pack].bytes;
     const started = performance.now();
     try {
-      const response = await fetchImpl(rawDataUrl + config.ref + '/opsmap-stage/postal-v1/' + pack + '.bin', {
-        method:'GET', redirect:'error', signal:AbortSignal.timeout(5_000),
-        headers:{ Authorization:'Bearer ' + token, 'Accept-Encoding':'identity', Range:'bytes=' + range.start + '-' + end }
-      });
-      if (response.status !== 206 || response.headers.get('content-range') !== expected ||
-          Number(response.headers.get('content-length')) !== range.bytes || !response.body) {
-        await response.body?.cancel();
-        throw Error('POSTAL_TILE_RANGE_UNAVAILABLE');
-      }
-      const bytes = Buffer.allocUnsafe(range.bytes);
-      let offset = 0;
-      for await (const chunk of response.body) {
-        if (offset + chunk.length > bytes.length) throw Error('POSTAL_TILE_RANGE_INVALID');
-        bytes.set(chunk,offset);
-        offset += chunk.length;
-      }
+      const bytes = await archiveRange(pack,range.start,range.bytes);
       // Offsets are calculated from the pinned archive layout. The approved
       // boundary manifest proves the returned tile before it can reach staff.
-      if (offset !== bytes.length || hash(bytes) !== tile.sha256) throw Error('POSTAL_ASSET_INTEGRITY');
+      if (hash(bytes) !== tile.sha256) throw Error('POSTAL_ASSET_INTEGRITY');
       log({ component:'opsmap-postal-viewport-range', pack, bytes:bytes.length, ms:Math.round(performance.now() - started) });
       return bytes;
     } catch {
@@ -263,6 +312,13 @@ export function createStagePostalAssets({ env = process.env, fetchImpl = fetch, 
     async base() {
       const [core, release] = await Promise.all([read('core'), read('release')]);
       return { directory: release, geometry: join(core, 'geometry'), overview: join(core, 'overview'), review: release };
+    },
+    async assignments() {
+      // Keep only the in-flight transfer here. The postal runtime owns the one
+      // validated area/index copy after installation.
+      assignmentCore ??= readAssignmentCore().finally(() => { assignmentCore = null; });
+      const [core,release] = await Promise.all([assignmentCore,read('release')]);
+      return {...core,directory:release,review:release};
     },
     tiles: tier => read(tier),
     viewportTile,
