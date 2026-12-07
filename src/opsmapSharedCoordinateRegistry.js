@@ -63,16 +63,15 @@ export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPu
     const rows = base.rows.map(row => {
       const {customerCode, addressHash, basicAddress} = row;
       if (row.lifecycle !== 'ACTIVE' || !centers.has(row.centerGroup) || row.verifiedLocation ||
-          !syncHash(addressHash) || coordinateAddressHash(basicAddress) !== addressHash ||
-          customerCode === 'S191541' || protectedCodes?.has(customerCode) ||
+          !syncHash(addressHash) || customerCode === 'S191541' || protectedCodes?.has(customerCode) ||
           snapshotBindings.get(customerCode) === addressHash) return row;
       const existing = registry?.get(customerCode);
       if (existing?.coordinateSource === 'MANUAL_PIN' || existing?.proof?.coordinateSource === 'MANUAL_PIN' ||
           unresolved(existing) || existing?.addressHash === addressHash && hasFixedCoordinatePoint(existing)) return row;
       const point = resolver.get(customerCode, addressHash);
       const kind = restoredKinds.get(point?.coordinateSource);
-      if (!kind || point.evidenceSource !== 'OFFICIAL_ADDRESS_DATA' && point.evidenceSource !== 'OFFICIAL_PARCEL_DATA')
-        return row;
+      if (!kind || coordinateAddressHash(basicAddress) !== addressHash ||
+          point.evidenceSource !== 'OFFICIAL_ADDRESS_DATA' && point.evidenceSource !== 'OFFICIAL_PARCEL_DATA') return row;
       const verifiedLocation = {addressHash, lat:point.lat, lng:point.lng, kind};
       added.push([customerCode, verifiedLocation]);
       return {...row, verifiedLocation, coordinateRecoverySource:recoveredSource};
