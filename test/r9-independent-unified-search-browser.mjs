@@ -204,6 +204,40 @@ try{
   await persisted?.close();
   fs.rmSync(profile,{recursive:true,force:true,maxRetries:3});
  }
+ for(const width of [1440,390]){
+  await page.setViewportSize({width,height:900});
+  await page.evaluate(()=>{
+   KAKAO_MAP_CONFIG.allowExternalAddressLookup=true;
+   KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
+   window.fixtureAdministrativeCalls=[];
+   window.kakaoGeocoder={serverProxy:true,addressSearch(query,callback,{mode}){
+    window.fixtureAdministrativeCalls.push({query,mode});
+    if(mode!=='interactive-place')return callback([], 'ZERO_RESULT');
+    if(query==='울진')return callback([], 'OK',{resolution:{kind:'ADMINISTRATIVE_CHOICES',areas:[
+     {name:'울진군',label:'경상북도 울진군'}, {name:'울진읍',label:'경상북도 울진군 울진읍'}
+    ]}});
+    if(query==='경상북도 울진군 울진읍')return callback([
+     {place_name:'울진읍사무소',address_name:'경북 울진군 울진읍 읍내리 21',x:'129.4',y:'36.99'}
+    ], 'OK',{resolution:{kind:'ADMINISTRATIVE_OFFICE',area:query}});
+    callback([], 'ZERO_RESULT');
+   }};
+  });
+  await search('울진');
+  const candidates=page.locator('#results [data-address-candidate]');
+  await candidates.nth(1).waitFor({state:'visible'});
+  check(`administrative ambiguity at ${width} keeps both parent labels and creates no map marker`,
+   await candidates.count()===2&&await candidates.nth(1).innerText().then(t=>t.includes('경상북도 울진군 울진읍'))&&
+   !await virtual()&&await page.locator('[aria-label^="지도에서 위치 후보"]').count()===0);
+  await page.screenshot({path:path.join(output,`administrative-choices-${width}.png`)});
+  await candidates.nth(1).click();
+  await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.coordinateSource==='KAKAO_ADMINISTRATIVE_REFERENCE');
+  check(`selected administrative office at ${width} is marked as a reference`,
+   await page.locator('[data-search-temporary-pin][aria-label^="행정기관 대표 위치"]').count()===1&&
+   await page.locator('.newAreaTemporaryPanel').innerText().then(t=>t.includes('행정구역 대표 위치'))&&
+   await page.evaluate(()=>window.fixtureAdministrativeCalls.length===2&&MapUiLocalBridge.navigationStores().length===5));
+  await page.screenshot({path:path.join(output,`administrative-reference-${width}.png`)});
+  await page.locator('#clearQuery').click();
+ }
  check('no JavaScript errors',errors.length===0);
  const result={scope:'LOCAL_BROWSER_SYNTHETIC_SDK_AND_CUSTOMERS_NOT_PRODUCTION',pass:checks.length,fail:0,checks,externalRequests:external.length,sourceWrites:0,geocodeCalls:0,searchCalls,errors};fs.writeFileSync(path.join(output,'RESULT.json'),JSON.stringify(result,null,2));console.log(JSON.stringify(result));
 }catch(error){await page?.screenshot({path:path.join(output,'failure.png')});const state=await page?.evaluate(()=>({status:document.querySelector('#searchState')?.textContent,pending:document.querySelector('#map')?.getAttribute('data-search-position-pending'),clicks:window.fixtureMapClicks,clickListeners:window.MapUiLocalBridge?.state.map?.listeners?.click?.length,virtual:window.MapUiLocalBridge?.state.virtual,searchOwner:window.MapUiLocalBridge?.state.searchRequestId,addressOwner:window.MapUiLocalBridge?.state.addressRequestId}));console.error(JSON.stringify({completed:checks,errors,external,state}));throw error;}
