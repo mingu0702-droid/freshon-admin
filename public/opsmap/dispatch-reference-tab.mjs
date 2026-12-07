@@ -9,7 +9,7 @@ if (tabs && sidebar && bridge) {
   const comparisonEnabled=bridge.isStagePreview?.()===true;
   const openFromLink=comparisonEnabled&&requestedReview==='compare';
   const tab=document.createElement('button');
-  Object.assign(tab,{id:'modeDispatchReference',className:'tab',type:'button',textContent:'배차 참고'});
+  Object.assign(tab,{id:'modeDispatchReference',className:'tab',type:'button',textContent:'WMS'});
   tab.setAttribute('aria-pressed','false');
   tab.setAttribute('aria-controls','dispatchReference');
 
@@ -83,16 +83,16 @@ if (tabs && sidebar && bridge) {
   }
 
   tab.onclick=async ()=>{
-    if (opening||previous||!session()||!desktop.matches) return;
+    if (opening||previous||!session()) return;
     const attempt=opening={};
     tab.setAttribute('aria-busy','true');
     try {
       if (!feature) {
         stylesheet ||= Object.assign(document.createElement('link'),{
-          rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261126-roster-rows',import.meta.url),
+          rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261208-wms-view',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
-        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261205-dedicated-overlaps');
+        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261208-wms-view');
         if (opening!==attempt||!session()) return;
         const createReview=comparisonEnabled?(await import('./dispatch-reference-review.mjs?v=20261126-v4-readable')).createDispatchScreenReview:null;
         if (opening!==attempt||!session()) return;
@@ -104,13 +104,13 @@ if (tabs && sidebar && bridge) {
       previous=[...tabs.querySelectorAll('button[aria-pressed="true"]')];
       for (const button of previous) button.setAttribute('aria-pressed','false');
       document.body.classList.add('dispatch-reference-open');
-      tab.textContent='배차 참고';
+      tab.textContent='WMS';
       tab.setAttribute('aria-pressed','true');
       feature.open();
     } catch {
       if (opening===attempt) {
         close();
-        tab.textContent='배차 참고 다시 열기';
+        tab.textContent='WMS 다시 열기';
       }
     } finally {
       if (opening===attempt) {
@@ -132,9 +132,9 @@ if (tabs && sidebar && bridge) {
   });
   let openedReview=false;
   function sync() {
-    if (session()&&desktop.matches) {
+    if (session()) {
       if (!tab.isConnected) tabs.append(tab);
-      if(openFromLink&&!openedReview){openedReview=true;requestAnimationFrame(()=>tab.click());}
+      if(openFromLink&&desktop.matches&&!openedReview){openedReview=true;requestAnimationFrame(()=>tab.click());}
     } else {
       close();
       tab.remove();

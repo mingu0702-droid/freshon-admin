@@ -17,7 +17,7 @@ const browser=await chromium.launch({channel:'chrome',headless:true});
 const firstPoint={lat:37.5001,lng:127.035,postalCode:'01234',coordinateVerified:true};
 const secondPoint={lat:37.50113,lng:127.035,postalCode:'01234',coordinateVerified:true};
 const row=(vehicle,customerCode,customerName,point)=>({vehicle,customerCode,customerName,...point});
-const data={contract:'opsmap-dispatch-reference-v1',date:day,center:'osan',route:{state:'VERIFIED',source:'WMS_CONFIRMED_DISPATCH_EXPORT',rows:[
+const data={contract:'opsmap-dispatch-reference-v1',date:day,center:'osan',route:{state:'VERIFIED',source:'WMS_CONFIRMED_DISPATCH_EXPORT',observedAt:'2026-11-22T10:00:00.000Z',rows:[
   row('101','S1','첫째 매장',firstPoint), row('101','S3','같은 건물 매장',firstPoint),
   row('208','S2','둘째 매장',secondPoint), row('208','S4','다른 지역 매장',{...secondPoint,lat:37.52,postalCode:'01235'}),
   row('303','S5','다른 호차 매장',{...firstPoint,lat:37.5005,lng:127.036}),

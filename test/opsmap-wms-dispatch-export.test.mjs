@@ -142,7 +142,7 @@ test('the same-day export reconciles published totals and preserves per-vehicle 
   const projection=projectOpsmapWmsDispatch(result,registry,new Map([['S91001','01234'],['S91002','55555']]));
   assert.equal(projection.route.unassigned,1);
   assert.equal(projection.route.rows.length,2);
-  assert.deepEqual(projection.route.rows[0],{customerCode:'S91001',vehicle:'101',customerName:'합성 매장',deliveryArea:'경기 오산시',postalCode:'01234',
+  assert.deepEqual(projection.route.rows[0],{customerCode:'S91001',vehicle:'101',customerName:'합성 매장',address,deliveryArea:'경기 오산시',postalCode:'01234',
     lat:37.1,lng:127.1,coordinateVerified:true,registryMatched:true});
   assert.equal(projection.route.rows[1].deliveryArea,null);
   assert.equal(projection.route.rows[1].postalCode,null);
@@ -155,7 +155,8 @@ test('the same-day export reconciles published totals and preserves per-vehicle 
     {vehicle:'미배정',deliveryCount:1,waypointCount:null,uniqueCustomerCount:1,locatedCustomerCount:0},
   ]);
   const body=JSON.stringify(projection);
-  for(const hidden of [address,'fixture driver private','55555','addressHash','가려진 매장']) assert(!body.includes(hidden));
+  for(const hidden of ['fixture driver private','55555','addressHash','가려진 매장']) assert(!body.includes(hidden));
+  assert.equal(projection.route.rows[1].address,undefined);
 });
 
 test('a matched current address supplies only the district, even without a verified pin',()=>{
@@ -610,6 +611,8 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   const pairedDay=await pairProjection(pairDate);
   assert.equal(pairedDay.amounts.vehicles[0].waypointCount,1);
   assert.equal(pairedDay.route.observedAt,pairedDay.amounts.observedAt);
+  assert.equal(pairedDay.route.roundId,pairedDay.amounts.roundId);
+  assert.equal(pairedDay.route.roundId,archivePair.roundId);
   const pairedView=createDispatchReference(pairedDay,[],pairDate);
   assert.equal(pairedView.wmsScopeComplete,true);
   assert.equal(pairedView.vehicles.get('101').waypointCount,1);

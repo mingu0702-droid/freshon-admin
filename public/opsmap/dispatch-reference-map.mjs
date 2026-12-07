@@ -1,6 +1,6 @@
-import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261205-dedicated-overlaps';
+import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-view';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
-import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261205-dedicated-overlaps';
+import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261208-wms-view';
 
 const meters = km => Number.isFinite(km) ? new Intl.NumberFormat('ko-KR').format(Math.round(km*1000))+'m' : '미확인';
 const sourceClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',
@@ -20,14 +20,15 @@ export function nearestDispatchStop(stop, target) {
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const color = {primary:'#1767d4', secondary:'#dc6714', overlap:'#008f85', overview:'#1767d4'};
+const vehicleLabel=code=>/^\d+$/.test(code||'')?code+'호':code||'미확인';
 
 export function mountDispatchReference({workspace, sidebar, bridge, readDay, readPeriod, readOutline, readOverlaps, screenReview}) {
   const controls = document.createElement('details');
   controls.className='dispatch-controls';
   controls.id='dispatchReference';
   controls.hidden=true;
-  controls.setAttribute('aria-label','오산 배차 참고 조건');
-  controls.innerHTML=`<summary>오산 배차 조건</summary>
+  controls.setAttribute('aria-label','오산 WMS 조회 조건');
+  controls.innerHTML=`<summary>오산 WMS 조회</summary>
     <form class="dispatch-date">
       <label class="dispatch-mode">조회 방식<select name="mode"><option value="day">날짜별 배차</option><option value="period">기간별 분석</option></select></label>
       <label><span data-date-label>배송일</span><input name="date" type="date" required></label><button type="submit">조회</button>
@@ -70,6 +71,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     fleetSummary=$('.dispatch-fleet-summary'), fleetList=$('.dispatch-fleet-list');
   const mapNode=workspace.querySelector('#map');
   const mapReset=workspace.querySelector('#mapReset');
+  const pinCard=document.createElement('article');
+  pinCard.className='dispatch-pin-card';
+  pinCard.hidden=true;
+  pinCard.setAttribute('aria-label','WMS 배송 매장 상세');
+  mapNode.parentElement.append(pinCard);
   const board=readOverlaps&&mountDispatchV4({left:choices,right:detail,readOverlaps,selectRoute:chooseBoardRoute,
     selectCandidate:applyBoardOverlap,onOverlapEvidence:useOverlapEvidence});
   const mapLegend=board?document.createElement('aside'):null;
@@ -79,7 +85,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     mapLegend.setAttribute('aria-label','배차 지도 범례');
     mapLegend.innerHTML='<strong></strong><span data-overlap-key="inside">해당 우편번호 배송</span>'+
       '<span data-overlap-key="outside">다른 우편번호 배송</span><span data-overlap-key="registered">기준호차 등록 위치</span>'+
-      '<span data-overlap-key="unknown" hidden>우편번호 미확인 배송</span>';
+      '<span data-overlap-key="unknown" hidden>우편번호 미확인 배송</span><small data-outline-state role="status"></small>';
     mapNode.parentElement.append(mapLegend);
   }
   const compareControl=document.createElement('label');
@@ -92,7 +98,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     populateDayVehicles(primary.value,compareSelect.value);
     updateRoutes();
   };
-  const observer=new ResizeObserver(queueMarkers);
+  const observer=new ResizeObserver(()=>{queueMarkers();queuePinCard();});
   let active=false, model, routes, comparisons, selection, selectedPostcodes=[], markerRows=[], request, outlineRequest, frame;
   let deliveryRows=[], boardPostal=null, lastBoardFit=null;
   let period, analysis, chosenArea, choicesPostcodes=[];
@@ -100,6 +106,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   let repeatedCustomers=new Map();
   const additionalVehicles=new Set();
   let markerMap, markers=new Map(), polygons=[], polygonBounds=new Map();
+  const outlineCache=new Map();
+  let pinCardFrame=null, pinCardMembers=null, lastVerifiedDay=null;
   let transferKeys=new Set();
   let savedView=null,reviewLine=null,reviewLineKey=null;
   const isOpen=()=>active&&!controls.hidden;
@@ -120,6 +128,66 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   }
   const map=()=>bridge.state.map;
   const sdk=()=>window.kakao?.maps;
+
+  function positionPinCard() {
+    pinCardFrame=null;
+    if(pinCard.hidden||!selection?.point||!map()?.getProjection())return;
+    const {lat,lng}=selection.point;
+    const pixel=map().getProjection().containerPointFromCoords(new (sdk().LatLng)(lat,lng));
+    const width=mapNode.clientWidth,height=mapNode.clientHeight;
+    const cardWidth=pinCard.offsetWidth,cardHeight=pinCard.offsetHeight;
+    pinCard.style.visibility=pixel.x<0||pixel.x>width||pixel.y<0||pixel.y>height?'hidden':'visible';
+    const left=Math.max(8,Math.min(width-cardWidth-8,pixel.x-cardWidth/2));
+    const above=pixel.y-cardHeight-46;
+    pinCard.style.left=left+'px';
+    pinCard.style.top=Math.max(8,Math.min(height-cardHeight-8,above>=8?above:pixel.y+13))+'px';
+  }
+
+  function queuePinCard() {
+    if(!pinCard.hidden&&pinCardFrame===null)pinCardFrame=requestAnimationFrame(positionPinCard);
+  }
+
+  function renderPinCard() {
+    if(!boardMode()||!selection?.point){pinCard.hidden=true;return;}
+    const stop=selection;
+    const registered=stop.dispatchRole==='registered';
+    const route=registered?null:model?.vehicles.get(stop.vehicle);
+    const schedule=bridge.dispatchReferenceSchedule?.(stop.customerCode);
+    const knownDays=schedule?.days?.join(' ')||'미확인';
+    const cycle=schedule?.days?.length
+      ?(schedule.status==='VERIFIED'?'주 '+schedule.days.length+'회':'확인 주 '+schedule.days.length+'회 · 일부 미확인')
+      :schedule?.status==='NO_DELIVERY'?'배정 없음':'미확인';
+    const facts=[
+      ['고객코드',stop.customerCode],['주소',stop.address||
+        (registered?bridge.dispatchReferenceRegisteredAddress?.(stop.customerCode,stop.point):null)||'미확인'],
+      ['조회일 확정호차',route&&model.routeVerified?vehicleLabel(stop.vehicle):'미확인'],
+      ['현재 기준호차',schedule?.stale?'이전 확인 '+vehicleLabel(schedule.vehicle):vehicleLabel(schedule?.vehicle||
+        (registered?stop.vehicle:bridge.dispatchReferenceFixedVehicle?.(stop.customerCode)))],
+      ['배송금액',route?.displayAmounts?.has(stop.customerCode)?money(route.displayAmounts.get(stop.customerCode)):'미확인'],
+      ['우편번호',stop.postalCode||'미확인'],
+      ['배송요일',knownDays+(schedule?.stale?' · 이전 확인':'')],
+      ['배송주기',cycle]
+    ];
+    pinCard.innerHTML='<header><h3>'+escape(stop.name||stop.customerName||stop.customerCode)+'</h3>'+
+      '<button type="button" data-pin-close aria-label="매장 상세 닫기">×</button></header>'+
+      (pinCardMembers?.length>1?'<label>같은 위치 매장<select data-pin-member>'+
+        pinCardMembers.map((row,index)=>'<option value="'+index+'"'+(row.dispatchKey===stop.dispatchKey?' selected':'')+'>'+
+          escape((row.name||row.customerName)+' · '+row.customerCode)+'</option>').join('')+'</select></label>':'')+
+      '<dl>'+facts.map(([label,value])=>'<div><dt>'+escape(label)+'</dt><dd>'+escape(value)+'</dd></div>').join('')+'</dl>';
+    pinCard.querySelector('[data-pin-close]').onclick=()=>{
+      const marker=[...markers.values()].find(item=>item.button.getAttribute('aria-pressed')==='true');
+      clearDispatchSelection();renderDetail();queueMarkers();
+      marker?.button.focus({preventScroll:true});
+    };
+    const picker=pinCard.querySelector('[data-pin-member]');
+    if(picker)picker.onchange=()=>selectStop(pinCardMembers[Number(picker.value)],{members:pinCardMembers});
+    pinCard.hidden=false;
+    positionPinCard();
+  }
+
+  pinCard.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){event.stopPropagation();pinCard.querySelector('[data-pin-close]')?.click();}
+  });
 
   function syncComparisonLayout() {
     document.body.toggleAttribute('data-dispatch-v4',isOpen()&&boardMode());
@@ -159,7 +227,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     if (!project || !mapNode) return;
     const points=window.MapViewPolicy.stableClusters(markerRows, row=>project.containerPointFromCoords(
       new (sdk().LatLng)(row.lat,row.lng)), level, '', {width:mapNode.clientWidth,height:mapNode.clientHeight},
-      {mode:'DATE_ROUTE',grouping:level<=5?'locations':'territory',maxMarkers:180,
+      {mode:'DATE_ROUTE',grouping:boardMode()&&(boardPostal||routes?.primary)||level<=5?'locations':'territory',maxMarkers:180,
         ...(comparisonMode()?{sourceVersion:'dispatch-deliveries'}:{})});
     const next=new Map();
     for (const row of points) {
@@ -186,7 +254,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const role=members[0].dispatchRole==='overview'?'overview':mixed?'overlap':members[0].dispatchRole;
     const groupedRoutes=boardMode()&&isGroup&&role==='overview'&&row.clusterKind!=='location'
       ?new Set(members.map(member=>member.vehicle)).size:null;
-    const text=isGroup?String(groupedRoutes??members.length):row.vehicle;
+    const text=isGroup&&!(boardMode()&&routes?.primary&&!mixed)?String(groupedRoutes??members.length):members[0].vehicle;
     const title=isGroup?(groupedRoutes!==null?groupedRoutes+'대 호차 · 확대':members.length+(period?'개 배송 지역':'개 배송 매장')):
       (row.dispatchRole==='registered'?'기준 ':'')+row.vehicle+'호 · '+row.customerName+
       (row.customerCode?' · '+row.customerCode:'');
@@ -199,15 +267,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         } else {
           controls.open=true;
           if(boardMode()) {
-            details.open=true;
-            details.toggleAttribute('data-v4-detail',true);
-            detail.innerHTML='<h3>같은 위치 매장</h3>'+members.map((member,index)=>
-              '<button type="button" data-v4-member="'+index+'">'+escape(member.customerName||member.name)+' · '+
-              escape(member.vehicle)+'</button>').join('');
-            detail.querySelectorAll('[data-v4-member]').forEach(button=>{
-              button.onclick=()=>selectStop(members[Number(button.dataset.v4Member)],{focus:true});
-            });
-            detail.querySelector('button')?.focus({preventScroll:true});
+            selectStop(members[0],{members});
+            pinCard.querySelector('[data-pin-member]')?.focus({preventScroll:true});
           } else if(comparisonMode()) screenReview.showSharedLocation(members);
           else {
             renderStoreList(members);
@@ -233,18 +294,19 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     if (frame===undefined || frame===null) frame=requestAnimationFrame(renderMarkers);
   }
 
-  function fit(points) {
+  function fit(points,{minimumLevel=0,padding=64}={}) {
     const valid=points.filter(Boolean);
     if (!map() || !sdk() || !valid.length) return;
     bridge.setDispatchReferenceMapFit?.(true);
     const {LatLng,LatLngBounds}=sdk();
     if (valid.every(point=>point.lat===valid[0].lat&&point.lng===valid[0].lng)) {
-      map().setLevel(Math.min(map().getLevel(),4));
+      map().setLevel(Math.max(minimumLevel,Math.min(map().getLevel(),4)));
       map().setCenter(new LatLng(valid[0].lat,valid[0].lng));
     } else {
       const bounds=new LatLngBounds();
       for (const {lat,lng} of valid) bounds.extend(new LatLng(lat,lng));
-      map().setBounds(bounds,64,60,64,60);
+      map().setBounds(bounds,padding,padding,padding,padding);
+      if(map().getLevel()<minimumLevel) map().setLevel(minimumLevel);
     }
     queueMarkers();
   }
@@ -267,7 +329,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     if (lastBoardFit?.map===current && lastBoardFit.key===key) return;
     lastBoardFit={map:current,key};
     const [west,south,east,north]=bounds;
-    fit([{lat:south,lng:west},{lat:north,lng:east}]);
+    const yPad=Math.max((north-south)*.2,.0027),xPad=Math.max((east-west)*.2,.0034);
+    const local=markerRows.filter(row=>row.point&&(row.dispatchOverlap==='inside'||(
+      row.dispatchOverlap==='outside'&&row.lat>=south-yPad&&row.lat<=north+yPad&&row.lng>=west-xPad&&row.lng<=east+xPad)));
+    fit([{lat:south-yPad,lng:west-xPad},{lat:north+yPad,lng:east+xPad},...local.map(row=>row.point)],
+      {minimumLevel:4,padding:Math.min(72,Math.round(mapNode.clientWidth*.13))});
   }
 
   const fitRoutes=()=>boardPostal?fitBoardPostal():fit(markerRows.map(row=>row.point));
@@ -281,7 +347,14 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       let count=0;
       for (const code of codes) {
         try {
-          const boundary=await readOutline(code,{signal:controller.signal});
+          let boundary=outlineCache.get(code);
+          if(!boundary){
+            boundary=await readOutline(code,{signal:controller.signal});
+            if(!controller.signal.aborted&&boundary?.rings?.length){
+              if(outlineCache.size>=32)outlineCache.delete(outlineCache.keys().next().value);
+              outlineCache.set(code,boundary);
+            }
+          }
           if (controller.signal.aborted) return;
           if (!boundary?.rings?.length) continue;
           const path=boundary.rings.map(ring=>ring.map(([lng,lat])=>new LatLng(lat,lng)));
@@ -290,7 +363,10 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
           polygon.setMap(map());
           polygons.push({code,polygon});
           polygonBounds.set(code,boundary.box);
-          if (boardPostal===code) fitBoardPostal();
+          if (boardPostal===code){
+            mapLegend.querySelector('[data-outline-state]').textContent='공식 경계 표시';
+            fitBoardPostal();
+          }
           else if (period&&postcode.value===code&&!markerRows.some(row=>row.postalCode===code&&row.point)) {
             const [west,south,east,north]=boundary.box;
             fit([{lat:south,lng:west},{lat:north,lng:east}]);
@@ -302,21 +378,27 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       }
       coverage.textContent=codes.length ? (period?'지도 경계 ':'공통 우편번호 '+codes.length+'곳 · 경계 ')+count+'곳'+
         (count<codes.length?' · 일부 경계 미확인':'') : '';
+      if(!controller.signal.aborted&&boardPostal&&codes.includes(boardPostal)&&!polygonBounds.has(boardPostal))
+        mapLegend.querySelector('[data-outline-state]').textContent='공식 경계 미확인';
     })().finally(()=>{if(outlineRequest===controller)outlineRequest=null;});
   }
 
   function wireMap() {
     const current=map();
     if (!current || !sdk() || current===markerMap) return;
-    if (markerMap) sdk().event.removeListener(markerMap,'idle',queueMarkers);
+    if (markerMap) {
+      sdk().event.removeListener(markerMap,'idle',queueMarkers);
+      sdk().event.removeListener(markerMap,'bounds_changed',queuePinCard);
+    }
     markerMap=current;
     sdk().event.addListener(markerMap,'idle',queueMarkers);
+    sdk().event.addListener(markerMap,'bounds_changed',queuePinCard);
     queueMarkers();
     addOutlines();
     fitRoutes();
   }
 
-  function selectStop(row,{focus=false}={}) {
+  function selectStop(row,{focus=false,members=null}={}) {
     if (row.dispatchSide==='extra'&&primary.value) {
       secondary.value=row.vehicle;
       if (!secondary.value) {
@@ -326,11 +408,13 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       row=markerRows.find(item=>item.dispatchKey===row.dispatchKey)||row;
     }
     selection=row;
+    pinCardMembers=members;
     document.body.classList.remove('dispatch-standard-detail-open');
     document.body.classList.add('dispatch-inspection');
-    const nativeStore=!screenReview&&bridge.selectDispatchReferenceStore(row.customerCode,row.point);
+    const nativeStore=!boardMode()&&!screenReview&&bridge.selectDispatchReferenceStore(row.customerCode,row.point);
     details.open=true;
     renderDetail();
+    renderPinCard();
     if (!nativeStore) detail.querySelector('.dispatch-native-detail')?.remove();
     requestAnimationFrame(()=>{
       if (!isOpen() || selection!==row || !row.point || !map() || !sdk()) return;
@@ -365,9 +449,16 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   function selectedRouteTotals(route) {
     if (!route) return '';
     const summary=route.detailSummary;
-    return '<div class="dispatch-total"><strong>'+escape(route.vehicle)+'호</strong><b>'+(route.amount===null?'금액 미확인':money(route.amount))+
+    const c=route.deliveryCoverage;
+    const counts=c?[
+      '공식 착수 '+(c.officialWaypoints??'미확인'),(model.routeVerified?'실제 배송 매장 ':'확인된 배송 매장 ')+(c.distinctCustomers??'미확인'),
+      '좌표 확인 '+(c.locatedCustomers??'미확인'),'지도 위치 '+(c.distinctLocations??'미확인'),
+      '동일 주소 매장 '+(c.sharedAddressCustomers??'미확인'),'동일 위치 매장 '+(c.sharedLocationCustomers??'미확인'),
+      '좌표 미확인 '+(c.unlocatedCustomers??'미확인')
+    ].join(' · '):'';
+    return '<div class="dispatch-total"><strong>'+escape(vehicleLabel(route.vehicle))+'</strong><b>'+(route.amount===null?'금액 미확인':money(route.amount))+
       '</b><small>'+escape(route.storeCount===null?'배송 매장 수 미확인':route.storeCount+'곳')+
-      ' · '+escape(detailText(summary))+'</small></div>';
+      ' · '+escape(detailText(summary))+'</small>'+(counts?'<small data-route-coverage>'+escape(counts)+'</small>':'')+'</div>';
   }
 
   function gapMessage(source,target,moved) {
@@ -601,11 +692,6 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const showBoardDetails=Boolean(routes?.primary||selection);
     details.toggleAttribute('data-v4-detail',boardMode()&&showBoardDetails);
     compareControl.hidden=!boardMode()||!routes?.primary;
-    if(boardMode()&&selection?.dispatchRole==='registered') {
-      detail.innerHTML='<h3>'+escape(selection.name)+'</h3><p>'+escape(selection.customerCode)+' · '+escape(selection.postalCode)+
-        '</p><p>현재 기준호차 '+escape(selection.vehicle)+'호</p>';
-      return;
-    }
     if (period) return renderPeriodDetail();
     if (comparisonMode()) return screenReview.update({
       model:period?null:model,routes,deliveryRows,zip:model?postcode.value:'',selection,showDistance:showReviewDistance,
@@ -663,15 +749,16 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       ['상대 호차 최근접 매장',closest?closest.stop.name+' · '+closest.stop.customerCode:'미확인'],
       ['직선거리',meters(closest?.km)],['도로거리 · 이동시간','미확인'],
     ];
-    detail.innerHTML=top+'<h3>'+escape(selection.name)+'</h3><dl>'+rows.map(([label,value])=>
+    detail.innerHTML=top+(boardMode()&&selection.point?'':'<h3>'+escape(selection.name)+'</h3><dl>'+rows.map(([label,value])=>
       '<div><dt>'+escape(label)+'</dt><dd>'+escape(value)+'</dd></div>').join('')+'</dl>'+
+      (boardMode()&&!selection.point?'<p>좌표 미확인 · 지도에 표시할 수 없습니다.</p>':''))+
       (target?'<div class="dispatch-simulation"><h3>'+escape(source.vehicle)+'호 → '+escape(target.vehicle)+'호 가상 이관</h3>'+
       (moved?'<p><strong>'+escape(source.vehicle)+'호</strong> '+money(source.amount)+' → <b>'+money(moved.sourceAmount)+'</b> · '+moved.sourceCount+'곳</p>'+
         '<p><strong>'+escape(target.vehicle)+'호</strong> '+money(target.amount)+' → <b>'+money(moved.targetAmount)+'</b> · '+moved.targetCount+'곳</p>'+
         gapMessage(source,target,moved):
         '<p>최근접 500m와 금액 대조가 모두 확인된 매장만 계산합니다.</p>')+
       '<p class="dispatch-review"><strong>검토 필요</strong> · 목표 매출·실제 동선·적재량·배송시간 미확인</p></div>':'')+
-      (selection.point?'<button class="dispatch-native-detail" type="button">현재 매장 상세</button>':'');
+      (!boardMode()&&selection.point?'<button class="dispatch-native-detail" type="button">현재 매장 상세</button>':'');
     const native=detail.querySelector('.dispatch-native-detail');
     if (native) native.onclick=()=>{
       document.body.classList.add('dispatch-standard-detail-open');
@@ -709,6 +796,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   function clearDispatchSelection() {
     const code=selection?.customerCode;
     selection=null;
+    pinCardMembers=null;
+    pinCard.hidden=true;
     if (code&&!screenReview) bridge.clearDispatchReferenceSelection?.(code);
     document.body.classList.remove('dispatch-inspection','dispatch-standard-detail-open');
   }
@@ -740,14 +829,15 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     primary.value=secondary.value=compareSelect.value='';
     routes={primary:null,secondary:null};
     comparisons=null;
-    clearDispatchSelection();
-    clearMarkers();
     const code=candidate.postalCode;
     const changed=boardPostal!==code;
     if(changed){
+      clearDispatchSelection();
+      clearMarkers();
       clearOutlines();
       boardPostal=code;
       lastBoardFit=null;
+      mapLegend.querySelector('[data-outline-state]').textContent='공식 경계 확인 중';
     }
     const storesWithEvidence=candidate.stores??[];
     const colors=new Map(candidate.routes.map(({vehicle})=>[vehicle,dispatchVehicleColor(vehicle)]));
@@ -756,15 +846,15 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const dispatchRoutes=dispatchOverlapVehicles(model);
     const excludedCustomers=board.excludedCustomers();
     markerRows=[];
-    for(const [vehicle,routeColor] of colors) {
-      const route=dispatchRoutes.get(vehicle);
-      if(!route)continue;
+    for(const [vehicle,route] of dispatchRoutes) {
+      const routeColor=colors.get(vehicle)??dispatchVehicleColor(vehicle);
       for(const stop of route.stops) {
         if(excludedCustomers?.has(stop.customerCode))continue;
         const registered=members.get(stop.customerCode)?.point;
         const samePoint=stop.point&&registered&&stop.point.lat===registered.lat&&stop.point.lng===registered.lng;
         const area=stop.postalCode?(stop.postalCode===code?'inside':'outside'):samePoint?'inside':'unknown';
         const inside=area==='inside';
+        if(!inside&&!colors.has(vehicle))continue;
         if(inside&&stop.point)mappedInside.add(vehicle+'|'+stop.customerCode);
         markerRows.push({...stop,lat:stop.point?.lat,lng:stop.point?.lng,customerName:stop.name,vehicle:route.vehicle,
           dispatchKey:route.vehicle+'|'+stop.customerCode,
@@ -788,6 +878,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     fitBoardPostal();
     if(changed)addOutlines();
     renderDetail();
+    if(selection?.point)renderPinCard();
     renderFleet();
     queueMarkers();
   }
@@ -809,7 +900,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     routes={primary:first,secondary:pair?second:null};
     if(boardMode())board.setVehicle(first?.vehicle||'');
     controls.querySelector('summary').textContent=[first,pair?second:null].filter(Boolean)
-      .map(route=>route.vehicle+'호').join(' · ') || '오산 배차 조건';
+      .map(route=>vehicleLabel(route.vehicle)).join(' · ') || '오산 WMS 조회';
     const secondaryComparison=pair?compareDispatchRoutes(model,first.vehicle,second.vehicle,.5):null;
     comparisons=secondaryComparison?{
       primary:compareDispatchRoutes(model,second.vehicle,first.vehicle,.5),
@@ -931,7 +1022,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     additionalVehicles.clear();
     vehicleSearch.value='';
     fleetList.replaceChildren();
-    controls.querySelector('summary').textContent='오산 배차 조건';
+    controls.querySelector('summary').textContent='오산 WMS 조회';
     selectedPostcodes=[];
     choicesPostcodes=[];
     clearMarkers();
@@ -966,13 +1057,33 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         return;
       }
       model=createDispatchReference(value,[],selectedDate);
+      let fallback=false;
+      if(boardMode()&&selectedDate>=today&&!model.wmsScopeComplete){
+        if(!lastVerifiedDay){
+          const previous=new Date(Date.parse(selectedDate)-86400_000).toISOString().slice(0,10);
+          const preceding=await readDay(previous,options).catch(()=>null);
+          if(controller.signal.aborted||!isOpen())return;
+          if(preceding){
+            const candidate=createDispatchReference(preceding,[],previous);
+            if(candidate.wmsScopeComplete)lastVerifiedDay=candidate;
+          }
+        }
+        if(lastVerifiedDay&&lastVerifiedDay.date<selectedDate){
+          model={...lastVerifiedDay};
+          fallback=true;
+        }
+      }
+      if(model.wmsScopeComplete&&(!lastVerifiedDay||lastVerifiedDay.date<=model.date)) lastVerifiedDay=model;
+      if(boardMode()&&model.date!==selectedDate)board.setOverlapDate(model.date);
       model.overlapExcludedCustomers=board?.excludedCustomers();
       board?.setDay(model);
       if (!model.routeVerified && !model.vehicles.size) {
         status.textContent=selectedDate>today?'내일 게시된 확정 배차가 아직 없습니다.':'선택한 배송일의 확정 배차 미확인 · WMS 금액 미확인';
         return;
       }
-      status.textContent=[!model.routeVerified&&'확정 배차 미확인',!model.amountsVerified&&'같은 배송일 WMS 금액 미확인'].filter(Boolean).join(' · ');
+      status.textContent=fallback?selectedDate+' WMS 미확정 · 마지막 공식 게시 '+model.date+' 표시 중':
+        [!model.routeVerified&&'확정 배차 미확인',!model.amountsVerified&&'같은 배송일 WMS 금액 미확인',
+          model.amountsVerified&&!model.wmsScopeComplete&&'공식 회차 완전성 미확인'].filter(Boolean).join(' · ');
       dayVehicles=[...model.vehicles.values()].filter(route=>boardMode()&&model.amountsVerified?
         route.wmsConfirmed&&route.vehicle!=='미배정':route.stops.length).sort((a,b)=>a.vehicle.localeCompare(b.vehicle,'ko',{numeric:true}));
       populateDayVehicles(...(screenReview?[prior[0],'']:prior));
@@ -1021,6 +1132,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       window.addEventListener('map-sdk-ready',wireMap);
       window.addEventListener('map-store-selected',selectFromMap);
       window.addEventListener('map-fixed-master-ready',renderDetail);
+      window.addEventListener('map-fixed-master-ready',renderPinCard);
       wireMap();
       requestAnimationFrame(()=>{if (isOpen()) {map()?.relayout();form.requestSubmit();}});
     },
@@ -1039,8 +1151,16 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       window.removeEventListener('map-sdk-ready',wireMap);
       window.removeEventListener('map-store-selected',selectFromMap);
       window.removeEventListener('map-fixed-master-ready',renderDetail);
-      if (markerMap) sdk()?.event.removeListener(markerMap,'idle',queueMarkers);
+      window.removeEventListener('map-fixed-master-ready',renderPinCard);
+      if (markerMap) {
+        sdk()?.event.removeListener(markerMap,'idle',queueMarkers);
+        sdk()?.event.removeListener(markerMap,'bounds_changed',queuePinCard);
+      }
       markerMap=null;
+      outlineCache.clear();
+      lastVerifiedDay=null;
+      if(pinCardFrame!==null)cancelAnimationFrame(pinCardFrame);
+      pinCardFrame=null;
       if (frame!=null) cancelAnimationFrame(frame);
       frame=null;
       const view=savedView;

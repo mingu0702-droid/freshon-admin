@@ -7104,7 +7104,9 @@
       const pin=button.querySelector('.pin');
       pin?.style.setProperty('--pin',color);
       const text=pin?.querySelector('span') || button.querySelector('.pinNumber');
-      if (text) text.textContent=label;
+      if(text){text.textContent=label;text.classList.add('dispatch-pin-number');}
+      button.dataset.pinLabel=label;
+      button.classList.remove('pinUnassigned');
       button.title=title;
       button.setAttribute('aria-label',title);
       button.onclick=event=>{event.stopPropagation();kakao.maps.event.preventMap?.();pick();};
@@ -7113,6 +7115,13 @@
     dispatchReferenceFixedVehicle(code) {
       const known=storesByCode.get(code);
       return fixedVehicleFor(code,known).baseVehicle||null;
+    },
+    dispatchReferenceSchedule(code) {
+      const fixed=fixedVehicleFor(code,generalRegistryRows.get(code),storesByCode.get(code));
+      const schedule=window.MapFixedDeliveryWeekdays?.fixedDeliveryWeekdays(fixed,{source:baseVehicleMeta});
+      return fixed.baseVehicleSource==='FIXED_DISPATCH_PRIMARY'&&fixed.baseVehicleState==='VERIFIED_MASTER'
+        ?{vehicle:fixed.baseVehicle,days:schedule?.days||[],unknown:schedule?.unconfirmedDays||[],
+          status:schedule?.status||'UNKNOWN',stale:schedule?.stale===true||fixed.baseVehicleStale===true}:null;
     },
     dispatchReferenceRegisteredAddress(code,point) {
       const row=storesByCode.get(code);

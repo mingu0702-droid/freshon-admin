@@ -8,6 +8,9 @@ const dayKey = value => /^\d{4}-\d{2}-\d{2}$/.test(value ?? '') &&
 const codeKey = value => /^[A-Z]\d{1,20}$/.test(value ?? '');
 const vehicleKey = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 24;
 const countOrNull = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const officialWmsSource='WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND';
+const wmsSources=new Set(['WMS_CONFIRMED_DISPATCH_EXPORT','WMS_CONFIRMED_DISPATCH_FRESHON_JSON',officialWmsSource]);
+const roundKey = value => typeof value==='string'&&/^[a-f0-9]{8}(?:[a-f0-9]{24}|(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?$/i.test(value);
 const safePoint = row => row && (row.coordinateVerified === true || row.coordinateStatus === 'CONFIRMED') &&
   row.coordinateStatus !== 'CONFLICT' &&
   !/(?:_LIVE|_TEMPORARY)$/.test(row.coordinateSource || '') && row.resolutionStatus !== 'ADDRESS_CHANGED_REVIEW_REQUIRED' &&
@@ -56,6 +59,28 @@ export function detailText(summary) {
   return `상세 합계 ${money(sum)} · 차액 ${money(difference)}${reasons.length?' · '+reasons.join(', '):''}`;
 }
 
+function deliveryCoverage(stops, officialWaypoints) {
+  if(!stops)return {officialWaypoints,distinctCustomers:null,locatedCustomers:null,unlocatedCustomers:null,
+    sharedLocationCustomers:null,sharedAddressCustomers:null,distinctLocations:null};
+  const points=new Map(), addresses=new Map();
+  let locatedCustomers=0;
+  for(const {point,address} of stops){
+    if(address){
+      const key=address.normalize('NFKC').replace(/\s+/g,'');
+      addresses.set(key,(addresses.get(key)||0)+1);
+    }
+    if(!point)continue;
+    locatedCustomers++;
+    const key=point.lat+'|'+point.lng;
+    points.set(key,(points.get(key)||0)+1);
+  }
+  return {officialWaypoints,distinctCustomers:stops.length,locatedCustomers,
+    unlocatedCustomers:stops.length-locatedCustomers,
+    sharedLocationCustomers:[...points.values()].reduce((sum,count)=>sum+(count>1?count:0),0),
+    sharedAddressCustomers:[...addresses.values()].reduce((sum,count)=>sum+(count>1?count:0),0),
+    distinctLocations:points.size};
+}
+
 export function createDispatchReference(day, stores, date) {
   if (!dayKey(date) || day?.date !== date || day.center !== 'osan') throw Error('DISPATCH_REFERENCE_SCOPE');
   const storeByCode = new Map();
@@ -73,8 +98,12 @@ export function createDispatchReference(day, stores, date) {
     seen.add(key);
     if (!routes.has(row.vehicle)) routes.set(row.vehicle,[]);
     const store=storeByCode.get(row.customerCode);
+    // Dated source routes already carry the result of the server's address-key
+    // join. A current registry match by customer code alone cannot replace it.
+    const legacyStore=day.route?.source?null:store;
     routes.get(row.vehicle).push({customerCode:row.customerCode,name:row.customerName || store?.customerName || row.customerCode,
-      postalCode:postal(row.postalCode) || postal(store?.postalCode),point:safePoint(row)||safePoint(store),
+      postalCode:postal(row.postalCode) || postal(legacyStore?.postalCode),point:safePoint(row)||safePoint(legacyStore),
+      ...(typeof row.address==='string'&&row.address.trim()?{address:row.address.trim()}:{}),
       ...(typeof row.deliveryArea==='string'&&row.deliveryArea.trim()&&row.deliveryArea.length<=80?{deliveryArea:row.deliveryArea.trim()}:{})});
   }
   if (routeState==='UNAVAILABLE') routes.clear();
@@ -88,29 +117,31 @@ export function createDispatchReference(day, stores, date) {
   }
   if (!amountsVerified) amounts.clear();
   const amountTotal=amountsVerified ? [...amounts.values()].reduce((sum,row)=>sum+row.amount,0) : null;
-  const officialWmsSource='WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND';
-  const sameWmsExport=['WMS_CONFIRMED_DISPATCH_EXPORT','WMS_CONFIRMED_DISPATCH_FRESHON_JSON',officialWmsSource].includes(day.route?.source)&&
-    day.amounts?.source===day.route?.source;
+  const observedAt=Date.parse(day.route?.observedAt);
+  const official=day.route?.source===officialWmsSource;
+  const sameWmsExport=wmsSources.has(day.route?.source)&&day.amounts?.source===day.route.source&&
+    Number.isFinite(observedAt)&&observedAt===Date.parse(day.amounts.observedAt)&&
+    (!official||roundKey(day.route.roundId)&&day.route.roundId===day.amounts.roundId);
+  const wmsDetailsPaired=Boolean(routeVerified&&amountsVerified&&sameWmsExport);
   const reported=day.amounts?.sourceTotals;
   const sourceTotals=amountsVerified&&sameWmsExport&&Number.isSafeInteger(reported?.amount)&&reported.amount===amountTotal&&
     Number.isSafeInteger(reported.deliveryCount)&&reported.deliveryCount>=0
     ?{amount:reported.amount,deliveryCount:reported.deliveryCount}:null;
-  const observedAt=Date.parse(day.route?.observedAt);
-  const wmsScopeComplete=Boolean(sourceTotals&&routeVerified&&day.route?.sourceComplete===true&&
-    Number.isFinite(observedAt)&&observedAt===Date.parse(day.amounts?.observedAt));
+  const wmsScopeComplete=Boolean(sourceTotals&&wmsDetailsPaired&&day.route?.sourceComplete===true);
   const unassigned=routeVerified&&Number.isSafeInteger(day.route.unassigned)&&day.route.unassigned>=0 ? day.route.unassigned : null;
   const vehicles=new Map();
   for (const vehicle of new Set([...routes.keys(),...amounts.keys()])) {
     const stops=routes.get(vehicle), amount=amounts.get(vehicle);
-    const {detail,displayAmounts,summary} = routeVerified ? detailAmounts(amount,stops??[]) : {detail:null,displayAmounts:null,summary:null};
+    const {detail,displayAmounts,summary}=wmsDetailsPaired?detailAmounts(amount,stops??[]):{detail:null,displayAmounts:null,summary:null};
+    const waypointCount=day.amounts?.source===officialWmsSource&&!wmsScopeComplete?null:countOrNull(amount?.waypointCount);
     vehicles.set(vehicle,{vehicle,stops:stops??[],storeCount:routeVerified ? stops?.length ?? null : null,
       amount:amount?.amount ?? null, detail,displayAmounts,detailSummary:summary,registryMisses:amount?.unmatched??null,
-      wmsConfirmed:Boolean(amount),waypointCount:day.amounts?.source===officialWmsSource&&!wmsScopeComplete?null:countOrNull(amount?.waypointCount),
+      wmsConfirmed:Boolean(amount),waypointCount,deliveryCoverage:deliveryCoverage(stops,official&&wmsScopeComplete?waypointCount:null),
       deliveryCount:countOrNull(amount?.deliveryCount),
       uniqueCustomerCount:countOrNull(amount?.uniqueCustomerCount)});
   }
   return {date, routeVerified,routeState, routeSource:day.route?.source??null, routeObservedAt:day.route?.observedAt ?? null, unassigned, amountDate, amountsVerified,amountTotal,
-    sameWmsExport,sourceTotals,wmsScopeComplete,
+    sameWmsExport,sourceTotals,wmsScopeComplete,wmsDetailsPaired,
     exportFailure:day.amounts?.exportFailure,
     amountObservedAt:day.amounts?.observedAt ?? null, vehicles};
 }

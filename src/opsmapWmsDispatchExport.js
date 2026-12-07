@@ -117,6 +117,7 @@ export function parseOpsmapWmsDispatchExport(bytes,{date,observedAt}={}) {
 export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()) {
   const rows = [];
   const officialRound = exported.source===WMS_OFFICIAL_ROUND_SOURCE;
+  const round = officialRound && typeof exported.roundId === 'string' ? {roundId:exported.roundId} : {};
   const vehicles = exported.vehicles.map(({vehicle,amount,deliveryCount,waypointCount,details,detailTotal,difference})=>{
     let unmatched=0;
     let locatedCustomerCount=0;
@@ -129,6 +130,7 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
         const located=matched && known.hasPoint===true && Number.isFinite(known.lat) && Number.isFinite(known.lng);
         if (located) locatedCustomerCount++;
         rows.push({customerCode:row.customerCode,vehicle,customerName:row.customerName||(matched?known.name:row.customerCode),
+          ...(located&&typeof known.address==='string'&&known.address.trim()?{address:known.address}:{}),
           deliveryArea:matched?matchedDeliveryArea(known.address):null,
           postalCode:matched?postcodes.get(row.customerCode)??null:null,
           lat:located?known.lat:null,lng:located?known.lng:null,coordinateVerified:located,registryMatched:matched});
@@ -143,11 +145,11 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
       detailTotal,difference,unmatched,detailRows};
   });
   return {date:exported.date,center:exported.center,source:exported.source,
-    route:{state:'VERIFIED',observedAt:exported.observedAt,source:exported.source,rows,
+    route:{state:'VERIFIED',observedAt:exported.observedAt,source:exported.source,...round,rows,
       // XLSX verifies the sums of the supplied file. The counted FreshOn response verifies source coverage.
       sourceComplete:(officialRound||exported.source===FRESHON_JSON_WMS_SOURCE)&&exported.sourceComplete===true,
       unassigned:exported.vehicles.find(row=>row.vehicle==='미배정')?.deliveryCount??0},
-    amounts:{date:exported.date,state:'VERIFIED',observedAt:exported.observedAt,source:exported.source,
+    amounts:{date:exported.date,state:'VERIFIED',observedAt:exported.observedAt,source:exported.source,...round,
       ...(Number.isSafeInteger(exported.total)&&Number.isSafeInteger(exported.deliveryCount)&&exported.deliveryCount>=0
         ?{sourceTotals:{amount:exported.total,deliveryCount:exported.deliveryCount}}:{}),vehicles}};
 }
@@ -322,7 +324,8 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
           if (encoded.length>5_600_000 || !/^[A-Za-z0-9+/]+=*$/.test(encoded)) throw scopeError('WMS_EXPORT_ENCODING');
           bytes=Buffer.from(encoded,'base64');
         }
-        return verifyManifestRelease(date,bytes,expected).data;
+        const verified=verifyManifestRelease(date,bytes,expected);
+        return verified.roundId ? {...verified.data,roundId:verified.roundId} : verified.data;
       }).catch(error=>{
         if(jobs.get(cacheKey)===task)jobs.delete(cacheKey);
         throw error;

@@ -12,6 +12,7 @@ const count = (value,suffix) => validCount(value)?format.format(value)+suffix:'�
 const label = vehicle => /^(?:용|척)?\d+$/.test(vehicle)?vehicle+'호':vehicle;
 const vehicleKey = value => typeof value==='string' && value.trim()===value && Boolean(value) && value.length<=24 && value!=='미배정';
 const normalize = value => String(value??'').normalize('NFKC').toLowerCase();
+const normalizeVehicleQuery = value => normalize(value).replace(/\s+/g,'').replace(/호(?:차)?$/,'');
 const overlapVehicleKey = vehicle => vehicle.replace(/^(용|척)\s+(?=\d+$)/,'$1');
 export const dispatchVehicleColor=vehicle=>globalThis.Phase2bUi?.vehicleColor(overlapVehicleKey(vehicle))??'#1767d4';
 
@@ -94,7 +95,7 @@ export function dispatchDailyRoster(model) {
     const areas=new Map();
     for(const {deliveryArea} of route.stops) if(deliveryArea) areas.set(deliveryArea,(areas.get(deliveryArea)||0)+1);
     const area=[...areas].sort((a,b)=>b[1]-a[1]||collator.compare(a[0],b[0]))[0]?.[0]??null;
-    result.push({...route,area});
+    result.push({...route,area,deliveryAreas:[...areas.keys()]});
   }
   return result;
 }
@@ -103,7 +104,15 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   const roster=document.createElement('section');
   roster.className='dispatch-v4-roster';
   roster.hidden=true;
-  roster.innerHTML='<label>호차 검색<input type="search" autocomplete="off" placeholder="호차 번호 또는 배송지역"></label>'+
+  roster.innerHTML='<div class="dispatch-v4-filters">'+
+    '<label>호차 검색<input name="route" type="search" autocomplete="off" placeholder="호차 번호"></label>'+
+    '<label>배송지역 검색<input name="area" type="search" autocomplete="off" placeholder="시·군·구"></label>'+
+    '<details class="dispatch-v4-range-filters"><summary>착수·매출 범위</summary><div class="dispatch-v4-range-grid">'+
+    '<label>착수 최소<input name="minWaypoints" type="number" inputmode="numeric" min="0" step="1" placeholder="최소 착수"></label>'+
+    '<label>착수 최대<input name="maxWaypoints" type="number" inputmode="numeric" min="0" step="1" placeholder="최대 착수"></label>'+
+    '<label>매출 최소<input name="minAmount" type="number" inputmode="numeric" step="1" placeholder="최소 원"></label>'+
+    '<label>매출 최대<input name="maxAmount" type="number" inputmode="numeric" step="1" placeholder="최대 원"></label>'+
+    '</div></details></div>'+
     '<p class="dispatch-v4-source" role="status"></p>'+
     '<p class="dispatch-v4-roster-count"></p>'+
     '<p class="dispatch-v4-unassigned"></p>'+
@@ -121,7 +130,11 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     '<div class="dispatch-v4-candidates" role="region" aria-label="우편번호 후보" tabindex="0"></div>'+
     '<details class="dispatch-v4-overview"><summary>오산 배송 현황</summary><dl></dl></details>';
   right.before(panel);
-  const search=roster.querySelector('input'), source=roster.querySelector('.dispatch-v4-source');
+  const filters=roster.querySelector('.dispatch-v4-filters'), source=roster.querySelector('.dispatch-v4-source');
+  const vehicleSearch=filters.querySelector('[name=route]'), areaSearch=filters.querySelector('[name=area]');
+  const rangeFilters=filters.querySelector('.dispatch-v4-range-filters');
+  const minWaypoints=filters.querySelector('[name=minWaypoints]'), maxWaypoints=filters.querySelector('[name=maxWaypoints]');
+  const minAmount=filters.querySelector('[name=minAmount]'), maxAmount=filters.querySelector('[name=maxAmount]');
   const table=roster.querySelector('.dispatch-v4-table'), unassigned=roster.querySelector('.dispatch-v4-unassigned');
   const candidates=panel.querySelector('.dispatch-v4-candidates'), summary=panel.querySelector('.dispatch-v4-overlap-status');
   const rosterCount=roster.querySelector('.dispatch-v4-roster-count'), selectedPanel=panel.querySelector('.dispatch-v4-selected-overlap');
@@ -129,12 +142,25 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   let active=false, overlapDate=null, model=null, rosterRows=[], overview=null, current=null;
   let sort='vehicle',descending=false, selectedVehicle='', summaryRequest=null, detailRequest=null, overviewState='loading';
 
+  const numberFilter = input => input.value==='' ? null : input.valueAsNumber;
+  const inRange = (value,min,max) => min===null&&max===null ||
+    Number.isSafeInteger(value)&&(min===null||value>=min)&&(max===null||value<=max);
+
   function renderRoster() {
-    const keywords=normalize(search.value).trim().split(/\s+/).filter(Boolean);
+    const vehicleQuery=normalizeVehicleQuery(vehicleSearch.value);
+    const areaTerms=normalize(areaSearch.value).trim().split(/\s+/).filter(Boolean);
+    const [waypointMin,waypointMax,amountMin,amountMax]=[minWaypoints,maxWaypoints,minAmount,maxAmount].map(numberFilter);
+    const invalidRange=[minWaypoints,maxWaypoints,minAmount,maxAmount].some(input=>!input.validity.valid)||
+      (waypointMin!==null&&waypointMax!==null&&waypointMin>waypointMax)||
+      (amountMin!==null&&amountMax!==null&&amountMin>amountMax);
+    const filtered=vehicleQuery||areaTerms.length||[waypointMin,waypointMax,amountMin,amountMax].some(value=>value!==null);
     const dispatchRoutes=dispatchOverlapVehicles(model);
     const selectedRoutes=new Set((current?.state==='stale'?[]:current?.candidate.routes||[])
       .map(route=>dispatchRoutes.get(route.vehicle)?.vehicle));
-    const rows=rosterRows.filter(row=>keywords.every(term=>normalize(label(row.vehicle)+' '+(row.area||'')).includes(term)));
+    const rows=invalidRange?[]:rosterRows.filter(row=>
+      (!vehicleQuery||normalizeVehicleQuery(row.vehicle).includes(vehicleQuery))&&
+      (!areaTerms.length||row.deliveryAreas.some(area=>areaTerms.every(term=>normalize(area).includes(term))))&&
+      inRange(row.waypointCount,waypointMin,waypointMax)&&inRange(row.amount,amountMin,amountMax));
     rows.sort((a,b)=>{
       const x=a[sort],y=b[sort];
       if(x===null||y===null) return Number(x===null)-Number(y===null)||collator.compare(a.vehicle,b.vehicle);
@@ -147,12 +173,13 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       '</strong><b class="dispatch-v4-amount">'+money(row.amount)+'</b><span class="dispatch-v4-area">'+
       escape(row.area??'주 배송지역 미확인')+'</span><span class="dispatch-v4-waypoints">'+
       (validCount(row.waypointCount)?count(row.waypointCount,'착'):'착수 미확인')+'</span></button>').join(''):
-      '<p class="dispatch-empty">'+(rosterRows.length?'검색 결과가 없습니다.':model?.amountsVerified?'확정 호차가 없습니다.':'WMS 호차 미확인')+'</p>';
+      '<p class="dispatch-empty">'+(invalidRange?'착수·매출의 최소값과 최대값을 확인하세요.':
+        rosterRows.length?'검색 결과가 없습니다.':model?.amountsVerified?'확정 호차가 없습니다.':'WMS 호차 미확인')+'</p>';
     if(focus) [...table.querySelectorAll('button')].find(item=>item.dataset.dispatchV4Route===focus)?.focus({preventScroll:true});
     const checked=model?.amountObservedAt;
     source.textContent=model?.date?(model.date+' 배송 · WMS '+(Number.isFinite(Date.parse(checked))?clock.format(new Date(checked))+' KST':'확인 시각 미확인')):'';
     rosterCount.textContent=rosterRows.length
-      ?(keywords.length?'검색 '+count(rows.length,'대')+' / ':'')+'확정호차 '+count(rosterRows.length,'대'):'';
+      ?(filtered?'검색 '+count(rows.length,'대')+' / ':'')+'확정호차 '+count(rosterRows.length,'대'):'';
     const pending=model?.vehicles.get('미배정');
     unassigned.textContent=pending?'미배정 · 배송 '+count(pending.deliveryCount,'건')+' · '+money(pending.amount):
       validCount(model?.unassigned)&&model.unassigned>0?'미배정 · 배송 '+count(model.unassigned,'건'):'';
@@ -255,7 +282,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     renderCandidates(code);
   }
 
-  search.oninput=renderRoster;
+  filters.addEventListener('input',renderRoster);
   roster.addEventListener('click',event=>{
     const header=event.target.closest('[data-sort]');
     if(header) {
@@ -285,12 +312,14 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     close(){
       active=false;roster.hidden=panel.hidden=true;summaryRequest?.abort();summaryRequest=null;
       clearCandidate();overview=null;overlapDate=null;model=null;rosterRows=[];
-      search.value='';selectedVehicle='';sort='vehicle';descending=false;
+      for(const input of filters.querySelectorAll('input'))input.value='';
+      rangeFilters.open=false;
+      selectedVehicle='';sort='vehicle';descending=false;
       daySummary.open=false;daySummary.hidden=true;summaryValues.replaceChildren();
       table.replaceChildren();candidates.replaceChildren();rosterCount.textContent=source.textContent=summary.textContent=unassigned.textContent='';
     },
     setDay(next){
-      if(!next){clearCandidate();selectedVehicle='';search.value='';}
+      if(!next){clearCandidate();selectedVehicle='';}
       model=next;rosterRows=dispatchDailyRoster(model);
       if(active){renderRoster();renderCandidates();}
     },

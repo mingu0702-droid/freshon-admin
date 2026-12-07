@@ -18,8 +18,9 @@ function model({routeSource=source,routeState='VERIFIED',badTarget=false}={}){
     const detailRows=data.filter(row=>row[0]===vehicle).map(row=>({customerCode:row[1],amount:row[4]}));
     return {vehicle,detailRows,amount:detailRows.reduce((sum,row)=>sum+row.amount,0)+(badTarget&&vehicle==='208'?1:0),detailState:'VERIFIED'};
   });
-  return createDispatchReference({date,center:'osan',route:{state:routeState,source:routeSource,rows},
-    amounts:{state:'VERIFIED',source,date,vehicles}},[],date);
+  const observedAt=date+'T10:12:00Z';
+  return createDispatchReference({date,center:'osan',route:{state:routeState,source:routeSource,observedAt,rows},
+    amounts:{state:'VERIFIED',source,date,observedAt,vehicles}},[],date);
 }
 const codes=rows=>rows.map(row=>row.customerCode);
 

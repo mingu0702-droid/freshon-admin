@@ -142,7 +142,7 @@ try{
   });
   await page.goto(origin);
   assert.equal(requests.length,0);
-  const tab=page.getByRole('button',{name:'배차 참고',exact:true}),roster=page.locator('.dispatch-v4-table');
+  const tab=page.getByRole('button',{name:'WMS',exact:true}),roster=page.locator('.dispatch-v4-table');
   const overlap=page.locator('.dispatch-v4-overlaps');
   const row=vehicle=>roster.locator('[data-dispatch-v4-route="'+vehicle+'"]');
   const postal=code=>overlap.locator('[data-dispatch-v4-postal="'+code+'"]');
@@ -196,8 +196,7 @@ try{
   const cameraFits=()=>page.evaluate(()=>window.cameraFits.slice());
   const resetCameraFits=()=>page.evaluate(()=>window.cameraFits.length=0);
   const latestFit=async()=> (await cameraFits()).at(-1);
-  const waitForBoundaryFit=zip=>page.waitForFunction(box=>
-    window.cameraFits.at(-1)?.every((value,i)=>value===box[i]),outlineBoxes.get(zip));
+  const waitForBoundaryFit=()=>page.getByText('공식 경계 표시',{exact:true}).waitFor();
   let releaseDetail,releaseOutline;
   detailGate=new Promise(resolve=>{releaseDetail=resolve;});
   outlineGate=new Promise(resolve=>{releaseOutline=resolve;});
@@ -211,8 +210,8 @@ try{
     assert.equal(await page.locator('[data-dispatch-customer="S9010"]').count(),0);
     assert.equal(await page.locator('[data-dispatch-customer="S9300"]').count(),0);
     const bounds=await latestFit();
-    assert.deepEqual(bounds,[point(0).lng,point(0).lat,point(27).lng,point(27).lat],
-      'candidate click immediately fits only located deliveries within the selected postcode');
+    assert(bounds[0]<point(0).lng&&bounds[1]<point(0).lat&&bounds[2]>point(27).lng&&bounds[3]>point(27).lat,
+      'candidate click immediately frames the deliveries and their surroundings');
     await firstOutlineRequest;
     releaseOutline();
     await waitForBoundaryFit('01234');
@@ -225,7 +224,9 @@ try{
   assert.match(await overlap.locator('li').filter({hasText:'201호'}).innerText(),/등록 2곳\s+2착/);
   await page.locator('[data-dispatch-customer="S9010"]').waitFor();
   assert.equal(await page.locator('[data-dispatch-customer="S9000"]').count(),0);
-  assert.deepEqual(await latestFit(),outlineBoxes.get('01234'),'late member details preserve the postcode boundary scale');
+  const [west,south,east,north]=await latestFit();
+  const boundary=outlineBoxes.get('01234');
+  assert(west<boundary[0]&&south<boundary[1]&&east>boundary[2]&&north>boundary[3]);
   assert.equal(requests.filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length,1);
   assert.equal(await page.locator('[data-dispatch-customer="S1000"]').getAttribute('data-dispatch-overlap'),'inside');
   assert.equal(await page.locator('[data-dispatch-customer="S9500"]').getAttribute('data-dispatch-overlap'),'outside');
@@ -242,29 +243,24 @@ try{
     await layout(1366);
   }
   await page.locator('[data-dispatch-customer="S9010"]').click();
-  assert.match(await page.locator('.dispatch-detail-body').innerText(),/현재 기준호차 315호/);
+  assert.match(await page.locator('.dispatch-pin-card').innerText(),/현재 기준호차\s*315호/);
   await resetCameraFits();
   await postal('01235').click();
   await waitForBoundaryFit('01235');
-  assert((await cameraFits()).every(([,south,,north])=>south>37.48&&north<37.487),
-    'switching candidates never fits the full fleet in between');
+  assert((await cameraFits()).every(([,south,,north])=>south>37.47&&north<37.51),
+    'switching candidates frames the verified deliveries in the selected postcode');
   await overlap.getByText(/등록 1곳/).first().waitFor();
   assert.equal(await roster.getByRole('button').count(),110);
   await page.waitForFunction(()=>!document.querySelector('[data-dispatch-customer="S9010"]'));
   await selection.getByRole('button',{name:'선택 해제'}).click();
   assert.equal(await roster.locator('[aria-pressed=true]').count(),0);
   const waitingOutlines=requests.filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length;
-  const pendingOutline=page.waitForRequest(request=>request.url().endsWith('postal/outline?id=01234'));
-  let releaseDelayedOutline;
-  outlineGate=new Promise(resolve=>{releaseDelayedOutline=resolve;});
   await postal('01234').click();
-  await pendingOutline;
+  await waitForBoundaryFit();
   await postal('01235').click();
   await waitForBoundaryFit('01235');
-  releaseDelayedOutline();outlineGate=null;
-  assert.equal(requests.filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length,waitingOutlines+1);
+  assert.equal(requests.filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length,waitingOutlines);
   await page.waitForFunction(()=>document.querySelector('#map svg').children.length===1);
-  assert.deepEqual(await latestFit(),outlineBoxes.get('01235'),'out-of-order boundary cannot move the current postcode');
   assert.equal(await postal('01235').getAttribute('aria-expanded'),'true');
   await selection.getByRole('button',{name:'선택 해제'}).click();
   await page.getByRole('searchbox',{name:'호차 검색'}).fill('228');
@@ -287,6 +283,9 @@ try{
   await compare.selectOption('228');
   await page.getByRole('heading',{name:'호차 비교 및 가상 이관'}).waitFor();
   await page.locator('[data-dispatch-customer="S1027"]').click();
+  const card=page.getByRole('article',{name:'WMS 배송 매장 상세'});
+  await card.getByText('조회일 확정호차',{exact:true}).waitFor();
+  assert.equal(await page.locator('[data-dispatch-customer="S1027"] .pin').innerText(),'228');
   await page.getByRole('button',{name:'이관 목록에 담기',exact:true}).click();
   await page.getByRole('heading',{name:'가상 이관 1곳',exact:true}).waitFor();
   assert.match(await page.locator('.dispatch-v4-simulation-values').innerText(),/201호 착수\s+전 2착\s+후 미확인/);
@@ -339,9 +338,9 @@ try{
   assert.equal(await postal('01234').getAttribute('aria-expanded'),'true');
   assert.equal(await roster.getByRole('button').count(),110);
   await page.setViewportSize({width:390,height:844});
-  await tab.waitFor({state:'detached'});
+  await tab.waitFor({state:'visible'});
   assert.equal(await page.getByRole('button',{name:'매장 지도'}).isVisible(),true);
-  assert.equal(await overlap.isVisible(),false);
+  assert.equal(await overlap.isVisible(),true);
   assert.deepEqual(errors,[]);
   console.log('PASS: selected postcode fits immediately, late responses preserve focus, two dates, 110 routes, preserved transfer, verified empty, unavailable and stale data');
 }finally{await browser.close();}

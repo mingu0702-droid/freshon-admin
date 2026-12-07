@@ -41,6 +41,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     const rows=scoped.map(({store,addressMatches,delivered,...row})=>{
       const located=addressMatches&&store.hasPoint===true&&Number.isFinite(store.lat)&&Number.isFinite(store.lng);
       return {...row,postalCode:addressMatches?postcodes?.get(row.customerCode)??null:null,
+        ...(located&&typeof store.address==='string'&&store.address.trim()?{address:store.address}:{}),
         lat:located?store.lat:null,lng:located?store.lng:null,coordinateVerified:Boolean(located)};
     });
     return {rows,...(includeCompleted?{completedRows:rows.filter((_,index)=>scoped[index].delivered)}:{})};
