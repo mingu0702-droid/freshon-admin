@@ -85,3 +85,22 @@ test('building index loads only a requested pinned shard and fails closed on cor
   assert.deepEqual(called,['manifest.json',prefix+'.bin']);
   assert.equal(open(true).resolve(address),null);
 });
+
+test('a verified legacy parcel key preserves district, mountain flag and sub-lot',()=>{
+  const original='서울특별시 송파구 가상동 산 26-3';
+  const key=officialAddressSha256(original), prefix=key.slice(0,2);
+  const bytes=Buffer.alloc(40);
+  Buffer.from(key,'hex').copy(bytes);
+  bytes.writeUInt32BE(point.lat*1e6,32);
+  bytes.writeUInt32BE(point.lng*1e6,36);
+  const manifest=Buffer.from(JSON.stringify({schema:'opsmap-wms-official-building-index-v1',
+    source:OFFICIAL_BUSINESS_SOURCE,businessSha256:'a'.repeat(64),postalSha256:'b'.repeat(64),
+    regions:['서울특별시'],files:[{prefix,sha256:sha(bytes),count:1}]}));
+  const index=createWmsOfficialBuildingIndex({expected:sha(manifest),readFile(url){
+    return url.pathname.endsWith('manifest.json')?manifest:bytes;
+  }});
+  assert.deepEqual(index.resolve('서울 송파구 가상동 산26-3 (합성상가)'),{...point,addressSha256:key});
+  assert.equal(index.resolve('서울 송파구 가상동 26-3'),null);
+  assert.equal(index.resolve('서울 송파구 가상동 산 26-4'),null);
+  assert.equal(index.resolve('서울 강동구 가상동 산 26-3'),null);
+});

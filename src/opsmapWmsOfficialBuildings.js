@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {officialAddressKey,OFFICIAL_BUSINESS_SOURCE} from './opsmapOfficialAddressLookup.js';
 
 const directory=new URL('./data/wms-official-buildings/',import.meta.url);
-const manifestSha256='c675141d708e9a4549e27e97fb6697d6bd1cb46f5964fef0d6c33d9b6955fde8';
+const manifestSha256='ad69f6f90236052ad41a8eeb4631d2d04dccb7a4bfc2f2227eb77d178e6fcd28';
 const sha=value=>createHash('sha256').update(value).digest('hex');
 const digest=/^[a-f0-9]{64}$/;
 const approvedRegions=new Set(['서울특별시','경기도','인천광역시','강원특별자치도','충청남도','충청북도','대전광역시']);
