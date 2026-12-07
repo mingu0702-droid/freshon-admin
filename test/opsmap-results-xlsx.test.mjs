@@ -6,7 +6,8 @@ import { buildOpsmapResultsXlsx } from '../public/opsmap/opsmap-results-xlsx.mjs
 
 const logisticsHeaders = ['순번', '입력 주소', '검색 주소', '담당 물류센터', '배송예정 호차',
   '배송가능횟수', '배송주기', '최근접 운영 매장', '직선거리', '비고 및 검토 사유',
-  '고객정보', '근거 매장 고객코드', '배차표 기준일·확인 상태', '호차 후보', '용차비 산정 근거'];
+  '고객정보', '근거 매장 고객코드', '배차표 기준일·확인 상태', '호차 후보', '용차비 산정 근거',
+  '조회 위도', '조회 경도', '좌표 확인 상태', '검토 상태'];
 const areaHeaders = ['주소(X)', '고객정보(Y)', '판단(BV)', '사유(BW)', '적용일자(BX)', '센터/권역(BY)',
   '가까운 등록 매장의 배차표상 호차', '가까운 등록 매장', '직선거리km', '가까운 등록 매장 고객코드',
   '직선거리m', '최근접 매장 배정 요일', '배차표 기준일·확인 상태', '500m 내 등록 매장 배송요일',
@@ -37,12 +38,12 @@ const cells = (sheet, address) => sheet.range(address).value().map(row => row.ma
 test('logistics XLSX keeps all evidence and text values behind its six-column result', async () => {
   const details = [
     [1, '서울 검증주소', '서울 검색주소', '오산센터', '00123', '주 6회', '월화수목금토',
-      '운영 매장', 350, 0, '=수식처럼 보이는 텍스트', '0000123', '2026-12-05 확인', '00123', ''],
-    [2, '서울 미확인주소\n상세 주소', '', '', '', '', '', '', '', '주소 확인 필요',
-      '', '', '미확인', '', ''],
+      '운영 매장', 350, 0, '=수식처럼 보이는 텍스트', '0000123', '2026-12-05 확인', '00123', '', 37.51, 127.03, 'EXTERNAL_VERIFIED', 'READY'],
+    [2, '서울 미확인주소\n상세 주소', '', '오산센터', '검토 필요', '미확인', '미확인', '', '', '참고 120,000원/회',
+      '', '', '미확인', '', '일부 요일 배정 미확인', 37.53, 127.05, 'EXTERNAL_VERIFIED', 'REVIEW'],
     [3, '수원 검증 주소', '', '오산센터', '배송외권역', '', '월수금', '운영 매장', 4321, 162000,
-      '', '0000123', '2026-12-05 확인', '00123', '확인된 수원 단가'],
-    [4, '제주시 법원로 1', '', '', '배송불가', '', '', '', '', '제주도 배송 제외', '', '', '', '', '']
+      '', '0000123', '2026-12-05 확인', '00123', '확인된 수원 단가', '', '', '', 'OUTSIDE'],
+    [4, '제주시 법원로 1', '', '', '배송불가', '', '', '', '', '제주도 배송 제외', '', '', '', '', '', '', '', '', 'UNDELIVERABLE']
   ];
   const { filename, archive, summary, detail } = await openResults({
     workflow: 'logistics', lookupDate: '2026-12-05', detailHeadings: logisticsHeaders, detailRows: details
@@ -52,11 +53,11 @@ test('logistics XLSX keeps all evidence and text values behind its six-column re
   assert.deepEqual(cells(summary, 'A4:F8'), [
     ['주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
     ['서울 검증주소', '오산센터', '00123', '주 6회', '월화수목금토', 0],
-    ['서울 미확인주소\n상세 주소', '', '', '', '', ''],
+    ['서울 미확인주소\n상세 주소', '오산센터', '검토 필요', '미확인', '미확인', '참고 120,000원/회'],
     ['수원 검증 주소', '오산센터', '배송외권역', '', '월수금', 162000],
     ['제주시 법원로 1', '', '배송불가', '', '', '']
   ]);
-  assert.deepEqual(cells(detail, 'A4:O8'), [logisticsHeaders, ...details]);
+  assert.deepEqual(cells(detail, 'A4:S8'), [logisticsHeaders, ...details]);
   assert.equal(detail.cell('K5').formula(), undefined);
   assert.equal(fill(summary.cell('A4')), 'FFFFFF00');
   assert.equal(fill(detail.cell('A4')), 'FFFFFF00');
@@ -77,7 +78,7 @@ test('logistics XLSX keeps all evidence and text values behind its six-column re
   assert.equal(summary.column('A').width(), 46);
   assert(summary.row(6).height() > summary.row(5).height());
   checkTable(archive, 1, 'F', 8);
-  checkTable(archive, 2, 'O', 8);
+  checkTable(archive, 2, 'S', 8);
 });
 
 test('area XLSX projects existing decisions and nearest base vehicle without dropping the 18 original columns', async () => {

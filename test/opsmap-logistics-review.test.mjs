@@ -128,7 +128,10 @@ test('missing weekdays, an unverified rate, or an incomplete 90-day view never s
   const noLocal=review(addressed,[],[],{locationCoverageComplete:false,localCoverage:{dispatchComplete:false}});
   assert.equal(noLocal.reviewStatus,'REVIEW');
   assert.match(noLocal.reviewReason,/90일.*5km/);
-  assert.equal(applyLogisticsCharterRate(noLocal,()=>assert.fail('missing coverage is not a far zone')).logisticsEstimateAmount,null);
+  const reference=applyLogisticsCharterRate(noLocal,()=>price(120000));
+  assert.equal(reference.logisticsEstimateAmount,null);
+  assert.equal(reference.logisticsReferenceAmount,120000);
+  assert.equal(reference.logisticsWeeklyEstimateAmount,null);
 });
 
 test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support',()=>{
@@ -138,6 +141,14 @@ test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support
   assert.equal(result.reviewStatus,'REVIEW');
   assert.match(result.reviewReason,/1km 이내.*기준호차 자료 확인 필요/);
   assert.equal(applyLogisticsCharterRate(result,null).logisticsEstimateAmount,null);
+  const reference=applyLogisticsCharterRate(result,()=>price(120000));
+  assert.equal(reference.logisticsReferenceAmount,120000);
+  assert.equal(reference.logisticsWeeklyEstimateAmount,null);
+  const sourceUnavailable=review(addressed,[],[],{source:null});
+  assert.equal(sourceUnavailable.logisticsCenter,'osan');
+  assert.equal(applyLogisticsCharterRate(sourceUnavailable,()=>price(120000)).logisticsReferenceAmount,120000);
+  const noCenter=review(addressed,[],[],{territoryCenterFor:()=>null});
+  assert.equal(applyLogisticsCharterRate(noCenter,()=>assert.fail('unknown center cannot quote')).logisticsReferenceAmount,null);
 });
 
 test('a nearby unlocated store prevents confirming a shortfall but cannot undo six verified workdays',()=>{
