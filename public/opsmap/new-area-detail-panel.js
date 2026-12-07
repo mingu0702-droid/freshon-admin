@@ -25,7 +25,16 @@
 
   const nearbyVisibleCount=5;
   const compareNearby=(a,b)=>a.distance-b.distance||a.store.customerCode.localeCompare(b.store.customerCode);
-  function rankNearby(point,registered,distanceKm,within500m,index){
+  function compactWeekdays(schedule){
+    const week='월화수목금토일';
+    const days=[...week].filter(day=>schedule?.days?.includes(day));
+    if(schedule?.stale||!days.length)return schedule?.status==='NO_DELIVERY'&&!schedule.stale?'배송 없음':'미확인';
+    const start=week.indexOf(days[0]);
+    return days.length>=3&&days.every((day,i)=>day===week[start+i])
+      ?days[0]+'~'+days.at(-1):days.join('');
+  }
+
+  function rankNearby(point,registered,distanceKm,within500m,index,deliveryWeekdaysForStore){
     const count=nearbyVisibleCount+1;
     const candidates=within500m?.length>=count?within500m:
       index?.valid===registered&&distanceKm===root.Phase2bUi.distanceKm?root.Phase2bUi.indexedNearbyStores(point,index,count):null;
@@ -39,10 +48,16 @@
       head.splice(position<0?head.length:position,0,item);
       if(head.length>nearbyVisibleCount+1)head.pop();
     }
-    const project=({store,distance})=>({
-      customerCode:store.customerCode,customerName:store.customerName,baseVehicle:store.baseVehicle,
-      unassigned:store.baseVehicleState==='UNASSIGNED',stale:store.baseVehicleStale,distance
-    });
+    const project=({store,distance})=>{
+      const result={customerCode:store.customerCode,customerName:store.customerName,baseVehicle:store.baseVehicle,
+        unassigned:store.baseVehicleState==='UNASSIGNED',stale:store.baseVehicleStale,distance};
+      if(deliveryWeekdaysForStore){
+        const schedule=deliveryWeekdaysForStore(store);
+        result.deliveryWeekdays=compactWeekdays(schedule);
+        result.deliveryWeekdaysPartial=schedule?.status==='PARTIAL'&&!schedule.stale;
+      }
+      return result;
+    };
     const [nearest,...stores]=head.map(project);
     let remainder;
     return {nearest,stores,storeCount:Math.max(0,registered.length-1),readPage(start,end){
@@ -63,8 +78,17 @@
 
   function storeRow(store){
     const name=store.customerName||store.customerCode||'매장명 미확인';
+    const route=escape(store.customerCode)+(store.baseVehicle?' · '+escape(vehicle(store.baseVehicle)):'');
+    if(store.deliveryWeekdays!==undefined){
+      const partial=store.deliveryWeekdaysPartial?' title="확인된 배송요일만 표시"':'';
+      return `<li><button type="button" class="areaPanelStoreSchedule" data-area-nearby-code="${escape(store.customerCode)}">
+        <span class="areaPanelStoreName">${escape(name)}</span>
+        <small class="areaPanelStoreRoute">${route}</small>
+        <span class="areaPanelStoreWeekdays"${partial} aria-label="배송요일 ${escape(store.deliveryWeekdays)}">${escape(store.deliveryWeekdays)}</span>
+        <b>${distance(store.distance)}</b></button></li>`;
+    }
     return `<li><button type="button" data-area-nearby-code="${escape(store.customerCode)}">
-      <span>${escape(name)}<small>${escape(store.customerCode)}${store.baseVehicle?' · '+escape(vehicle(store.baseVehicle)):''}</small></span>
+      <span>${escape(name)}<small>${route}</small></span>
       <b>${distance(store.distance)}</b></button></li>`;
   }
 

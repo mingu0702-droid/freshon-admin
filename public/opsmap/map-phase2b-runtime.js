@@ -4650,7 +4650,7 @@
     const index=locations?.locationIndex??(stageRegistrationOnly()?newAreaLocations().locationIndex:registeredAreaIndex());
     if(temporaryAreaPanel?.point!==point||temporaryAreaPanel.index!==index||temporaryAreaPanel.master!==baseVehicleMeta){
       const ranked=window.MapNewAreaDetailPanel.rankNearby(point,index.valid,Phase2bUi.distanceKm,
-        null,locations?index:null);
+        null,locations?index:null,locations?storeDeliveryWeekdays:null);
       const {nearest}=ranked;
       if(nearest) {
         const schedule=storeDeliveryWeekdays(index.byCode.get(nearest.customerCode));
