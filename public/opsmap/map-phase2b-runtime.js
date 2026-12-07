@@ -4175,6 +4175,14 @@
     trace.mark('matching');
     const nameQuery=normalizeSearchText(text).replace(/\s/g,'');
     const isExactName=row=>normalizeSearchText(row.customerName).replace(/\s/g,'')===nameQuery;
+    if(!code&&!address&&!local.some(isExactName)&&!keywordCandidatesAllowed()){
+      // The first search can arrive while the SDK's separate address approval is still loading.
+      if(!state.map&&window.KAKAO_MAP_CONFIG?.addressLookupServerProxy!==true){
+        try{await window.KakaoMapsAdapter?.ready?.();}catch{/* Keep existing store results if the map is unavailable. */}
+      }
+      await window.KakaoMapsAdapter?.refreshAddressLookup?.();
+      if(!active())return;
+    }
     if((!address||!customerRegistry?.operatingOnly())&&(!keywordCandidatesAllowed()||local.some(isExactName))&&showMatches(local)){
       if(evidenceFlight)controller.abort('stored-match');return;
     }
