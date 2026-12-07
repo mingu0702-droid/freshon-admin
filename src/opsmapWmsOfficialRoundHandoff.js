@@ -47,13 +47,17 @@ function sameCaptureBody(bytes,receipt) {
 export function mountOpsmapWmsOfficialRoundHandoff(app,{
   env=process.env,clock,fetchImpl=fetch,now=Date.now,publish=publishStageWmsOfficialRound
 }={}) {
-  if(env.OPSMAP_STAGE_WMS_OFFICIAL_ROUND_HANDOFF_APPROVED!=='1'||
-      env.OPSMAP_STAGE_WMS_OFFICIAL_ROUND_PUBLISH_APPROVED!=='1'||
-      !opsmapArchiveSite(env)||!opsmapArchiveWriteApproved(env)||
-      !createStageWmsReleaseStore({env,fetchImpl,write:true,official:true}))return false;
+  const site=opsmapArchiveSite(env);
+  const canWrite=opsmapArchiveWriteApproved(env);
+  const relay=site==='primary'&&env.RENDER_EXTERNAL_URL===PRIMARY_ORIGIN&&!canWrite&&
+    env.OPSMAP_PRIMARY_WMS_COLLECTOR_RELAY==='1';
+  if(env.OPSMAP_STAGE_WMS_OFFICIAL_ROUND_HANDOFF_APPROVED!=='1'||!site||
+      (!relay&&(env.OPSMAP_STAGE_WMS_OFFICIAL_ROUND_PUBLISH_APPROVED!=='1'||!canWrite||
+        !createStageWmsReleaseStore({env,fetchImpl,write:true,official:true}))))return false;
   const audience=env.RENDER_EXTERNAL_URL;
   const key=deriveOpsmapWmsHandoffKey(clock?.secret,audience);
-  if(!key)return false;
+  const relayKey=relay&&deriveOpsmapWmsHandoffKey(clock?.secret,STAGE_ORIGIN);
+  if(!key||relay&&!relayKey)return false;
   const parse=express.raw({type:'application/json',limit:payloadLimit,inflate:false});
   let active;
   app.post(OPSMAP_WMS_HANDOFF_ROUTE,(req,res)=>{
@@ -86,6 +90,26 @@ export function mountOpsmapWmsOfficialRoundHandoff(app,{
         const round=sameCaptureBody(req.body,receipt);
         if(!round)return res.status(400).json({error:'WMS_HANDOFF_BODY_REJECTED'});
         request.publishing=true;
+        if(relay) {
+          const issuedAt=new Date(receipt.timestamp).toISOString();
+          const signed=JSON.stringify(['opsmap-wms-owner-handoff-v1',STAGE_ORIGIN,OPSMAP_WMS_HANDOFF_ROUTE,
+            '011',receipt.date,issuedAt,receipt.bodySha]);
+          const upstream=await fetchImpl(STAGE_ORIGIN+OPSMAP_WMS_HANDOFF_ROUTE,{
+            method:'POST',redirect:'error',signal:AbortSignal.timeout(45000),body:req.body,
+            headers:{'Content-Type':'application/json','X-Opsmap-Wms-Date':receipt.date,
+              'X-Opsmap-Wms-Issued-At':issuedAt,'X-Opsmap-Wms-Body-Sha256':receipt.bodySha,
+              'X-Opsmap-Wms-Signature':createHmac('sha256',relayKey).update(signed).digest('hex')}
+          });
+          if(!upstream.ok) {
+            await upstream.body?.cancel();
+            return res.status([409,422,429].includes(upstream.status)?upstream.status:503)
+              .json({error:'WMS_COLLECTOR_HANDOFF_UNAVAILABLE'});
+          }
+          const result=await upstream.json();
+          if(result?.date!==receipt.date||!['PUBLISHED','VERIFIED_NOOP'].includes(result.state))
+            return res.status(503).json({error:'WMS_COLLECTOR_HANDOFF_UNVERIFIED'});
+          return res.json({state:result.state,date:receipt.date});
+        }
         const result=await publish({round,date:receipt.date,reconcileExisting:true,env,fetchImpl});
         if(!res.destroyed)return res.json({state:result.state,date:receipt.date});
       }catch(error){

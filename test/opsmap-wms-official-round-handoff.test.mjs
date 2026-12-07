@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import express from 'express';
-import {STAGE_ORIGIN,STAGE_SERVICE,PRIMARY_ORIGIN} from '../src/stageScope.js';
+import {STAGE_ORIGIN,STAGE_SERVICE,PRIMARY_ORIGIN,PRIMARY_SERVICE} from '../src/stageScope.js';
 import {decodeWmsOfficialRound,encodeWmsOfficialRound} from '../src/stageWmsOfficialRound.js';
 import {deriveOpsmapWmsHandoffKey,mountOpsmapWmsOfficialRoundHandoff,OPSMAP_WMS_HANDOFF_ROUTE} from '../src/opsmapWmsOfficialRoundHandoff.js';
 
@@ -71,9 +71,9 @@ function makeSignedHeaders(payload,{audience=STAGE_ORIGIN,issuedAt=new Date(now)
       .update(JSON.stringify(['opsmap-wms-owner-handoff-v1',audience,OPSMAP_WMS_HANDOFF_ROUTE,'011',shipDate,issuedAt,digest])).digest('hex')};
 }
 
-async function start(t,{settings=env,publish,now:clockNow=now}={}){
+async function start(t,{settings=env,publish,fetchImpl,now:clockNow=now}={}){
   const app=express();
-  const registered=mountOpsmapWmsOfficialRoundHandoff(app,{env:settings,clock:{secret},now:()=>clockNow,publish});
+  const registered=mountOpsmapWmsOfficialRoundHandoff(app,{env:settings,clock:{secret},now:()=>clockNow,publish,fetchImpl});
   const server=app.listen(0,'127.0.0.1');
   t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
   await once(server,'listening');
@@ -321,4 +321,47 @@ test('an existing owner correction from this delivery morning posts once without
   assert.equal(published.observedAt,new Date(morningAt-1_000).toISOString());
   assert.equal(published.total,3025);
   assert.equal(published.vehicles.find(row=>row.vehicle==='100').waypointCount,3);
+});
+
+test('read-only primary relays only authenticated WMS pairs to the collector', async t => {
+  const evidence=JSON.stringify({schema:1,destination:PRIMARY_ORIGIN,legacyRegistryVerified:true,
+    legacyRegistryUnconfirmed:0,legacyFixedUnconfirmed:0,stagePinsUnconfirmed:0,
+    legacyRegistryChecked:1,legacyFixedChecked:1,
+    ...Object.fromEntries(['operationsArchive','wmsArchive','legacySnapshotArchive','legacyAuthArchive',
+      'legacyPinsArchive','stagePinsArchive'].map(key=>[key,'a'.repeat(40)]))});
+  const settings={RENDER_SERVICE_ID:PRIMARY_SERVICE,RENDER_EXTERNAL_URL:PRIMARY_ORIGIN,
+    OPSMAP_PRIMARY_CUTOVER_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED:'1',
+    OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN:'test-read-only',OPSMAP_PRIMARY_PRESERVATION_JSON:evidence,
+    OPSMAP_PRIMARY_PRESERVATION_SHA256:hexDigest(evidence),OPSMAP_PRIMARY_SYNC_OWNER:'0',
+    OPSMAP_STAGE_WMS_OFFICIAL_ROUND_HANDOFF_APPROVED:'1',OPSMAP_PRIMARY_WMS_COLLECTOR_RELAY:'1'};
+  const {api,requests}=gas();
+  const {plans,details}=batch();
+  const lease={id:runId},job={id:runId,day:date};
+  const report={code:'011',fullyReconciled:true};
+  api.capture(report,date,observedAt,plans,details);
+  api.queue([report],job,{ok:true,published:true},lease);
+  api.send(lease);
+  const payload=requests[0].payload;
+  let relayed=0;
+  let upstreamStatus=200;
+  const {registered,post}=await start(t,{settings,
+    publish:()=>assert.fail('a relay may not publish locally'),
+    fetchImpl:async (url,opts)=>{
+      relayed++;
+      assert.equal(url,STAGE_ORIGIN+OPSMAP_WMS_HANDOFF_ROUTE);
+      assert.equal(opts.redirect,'error');
+      assert.equal(opts.body.toString(),payload);
+      assert.deepEqual(opts.headers,makeSignedHeaders(payload));
+      return Response.json({state:'VERIFIED_NOOP',date},{status:upstreamStatus});
+    }});
+  assert.equal(registered,true);
+  assert.equal((await post(payload,makeSignedHeaders(payload))).status,403);
+  assert.equal(relayed,0);
+  const response=await post(payload,makeSignedHeaders(payload,{audience:PRIMARY_ORIGIN}));
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{state:'VERIFIED_NOOP',date});
+  assert.equal(relayed,1);
+  upstreamStatus=503;
+  assert.equal((await post(payload,makeSignedHeaders(payload,{audience:PRIMARY_ORIGIN}))).status,503);
+  assert.equal(relayed,2);
 });
