@@ -217,8 +217,8 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       for (const [key, session] of sessions) if (time >= session.expiresAt || time >= session.idleExpiresAt) sessions.delete(key);
       if (sessions.size >= 1000) return res.status(503).json({ error: 'LOGIN_RETRY_LATER' });
       const previousKey = sessionKey(req, config);
-      const replace = previousKey && stageThrottle && typeof sessionStore?.replace === 'function';
-      if (previousKey) {
+      const replace = previousKey && typeof sessionStore?.replace === 'function';
+      if (previousKey && (!replace || stageThrottle)) {
         revoked.add(previousKey);
         sessions.delete(previousKey);
         if (sessionStore && !replace) await sessionStore.delete(previousKey);
@@ -227,16 +227,25 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       const token = crypto.randomBytes(32).toString('base64url');
       const key = crypto.createHmac('sha256', config.secret).update(token).digest('hex');
       const session = { expiresAt: time + policy.maxMs, idleExpiresAt: time + policy.idleMs };
-      if (replace) await sessionStore.replace(previousKey, key, session, revision);
-      else if (sessionStore) await sessionStore.set(key, session, stageThrottle ? revision : fingerprint);
+      try {
+        if (replace) await sessionStore.replace(previousKey, key, session, revision);
+        else if (sessionStore) await sessionStore.set(key, session, revision);
+      } finally {
+        addStaffTiming(res, 'session', performance.now() - sessionStarted);
+      }
+      if (replace && !stageThrottle) { revoked.add(previousKey); sessions.delete(previousKey); }
       const afterSave = configuration();
       if (!afterSave.ready || !equal(afterSave.hash, config.hash) || !equal(afterSave.secret, config.secret) ||
           (stageThrottle && fingerprint !== revision)) return res.status(503).json({ error: 'LOGIN_UNAVAILABLE' });
       sessions.set(key, session);
       res.cookie(STAFF_COOKIE, token, { ...cookieOptions, maxAge: policy.maxMs });
-      addStaffTiming(res, 'session', performance.now() - sessionStarted);
       return res.json({ authenticated: true, ...session });
-    } catch (error) { return storeUnavailable(res,error,'LOGIN_UNAVAILABLE'); }
+    } catch (error) {
+      if (!stageThrottle && error?.storePhase) console.warn(JSON.stringify({
+        component:'staff-session-store',operation:'login',phase:error.storePhase,status:error.upstreamStatus??null
+      }));
+      return storeUnavailable(res,error,'LOGIN_UNAVAILABLE');
+    }
     finally { if (!stageThrottle) verifying = false; if (req.body) req.body.password = ''; }
   });
   router.post('/logout', async (req, res) => {

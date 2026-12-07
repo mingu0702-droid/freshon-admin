@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 
 // Production-only branch/file in the approved private cache repo; never Stage records.
 // Stores only HMAC session identifiers, signed expiry metadata and credential revision.
@@ -8,19 +9,38 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
   const root='https://api.github.com/repos/'+env.GITHUB_CACHE_REPO;
   const branch='production/opsmap-auth',file=root+'/contents/opsmap-production/staff-sessions-v1.json';
   const headers={Authorization:'Bearer '+env.GITHUB_TOKEN,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'opsmap-production-staff-session'};
-  const fail=()=>{throw Error('STAFF_SESSION_STORE_UNAVAILABLE');};
-  const mac=value=>crypto.createHmac('sha256',env.MAP_STAFF_SESSION_SECRET).update('staff-session-v1:'+JSON.stringify(value)).digest('hex');
-  async function request(url,options={}){try{return await fetchImpl(url,{...options,headers,redirect:'error',signal:AbortSignal.timeout(10000)});}catch{fail();}}
-  async function requirePrivateWrite(){
-    const info=await request(root);if(!info.ok)fail();const repo=await info.json();if(repo.private!==true||repo.permissions?.push!==true)fail();
+  const transientStatuses=new Set([408,500,502,503,504]);
+  const failure=(storePhase,upstreamStatus,retryable=false)=>Object.assign(Error('STAFF_SESSION_STORE_UNAVAILABLE'),{storePhase,upstreamStatus,retryable});
+  const fail=(phase,status)=>{throw failure(phase,status,transientStatuses.has(status));};
+  async function retryTransient(run){
+    try{return await run();}
+    catch(error){
+      if(error?.retryable!==true)throw error;
+      await delay(200);
+      return run();
+    }
   }
-  const readFile=()=>request(file+'?ref='+encodeURIComponent(branch));
-  async function read(){await requirePrivateWrite();return decodeFile(await readFile());}
+  const mac=value=>crypto.createHmac('sha256',env.MAP_STAFF_SESSION_SECRET).update('staff-session-v1:'+JSON.stringify(value)).digest('hex');
+  async function request(phase,url,options={}){
+    try{return await fetchImpl(url,{...options,headers,redirect:'error',signal:AbortSignal.timeout(10000)});}
+    catch(error){throw failure(phase,null,['TimeoutError','AbortError','TypeError'].includes(error?.name));}
+  }
+  async function requirePrivateWrite(){
+    const info=await request('repository-proof',root);
+    if(!info.ok)fail('repository-proof',info.status);
+    const repo=await info.json();
+    if(repo.private!==true||repo.permissions?.push!==true)fail('repository-proof');
+  }
+  const readFile=()=>request('session-read',file+'?ref='+encodeURIComponent(branch));
+  async function read(){
+    const [,contents]=await Promise.all([requirePrivateWrite(),readFile()]);
+    return decodeFile(contents);
+  }
   async function decodeFile(r){
-    if(r.status===404)return {sha:null,state:{schema:1,sessions:{}}};if(!r.ok)fail();
-    const data=await r.json();if(data.encoding!=='base64'||! /^[a-f0-9]{40}$/.test(data.sha||'')||data.size>512000)fail();
-    let state;try{const bytes=Buffer.from(data.content,'base64');if(bytes.length>512000)fail();state=JSON.parse(bytes.toString('utf8'));}catch{fail();}
-    if(state.schema!==1||!state.sessions||Array.isArray(state.sessions)||Object.keys(state.sessions).length>1000)fail();
+    if(r.status===404)return {sha:null,state:{schema:1,sessions:{}}};if(!r.ok)fail('session-read',r.status);
+    const data=await r.json();if(data.encoding!=='base64'||! /^[a-f0-9]{40}$/.test(data.sha||'')||data.size>512000)fail('session-decode');
+    let state;try{const bytes=Buffer.from(data.content,'base64');if(bytes.length>512000)fail();state=JSON.parse(bytes.toString('utf8'));}catch{fail('session-decode');}
+    if(state.schema!==1||!state.sessions||Array.isArray(state.sessions)||Object.keys(state.sessions).length>1000)fail('session-decode');
     return {sha:data.sha,state};
   }
   function valid(key,entry){
@@ -49,17 +69,41 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     if(parallelValidation||parallelContents)pendingRead.startContents();
     return pendingRead.ready;
   }
-  async function write(key,entry,requireExisting=false){
-    const work=writeTail.catch(()=>{}).then(async()=>{
-      pendingRead=null;const {sha,state}=await read();
-      for(const [id,value]of Object.entries(state.sessions))if(!valid(id,value)||now()>=value.expiresAt||now()>=value.idleExpiresAt)delete state.sessions[id];
+  async function write(key,entry,requireExisting=false,previousKey=null){
+    const work=writeTail.catch(()=>{}).then(()=>retryTransient(async()=>{
+      pendingRead=null;
+      const {sha,state}=await read();
+      const before=JSON.stringify(state);
+      const at=now();
+      for(const [id,value] of Object.entries(state.sessions)){
+        if(!valid(id,value)||at>=value.expiresAt||at>=value.idleExpiresAt)delete state.sessions[id];
+      }
       if(requireExisting&&(!valid(key,state.sessions[key])||state.sessions[key].fingerprint!==entry.fingerprint||state.credentialFingerprint!==entry.fingerprint))return false;
-      if(entry){if(state.credentialFingerprint!==entry.fingerprint){state.sessions={};state.credentialFingerprint=entry.fingerprint;}if(Object.keys(state.sessions).length>=1000&&!state.sessions[key])fail();state.sessions[key]={...entry,signature:mac({key,...entry})};}else delete state.sessions[key];
-      const bytes=Buffer.from(JSON.stringify(state));if(bytes.length>512000)fail();
-      const result=await request(file,{method:'PUT',body:JSON.stringify({message:'Update isolated Production staff session metadata',branch,...(sha?{sha}:{}),content:bytes.toString('base64')})});if(!result.ok)fail();
-      pendingRead=null;const saved=await read();if(JSON.stringify(saved.state.sessions[key]||null)!==JSON.stringify(state.sessions[key]||null))fail();
+      if(previousKey)delete state.sessions[previousKey];
+      if(entry){
+        if(state.credentialFingerprint!==entry.fingerprint){state.sessions={};state.credentialFingerprint=entry.fingerprint;}
+        if(Object.keys(state.sessions).length>=1000&&!state.sessions[key])fail('session-capacity');
+        state.sessions[key]={...entry,signature:mac({key,...entry})};
+      }else delete state.sessions[key];
+      const updated=JSON.stringify(state);
+      // An interrupted write can have succeeded upstream. A fresh signed read already confirms that state.
+      if(updated===before)return true;
+      const bytes=Buffer.from(updated);
+      if(bytes.length>512000)fail('session-capacity');
+      const result=await request('session-write',file,{method:'PUT',body:JSON.stringify({
+        message:'Update isolated Production staff session metadata',branch,...(sha?{sha}:{}),content:bytes.toString('base64')
+      })});
+      if(!result.ok){
+        if(result.status===409)throw failure('session-write',409,true);
+        fail('session-write',result.status);
+      }
+      await result.body?.cancel();
+      pendingRead=null;
+      const {state:saved}=await read();
+      if(JSON.stringify(saved.sessions[key]||null)!==JSON.stringify(state.sessions[key]||null)||
+        (entry&&saved.credentialFingerprint!==entry.fingerprint)||(previousKey&&saved.sessions[previousKey]))fail('session-readback');
       return true;
-    });
+    }));
     writeTail=work;
     if(!requireExisting)identityWriteTail=work;
     return work;
@@ -68,8 +112,10 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     // An idle renewal only extends an existing deadline. The address path can
     // verify the currently signed deadline without waiting behind that write.
     await (options?.parallelValidation?identityWriteTail:writeTail).catch(()=>{});
-    const {state}=await sharedRead(options),entry=state.sessions[key];
+    const {state}=await retryTransient(()=>sharedRead(options)),entry=state.sessions[key];
     if(state.credentialFingerprint!==fingerprint||!valid(key,entry)||entry.fingerprint!==fingerprint)return null;
     return {expiresAt:entry.expiresAt,idleExpiresAt:entry.idleExpiresAt};
-  },set:(key,session,fingerprint)=>write(key,{...session,fingerprint}),touch:(key,session,fingerprint)=>write(key,{...session,fingerprint},true),delete:key=>write(key,null)};
+  },set:(key,session,fingerprint)=>write(key,{...session,fingerprint}),
+    replace:(previous,key,session,fingerprint)=>write(key,{...session,fingerprint},false,previous),
+    touch:(key,session,fingerprint)=>write(key,{...session,fingerprint},true),delete:key=>write(key,null)};
 }
