@@ -43,6 +43,10 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
     }
     const hash = coordinateAddressHash(addressOf(row));
     if (hash) bindings[code] = hash;
+    if (row.historicalAddressMismatch === true) {
+      add(code, 'HISTORICAL_BASELINE_ADDRESS_MISMATCH', [], null, hash || null);
+      continue;
+    }
     if (row.coordinateSource === 'MANUAL_PIN' || row.manualProtected === true || code === 'S191541') {
       if (hasFixedCoordinatePoint(row) && !row.addressChanged && !row.reviewAddressChanged) locatedStores++;
       continue;
@@ -90,6 +94,10 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
     else if (stops.some(s => s.center && s.center !== (row.centerGroup || row.center))) reason = 'REGISTRY_CENTER_MISMATCH';
     else if (verifiedHashes.size > 1 || [...verifiedHashes].some(hash => hash !== bindings[code])) reason = 'REGISTRY_ADDRESS_MISMATCH';
     else if (stops.some(s => !syncHash(s.deliveryAddressHash))) reason = 'DELIVERY_ADDRESS_UNVERIFIED';
+    if (current?.reason==='HISTORICAL_BASELINE_ADDRESS_MISMATCH') {
+      targets.set(code,{...current,dates,...(reason&&{deliveryReview:reason})});
+      continue;
+    }
     if (reason) {
       // The registry job and the dated WMS case can have different eligibility.
       if (current?.row) targets.set(code, {...current, dates, deliveryReview:reason});
@@ -106,8 +114,11 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
 // Isolated runner. The store must compare-and-swap the ledger and checkpoint
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
-export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50}) {
+export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
+  bootstrapBatchSize = batchSize}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
+      !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
+      bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
       !store?.read || !store?.commit || typeof readInputs !== 'function') throw Error('COORDINATE_QUEUE_CONFIG');
   const snapshot = await store.read();
   const input = await readInputs(snapshot.checkpoint,snapshot.ledger);
@@ -115,6 +126,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       !syncHash(input.registryVersion) || !syncHash(input.dispatchVersion) ||
       !syncHash(input.evidenceVersion) || input.complete !== true) throw Error('COORDINATE_QUEUE_INCOMPLETE');
   const at = now(), date = kstDay(at), old = snapshot.checkpoint ?? {};
+  const limit = snapshot.checkpoint ? batchSize : bootstrapBatchSize;
   const resolver = createFixedCoordinateResolver(snapshot.ledger, {manualRows:input.manualRows});
   const stores = input.stores.map(row => {
     const code = recoveryCustomerCode(row.customerCode || row.code);
@@ -140,11 +152,16 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const prior = old.jobs?.[code];
     const job = prior?.key === key ? {...prior} : {key, firstSeen:date, attempts:0, nextAt:0, status:target.reason};
     if (!prior) newlyMissing++;
-    if (target.row && !manualCodes.has(code) && job.attempts < maxAttempts && job.nextAt <= at) ready.push({code, target, job});
+    if (target.row && !manualCodes.has(code) && job.attempts < maxAttempts && job.nextAt <= at) {
+      if (catalog.canResolve && !catalog.canResolve(addressOf(target.row))) {
+        job.status = 'PENDING_OFFICIAL_COVERAGE';
+        job.nextAt = Number.MAX_SAFE_INTEGER;
+      } else ready.push({code, target, job});
+    }
     jobs[code] = {...job, deliveryReview:target.deliveryReview ?? null};
   }
   const picked = ready.sort((a, b) => a.job.attempts - b.job.attempts ||
-    a.job.firstSeen.localeCompare(b.job.firstSeen) || a.code.localeCompare(b.code)).slice(0, batchSize);
+    a.job.firstSeen.localeCompare(b.job.firstSeen) || a.code.localeCompare(b.code)).slice(0, limit);
   let ledger = snapshot.ledger, recovered = 0;
   if (picked.length) {
     try {

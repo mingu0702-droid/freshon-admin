@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter,once} from 'node:events';
 import {PassThrough} from 'node:stream';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createCoordinateRecoveryPriority} from '../src/opsmapCoordinateRecoveryPriority.js';
 import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
-import {confirmedRecoveryStops,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
+import {confirmedRecoveryStops,openApprovedCoordinateCatalog,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
 import {FRESHON_JSON_WMS_SOURCE} from '../src/stageFreshonWmsDispatch.js';
 import {WMS_OFFICIAL_ROUND_SOURCE} from '../src/stageWmsOfficialRound.js';
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
@@ -67,7 +70,7 @@ test('boots all three centers once, protects imported points and manually pinned
   const national={read:()=>({rows,ref:{version:syncDigest(rows)}})};
   async function readBaselinePoints(){
     baselineReads++;
-    return {S1:[addressHash,false,37.1,127],S2:[addressHash,false,37.1,127],S4:[sha,true,37.1,127]};
+    return {S1:[addressHash,false,37.1,127],S2:[addressHash,false,37.1,127],S4:[addressHash,true,37.1,127]};
   }
   const catalog={async resolveMany(addresses){
     catalogQueries+=addresses.length;
@@ -160,4 +163,51 @@ test('coordinate worker is preempted for official work and guarded by measured c
   createCoordinateRecoveryPriority({env,measureMemory:async()=>make(350),
     launch:()=>assert.fail('insufficient cgroup headroom'),log:value=>events.emit('report',JSON.parse(value))}).request();
   assert.equal((await blocked)[0].state,'DEFERRED_MEMORY');
+});
+
+test('an exact private catalog filters misses before the 750-entry seed and later keeps 50-item batches',async t=>{
+  const secretDir=await mkdtemp(join(tmpdir(),'opsmap-private-catalog-'));
+  t.after(()=>rm(secretDir,{recursive:true,force:true}));
+  const file=join(secretDir,'opsmap-coordinate-recovery-official-index.json');
+  const positions=Array.from({length:801},(_,i)=>({
+    addressSha256:syncSha256(officialAddressKey('경기도 오산시 경기대로 '+(1000+i))),
+    buildingSha256:syncSha256('government-building-'+i),lat:37.1,lng:127
+  }));
+  const asset=JSON.stringify({schema:'opsmap-official-address-index-v1',source:OFFICIAL_BUILDING_SOURCE,
+    date:'2026-09-01',datasetSha256:sha,rows:positions});
+  await writeFile(file,asset,{mode:0o400});
+  const descriptor={officialCoordinateIndex:{file,sha256:syncSha256(asset)}};
+  const catalog=await openApprovedCoordinateCatalog(descriptor);
+  assert.equal(catalog.canResolve('경기도 오산시 경기대로 1000'),true);
+  assert.equal(catalog.canResolve('경기도 오산시 경기대로 500'),false);
+  await assert.rejects(openApprovedCoordinateCatalog({officialCoordinateIndex:{file,sha256:sha}}),/OFFICIAL_ADDRESS_INDEX_DIGEST/);
+
+  const misses=Array.from({length:100},(_,i)=>body('S'+(100+i),'osan','경기도 오산시 경기대로 '+(200+i)));
+  const historic=body('S200','osan','경기도 오산시 경기대로 1000');
+  const rows=[...misses,historic,...Array.from({length:800},(_,i)=>body('S'+(1000+i),'osan','경기도 오산시 경기대로 '+(1001+i)))];
+  let snapshot={version:null,ledger:empty,checkpoint:null};
+  const history={async scanCoordinateHistory(visit){
+    visit({date:'2026-11-01',centerKey:'osan',source:'freshon_orders',
+      rows:rows.map(({customerCode})=>({customerCode,evidence:'order_confirmed'}))});
+    return {version:sha};
+  },async readDay(){return [];},async readCoordinateScope(){return {outcome:{state:'NO_ACCEPTED_EVIDENCE'}};}};
+  const run=()=>runPublishedCoordinateRecovery({history,catalog,baselineVersion:sha,
+    readBaselinePoints:()=>({S200:[sha,false,37.1,127]}),national:{read:()=>({ref:{version:sha},rows})},
+    wms:{coordinateEvidenceVersion:()=>null},state:{read:()=>snapshot,commit({ledger,checkpoint}){
+      snapshot={version:'saved',ledger,checkpoint};
+    }},
+    evidenceVersion:sha,now:()=>at});
+  const started=performance.now();
+  const seed=await run();
+  assert.equal(seed.result.todayRecovered,750);
+  assert.equal(seed.result.reasons.HISTORICAL_BASELINE_ADDRESS_MISMATCH,1);
+  assert.equal(seed.result.reasons.PENDING_OFFICIAL_COVERAGE,100);
+  assert.equal(Object.keys(snapshot.ledger.records).length,750);
+  const next=await run();
+  assert.equal(next.result.todayRecovered,800);
+  assert.equal(snapshot.ledger.records.S200,undefined);
+  assert.equal(Object.keys(snapshot.ledger.records).length,800);
+  assert.equal(next.providerCalls,0);
+  t.diagnostic('750-entry bootstrap + 50-entry follow-up '+(performance.now()-started).toFixed(2)+' ms, '+
+    (next.peakRss/1024**2).toFixed(2)+' MiB process RSS');
 });

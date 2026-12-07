@@ -1,39 +1,16 @@
-import path from 'node:path';
-import {realpath} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {openPublicAddressCatalog} from '../src/opsmapPublicAddressCatalog.js';
 import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
-import {runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
+import {openApprovedCoordinateCatalog,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
 import {opsmapPrimaryCollector} from '../src/stageScope.js';
 import {createStageNationalRegistryReader,createStageNationalRegistryStorage} from '../src/stageNationalRegistry.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
 import {syncDigest,syncHash} from '../src/opsmapSyncGeneration.js';
-import {createOfficialAddressLookup} from '../src/opsmapOfficialAddressLookup.js';
-import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
-import {boundedRead,privateCoverageDirectory} from '../src/shadowCoverage/coverageFiles.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,
   stageVerifiedBaselineConfig} from '../src/opsmapDurableGeneration.js';
 
 const env=process.env;
 const appRoot=fileURLToPath(new URL('../',import.meta.url));
-async function approvedCatalog(source){
-  const settings=source?.officialCoordinateIndex??source;
-  if(!path.isAbsolute(settings?.file||'')||!syncHash(settings?.sha256))throw Error('COORDINATE_CATALOG_CONFIG');
-  if(!source.officialCoordinateIndex)return openPublicAddressCatalog(settings,{appRoot});
-  const folder=await privateCoverageDirectory(path.dirname(settings.file),appRoot);
-  const file=await realpath(path.join(folder,path.basename(settings.file)));
-  if(path.dirname(file)!==folder)throw Error('COORDINATE_CATALOG_CONFIG');
-  const bytes=await boundedRead(file,512*1024);
-  const index=createOfficialAddressLookup(bytes,{sha256:settings.sha256});
-  const {source:sourceDataset}=JSON.parse(bytes.toString('utf8'));
-  return {resolveMany:async()=>({
-    resolve(address){
-      const point=index.resolve(address);
-      return point&&{...point,sourceDataset,customerAddressHash:coordinateAddressHash(address)};
-    }
-  })};
-}
 async function baselinePoints(approved){
   const seed=stageOpsmapDurableStorage({env,baselineKey:approved.baselineKey});
   const reader=createOpsmapDurableGeneration({...seed,readOnlyView:true,retainCoverageFiles:false});
@@ -58,7 +35,7 @@ async function main(){
     wms:createStageWmsDispatchExportReader({env})
   };
   if(Object.values(config).some(value=>!value))throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
-  const catalog=await approvedCatalog(source);
+  const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
   const result=await runPublishedCoordinateRecovery({...config,catalog,evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result}));

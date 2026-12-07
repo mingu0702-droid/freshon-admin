@@ -5,6 +5,11 @@ import {recentOperationsCenters} from './stageRecentOperations.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
 import {createFixedCoordinateResolver} from './fixedStoreCoordinates.js';
+import path from 'node:path';
+import {realpath} from 'node:fs/promises';
+import {boundedRead,privateCoverageDirectory} from './shadowCoverage/coverageFiles.js';
+import {createOfficialAddressLookup} from './opsmapOfficialAddressLookup.js';
+import {openPublicAddressCatalog} from './opsmapPublicAddressCatalog.js';
 
 const oneDay=86_400_000, kst=9*3600_000;
 const dayAt=at=>new Date(at).toISOString().slice(0,10);
@@ -46,13 +51,32 @@ export function confirmedRecoveryStops({official,freshon}, date){
   return output;
 }
 
+export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd()}={}){
+  const settings=source?.officialCoordinateIndex??source;
+  if(!path.isAbsolute(settings?.file||'')||!syncHash(settings?.sha256))throw Error('COORDINATE_CATALOG_CONFIG');
+  if(!source.officialCoordinateIndex)return openPublicAddressCatalog(settings,{appRoot});
+  const folder=await privateCoverageDirectory(path.dirname(settings.file),appRoot);
+  const file=await realpath(path.join(folder,path.basename(settings.file)));
+  if(path.dirname(file)!==folder)throw Error('COORDINATE_CATALOG_CONFIG');
+  const bytes=await boundedRead(file,512*1024);
+  const index=createOfficialAddressLookup(bytes,{sha256:settings.sha256});
+  const {source:sourceDataset}=JSON.parse(bytes.toString('utf8'));
+  return {canResolve:address=>Boolean(index.resolve(address)),resolveMany:async()=>({
+    resolve(address){
+      const point=index.resolve(address);
+      return point&&{...point,sourceDataset,customerAddressHash:coordinateAddressHash(address)};
+    }
+  })};
+}
+
 export async function runPublishedCoordinateRecovery({
   state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50
 }){
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
   const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,async readInputs(old,ledger){
+  const bootstrapBatchSize=typeof catalog.canResolve==='function'?750:batchSize;
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));
@@ -121,7 +145,8 @@ export async function runPublishedCoordinateRecovery({
       const previousPoint=baseline?.points[row.customerCode];
       const point=existingPoint(row);
       const locatedInBaseline=previousPoint?.[0]===row.addressHash;
-      if(point||locatedInBaseline||recovered.get(row.customerCode,row.addressHash))
+      const recoveredPoint=recovered.get(row.customerCode,row.addressHash);
+      if(point||locatedInBaseline||recoveredPoint)
         currentPoints.set(row.customerCode,{center:row.centerGroup,hash:row.addressHash});
       const alreadyProtected=previousPoint?.[1]===true;
       const previous=recent?.allBindings?.[row.customerCode];
@@ -129,8 +154,11 @@ export async function runPublishedCoordinateRecovery({
       if(!active.has(row.centerGroup+':'+row.customerCode)&&!datedCodes.has(row.customerCode)&&
           !previousCandidate&&(!recent||previous===row.addressHash))continue;
       const coordinates=point??(locatedInBaseline?{lat:previousPoint[2],lng:previousPoint[3]}:null);
+      const historicalAddressMismatch=Boolean(previousPoint&&!locatedInBaseline&&!point&&!recoveredPoint&&
+        (!recent||!previous||previous===row.addressHash));
       stores.push({...row,...(coordinates?{lat:coordinates.lat,lng:coordinates.lng}:{}),
-        ...(alreadyProtected&&{manualProtected:true}),currentAddressHash:row.addressHash,
+        ...(alreadyProtected&&{manualProtected:true}),...(historicalAddressMismatch&&{historicalAddressMismatch:true}),
+        currentAddressHash:row.addressHash,
         ...(previous&&previous!==row.addressHash&&!coordinates&&{addressChanged:true})});
     }
     const missing=({customerCode,center,deliveryAddressHash})=>{
