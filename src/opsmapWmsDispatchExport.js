@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { coordinateAddressHash } from './opsmap-abc/opsmapAutoCoordinates.js';
+import {isSharedFixedCoordinate} from './opsmapSharedCoordinateRegistry.js';
 import { createPrivateGithubJsonStore } from './fixedVehicleStore.js';
 import { officialAddressKey, officialAddressSha256 } from './opsmapOfficialAddressLookup.js';
 import { opsmapArchiveSite } from './stageScope.js';
@@ -121,6 +122,8 @@ export function parseOpsmapWmsDispatchExport(bytes,{date,observedAt}={}) {
     }))};
 }
 
+const datedBuildingProof = Symbol('verified dated WMS building proof');
+
 function projectedBuilding(row, entry, current, officialBuildings) {
   // The verified day owns the dispatch center. A registry administrative
   // center cannot change the day assignment, or by itself prove a point.
@@ -133,7 +136,9 @@ function projectedBuilding(row, entry, current, officialBuildings) {
   const buildingHash=officialAddressSha256(current.basicAddress);
   if(!exact&&(current.centerGroup!=='osan'||!buildingHash||row.freshonOfficialAddressSha256!==buildingHash))return null;
   if(entry&&entry.addressHash!==current.addressHash&&(!buildingHash||officialAddressSha256(entry.address)!==buildingHash))return null;
-  const registered=exact&&current.verifiedLocation?.addressHash===current.addressHash?current.verifiedLocation:null;
+  const approvedSharedBuilding=isSharedFixedCoordinate(current)&&current.verifiedLocation?.kind==='BUILDING';
+  const registered=(exact||approvedSharedBuilding)&&current.verifiedLocation?.addressHash===current.addressHash
+    ? current.verifiedLocation : null;
   const stored=exact&&entry?.hasPoint===true&&entry.addressHash===current.addressHash&&entry.coordinateStatus!=='MISSING'&&
     (!entry.proof||entry.proof.addressHash===entry.addressHash&&entry.proof.lat===entry.lat&&entry.proof.lng===entry.lng&&
       (entry.proof.customerCode==null||entry.proof.customerCode===row.customerCode))?entry:null;
@@ -144,10 +149,31 @@ function projectedBuilding(row, entry, current, officialBuildings) {
   if(!Number.isFinite(point?.lat)||point.lat<33||point.lat>39.5||
       !Number.isFinite(point.lng)||point.lng<124||point.lng>132)return null;
   return {lat:point.lat,lng:point.lng,address:current.basicAddress,
-    coordinateSource:verified?'VERIFIED_REGISTRY_POINT':'OFFICIAL_ADDRESS_BUILDING'};
+    coordinateSource:!verified||registered===verified&&approvedSharedBuilding
+      ? 'OFFICIAL_ADDRESS_BUILDING' : 'VERIFIED_REGISTRY_POINT'};
 }
 
-export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map(),{currentRegistry,officialBuildings}={}) {
+function projectedDatedBuilding(row, entry, current, officialBuildings, isManualProtected) {
+  const trusted = row[datedBuildingProof];
+  if (!trusted || trusted !== row.freshonOfficialAddressSha256 || !addressDigest.test(trusted) ||
+      row.customerCode==='S191541' || isManualProtected?.(row.customerCode) ||
+      entry&&(entry.addressChanged || entry.coordinateStatus==='CONFLICT' ||
+        entry.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED' ||
+        entry.coordinateSource==='MANUAL_PIN'||entry.proof?.coordinateSource==='MANUAL_PIN'||
+        [entry.code,entry.customerCode].some(code=>code!=null&&code!==row.customerCode))) return null;
+  const existingBinding = (stored, point) => point && (
+    (point.addressHash??stored?.addressHash)===row.addressHash||
+    officialAddressSha256(stored?.basicAddress||stored?.address)===trusted);
+  if ((entry?.hasPoint && existingBinding(entry,entry)) ||
+      existingBinding(current,current?.verifiedLocation)) return null;
+  const point = officialBuildings?.resolveSha256?.(trusted);
+  if (point?.addressSha256!==trusted || !Number.isFinite(point.lat) || !Number.isFinite(point.lng) ||
+      point.lat<33||point.lat>39.5||point.lng<124||point.lng>132) return null;
+  return {lat:point.lat,lng:point.lng,coordinateSource:'OFFICIAL_ADDRESS_BUILDING'};
+}
+
+export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map(),
+  {currentRegistry,officialBuildings,isManualProtected}={}) {
   const rows = [];
   const officialRound = exported.source===WMS_OFFICIAL_ROUND_SOURCE;
   const recoveryRows=new Map();
@@ -171,7 +197,8 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
       const addressCurrent=known&&!known.addressChanged&&known.coordinateStatus!=='CONFLICT'&&
         known.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED';
       const matched=Boolean(addressCurrent&&known.center==='osan'&&row.addressHash&&row.addressHash===known.addressHash);
-      const recovered=vehicle==='미배정'||!recoveryRows.has(row.customerCode)?null:
+      const recovered=vehicle==='미배정'||!recoveryRows.has(row.customerCode)||row.customerCode==='S191541'||
+        isManualProtected?.(row.customerCode)?null:
         projectedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings);
       if (!matched&&!recovered) unmatched++;
       if (vehicle!=='미배정') {
@@ -181,16 +208,18 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
         const located=matched&&pointBound&&known.hasPoint===true&&known.coordinateStatus!=='MISSING'&&
           Number.isFinite(known.lat)&&Number.isFinite(known.lng)&&
           known.lat>=33&&known.lat<=39.5&&known.lng>=124&&known.lng<=132;
-        if (located||recovered) locatedCustomerCount++;
+        const dated = !located&&!recovered&&officialRound&&exported.sourceComplete===true&&registry instanceof Map
+          ? projectedDatedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings,isManualProtected) : null;
+        if (located||recovered||dated) locatedCustomerCount++;
         const coordinateReason=!row.addressHash?'DELIVERY_ADDRESS_UNVERIFIED':!known?'REGISTRY_CUSTOMER_NOT_FOUND':
           known.center!=='osan'?'REGISTRY_CENTER_MISMATCH':!matched?'REGISTRY_ADDRESS_MISMATCH':'REGISTRY_COORDINATE_UNVERIFIED';
         rows.push({customerCode:row.customerCode,vehicle,customerName:row.customerName||(matched?known.name:row.customerCode),
           ...(located&&typeof known.address==='string'&&known.address.trim()?{address:known.address}:{}),
-          ...(!located&&!recovered&&{coordinateReason}),...(row.amountReview&&{amountReview:row.amountReview}),
+          ...(!located&&!recovered&&!dated&&{coordinateReason}),...(row.amountReview&&{amountReview:row.amountReview}),
           deliveryArea:matched||recovered?matchedDeliveryArea(recovered?.address??known.address):null,
           postalCode:matched||recovered?postcodes.get(row.customerCode)??null:null,
-          lat:located?known.lat:null,lng:located?known.lng:null,coordinateVerified:Boolean(located||recovered),
-          registryMatched:Boolean(matched||recovered),...recovered});
+          lat:located?known.lat:null,lng:located?known.lng:null,coordinateVerified:Boolean(located||recovered||dated),
+          registryMatched:Boolean(matched||recovered),...recovered,...dated});
         detailRows.push({customerCode:row.customerCode,amount:row.amount});
       }
     }
@@ -245,7 +274,7 @@ export function withVerifiedWmsAddresses(primary, evidence) {
       if(row.addressHash&&!amountReview&&!freshonOfficialAddressSha256)return row;
       routeChanged=changed=true;
       return {...row,addressHash:row.addressHash||stop.addressHash,...(amountReview&&{amountReview}),
-        ...(freshonOfficialAddressSha256&&{freshonOfficialAddressSha256})};
+        ...(freshonOfficialAddressSha256&&{freshonOfficialAddressSha256,[datedBuildingProof]:freshonOfficialAddressSha256})};
     });
     return routeChanged?{...vehicle,details}:vehicle;
   });

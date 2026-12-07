@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createOpsmapDispatchReferenceReader} from '../src/opsmapDispatchReference.js';
-import {projectOpsmapWmsDispatch} from '../src/opsmapWmsDispatchExport.js';
+import {projectOpsmapWmsDispatch,withVerifiedWmsAddresses} from '../src/opsmapWmsDispatchExport.js';
 import {officialAddressSha256,OFFICIAL_BUSINESS_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {createWmsOfficialBuildingIndex} from '../src/opsmapWmsOfficialBuildings.js';
@@ -103,4 +103,41 @@ test('a verified legacy parcel key preserves district, mountain flag and sub-lot
   assert.equal(index.resolve('서울 송파구 가상동 26-3'),null);
   assert.equal(index.resolve('서울 송파구 가상동 산 26-4'),null);
   assert.equal(index.resolve('서울 강동구 가상동 산 26-3'),null);
+});
+
+test('signed same-date building evidence repairs historical or unlinked WMS stops without copying current registration',()=>{
+  const primary=wms(addressHash);
+  const lookup={resolveSha256:hash=>hash===addressSha256?{...point,addressSha256}:null};
+  const evidence={date:day,observedAt,source:FRESHON_JSON_WMS_SOURCE,sourceComplete:true,center:'osan',
+    vehicles:[{vehicle:'126',details:[{customerCode:code,amount:151,addressHash,officialAddressSha256:addressSha256}]}]};
+  const project=(value,registry=register(),extra={})=>
+    projectOpsmapWmsDispatch(value,registry,undefined,{officialBuildings:lookup,...extra});
+  const trusted=withVerifiedWmsAddresses(primary,evidence);
+  const located=project(trusted);
+  assert.deepEqual([located.route.rows[0].lat,located.route.rows[0].lng,located.route.rows[0].coordinateVerified,
+    located.route.rows[0].registryMatched,located.route.rows[0].coordinateSource],
+    [point.lat,point.lng,true,false,'OFFICIAL_ADDRESS_BUILDING']);
+  assert(!JSON.stringify(located).includes(addressSha256));
+  assert.equal(located.amounts.vehicles[0].detailTotal,150);
+  assert.equal(project(trusted,register(),{isManualProtected:()=>true}).route.rows[0].coordinateVerified,false);
+  assert.equal(project(trusted,register({...former,coordinateSource:'MANUAL_PIN'})).route.rows[0].coordinateVerified,false);
+  assert.equal(project(trusted,register({...former,lat:37.7})).route.rows[0].coordinateVerified,false);
+  assert.equal(project(trusted,register({...former,center:'osan',lat:37.7})).route.rows[0].lat,37.7);
+  const moved={...current,basicAddress:'서울 관악구 다른로 1',addressHash:coordinateAddressHash('서울 관악구 다른로 1')};
+  assert.equal(project(trusted,register(),{currentRegistry:roster([moved])}).route.rows[0].coordinateVerified,true);
+  const raw={...primary,vehicles:primary.vehicles.map(route=>({...route,details:route.details.map(stop=>
+    ({...stop,freshonOfficialAddressSha256:addressSha256}))}))};
+  assert.equal(project(raw).route.rows[0].coordinateVerified,false);
+  for(const bad of [
+    {...evidence,date:'2026-12-07'},
+    {...evidence,vehicles:evidence.vehicles.map(route=>({...route,vehicle:'165'}))},
+    {...evidence,vehicles:evidence.vehicles.map(route=>({...route,details:[...route.details,...route.details]}))},
+    {...evidence,vehicles:evidence.vehicles.map(route=>({...route,details:route.details.map(stop=>({...stop,addressHash:'f'.repeat(64)}))}))}
+  ]) assert.equal(project(withVerifiedWmsAddresses(primary,bad)).route.rows[0].coordinateVerified,false);
+});
+
+test('dated building lookup reuses the requested official shard and rejects an unknown digest',()=>{
+  const index=createWmsOfficialBuildingIndex();
+  assert.equal(index.resolveSha256('a'.repeat(63)),null);
+  assert.equal(index.resolveSha256('z'.repeat(64)),null);
 });

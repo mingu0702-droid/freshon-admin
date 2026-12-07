@@ -44,10 +44,9 @@ export function createWmsOfficialBuildingIndex({readFile=readFileSync,expected=m
     cached.set(prefix,bytes);
     return bytes;
   }
-  return Object.freeze({resolve(query){
-    const key=officialAddressKey(query);
-    if(!key||!manifest.regions.some(region=>key.startsWith(region)))return null;
-    const addressSha256=sha(key), address=Buffer.from(addressSha256,'hex');
+  function resolveSha256(addressSha256){
+    if(!digest.test(addressSha256||''))return null;
+    const address=Buffer.from(addressSha256,'hex');
     const bytes=shard(addressSha256.slice(0,2));
     if(!bytes)return null;
     let low=0,high=bytes.length/recordBytes-1;
@@ -61,5 +60,9 @@ export function createWmsOfficialBuildingIndex({readFile=readFileSync,expected=m
       if(order<0)low=index+1;else high=index-1;
     }
     return null;
+  }
+  return Object.freeze({resolveSha256,resolve(query){
+    const key=officialAddressKey(query);
+    return key&&manifest.regions.some(region=>key.startsWith(region)) ? resolveSha256(sha(key)) : null;
   }});
 }

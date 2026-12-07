@@ -54,6 +54,8 @@ import {createKakaoCoordinateConnection} from './opsmap-abc/kakaoCoordinateConne
 import {createOfficialAddressLookup,createTemporaryOfficialAddressLookup,readStageOfficialAddressSupplement,readStageOfficialAddressReview} from './opsmapOfficialAddressLookup.js';
 import {createStageGenerationRestore} from './stageGenerationRestore.js';
 import {openOpsmapSyncGenerationStore} from './opsmapSyncGeneration.js';
+import {createStageCoordinateRecoveryStore} from './stageCoordinateRecoveryStore.js';
+import {createSharedCoordinateRegistry,manualPinsInSnapshot} from './opsmapSharedCoordinateRegistry.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
 import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun.js';
 import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
@@ -136,7 +138,8 @@ export function createStageSyncReaders({env,fetchImpl=fetch,now=Date.now}) {
   return {
     nationalRegistry:createStageNationalRegistryStorage({env,fetchImpl,now}),
     recentOperations:createStageRecentOperationsStore({env,fetchImpl,now}),
-    fixedMaster:()=>stageFixedMasterStorage({env,fetchImpl})
+    fixedMaster:()=>stageFixedMasterStorage({env,fetchImpl}),
+    coordinateRecovery:createStageCoordinateRecoveryStore({env,fetchImpl,now})
   };
 }
 
@@ -220,6 +223,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   const syncStorage = syncReaders ?? createStageSyncReaders({env:stage,fetchImpl,now});
   const nationalRegistry = createStageNationalRegistryReader({store:syncStorage.nationalRegistry,now,
     log:result=>console.info(JSON.stringify({component:'stage-national-registry-readback',...result}))});
+  const coordinateRegistry = createSharedCoordinateRegistry({baseReader:nationalRegistry,
+    recoveryStore:primary ? syncStorage.coordinateRecovery : null,
+    getPublication:()=>validation.active(), getSnapshot:()=>selectSnapshot(snapshot),now});
   const readCurrentPostalRegistration = postalEnabled && nationalRegistry ? stageCurrentPostalRegistrationReader({env:stage,fetchImpl,
     approvedRelease:currentPostalRegistrationFallback,
     readRegistry:()=>nationalRegistry.read(),
@@ -567,6 +573,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       }
       void Promise.resolve(refreshBaseline()).then(auditRegionalCoordinates);
       void refreshScheduled();
+      void coordinateRegistry?.refresh?.();
       auditRegionalCoordinates();
     };
     refresh();
@@ -621,7 +628,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
-    readSnapshot,readRegistry:()=>nationalRegistry?.read(),readOperating:readNightOperating,
+    readSnapshot,readRegistry:()=>coordinateRegistry?.read(),readOperating:readNightOperating,
     readFixed:knownVersion=>fixed.get(null,{knownVersion}),projectSnapshot,
     prepareAddresses:primary?async(saved,registry)=>{
       await Promise.all([preparePreservedAddressIndex(saved),prepareStageAddressMasterIndex(registry)]);
@@ -653,14 +660,14 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         if(stageCharter.active())return charterRates();
         return {snapshot:null,stale:false,error:'CHARTER_RATES_STAGE_VALIDATION_EXPIRED'};
       }:charterRates});
-      mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry,
+      mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry:coordinateRegistry,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {
         mountRecentOperations(router,{requireStaff,read:readRecentOperations,readOperating:readNightOperating,now});
         driverContacts.mount(binding,{readBaseVehicles:codes=>base.get(codes),
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
-          readAddressMaster:()=>nationalRegistry?.read(),readReadyAddressMaster:primary?()=>nationalRegistry?.lastVerified():undefined,
+          readAddressMaster:()=>coordinateRegistry?.read(),readReadyAddressMaster:primary?()=>coordinateRegistry?.lastVerified():undefined,
           readBaseVehicles:codes=>base.get(codes),
           externalAddressLookup:stageAddressApproved||primaryBatchAddressApproved ? addressLookupService : null});
         if (dailyMaster) router.get('/api/map-phase2b/private/fixed-master-observation',requireStaff,async(req,res)=>{
@@ -876,7 +883,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       manual.mount(binding);
       photos.mount(binding);
       mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,
-        readKeywordRegistry:primary?async()=>({registry:await nationalRegistry?.read(),snapshot:selectSnapshot(snapshot)}):undefined,
+        readKeywordRegistry:primary?async()=>({registry:await coordinateRegistry?.read(),snapshot:selectSnapshot(snapshot)}):undefined,
         searchMaster:(q,options)=>callHub('customerSearch',{q,limit:50},{...options,useCache:false,privateRead:true,maxResponseBytes:65536})});
       const snapshotTransfer=createSnapshotTransfer();
       router.get('/api/map-phase2b/preview/snapshot',requireStageRead,async(req,res)=>{
@@ -912,14 +919,16 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
             const source = scheduledSources['delivery:'+SYNC_DELIVERY_SOURCES.osan];
             return {generation:active.generation, registry:active.registry, postalGeneration:(active.scheduled?.index??active.coverageIndex)?.sha256,
               runId:state?.runId, publishedAt:state?.committedAt ?? null, readDay:active.readNearbyDay,
+              protectedCoordinates:manualPinsInSnapshot(selectSnapshot(snapshot)),
               dispatchDates:active.scheduled?.vehicleDelivery?.observedDates?.osan,
               observedAt:date=>source?.lastSuccessDate===date ? source.lastSuccessAt : null};
           },
           readRetainedDated:readDatedDelivery.readRetained,
           retainedDatedDates:readDatedDelivery.retainedDates,
           readWmsExport,
-          readCurrentRegistry:nationalRegistry?()=>nationalRegistry.read():undefined,
-          officialBuildings:{resolve:query=>wmsOfficialBuildings?.resolve(query)??supplementalOfficialIndex?.resolve(query)??null},
+          readCurrentRegistry:coordinateRegistry?()=>coordinateRegistry.read():undefined,
+          officialBuildings:{resolve:query=>wmsOfficialBuildings?.resolve(query)??supplementalOfficialIndex?.resolve(query)??null,
+            resolveSha256:hash=>wmsOfficialBuildings?.resolveSha256(hash)??null},
           readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,
         });
         const readDispatchOverlaps=createOpsmapDispatchOverlapsReader({
