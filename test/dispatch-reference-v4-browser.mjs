@@ -161,6 +161,9 @@ try{
   await postal('20079').click();
   assert.equal(await roster.getByRole('button').count(),110);
   assert.match(await row('201').innerText(),/201호\s+10,000원\s+경기 가상시\s+2착/);
+  await row('201').click();
+  assert.match(await page.locator('.dispatch-v4-roster [data-route-coverage]').innerText(),/공식 착수 미확인.*실제 배송 매장 3곳.*좌표 확인 3곳/);
+  await row('201').click();
   assert.match(await row('228').innerText(),/228호\s+10,027원\s+충남 검증시\s+착수 미확인/);
   assert.equal(await row('310').locator('.dispatch-v4-area').textContent(),longArea);
   const layout=async width=>{

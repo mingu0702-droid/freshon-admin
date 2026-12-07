@@ -115,6 +115,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     '</div></details></div>'+
     '<p class="dispatch-v4-source" role="status"></p>'+
     '<p class="dispatch-v4-roster-count"></p>'+
+    '<p class="dispatch-v4-roster-count" data-route-coverage role="status" hidden></p>'+
     '<p class="dispatch-v4-unassigned"></p>'+
     '<div class="dispatch-v4-table-head" aria-label="호차 정렬"><button type="button" data-sort="vehicle">호차</button>'+
     '<button type="button" data-sort="area" title="확인된 배송 매장에서 가장 많이 나타난 지역">주 배송지역</button>'+
@@ -180,6 +181,18 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     source.textContent=model?.date?(model.date+' 배송 · WMS '+(Number.isFinite(Date.parse(checked))?clock.format(new Date(checked))+' KST':'확인 시각 미확인')):'';
     rosterCount.textContent=rosterRows.length
       ?(filtered?'검색 '+count(rows.length,'대')+' / ':'')+'확정호차 '+count(rosterRows.length,'대'):'';
+    const routeCoverage=roster.querySelector('[data-route-coverage]');
+    const selected=model?.vehicles.get(selectedVehicle)?.deliveryCoverage;
+    routeCoverage.hidden=!selected;
+    routeCoverage.textContent=selected?[
+      '공식 착수 '+count(selected.officialWaypoints,'착'),
+      (model.routeVerified?'실제 배송 매장 ':'확인된 배송 매장 ')+count(selected.distinctCustomers,'곳'),
+      '좌표 확인 '+count(selected.locatedCustomers,'곳'),
+      '지도 위치 '+count(selected.distinctLocations,'곳'),
+      '동일 주소 매장 '+count(selected.sharedAddressCustomers,'곳'),
+      '동일 위치 매장 '+count(selected.sharedLocationCustomers,'곳'),
+      '좌표 미확인 '+count(selected.unlocatedCustomers,'곳')
+    ].join(' · '):'';
     const pending=model?.vehicles.get('미배정');
     unassigned.textContent=pending?'미배정 · 배송 '+count(pending.deliveryCount,'건')+' · '+money(pending.amount):
       validCount(model?.unassigned)&&model.unassigned>0?'미배정 · 배송 '+count(model.unassigned,'건'):'';
