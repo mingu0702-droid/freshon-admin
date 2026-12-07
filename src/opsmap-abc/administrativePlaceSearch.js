@@ -73,7 +73,10 @@ export function matchAdministrativeAreas(query){
 function acceptedInstitutionNames(area){
   if(area.kind==='metro')return [area.name+'청',...area.aliases.map(alias=>alias.endsWith('시')?alias+'청':alias+'시청')];
   if(['시','군','구'].includes(area.kind))return [area.name+'청'];
-  return ['행정복지센터','사무소','주민센터'].map(suffix=>area.name+suffix);
+  const names=['행정복지센터','사무소','주민센터'].map(suffix=>area.name+suffix);
+  // 남양주시 공식 명칭과 Kakao의 가운데점 없는 표기를 함께 확인한다.
+  if(area.label==='경기도 남양주시 진접읍')names.unshift('진접오남행정복지센터','진접·오남행정복지센터');
+  return names;
 }
 
 export function administrativeInstitutionQuery(area){

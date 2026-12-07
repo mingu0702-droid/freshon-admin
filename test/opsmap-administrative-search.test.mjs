@@ -36,7 +36,7 @@ test('same-name city, metro, and township remain distinct when no requested alia
 test('administrative directory resolves shorthand and exact parent-qualified names',()=>{
   for(const [term,label,officeName] of [
     ['부산','부산광역시','부산광역시청'],
-    ['진접','경기도 남양주시 진접읍','진접읍행정복지센터'],
+    ['진접','경기도 남양주시 진접읍','진접오남행정복지센터'],
     ['울진군','경상북도 울진군','울진군청'],
     ['울진읍','경상북도 울진군 울진읍','울진읍행정복지센터'],
     ['오산','경기도 오산시','오산시청'],
@@ -82,6 +82,11 @@ test('township office aliases only match their own township and search failures 
   const f=connection([office('울진읍사무소','경북 울진군 울진읍'),office('울진읍사무소','경북 울진군 죽변면')]);
   const result=await f.service.lookup('울진읍',lookup);
   assert.deepEqual(result.data.documents.map(row=>row.address_name),['경북 울진군 울진읍']);
+  const jinjeop=connection([office('진접오남행정복지센터','경기 남양주시 진접읍 금강로 1509-26'),
+    office('진접오남행정복지센터','경기 남양주시 오남읍 금강로 1509-26')]);
+  const jinjeopResult=await jinjeop.service.lookup('진접',lookup);
+  assert.equal(jinjeop.calls[0].searchParams.get('query'),'진접오남행정복지센터');
+  assert.deepEqual(jinjeopResult.data.documents.map(row=>row.address_name),['경기 남양주시 진접읍 금강로 1509-26']);
   const missing=connection([office('오산세무서','경기도 오산시 세교동')]);
   const unresolved=await missing.service.lookup('오산',lookup);
   assert.equal(missing.calls.length,1);
