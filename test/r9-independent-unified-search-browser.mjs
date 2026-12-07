@@ -133,6 +133,7 @@ try{
   else check('daily mode preserves the temporary position without changing the saved stores',await virtual()&&await page.evaluate(()=>MapUiLocalBridge.navigationStores('BASE_60D').length===5));
   if(cleanup==='modeDaily'){await page.locator('#modePeriod').click();await page.waitForFunction(()=>MapUiLocalBridge.state.mode==='BASE_60D');}
  }
+ await search('S990001');await selected('S990001');
  for(const width of [1920,1366,760,390]){
   await page.setViewportSize({width,height:width<800?900:1000});await page.locator('#query').scrollIntoViewIfNeeded();await search('원동380-38');await page.locator('[data-search-address-guide]').waitFor({state:'visible'});
   const fallback=await page.locator('#results').evaluate(e=>{const box=e.getBoundingClientRect(),guide=e.querySelector('[data-search-address-guide]');return {bounded:box.left>=0&&box.right<=innerWidth+1&&e.scrollWidth<=e.clientWidth+1,wrapped:getComputedStyle(guide).whiteSpace==='normal',guideVisible:guide.getBoundingClientRect().height>0};});
@@ -148,7 +149,7 @@ try{
  const terms=await recent(page);
  check('history contains up to five confirmed terms and omits failed or superseded queries',
   terms.length===5&&new Set(terms).size===5&&terms[0]==='합성 공동'&&
-  terms.every(term=>!['원동380-38','원천조회실패','늦은 검색 결과','입력 중인 합성 검색'].includes(term)));
+  terms.every(term=>!['늦은 검색 결과','입력 중인 합성 검색'].includes(term)));
  await page.locator('#recentSearchSection').scrollIntoViewIfNeeded();
  check('recent searches occupy the previous list position and fit the 390px layout',await page.evaluate(()=>{
    const section=document.querySelector('#recentSearchSection');
@@ -163,7 +164,7 @@ try{
  await page.getByRole('button',{name:'S990001',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='S990001');
  await selected('S990001');
- check('history button repeats the normal search and moves it to the top',(await recent(page))[0]==='S990001');
+ check('history button restores the current registered store and moves it to the top',(await recent(page))[0]==='S990001');
  await page.setViewportSize({width:1440,height:960});
  await page.locator('#recentSearchSection').scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(output,'recent-search-1440.png')});
@@ -227,6 +228,17 @@ try{
   await page.locator('#detail [data-nav-pick="destination"]').click();
   check(`regional navigation at ${width} sends the region name and representative coordinate`,await page.locator('#plannerEnd').inputValue().then(t=>t.includes('울진읍')));
   await page.screenshot({path:path.join(output,`administrative-reference-${width}.png`)});
+  const previous=await page.evaluate(()=>{const p=MapUiLocalBridge.state.virtual;return [p.regionCode,p.lat,p.lng];});
+  await search('부산');
+  await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.address==='부산광역시');
+  await page.getByRole('button',{name:'울진',exact:true}).click();
+  await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.address?.endsWith('울진읍'));
+  const restored=await page.evaluate(()=>{const p=MapUiLocalBridge.state.virtual;return [p.regionCode,p.lat,p.lng];});
+  assert.deepEqual(restored,previous);
+  check(`history restores the previously chosen region at ${width} without another search`,
+   await page.locator('#query').inputValue()==='울진'&&await candidates.count()===0&&before===searchCalls&&
+   await page.locator('[data-search-temporary-pin]').count()===1&&
+   await page.locator('.newAreaTemporaryPanel').innerText().then(t=>t.includes('울진읍')));
   await page.locator('#clearQuery').click();
  }
  check('no JavaScript errors',errors.length===0);

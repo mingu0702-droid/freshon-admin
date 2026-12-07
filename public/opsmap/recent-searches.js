@@ -15,15 +15,41 @@
     return term;
   }
 
+  const validPoint = (lat, lng) => Number.isFinite(lat) && lat >= 33 && lat <= 39.5 &&
+    Number.isFinite(lng) && lng >= 124 && lng <= 132;
+
+  function selection(value) {
+    if (value?.type === 'store' && /^[A-Z]\d{3,}$/.test(value.customerCode || '')) {
+      return {type: 'store', customerCode: value.customerCode,
+        ...(validPoint(value.lat, value.lng) ? {lat: value.lat, lng: value.lng} : {})};
+    }
+    if (!validPoint(value?.lat, value?.lng)) return null;
+    const address = searchTerm(value.address);
+    if (!address) return null;
+    const point = {lat: value.lat, lng: value.lng, address, placeName: searchTerm(value.placeName)};
+    if (value.type === 'temporary') {
+      return {type: 'temporary', ...point, roadAddress: searchTerm(value.roadAddress),
+        jibunAddress: searchTerm(value.jibunAddress)};
+    }
+    if (value.type !== 'region') return null;
+    const region = {type: 'region', ...point, code: /^\d{2,10}$/.test(value.code || '') ? value.code : '',
+      provider: value.provider === true};
+    const bounds = value.bounds;
+    if (Array.isArray(bounds) && bounds.length === 4 &&
+        validPoint(bounds[1], bounds[0]) && validPoint(bounds[3], bounds[2]) &&
+        bounds[0] < bounds[2] && bounds[1] < bounds[3]) region.bounds = bounds.slice();
+    return region;
+  }
+
   function uniqueTerms(values) {
     const seen = new Set();
     const terms = [];
     for (const value of Array.isArray(values) ? values : []) {
-      const term = searchTerm(value);
+      const term = searchTerm(typeof value === 'string' ? value : value?.term);
       const identity = term.toLowerCase();
       if (!term || seen.has(identity)) continue;
       seen.add(identity);
-      terms.push(term);
+      terms.push({term, selection: selection(value?.selection)});
       if (terms.length === limit) break;
     }
     return terms;
@@ -37,14 +63,14 @@
     try {
       storage = window.localStorage;
       const stored = storage.getItem(storageKey);
-      if (stored && stored.length <= 4096) terms = uniqueTerms(JSON.parse(stored));
+      if (stored && stored.length <= 20000) terms = uniqueTerms(JSON.parse(stored));
     } catch {
       // Search still works and history stays in memory if storage is unavailable.
     }
 
     function render() {
       section.hidden = !terms.length;
-      const rows = terms.map((term, index) => {
+      const rows = terms.map(({term, selection}, index) => {
         const row = document.createElement('li');
         const run = document.createElement('button');
         const remove = document.createElement('button');
@@ -52,7 +78,7 @@
         run.className = 'recentSearchRun';
         run.textContent = term;
         run.title = term;
-        run.addEventListener('click', () => runSearch(term));
+        run.addEventListener('click', () => runSearch(term, selection));
         remove.className = 'recentSearchRemove';
         remove.textContent = '×';
         remove.setAttribute('aria-label', term + ' 검색기록 삭제');
@@ -84,16 +110,18 @@
     });
     window.addEventListener('storage', event => {
       if (!storage || event.storageArea !== storage || (event.key !== storageKey && event.key !== null)) return;
-      try { terms = uniqueTerms(JSON.parse(event.newValue || '[]')); }
+      try { terms = (event.newValue?.length || 0) <= 20000 ? uniqueTerms(JSON.parse(event.newValue || '[]')) : []; }
       catch { terms = []; }
       render();
     });
     render();
     return {
-      record(value) {
+      record(value, point) {
         const term = searchTerm(value);
-        if (!term || term === terms[0]) return;
-        save(uniqueTerms([term, ...terms]));
+        const selected = selection(point);
+        if (!term || !selected) return;
+        if (term === terms[0]?.term && JSON.stringify(selected) === JSON.stringify(terms[0].selection)) return;
+        save(uniqueTerms([{term, selection: selected}, ...terms]));
       }
     };
   }
