@@ -55,9 +55,14 @@ export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(
   const settings=source?.officialCoordinateIndex??source;
   if(!path.isAbsolute(settings?.file||'')||!syncHash(settings?.sha256))throw Error('COORDINATE_CATALOG_CONFIG');
   if(!source.officialCoordinateIndex)return openPublicAddressCatalog(settings,{appRoot});
-  const folder=await privateCoverageDirectory(path.dirname(settings.file),appRoot);
-  const file=await realpath(path.join(folder,path.basename(settings.file)));
-  if(path.dirname(file)!==folder)throw Error('COORDINATE_CATALOG_CONFIG');
+  // Render's mounted file may resolve through a managed symlink. Only this
+  // exact mount name has that allowance and its complete bytes remain pinned.
+  let file=settings.file;
+  if (file!=='/etc/secrets/opsmap-coordinate-recovery-official-index.json') {
+    const folder=await privateCoverageDirectory(path.dirname(file),appRoot);
+    file=await realpath(path.join(folder,path.basename(file)));
+    if(path.dirname(file)!==folder)throw Error('COORDINATE_CATALOG_CONFIG');
+  }
   const bytes=await boundedRead(file,512*1024);
   const index=createOfficialAddressLookup(bytes,{sha256:settings.sha256});
   const {source:sourceDataset}=JSON.parse(bytes.toString('utf8'));
