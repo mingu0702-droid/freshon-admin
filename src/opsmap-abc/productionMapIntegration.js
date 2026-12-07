@@ -103,12 +103,15 @@ export function mountProductionMapApi(app,{
   app.use('/api/map-phase2b/auth',securityAudit,mapStaff.router);
   mountMapStaffEntryGate(app,mapStaff.requireStaff,{isInlineSessionCurrent:stageOnly ? mapStaff.isSessionCurrent : undefined});
   app.use('/api/map-phase2b/private/driver-history',(req,res,next)=>historyDeadline(req,res,next,{milliseconds:readStoredStaffHistory?20000:5000}));
-  // The entry gate still checks the dated roster session before the request and before sending its response.
-  app.use('/api/map-phase2b/private',(req,res,next)=>stageOnly&&
+  // The entry gate authenticates driver history on ingress and again on response.
+  app.use('/api/map-phase2b/private',(req,res,next)=>{
+    if(req.method==='GET'&&req.path==='/driver-history'&&res.locals.staffReadResponseGuard===true)return next();
+    return stageOnly&&
     (req.path==='/stage-address-evidence'||req.path==='/shadow-coverage/point'||req.path==='/map-sdk-config'&&req.query.sdkOnly==='1'||
       (req.method==='GET'&&/^\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search|dispatch-density)$/.test(req.path))||
       (req.method==='GET'&&['/dated-delivery','/manual-pins/projection'].includes(req.path))||(req.method==='POST'&&req.path==='/address-lookup'))
-    ? requireStageRead(req,res,next) : mapStaff.requireStaff(req,res,next));
+    ? requireStageRead(req,res,next) : mapStaff.requireStaff(req,res,next);
+  });
   mountCurrentCustomerDetailRoute(app,{requireStaff:mapStaff.requireStaff,previewEnabled,callHub,env});
   app.get('/api/map-phase2b/private/map-sdk-config',async(req,res)=>{
     const javascriptKey=String(env.KAKAO_MAP_JAVASCRIPT_KEY||'').trim();
@@ -275,6 +278,8 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
 
 app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
   res.set('Cache-Control','private, no-store');
+  const sendHistory = payload => res.locals.staffReadResponseGuard === true
+    ? res.json(payload) : mapStaff.requireStaff(req, res, () => res.json(payload));
   if (!previewEnabled()) return res.status(404).json({ error: "PREVIEW_DISABLED" });
   const customerCode = normalizeCell(req.query.customerCode).toUpperCase();
   if (!/^[A-Z]\d{3,}$/.test(customerCode)) return res.status(400).json({ error: "INVALID_CUSTOMER_CODE" });
@@ -290,9 +295,9 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     let data;
     if(await isStaffHistoryCenterUnsupported?.(customerCode)){
       req.historyBudget.check();
-      return mapStaff.requireStaff(req,res,()=>res.json({ok:true,data:[],meta:{
+      return sendHistory({ok:true,data:[],meta:{
         complete:false,coverageComplete:false,recordState:'DELIVERY_CENTER_UNSUPPORTED',startDate,endDate
-      }}));
+      }});
     }
     if(stageReadModelEnabled){
       try{data=stageReadModel.history({customerCode,startDate,endDate});}
@@ -317,8 +322,8 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     const unconfirmedDates = [];
     for (let at = Date.parse(startDate); at <= Date.parse(endDate); at += 86400000) unconfirmedDates.push(new Date(at).toISOString().slice(0,10));
     // A stored task proves that task, not completeness of a whole business date.
-    return mapStaff.requireStaff(req, res, () => res.set('Cache-Control','private, no-store').json({ ok: true, data, meta: { complete: true, ...mapFreshness.coverage(startDate,endDate,'history'),
-      coverage: stageReadModelEnabled ? 'AUDITED_STORED_TASKS_DATE_COMPLETENESS_UNCONFIRMED' : 'PARTIAL_UNAUDITED', availableRecordDates: dates,...(storedMeta?{unconfirmedDates}:{}), startDate, endDate, source: 'Delivery.delivery_admin_raw', readModel:stageReadModelEnabled?'Hub.StageReadModel':null,...storedMeta } }));
+    return sendHistory({ ok: true, data, meta: { complete: true, ...mapFreshness.coverage(startDate,endDate,'history'),
+      coverage: stageReadModelEnabled ? 'AUDITED_STORED_TASKS_DATE_COMPLETENESS_UNCONFIRMED' : 'PARTIAL_UNAUDITED', availableRecordDates: dates,...(storedMeta?{unconfirmedDates}:{}), startDate, endDate, source: 'Delivery.delivery_admin_raw', readModel:stageReadModelEnabled?'Hub.StageReadModel':null,...storedMeta } });
   } catch(error) {
     if(/^HISTORY_[A-Z_]+$/.test(error.code||'')&&[400,409,503].includes(error.status))return res.status(error.status).json({error:error.code,retryable:error.status!==400});
     if(stageReadModelEnabled && /^READ_MODEL_/.test(error.message))return res.status(503).json({error:error.message,retryable:true});
