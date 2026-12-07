@@ -5781,10 +5781,13 @@
     (!newAreaBatch||newAreaBatch.rows.every((_row,index)=>Boolean(newAreaBatch.judged[index])));
   function reviewLogisticsResult(row,evidence){
     const operating=usesNightDispatchOperating();
-    if(operating&&evidence.logisticsRegistry!==generalRegistryRows){
+    if(operating&&(evidence.logisticsRegistry!==generalRegistryRows||evidence.logisticsOperating!==recentOperationsReport)){
       evidence.logisticsRegistry=generalRegistryRows;
+      evidence.logisticsOperating=recentOperationsReport;
+      const verified=recentOperationsReport?.complete===true&&!recentOperationsReport.staleWindow;
       evidence.territoryCenterFor=logisticsEngine.createLogisticsTerritoryIndex(
-        generalRegistryRows.values(),row=>registrationCenter(row,true));
+        generalRegistryRows.values(),row=>verified&&recentOperationsReport.latest.has(row.customerCode)
+          ?logisticsEngine.logisticsOperatingCenter(row,evidence.assignments.get(row.customerCode),evidence.source):null);
       evidence.coverageFor=(point,radius)=>evidence.localCoverage&&MapPeriodUi.areaLocationCoverage(point,evidence.localCoverage,radius);
     }
     return logisticsEngine.reviewLogisticsRow({...row,logisticsFixedReference:newAreaBatch?.decisionBasis?.fixedReference},operating?evidence:{},{
@@ -6366,7 +6369,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261208-charter-review');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261208-active-territory');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;

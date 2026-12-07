@@ -88,6 +88,13 @@ function confirmedAssignment(row, source) {
 }
 
 const validRoute = value => /^(?:[1-9]\d{0,11}|(?:용|척)\d{1,5})$/.test(value || '');
+const explicitlyStopped = row => /\[(?:폐점|중단)\]|^\s*\((?:폐점|중단)\)/.test(row?.customerName||'');
+export function logisticsOperatingCenter(row, assignment, source) {
+  if(explicitlyStopped(row) ||
+     source?.stale||source?.lastError||!confirmedAssignment(assignment,source))return null;
+  const schedule=fixedDeliveryWeekdays(assignment,{source});
+  return schedule.byDay.some(day=>day.key!=='Sun'&&validRoute(day.route))?assignment.baseVehicleGroup:null;
+}
 const regionKey = (region, district = '') => [region.province,region.municipality,district].join('/');
 
 export function createLogisticsTerritoryIndex(rows, registeredCenter) {
@@ -220,10 +227,24 @@ export function reviewLogisticsRow(row,evidence={},{
   const exactCenter=confirmedAssignment(exactAssignment,source)&&
     (!exactRegistryCenter||exactRegistryCenter===exactAssignment.baseVehicleGroup)?exactAssignment.baseVehicleGroup:null;
   const explicitCenter=({'011':'osan','012':'yeongnam','013':'honam'})[row.actualDispatchCenter?.code];
-  const center=exactRegistryCenter||exactCenter||explicitCenter||(region&&evidence.territoryCenterFor?.(region))||null;
+  const territoryCenter=region&&evidence.territoryCenterFor?.(region);
+  const nearbyCenters=new Map();
+  if(region&&!explicitCenter&&!exactCenter&&!territoryCenter&&operatingComplete)for(const entry of nearby){
+    if(entry.km>1||entry.conflict)continue;
+    const place=addressRegion(entry.store.address);
+    if(!place||regionKey(place,place.district)!==regionKey(region,region.district))continue;
+    const group=logisticsOperatingCenter(entry.store,evidence.assignments?.get(entry.store.customerCode),source);
+    if(group){
+      if(!nearbyCenters.has(group))nearbyCenters.set(group,new Set());
+      nearbyCenters.get(group).add(entry.store.customerCode);
+    }
+  }
+  const [nearbyGroup,nearbyCodes]=nearbyCenters.entries().next().value||[];
+  const center=exactCenter||explicitCenter||territoryCenter||
+    (nearbyCenters.size===1&&nearbyCodes.size>=2?nearbyGroup:null)||exactRegistryCenter||null;
   if(!center){
     const matches=region&&evidence.territoryCenterFor?.matchingCenters?.(region);
-    reasons.push(matches?.size>1?'담당 물류센터 확인 필요 · 권역 등록 센터 복수 ('+
+    reasons.push(matches?.size>1?'담당 물류센터 확인 필요 · 권역 운영 센터 복수 ('+
       [...matches].map(value=>centerLabels[value]).sort().join('·')+')':'담당 물류센터 확인 필요');
   }
   if(!source)return {...empty,logisticsCenter:center,reviewReason:reasons.join(' · ')};
@@ -241,6 +262,7 @@ export function reviewLogisticsRow(row,evidence={},{
     unknownWithinOne ||= entry.exact||entry.km<=1;
   };
   if(center&&source&&!source.stale&&!source.lastError)for(const entry of inputs){
+    if(explicitlyStopped(entry.store))continue;
     const assignment=evidence.assignments?.get(entry.store.customerCode);
     if(entry.conflict||!confirmedAssignment(assignment,source)){
       if(!entry.store.center||entry.store.center===center)markUnknown(entry);
@@ -260,8 +282,9 @@ export function reviewLogisticsRow(row,evidence={},{
   const checkOneKm=band==='WITHIN_5KM'||band==='WITHIN_1KM'&&week.length<6;
   const nearbyUnlocated=queryConfirmed&&checkOneKm
     ?evidence.coverageFor?.(row,1)?.nearbyUnlocated||0:0;
+  const farCoverage=band==='FAR'&&queryConfirmed&&hasLocations?evidence.coverageFor?.(row,5):null;
   const locality=band==='FAR'&&queryConfirmed&&hasLocations&&
-    (evidence.coverageFor?.(row,5)?.complete??evidence.locationCoverageComplete===true);
+    (farCoverage?.complete??evidence.locationCoverageComplete===true);
   if(!candidates.length&&band==='FAR'&&(!locality||unknownNearby))reasons.push('5km 이내 운영 매장 또는 기준호차 자료 확인 필요');
   if(band==='WITHIN_5KM'&&(unknownWithinOne||nearbyUnlocated))
     reasons.push('1km 이내 운영 매장 위치 또는 기준호차 자료 확인 필요');
@@ -270,6 +293,14 @@ export function reviewLogisticsRow(row,evidence={},{
     queryConfirmed&&!unknownWithinOne&&!nearbyUnlocated&&close.length>0&&close.every(entry=>entry.unknown.length===0);
   if(band==='WITHIN_1KM'&&!scheduleComplete)reasons.push(nearbyUnlocated||!queryConfirmed?
     '1km 이내 운영 매장 위치 확인 필요':'일부 요일 배정 미확인');
+  const coverageNotes=[
+    nearbyUnlocated?'1km와 겹치는 좌표 미확인 매장 주소 범위 '+nearbyUnlocated+'곳':null,
+    unknownWithinOne&&checkOneKm?'1km 이내 좌표 또는 기준호차 충돌·미확인 근거 있음':null,
+    farCoverage?.nearbyUnlocated?'5km와 겹치는 좌표 미확인 매장 주소 범위 '+farCoverage.nearbyUnlocated+'곳':null,
+    farCoverage?.unlocatedRegion?'주소 범위를 특정하지 못한 운영 매장 '+farCoverage.unlocatedRegion+'곳':null,
+    farCoverage?.unlinkedCustomers?'등록 원장 미연결 운영 고객 '+farCoverage.unlinkedCustomers+'곳':null
+  ].filter(Boolean);
+  reasons.push(...coverageNotes);
   return selectLogisticsCandidate({...empty,logisticsCenter:center,logisticsBand:band,
     logisticsOutside:outside,logisticsCandidates:candidates,logisticsSharedReasons:[...new Set(reasons)],
     logisticsNearbyRoutes:band==='WITHIN_1KM'?makeRouteCandidates(
@@ -321,5 +352,5 @@ export function applyLogisticsCharterRate(row, estimator) {
 
 
 if (typeof window === 'object') {
-  window.MapLogisticsReview = Object.freeze({createLogisticsTerritoryIndex, reviewLogisticsRow, selectLogisticsCandidate, applyLogisticsCharterRate});
+  window.MapLogisticsReview = Object.freeze({createLogisticsTerritoryIndex, logisticsOperatingCenter, reviewLogisticsRow, selectLogisticsCandidate, applyLogisticsCharterRate});
 }

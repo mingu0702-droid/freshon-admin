@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/map-period-ui.js';
-import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
+import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
 
 const version='a'.repeat(64);
 const addressed={address:'경기도 수원시 장안구 수성로 1',lookupStatus:'SUCCESS',lookupState:'STORED_VERIFIED',
@@ -23,6 +23,26 @@ function evidence(stores,rows,options={}){
 const measure={distanceKm:(_point,reference)=>reference.meters/1000};
 const review=(row,stores,rows,options={})=>reviewLogisticsRow(row,evidence(stores,rows,options),measure);
 const three=vehicle=>({Mon:vehicle,Wed:vehicle,Fri:vehicle});
+
+test('territory uses recent dispatch and current assigned weekdays; nearby fallback needs corroboration',()=>{
+  const current=store('S10001',250), other=store('S10002',380);
+  const historical=store('S10003',120,{center:'yeongnam',customerName:'(중단)과거 매장'});
+  const currentFixed=assignment(current.customerCode,'101',three('101'));
+  const otherFixed=assignment(other.customerCode,'102',{Tue:'102',Thu:'102',Sat:'102'});
+  const oldFixed=assignment(historical.customerCode,'영남신규',{Mon:'영남신규'},{baseVehicleGroup:'yeongnam'});
+  const source={version,stale:false}, fixed=new Map([currentFixed,otherFixed,oldFixed].map(row=>[row.customerCode,row]));
+  assert.equal(logisticsOperatingCenter(historical,oldFixed,source),null);
+  assert.equal(logisticsOperatingCenter(current,currentFixed,source),'osan');
+  const operating=new Set([current.customerCode,other.customerCode]);
+  const territoryCenterFor=createLogisticsTerritoryIndex([current,other,historical],row=>
+    operating.has(row.customerCode)?logisticsOperatingCenter(row,fixed.get(row.customerCode),source):null);
+  const args=[currentFixed,otherFixed,oldFixed];
+  assert.equal(review(addressed,[current,other,historical],args,{territoryCenterFor}).logisticsCenter,'osan');
+  assert.equal(review(addressed,[current],args,{territoryCenterFor:()=>null}).logisticsCenter,null);
+  const result=review(addressed,[current,other],args,{territoryCenterFor:()=>null});
+  assert.equal(result.logisticsCenter,'osan');
+  assert.equal(applyLogisticsCharterRate(result,null).logisticsEstimateAmount,0);
+});
 
 test('500, 999, 1000, 1001, 4999, 5000 and 5001 metres use unrounded distance',()=>{
   for(const [meters,band] of [[500,'WITHIN_1KM'],[999,'WITHIN_1KM'],[1000,'WITHIN_1KM'],
