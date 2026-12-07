@@ -75,7 +75,11 @@ try{
  page=await browser.newPage({viewport:{width:1366,height:900}});page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',route=>{if(!route.request().url().startsWith(origin)){external.push(new URL(route.request().url()).hostname);return route.abort();}return route.continue();});
  await page.goto(origin+'/opsmap/');await page.waitForFunction(()=>window.MapUiLocalBridge?.isDataReady()&&MapUiLocalBridge.state.map,null,{timeout:15000});
- const search=async value=>{await page.locator('#query').fill(value);await page.locator('#searchBtn').click();};
+ const search=async value=>{
+  await page.locator('#query').fill(value);
+  await page.locator('#searchBtn').click();
+  await page.waitForFunction(()=>!document.querySelector('#searchState .spinner'));
+ };
  const selected=code=>page.waitForFunction(c=>MapUiLocalBridge.state.selected?.customerCode===c,code);
  const virtual=()=>page.evaluate(()=>MapUiLocalBridge.state.virtual?.searchTemporary===true);
  const recent=target=>target.locator('#recentSearchSection .recentSearchRun').allTextContents();
@@ -84,9 +88,15 @@ try{
  check('typing alone does not populate history',await page.locator('#recentSearchSection').isHidden());
  const initial=await page.evaluate(()=>({count:MapUiLocalBridge.navigationStores().length,coordinates:MapUiLocalBridge.navigationStores().map(r=>[r.customerCode,r.lat,r.lng])}));
  await search('S990001');await selected('S990001');
+ await search('합성 와플');await selected('S990001');
+ check('store name and customer-code searches save one entry with the current customer name',
+  await page.locator('#query').inputValue()==='합성 와플 매장'&&
+  (await recent(page)).filter(term=>term==='합성 와플 매장').length===1&&
+  await page.evaluate(()=>JSON.parse(localStorage.getItem('opsmap:recent-searches:v1')).filter(
+   row=>row.selection?.customerCode==='S990001').length===1));
  check('code selects existing manual coordinate before historical GPS',await page.evaluate(()=>MapUiLocalBridge.state.selected.lat===37.511&&MapUiLocalBridge.state.selected.lng===127.011&&MapUiLocalBridge.state.selected.coordinateSource==='MANUAL_PIN'));
  check('single match closes dropdown and never creates a temporary pin',await page.locator('#results').isHidden()&&!await virtual());
- await search('합성 와플');await selected('S990001');checks.push('partial existing name selects same customer');
+ checks.push('partial existing name selects same customer');
  await search('서울 강남구 수동대로 7');await selected('S990001');check('existing address selects the same customer and its manual coordinate',await page.evaluate(()=>MapUiLocalBridge.state.selected.lat===37.511&&MapUiLocalBridge.state.selected.customerCode==='S990001'&&!MapUiLocalBridge.state.virtual));
  await search('서울특별시 강남구 합성대로 101');await page.waitForFunction(()=>document.querySelectorAll('#results [data-search-code]').length===2);
  const shared=await page.locator('#results [data-search-code]').evaluateAll(e=>e.map(x=>x.dataset.searchCode));assert.deepEqual(shared,['S990002','S990003']);checks.push('one address preserves separate customer candidates');
@@ -148,7 +158,7 @@ try{
  assert.deepEqual(final,initial);checks.push('all original rows and coordinates remain unchanged');
  const terms=await recent(page);
  check('history contains up to five confirmed terms and omits failed or superseded queries',
-  terms.length===5&&new Set(terms).size===5&&terms[0]==='합성 공동'&&
+  terms.length===5&&terms[0]==='합성 공동매장'&&
   terms.every(term=>!['늦은 검색 결과','입력 중인 합성 검색'].includes(term)));
  await page.locator('#recentSearchSection').scrollIntoViewIfNeeded();
  check('recent searches occupy the previous list position and fit the 390px layout',await page.evaluate(()=>{
@@ -161,10 +171,10 @@ try{
      getComputedStyle(header).display==='flex'&&getComputedStyle(list).listStyleType==='none';
  }));
  await page.screenshot({path:path.join(output,'recent-search-390.png')});
- await page.getByRole('button',{name:'S990001',exact:true}).click();
- await page.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='S990001');
+ await page.getByRole('button',{name:'합성 와플 매장',exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='합성 와플 매장');
  await selected('S990001');
- check('history button restores the current registered store and moves it to the top',(await recent(page))[0]==='S990001');
+ check('history button restores the current registered store and moves it to the top',(await recent(page))[0]==='합성 와플 매장');
  await page.setViewportSize({width:1440,height:960});
  await page.locator('#recentSearchSection').scrollIntoViewIfNeeded();
  await page.screenshot({path:path.join(output,'recent-search-1440.png')});
@@ -173,8 +183,8 @@ try{
  check('credential-shaped input is not saved even when a result resolves',
   !(await recent(page)).includes('password=test-only-fixture')&&
   await page.evaluate(()=>!localStorage.getItem('opsmap:recent-searches:v1').includes('test-only-fixture')));
- await page.getByRole('button',{name:'S990001 검색기록 삭제',exact:true}).click();
- check('single delete preserves the remaining history',!(await recent(page)).includes('S990001')&&(await recent(page)).length===4);
+ await page.getByRole('button',{name:'합성 와플 매장 검색기록 삭제',exact:true}).click();
+ check('single delete preserves the remaining history',!(await recent(page)).includes('합성 와플 매장')&&(await recent(page)).length===4);
  await page.getByRole('button',{name:'전체 삭제',exact:true}).click();
  check('clear all deletes local storage and hides the list',await page.locator('#recentSearchSection').isHidden()&&
   await page.evaluate(()=>localStorage.getItem('opsmap:recent-searches:v1')===null));
@@ -194,15 +204,15 @@ try{
   await reopened.waitForFunction(()=>window.MapUiLocalBridge?.isDataReady());
   await reopened.locator('#query').fill('S990002');
   await reopened.locator('#searchBtn').click();
-  await reopened.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='S990002');
+  await reopened.waitForFunction(()=>document.querySelector('#recentSearchSection .recentSearchRun')?.textContent==='합성 공동매장');
   await persisted.close();
   persisted=await openProfile();
   await persisted.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
   reopened=persisted.pages()[0];
   await reopened.goto(origin+'/opsmap/');
   await reopened.waitForFunction(()=>window.MapUiLocalBridge?.isDataReady());
-  assert.deepEqual(await recent(reopened),['S990002']);
-  check('browser restart restores history only in the original profile',!(await recent(page)).includes('S990002'));
+  assert.deepEqual(await recent(reopened),['합성 공동매장']);
+  check('browser restart restores history only in the original profile',!(await recent(page)).includes('합성 공동매장'));
  } finally {
   await persisted?.close();
   fs.rmSync(profile,{recursive:true,force:true,maxRetries:3});
@@ -210,12 +220,14 @@ try{
  for(const width of [1440,390]){
   await page.setViewportSize({width,height:900});
   const before=searchCalls;
+  const beforeChoice=await recent(page);
   await search('울진');
   const candidates=page.locator('#results [data-address-candidate]');
   await candidates.nth(1).waitFor({state:'visible'});
   check(`administrative ambiguity at ${width} keeps both parent labels and creates no map marker`,
    await candidates.count()===2&&await candidates.nth(1).innerText().then(t=>t.includes('경상북도 울진군 울진읍'))&&
    !await virtual()&&await page.locator('[aria-label^="지도에서 위치 후보"]').count()===0);
+  assert.deepEqual(await recent(page),beforeChoice);
   await page.screenshot({path:path.join(output,`administrative-choices-${width}.png`)});
   await candidates.nth(1).click();
   await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.coordinateSource==='SGIS_ADMINISTRATIVE_REFERENCE');
@@ -231,12 +243,12 @@ try{
   const previous=await page.evaluate(()=>{const p=MapUiLocalBridge.state.virtual;return [p.regionCode,p.lat,p.lng];});
   await search('부산');
   await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.address==='부산광역시');
-  await page.getByRole('button',{name:'울진',exact:true}).click();
+  await page.getByRole('button',{name:'경상북도 울진군 울진읍',exact:true}).click();
   await page.waitForFunction(()=>MapUiLocalBridge.state.virtual?.address?.endsWith('울진읍'));
   const restored=await page.evaluate(()=>{const p=MapUiLocalBridge.state.virtual;return [p.regionCode,p.lat,p.lng];});
   assert.deepEqual(restored,previous);
   check(`history restores the previously chosen region at ${width} without another search`,
-   await page.locator('#query').inputValue()==='울진'&&await candidates.count()===0&&before===searchCalls&&
+   await page.locator('#query').inputValue()==='경상북도 울진군 울진읍'&&await candidates.count()===0&&before===searchCalls&&
    await page.locator('[data-search-temporary-pin]').count()===1&&
    await page.locator('.newAreaTemporaryPanel').innerText().then(t=>t.includes('울진읍')));
   await page.locator('#clearQuery').click();

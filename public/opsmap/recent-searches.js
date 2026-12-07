@@ -27,8 +27,10 @@
     const address = searchTerm(value.address);
     if (!address) return null;
     const point = {lat: value.lat, lng: value.lng, address, placeName: searchTerm(value.placeName)};
-    if (value.type === 'temporary') {
-      return {type: 'temporary', ...point, roadAddress: searchTerm(value.roadAddress),
+    if (value.type === 'temporary' || value.type === 'place') {
+      const oldPlace = value.type === 'temporary' && value.label === undefined && point.placeName &&
+        !/^(?:임시 위치|공식 위치 후보 \d+)$/.test(point.placeName);
+      return {type: oldPlace ? 'place' : value.type, ...point, roadAddress: searchTerm(value.roadAddress),
         jibunAddress: searchTerm(value.jibunAddress)};
     }
     if (value.type !== 'region') return null;
@@ -41,15 +43,33 @@
     return region;
   }
 
+  function locationIdentity(point) {
+    if (point.type === 'store') return 'store:' + point.customerCode;
+    if (point.type === 'region') return 'region:' + (point.code || point.address);
+    const coordinates = point.lat.toFixed(5) + ',' + point.lng.toFixed(5);
+    if (point.type === 'place') return 'place:' + point.placeName.toLowerCase() + ':' + coordinates;
+    return 'address:' + (point.roadAddress || point.jibunAddress || point.address).toLowerCase() + ':' + coordinates;
+  }
+
   function uniqueTerms(values) {
     const seen = new Set();
+    const aliases = new Set();
     const terms = [];
-    for (const value of Array.isArray(values) ? values : []) {
+    const normalized = (Array.isArray(values) ? values : []).flatMap(value => {
       const term = searchTerm(typeof value === 'string' ? value : value?.term);
-      const identity = term.toLowerCase();
-      if (!term || seen.has(identity)) continue;
+      if (!term) return [];
+      const selected = value?.selection ? selection({...value.selection,label:value.label}) : null;
+      const label = searchTerm(value?.label) || (selected?.type === 'place' ? selected.placeName : selected?.address) || term;
+      if (selected) {
+        for (const alias of [term, label, selected.customerCode]) if(alias) aliases.add(alias.toLowerCase());
+      }
+      return [{term, label, selection: selected}];
+    });
+    for (const entry of normalized) {
+      const identity = entry.selection ? locationIdentity(entry.selection) : 'legacy:' + entry.term.toLowerCase();
+      if (seen.has(identity) || (!entry.selection && aliases.has(entry.term.toLowerCase()))) continue;
       seen.add(identity);
-      terms.push({term, selection: selection(value?.selection)});
+      terms.push(entry);
       if (terms.length === limit) break;
     }
     return terms;
@@ -70,18 +90,18 @@
 
     function render() {
       section.hidden = !terms.length;
-      const rows = terms.map(({term, selection}, index) => {
+      const rows = terms.map(({term, label, selection}, index) => {
         const row = document.createElement('li');
         const run = document.createElement('button');
         const remove = document.createElement('button');
         run.type = remove.type = 'button';
         run.className = 'recentSearchRun';
-        run.textContent = term;
-        run.title = term;
-        run.addEventListener('click', () => runSearch(term, selection));
+        run.textContent = label;
+        run.title = label;
+        run.addEventListener('click', () => runSearch(term, selection, label));
         remove.className = 'recentSearchRemove';
         remove.textContent = '×';
-        remove.setAttribute('aria-label', term + ' 검색기록 삭제');
+        remove.setAttribute('aria-label', label + ' 검색기록 삭제');
         remove.addEventListener('click', () => {
           save(terms.filter((_, i) => i !== index));
           (list.children[Math.min(index, terms.length - 1)]?.querySelector('.recentSearchRemove') ||
@@ -116,12 +136,14 @@
     });
     render();
     return {
-      record(value, point) {
+      record(value, point, displayName) {
         const term = searchTerm(value);
-        const selected = selection(point);
-        if (!term || !selected) return;
-        if (term === terms[0]?.term && JSON.stringify(selected) === JSON.stringify(terms[0].selection)) return;
-        save(uniqueTerms([{term, selection: selected}, ...terms]));
+        const label = searchTerm(displayName);
+        const selected = selection({...point,label});
+        if (!term || !label || !selected) return;
+        const entry = {term, label, selection: selected};
+        if (JSON.stringify(entry) === JSON.stringify(terms[0])) return;
+        save(uniqueTerms([entry, ...terms]));
       }
     };
   }

@@ -3670,13 +3670,22 @@
     }},count(name,value){stages[name]=value;publish();},finish(result,point){
       kind=result;mark('total');publish();
       if(point&&id===searchSequence){
-        if(result==='store')recentSearches?.record(text,{type:'store',customerCode:point.customerCode,lat:point.lat,lng:point.lng});
-        if(result==='temporary')recentSearches?.record(text,{
-          type:point.administrativeArea?'region':'temporary',lat:point.lat,lng:point.lng,address:point.address,
-          placeName:point.customerName,code:point.regionCode,bounds:point.regionBounds,
-          provider:point.coordinateSource==='KAKAO_ADMINISTRATIVE_REFERENCE',
-          roadAddress:point.roadAddress,jibunAddress:point.jibunAddress
-        });
+        if(result==='store'){
+          const label=point.customerName||point.customerCode;
+          $('#query').value=label;
+          recentSearches?.record(text,{type:'store',customerCode:point.customerCode,lat:point.lat,lng:point.lng},label);
+        }
+        if(result==='temporary'){
+          const label=temporarySearchLabel(point);
+          $('#query').value=label;
+          recentSearches?.record(text,{
+            type:point.administrativeArea?'region':point.searchPlace?'place':'temporary',
+            lat:point.lat,lng:point.lng,address:point.address,
+            placeName:point.customerName,code:point.regionCode,bounds:point.regionBounds,
+            provider:point.coordinateSource==='KAKAO_ADMINISTRATIVE_REFERENCE',
+            roadAddress:point.roadAddress,jibunAddress:point.jibunAddress
+          },label);
+        }
       }
       requestAnimationFrame(()=>{mark('frame');publish();});
     }};
@@ -3904,10 +3913,10 @@
     return task;
   }
 
-  async function restoreRecentSearch(text, selection) {
+  async function restoreRecentSearch(text, selection, label) {
     if(state.mode!=='BASE_60D')return;
     const input=$('#query');
-    input.value=text;
+    input.value=label;
     input.dispatchEvent(new Event('input',{bubbles:true}));
     if(!selection)return search();
     const owner=invalidateUnifiedSearch();
@@ -3924,7 +3933,7 @@
     }
     const region=selection.type==='region';
     return finishAddress({...selection,
-      ...(region?{administrativeArea:selection.address}:{coordinateSource:'SEARCH_HISTORY_TEMPORARY'})
+      ...(region?{administrativeArea:selection.address}:{coordinateSource:'SEARCH_HISTORY_TEMPORARY',searchPlace:selection.type==='place'})
     },{owner,trace,restoreTemporary:!region});
   }
 
@@ -4112,7 +4121,7 @@
       trace?.finish('matches');
       return;
     }
-    return choose({...point,address:text});
+    return choose({...point,address:point.address||text});
   }
 
   async function searchPeriod(text,trace) {
@@ -4419,6 +4428,7 @@
     const virtual={customerCode:'',customerName:point.placeName||'임시 위치',address:point.address,
       lat,lng,virtual:true,searchTemporary:true,customerMatchState,roadAddress:point.roadAddress,
       jibunAddress:point.jibunAddress,registryMatchVersion:proof?.version,
+      searchPlace:!!point.placeName&&(point.searchPlace===true||point.coordinateSource==='KAKAO_PLACE_TEMPORARY'),
       coordinateSource:point.coordinateSource||'KAKAO_ADDRESS_TEMPORARY',
       ...(point.kakaoAddressCheck?{kakaoAddressCheck:point.kakaoAddressCheck}:{}),
       coordinateAccuracy:({MAP_CLICK_TEMPORARY:'USER_SELECTED',KAKAO_PLACE_TEMPORARY:'PLACE',OFFICIAL_PUBLIC_PARCEL:'PARCEL',
@@ -4623,6 +4633,10 @@
     openTemporaryPin({...row,searchTemporary:true},{focus:true});
   }
 
+  function temporarySearchLabel(row) {
+    return (row.searchPlace?row.customerName:row.administrativeArea)||row.address||row.customerName;
+  }
+
   function openTemporaryPin(row,{focus=false,keepViewport=false,trace}={}) {
     clearSelection({preserveSearch:true,fast:!!trace,keepMapPins:true});
     if(state.virtual!==row){
@@ -4635,7 +4649,7 @@
     $('#detailSection').classList.add('open');$('#detail').className='detailCard';
     $('#detailSection').setAttribute('data-temporary-inspection','');
     const canRemove=temporaryPins.get(row.temporaryKey)?.point===row;
-    $('#detail').innerHTML=window.MapNewAreaDetailPanel.shell({address:row.address||row.customerName,locationBasis,canRemove,
+    $('#detail').innerHTML=window.MapNewAreaDetailPanel.shell({address:temporarySearchLabel(row),locationBasis,canRemove,
       allowBatch:state.mode==='BASE_60D'&&!row.administrativeArea,navigationMarkup:navigationPointActions(row),distanceMarkup:temporaryDistanceActions()});
     $('#detailClose').onclick=closeMapDetail;
     if(canRemove)$('#removeTemporaryPin').onclick=()=>removeTemporaryPin(row);
@@ -7035,9 +7049,9 @@
   activateSheet("stores");
   if (innerWidth <= 760) showMobileMap();
   bindEvents();
-  const recentSearches=window.OpsmapRecentSearches?.mount($('#recentSearchSection'),(text,selection)=>{
-    void restoreRecentSearch(text,selection).catch(error=>{
-      if(!isSilentRequestError(error)&&$('#query').value===text)setSearchState('검색 위치를 복원하지 못했습니다 · 다시 검색해 주세요.');
+  const recentSearches=window.OpsmapRecentSearches?.mount($('#recentSearchSection'),(text,selection,label)=>{
+    void restoreRecentSearch(text,selection,label).catch(error=>{
+      if(!isSilentRequestError(error)&&$('#query').value===label)setSearchState('검색 위치를 복원하지 못했습니다 · 다시 검색해 주세요.');
     });
   });
   // Local design shell uses the same controllers; it cannot authorize API calls.
