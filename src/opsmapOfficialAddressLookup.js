@@ -62,15 +62,19 @@ export function createOfficialAddressLookup(buffer, {sha256: expected, allowMixe
     rows.set(row.addressSha256, Object.freeze({lat:row.lat, lng:row.lng, buildingSha256:row.buildingSha256,
       ...(mixed?{coordinateKind:row.coordinateKind}:{})}));
   }
-  const find=query=>{const addressSha256=officialAddressSha256(query);return addressSha256?{addressSha256,point:rows.get(addressSha256)}:null;};
+  function resolveSha256(addressSha256) {
+    if (mixed || !digest.test(addressSha256 || '')) return null;
+    const point = rows.get(addressSha256);
+    return point ? Object.freeze({...point,addressSha256,evidenceSource:'OFFICIAL_ADDRESS_DATA',
+      datasetSha256:index.datasetSha256,indexSha256:expected,datasetDate:index.date,measurementKind:'BUILDING_LOCATION'}) : null;
+  }
   return Object.freeze({lookup(query) {
-    const point=find(query)?.point;return point?Object.freeze({lat:point.lat,lng:point.lng,
-      ...(point.coordinateKind?{coordinateKind:point.coordinateKind}:{})}):null;
+    const point=rows.get(officialAddressSha256(query));
+    return point ? Object.freeze({lat:point.lat,lng:point.lng,
+      ...(point.coordinateKind?{coordinateKind:point.coordinateKind}:{})}) : null;
   },resolve(query) {
-    const match=find(query);if(!match?.point||mixed)return null;
-    return Object.freeze({...match.point,addressSha256:match.addressSha256,evidenceSource:'OFFICIAL_ADDRESS_DATA',
-      datasetSha256:index.datasetSha256,indexSha256:expected,datasetDate:index.date,measurementKind:'BUILDING_LOCATION'});
-  }});
+    return resolveSha256(officialAddressSha256(query));
+  },resolveSha256});
 }
 
 function readStageAddressAsset(env,variable,file,create,{readFile=readFileSync,onReject=()=>{}}={}) {
