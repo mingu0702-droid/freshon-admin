@@ -1,4 +1,4 @@
-import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-unlocated';
+import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-address-proof';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
 import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261208-wms-unlocated';
 
@@ -161,6 +161,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const stop=selection;
     const registered=stop.dispatchRole==='registered';
     const route=registered?null:model?.vehicles.get(stop.vehicle);
+    const officialAmount=route?.displayAmounts?.get(stop.customerCode);
+    const amountReview=Number.isSafeInteger(officialAmount)&&stop.amountReview?.officialAmount===officialAmount?stop.amountReview:null;
     const schedule=bridge.dispatchReferenceSchedule?.(stop.customerCode);
     const knownDays=schedule?.days?.join(' ')||'미확인';
     const cycle=schedule?.days?.length
@@ -172,7 +174,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       ['조회일 확정호차',route&&model.routeVerified?vehicleLabel(stop.vehicle):'미확인'],
       ['현재 기준호차',schedule?.stale?'이전 확인 '+vehicleLabel(schedule.vehicle):vehicleLabel(schedule?.vehicle||
         (registered?stop.vehicle:bridge.dispatchReferenceFixedVehicle?.(stop.customerCode)))],
-      ['배송금액',route?.displayAmounts?.has(stop.customerCode)?money(route.displayAmounts.get(stop.customerCode)):'미확인'],
+      ['배송금액',Number.isSafeInteger(officialAmount)?money(officialAmount):'미확인'],
+      ...(amountReview?[['금액 대조','FreshOn '+money(amountReview.freshonAmount)+' · 공식 WMS 금액 적용']]:[]),
       ['우편번호',stop.postalCode||'미확인'],
       ['배송요일',knownDays+(schedule?.stale?' · 이전 확인':'')],
       ['배송주기',cycle]

@@ -101,8 +101,13 @@ export function createDispatchReference(day, stores, date) {
     // Dated source routes already carry the result of the server's address-key
     // join. A current registry match by customer code alone cannot replace it.
     const legacyStore=day.route?.source?null:store;
+    const review=row.amountReview;
+    const amountReview=review?.state==='SOURCE_AMOUNT_MISMATCH'&&
+      Number.isSafeInteger(review.officialAmount)&&Number.isSafeInteger(review.freshonAmount)&&
+      review.officialAmount!==review.freshonAmount?review:null;
     routes.get(row.vehicle).push({customerCode:row.customerCode,name:row.customerName || store?.customerName || row.customerCode,
       postalCode:postal(row.postalCode) || postal(legacyStore?.postalCode),point:safePoint(row)||safePoint(legacyStore),
+      ...(amountReview&&{amountReview}),
       ...(typeof row.address==='string'&&row.address.trim()?{address:row.address.trim()}:{}),
       ...(typeof row.coordinateReason==='string'?{coordinateReason:row.coordinateReason}:{}),
       ...(typeof row.deliveryArea==='string'&&row.deliveryArea.trim()&&row.deliveryArea.length<=80?{deliveryArea:row.deliveryArea.trim()}:{})});

@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 const required = ['입고요청일','확정호차','고객','매출금액','배송건수','고객주소'];
 const dayKey = /^\d{4}-\d{2}-\d{2}$/;
 const codeKey = /^[A-Z]\d{1,20}$/;
+const addressDigest = /^[a-f0-9]{64}$/;
 export async function measureWms(timing,name,work) {
   if(!timing)return work();
   const start=performance.now();
@@ -129,17 +130,25 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
     let locatedCustomerCount=0;
     const detailRows=[];
     for (const row of details) {
-      const known=registry?.get(row.customerCode);
-      const matched=Boolean(known?.center==='osan' && row.addressHash && row.addressHash===known.addressHash);
+      const entry=registry?.get(row.customerCode);
+      const known=entry&&[entry.code,entry.customerCode].every(code=>code==null||code===row.customerCode)?entry:null;
+      const addressCurrent=known&&!known.addressChanged&&known.coordinateStatus!=='CONFLICT'&&
+        known.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED';
+      const matched=Boolean(addressCurrent&&known.center==='osan'&&row.addressHash&&row.addressHash===known.addressHash);
       if (!matched) unmatched++;
       if (vehicle!=='미배정') {
-        const located=matched && known.hasPoint===true && Number.isFinite(known.lat) && Number.isFinite(known.lng);
+        const proof=known?.proof;
+        const pointBound=!proof||(proof.addressHash===known.addressHash&&proof.lat===known.lat&&proof.lng===known.lng&&
+          (proof.customerCode==null||proof.customerCode===row.customerCode));
+        const located=matched&&pointBound&&known.hasPoint===true&&known.coordinateStatus!=='MISSING'&&
+          Number.isFinite(known.lat)&&Number.isFinite(known.lng)&&
+          known.lat>=33&&known.lat<=39.5&&known.lng>=124&&known.lng<=132;
         if (located) locatedCustomerCount++;
         const coordinateReason=!row.addressHash?'DELIVERY_ADDRESS_UNVERIFIED':!known?'REGISTRY_CUSTOMER_NOT_FOUND':
           known.center!=='osan'?'REGISTRY_CENTER_MISMATCH':!matched?'REGISTRY_ADDRESS_MISMATCH':'REGISTRY_COORDINATE_UNVERIFIED';
         rows.push({customerCode:row.customerCode,vehicle,customerName:row.customerName||(matched?known.name:row.customerCode),
           ...(located&&typeof known.address==='string'&&known.address.trim()?{address:known.address}:{}),
-          ...(!located&&{coordinateReason}),
+          ...(!located&&{coordinateReason}),...(row.amountReview&&{amountReview:row.amountReview}),
           deliveryArea:matched?matchedDeliveryArea(known.address):null,
           postalCode:matched?postcodes.get(row.customerCode)??null:null,
           lat:located?known.lat:null,lng:located?known.lng:null,coordinateVerified:located,registryMatched:matched});
@@ -163,25 +172,43 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
         ?{sourceTotals:{amount:exported.total,deliveryCount:exported.deliveryCount}}:{}),vehicles}};
 }
 
-// The paired round verifies stops and amounts. A separately signed FreshOn
-// release can supply a missing address only for the same dated route and stop.
+// The official round owns the amount. The signed FreshOn release can supply an
+// address for an unambiguous stop on the same confirmed route independently.
 export function withVerifiedWmsAddresses(primary, evidence) {
-  if (primary?.source!==WMS_OFFICIAL_ROUND_SOURCE || evidence?.source!==FRESHON_JSON_WMS_SOURCE ||
-      !evidence.sourceComplete || primary.date!==evidence.date || primary.center!==evidence.center) return primary;
+  if(primary?.source!==WMS_OFFICIAL_ROUND_SOURCE||primary.sourceComplete!==true||
+      evidence?.source!==FRESHON_JSON_WMS_SOURCE||evidence.sourceComplete!==true||
+      primary.date!==evidence.date||!isStageWmsDay(primary.date)||primary.center!=='osan'||evidence.center!==primary.center) return primary;
   const observationDay=value=>Math.floor((Date.parse(value)+9*3600_000)/86400_000);
   if(observationDay(primary.observedAt)!==observationDay(evidence.observedAt)) return primary;
-  const routes=new Map(evidence.vehicles.map(row=>[row.vehicle,row]));
-  return {...primary,vehicles:primary.vehicles.map(vehicle=>{
-    const alternate=routes.get(vehicle.vehicle);
-    if(vehicle.vehicle==='미배정'||!alternate) return vehicle;
-    const stops=new Map(alternate.details.map(row=>[row.customerCode,row]));
-    if (stops.size!==alternate.details.length) return vehicle;
-    return {...vehicle,details:vehicle.details.map(row=>{
-      const stop=stops.get(row.customerCode);
-      return !row.addressHash&&stop&&stop.amount===row.amount&&/^[a-f0-9]{64}$/.test(stop.addressHash||'')
-        ?{...row,addressHash:stop.addressHash}:row;
-    })};
-  })};
+  const officialCounts=new Map(), freshonStops=new Map(), freshonRoutes=new Set();
+  for(const {details} of primary.vehicles)for(const {customerCode} of details)
+    officialCounts.set(customerCode,(officialCounts.get(customerCode)||0)+1);
+  for(const {vehicle,details} of evidence.vehicles){
+    if(freshonRoutes.has(vehicle))return primary;
+    freshonRoutes.add(vehicle);
+    for(const stop of details){
+      const code=stop.customerCode;
+      freshonStops.set(code,freshonStops.has(code)?null:{vehicle,stop});
+    }
+  }
+  let changed=false;
+  const vehicles=primary.vehicles.map(vehicle=>{
+    if(vehicle.vehicle==='미배정'||!freshonRoutes.has(vehicle.vehicle))return vehicle;
+    let routeChanged=false;
+    const details=vehicle.details.map(row=>{
+      const match=freshonStops.get(row.customerCode);
+      if(officialCounts.get(row.customerCode)!==1||match?.vehicle!==vehicle.vehicle||
+          !addressDigest.test(match.stop.addressHash||'')||row.addressHash&&row.addressHash!==match.stop.addressHash)return row;
+      const stop=match.stop;
+      const amountReview=Number.isSafeInteger(stop.amount)&&stop.amount!==row.amount
+        ?{state:'SOURCE_AMOUNT_MISMATCH',officialAmount:row.amount,freshonAmount:stop.amount}:null;
+      if(row.addressHash&&!amountReview)return row;
+      routeChanged=changed=true;
+      return {...row,addressHash:row.addressHash||stop.addressHash,...(amountReview&&{amountReview})};
+    });
+    return routeChanged?{...vehicle,details}:vehicle;
+  });
+  return changed?{...primary,vehicles}:primary;
 }
 
 export function sealOpsmapWmsDispatchExport(bytes, {date,observedAt,key}) {

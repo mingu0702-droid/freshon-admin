@@ -47,6 +47,7 @@ function daily(date) {
     const vehicle=i===106?'척01':i===108?'오산신규':String(201+i),customerCode='S'+(1000+i);
     const amount=(date===day?10_000:20_000)+i+(i>=108?12_000_000:0);
     rows.push({...member(vehicle,customerCode,i,i!==109),postalCode:i===0||i===27?'01234':'01235',
+      ...(i===27&&{amountReview:{state:'SOURCE_AMOUNT_MISMATCH',officialAmount:amount,freshonAmount:amount-1}}),
       ...(i===109&&{coordinateReason:'REGISTRY_ADDRESS_MISMATCH'}),
       deliveryArea:i===109?longArea:i%2?'충남 검증시':'경기 가상시'});
     vehicles.push({vehicle,amount,deliveryCount:3,waypointCount:i===0?2:null,uniqueCustomerCount:1,
@@ -297,6 +298,7 @@ try{
   await page.locator('[data-dispatch-customer="S1027"]').click();
   const card=page.getByRole('article',{name:'WMS 배송 매장 상세'});
   await card.getByText('조회일 확정호차',{exact:true}).waitFor();
+  assert.match(await card.innerText(),/배송금액\s*10,027원\s*금액 대조\s*FreshOn 10,026원 · 공식 WMS 금액 적용/);
   assert.equal(await page.locator('[data-dispatch-customer="S1027"] .pin').innerText(),'228');
   const cardBounds=await card.boundingBox(), pinBounds=await page.locator('[data-dispatch-customer="S1027"] .pin').boundingBox();
   assert(cardBounds.y+cardBounds.height<=pinBounds.y+1 || cardBounds.y>=pinBounds.y+pinBounds.height-1);

@@ -96,21 +96,34 @@ test('only a matching signed stop supplies a missing address while the official 
   const [route]=data.vehicles;
   const [stop]=route.details;
   const addressHash=coordinateAddressHash(address);
-  const row={customerCode:stop.customerCode,amount:stop.amount,addressHash};
+  const row={customerCode:stop.customerCode,amount:stop.amount+62000,addressHash};
   const evidence={source:FRESHON_JSON_WMS_SOURCE,sourceComplete:true,date,center:data.center,observedAt,
     vehicles:[{vehicle:route.vehicle,details:[row]}]};
   const merged=withVerifiedWmsAddresses(data,evidence);
   assert.equal(merged.vehicles[0].details[0].addressHash,addressHash);
+  assert.deepEqual(merged.vehicles[0].details[0].amountReview,
+    {state:'SOURCE_AMOUNT_MISMATCH',officialAmount:stop.amount,freshonAmount:row.amount});
   assert.equal(data.vehicles[0].details[0].addressHash,null);
   assert.deepEqual(projectOpsmapWmsDispatch(merged).amounts,projectOpsmapWmsDispatch(data).amounts);
   for(const alternate of [
     {...evidence,date:'2026-11-24'},
     {...evidence,observedAt:'2026-11-23T16:00:00.000Z'},
+    {...evidence,observedAt:'invalid'},
+    {...evidence,center:'honam'},
     {...evidence,sourceComplete:false},
     {...evidence,vehicles:[{vehicle:'102',details:[row]}]},
-    {...evidence,vehicles:[{vehicle:route.vehicle,details:[{...row,amount:row.amount+1}]}]},
-    {...evidence,vehicles:[{vehicle:route.vehicle,details:[row,row]}]}
+    {...evidence,vehicles:[{vehicle:route.vehicle,details:[{...row,addressHash:'unverified'}]}]},
+    {...evidence,vehicles:[{vehicle:route.vehicle,details:[row,row]}]},
+    {...evidence,vehicles:[{vehicle:route.vehicle,details:[row]},{vehicle:'102',details:[row]}]},
+    {...evidence,vehicles:[{vehicle:route.vehicle,details:[row]},{vehicle:route.vehicle,details:[]}]}
   ]) assert.equal(withVerifiedWmsAddresses(data,alternate).vehicles[0].details[0].addressHash,null);
+  const officialConflict={...data,vehicles:[...data.vehicles,{...route,vehicle:'102'}]};
+  assert.equal(withVerifiedWmsAddresses(officialConflict,evidence).vehicles[0].details[0].addressHash,null);
+  const registeredAddressHash=coordinateAddressHash('경기도 오산시 다른로 10');
+  const directAddress={...data,vehicles:[{...route,details:[{...stop,addressHash:registeredAddressHash}]},...data.vehicles.slice(1)]};
+  const differentAddresses=withVerifiedWmsAddresses(directAddress,evidence).vehicles[0].details[0];
+  assert.equal(differentAddresses.addressHash,registeredAddressHash);
+  assert.equal(differentAddresses.amountReview,undefined);
   const publication={generation:'fixture-generation',registry:new Map([
     [row.customerCode,{center:'osan',hasPoint:true,lat:37.1,lng:127.1,address,addressHash}]
   ])};
@@ -118,12 +131,47 @@ test('only a matching signed stop supplies a missing address while the official 
   const read=createOpsmapDispatchReferenceReader({getPublication:()=>publication,readWmsExport});
   const result=await read(date);
   assert.equal(result.route.rows[0].coordinateVerified,true);
+  assert.deepEqual(result.route.rows[0].amountReview,
+    {state:'SOURCE_AMOUNT_MISMATCH',officialAmount:stop.amount,freshonAmount:row.amount});
+  assert.equal(result.amounts.vehicles[0].detailRows[0].amount,stop.amount);
+  assert.equal(result.amounts.vehicles[0].waypointCount,route.waypointCount);
+  assert.equal(JSON.stringify(result).includes(addressHash),false);
   assert.equal(result.route.projectionFailure,undefined);
   assert.equal(result.amounts.source,WMS_OFFICIAL_ROUND_SOURCE);
   readWmsExport.addressEvidence=async()=>{throw Error('archive unavailable');};
   const fallback=await read(date);
   assert.equal(fallback.route.projectionFailure,'PROJECTION_NO_VERIFIED_COORDINATES');
   assert.equal(fallback.amounts.total,result.amounts.total);
+});
+
+test('a matched supplemental address cannot promote an absent, stale or conflicting registry point',()=>{
+  const round=officialRound(date,observedAt);
+  const addressHash=coordinateAddressHash(address);
+  for(const row of round.dispatch.rows)delete row.addressHash;
+  const official=decodeWmsOfficialRound(encodeWmsOfficialRound(round,date),{date,observedAt}).data;
+  const evidence={source:FRESHON_JSON_WMS_SOURCE,sourceComplete:true,date,center:'osan',observedAt,
+    vehicles:[{vehicle:'101',details:[{customerCode:'S91001',amount:310,addressHash}]}]};
+  const exportWithAddress=withVerifiedWmsAddresses(official,evidence);
+  const point={code:'S91001',center:'osan',addressHash,address,hasPoint:true,lat:37.1,lng:127.1};
+  for(const [entry,reason] of [
+    [null,'REGISTRY_CUSTOMER_NOT_FOUND'],
+    [{...point,code:'S91002'},'REGISTRY_CUSTOMER_NOT_FOUND'],
+    [{...point,addressChanged:true},'REGISTRY_ADDRESS_MISMATCH'],
+    [{...point,resolutionStatus:'ADDRESS_CHANGED_REVIEW_REQUIRED'},'REGISTRY_ADDRESS_MISMATCH'],
+    [{...point,addressHash:coordinateAddressHash('경기도 오산시 다른로 10')},'REGISTRY_ADDRESS_MISMATCH'],
+    [{...point,hasPoint:false},'REGISTRY_COORDINATE_UNVERIFIED'],
+    [{...point,lat:0},'REGISTRY_COORDINATE_UNVERIFIED'],
+    [{...point,proof:{addressHash,lat:37.2,lng:127.1}},'REGISTRY_COORDINATE_UNVERIFIED'],
+  ]){
+    const projected=projectOpsmapWmsDispatch(exportWithAddress,new Map([['S91001',entry]]));
+    const [row]=projected.route.rows;
+    assert.equal(row.coordinateReason,reason);
+    assert.equal(row.coordinateVerified,false);
+    assert.equal(row.lat,null);
+    assert.equal(row.lng,null);
+    assert.equal(row.address,undefined);
+    assert.equal(projected.amounts.vehicles[0].detailRows[0].amount,305);
+  }
 });
 
 test('the same-day export reconciles published totals and preserves per-vehicle differences',()=>{
