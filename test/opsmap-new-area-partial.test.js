@@ -13,7 +13,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsNotes,logisticsWorkCells,logisticsExport,logisticsCost,logisticsExactMatch,
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsCostDisplay,logisticsWorkCells,logisticsExport,logisticsCost,logisticsExactMatch,
     logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
@@ -29,7 +29,8 @@ const exposure = `
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
       generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
     confirmFullNationwide(version,generation,codes){newAreaFullRegistry={version,generation,codes:new Set(codes)};},
-    setJudge:fn=>judgeNewAreaRow=fn};
+    setJudge:fn=>judgeNewAreaRow=fn,confirmLogisticsStoreLocations,
+    setLogisticsLocationLookup:fn=>stageBatchAddressEvidence=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
 const near = {customerCode:'S990001',customerName:'합성 인근 배송처',address:'경기도 화성시 합성로 1',lat:37.2,lng:127,vehicle:'101',deliveryPattern:'월수금',lastDeliveryDate:'2026-11-02'};
@@ -60,9 +61,9 @@ test('outside logistics keeps the verified cycle without asserting a frequency o
     const row={logisticsCandidates:[route],logisticsSelected:route.key,reviewStatus:'OUTSIDE',logisticsBand:'EXCLUDED',
       logisticsOutside:true,logisticsCenter:center,logisticsWeek:{cycle:'월수금'},logisticsEstimateAmount:null};
     assert.deepEqual(Array.from(f.logisticsWorkCells(row)),[centerLabel,'배송외권역','','월수금']);
-    assert.equal(f.logisticsNotes(row),'단가 확인 필요');
-    assert.equal(f.logisticsNotes({...row,reviewStatus:'READY'}),'');
-    assert.equal(f.logisticsNotes({...row,reviewStatus:'REVIEW',reviewReason:'배송요일 확인 필요'}),'배송요일 확인 필요');
+    assert.equal(f.logisticsCostDisplay(row),'미확인');
+    assert.equal(f.logisticsCostDisplay({...row,logisticsCharterRateUnconfirmed:true}),'단가 미확인');
+    assert.equal(f.logisticsCostDisplay({...row,reviewStatus:'REVIEW',logisticsReferenceAmount:250000}),'참고 250,000원/회');
   }
 });
 
@@ -77,17 +78,50 @@ test('logistics only shows six result cells and keeps Jeju exclusion separate fr
   assert.match(html,/<details class="areaLogisticsDetails"><summary>경기도 화성시 합성로 2<\/summary>/);
   assert.match(html,/상세에만 표시.*\n.*직선거리 420m/u);
   assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>101<\/td><td>주 3회<\/td><td>월수금<\/td>\s*<td>250,000<\/td>/u);
-  assert.match(html,/주간 예상 용차비 750,000원/u);
+  assert.doesNotMatch(html,/주간 예상 용차비|잠정 주간 용차비|750,000/u);
+  const sheet=f.logisticsExport([row]);
+  assert.equal(sheet.detailRows[0][9],250000);
+  assert.doesNotMatch(sheet.detailRows[0].join(' '),/주간 예상 용차비|잠정 주간 용차비|750,000/u);
   assert.doesNotMatch(html,/data-logistics-estimate/u);
   const jeju={...row,address:'제주특별자치도 제주시 법원로 1',logisticsJejuExcluded:true,reviewStatus:'UNDELIVERABLE'};
   assert.deepEqual(Array.from(f.logisticsWorkCells(jeju)),['','배송불가','','']);
   assert.equal(f.logisticsCost(jeju),'');
   const detail=Array.from(f.logisticsExport([jeju]).detailRows[0]);
-  assert.equal(detail.length,15);
-  assert.deepEqual(detail.slice(3,10),['','배송불가','','','','','제주도 배송 제외']);
+  assert.equal(detail.length,19);
+  assert.deepEqual(detail.slice(3,10),['','배송불가','','','','','']);
+  assert.equal(detail[14],'제주도 배송 제외');
   const rejected=f.logisticsRow(jeju);
   assert.match(rejected,/<\/details><\/td><td><\/td><td>배송불가<\/td><td><\/td><td><\/td>\s*<td><\/td>/u);
   assert.doesNotMatch(rejected,/250,000|750,000|상세에만 표시|직선거리 420m/u);
+});
+
+test('logistics reuses terminal coordinate checks for the same evidence and separates lookup and address failures',async()=>{
+  const f=fixture();
+  const hash='a'.repeat(64);
+  const stores=[
+    {customerCode:'S10001',address:'경기도 화성시 합성로 1',canResolve:true},
+    {customerCode:'S10002',address:'경기도 화성시 합성로 2',canResolve:true},
+    {customerCode:'S10003',address:'경기도 화성시 합성로 3 (상가',canResolve:true}
+  ];
+  const newEvidence=()=>({unlocatedStores:new Map(stores.map(store=>[store.customerCode,{registered:{
+    ...store,coordinateStatus:'MISSING',customerRegistryStatus:'ACTIVE',currentAddressHash:hash,customerRegistryAddressHash:hash
+  }}]))});
+  const calls=[];
+  f.setLogisticsLocationLookup(async rows=>{
+    calls.push(Array.from(rows,row=>row.customerCode));
+    return rows.map(store=>store.customerCode==='S10001'?{status:'OFFICIAL_ADDRESS_AMBIGUOUS'}:{error:'REQUEST_TIMEOUT'});
+  });
+  const controller=new AbortController(),evidence=newEvidence();
+  const judged=[{logisticsUnlocatedStores:stores},{logisticsUnlocatedStores:stores.slice(0,1)}];
+  const run=(input,request)=>f.confirmLogisticsStoreLocations(judged,input,controller.signal,request,()=>true);
+  await run(evidence,1);
+  assert.deepEqual(Array.from(judged[0].logisticsUnlocatedStores,store=>store.recheck),[
+    '공식 주소의 위치 후보가 여러 곳','공식 주소 조회 결과 미확인','등록 주소 형식 확인 필요'
+  ]);
+  assert.equal(judged[1].logisticsUnlocatedStores[0].recheck,'공식 주소의 위치 후보가 여러 곳');
+  await run(evidence,2);
+  await run(newEvidence(),3);
+  assert.deepEqual(calls,[['S10001','S10002'],['S10002'],['S10001','S10002']]);
 });
 
 test('logistics finds an exact operating address without a verified pin, but holds shared or changed addresses',()=>{

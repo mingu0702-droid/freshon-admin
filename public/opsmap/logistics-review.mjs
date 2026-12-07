@@ -358,13 +358,7 @@ export function applyLogisticsCharterRate(row, estimator) {
     Number.isSafeInteger(rate?.amount)&&rate.amount>0;
   const referenceAmount=valid&&review?rate.amount:null;
   const amount=noCost?0:valid&&!review?rate.amount:null;
-  const weekly=noCost?0:amount!==null&&['WITHIN_1KM','WITHIN_5KM'].includes(band)&&week?.requiredTrips>0?
-    amount*week.requiredTrips:null;
-  // An uncovered weekday in a partial schedule is evidence for a provisional maximum, not a confirmed deficit.
-  const trialTrips=review&&band==='WITHIN_1KM'&&week?.uncoveredDays?.length;
-  const provisional=referenceAmount!==null&&trialTrips>0?referenceAmount*trialTrips:null;
-  return {...row,charterRate:rate,logisticsEstimateAmount:amount,logisticsReferenceAmount:referenceAmount,logisticsWeeklyEstimateAmount:weekly,
-    logisticsTentativeWeeklyAmount:Number.isSafeInteger(provisional)?provisional:null,
+  return {...row,charterRate:rate,logisticsEstimateAmount:amount,logisticsReferenceAmount:referenceAmount,
     logisticsCharterRateUnconfirmed:requestRate&&!valid};
 }
 

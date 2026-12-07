@@ -5823,28 +5823,57 @@
   async function confirmLogisticsStoreLocations(judged,evidence,signal,requestId,current){
     const candidates=new Map();
     for(const row of judged)for(const store of row?.logisticsUnlocatedStores||[]){
-      if(store.canResolve)candidates.set(store.customerCode,store);
+      candidates.set(store.customerCode,store);
     }
+    const checked=new Map();
     // Use only the existing authenticated official address lookup and bound the extra work per batch.
-    const requested=[...candidates.values()].filter(({customerCode,address})=>{
+    const requested=[...candidates.values()].filter(({customerCode,address,canResolve})=>{
       const row=evidence.unlocatedStores?.get(customerCode)?.registered;
-      return row?.coordinateStatus==='MISSING'&&row.customerRegistryStatus==='ACTIVE'&&
-        !row.addressChanged&&row.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED'&&
-        /^[a-f0-9]{64}$/.test(row.currentAddressHash||'')&&row.currentAddressHash===row.customerRegistryAddressHash&&
-        Boolean(Phase2bUi.parseAddress(address).base);
+      const note=row?.addressChanged||row?.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'?'주소 변경 근거 확인 필요':
+        row?.coordinateStatus!=='MISSING'||row.customerRegistryStatus!=='ACTIVE'||
+        !/^[a-f0-9]{64}$/.test(row.currentAddressHash||'')||row.currentAddressHash!==row.customerRegistryAddressHash?'현행 등록 주소·좌표 근거 확인 필요':
+        !Phase2bUi.parseAddress(address).base?'등록 주소 형식 확인 필요':
+        !canResolve?'등록 지역 범위 또는 배송요일 근거 확인 필요':'';
+      if(note)checked.set(customerCode,note);
+      return !note;
     }).slice(0,24);
-    if(!requested.length)return;
-    const results=await stageBatchAddressEvidence(requested,signal,requestId);
+    const now=Date.now(),cache=evidence.logisticsLocationRechecks??=new Map();
+    const missing=requested.filter(({customerCode})=>(cache.get(customerCode)?.until||0)<=now);
+    const results=missing.length?await stageBatchAddressEvidence(missing,signal,requestId):[];
     if(!current())return;
-    const located=new Map(),checked=new Map();
-    requested.forEach((store,index)=>{
-      const {status,point}=results[index]||{};
-      checked.set(store.customerCode,'공식 주소 재확인에서 좌표 미확인');
-      if(!hasMapCoordinates(point||{}))return;
-      if(status!=='OFFICIAL'||!['OFFICIAL_PUBLIC_BUILDING','OFFICIAL_PUBLIC_PARCEL'].includes(point.coordinateSource))return;
-      located.set(store.customerCode,{...evidence.unlocatedStores.get(store.customerCode).registered,...point});
-      checked.set(store.customerCode,'등록 주소 좌표 재확인');
+    const usable=new Map();
+    for(const {customerCode} of requested){
+      const saved=cache.get(customerCode);
+      if(saved?.until>now)usable.set(customerCode,saved);
+    }
+    missing.forEach(({customerCode},index)=>{
+      const {status,point,error}=results[index]||{};
+      const verified=status==='OFFICIAL'&&hasMapCoordinates(point||{})&&
+        ['OFFICIAL_PUBLIC_BUILDING','OFFICIAL_PUBLIC_PARCEL'].includes(point.coordinateSource);
+      const note=verified?'공식 건물·지번 좌표 재확인':({
+        ADDRESS_AMBIGUOUS:'동일 주소의 위치 후보가 여러 곳',
+        OFFICIAL_ADDRESS_AMBIGUOUS:'공식 주소의 위치 후보가 여러 곳',
+        ADDRESS_NOT_MATCHED:'공식 자료에 일치 주소 없음',
+        INVALID_ADDRESS:'등록 주소 형식 확인 필요',
+        OFFICIAL_ADDRESS_REVIEW_REQUIRED:'공식 주소 후보 검토 필요',
+        OFFICIAL_COORDINATE_UNVERIFIED:'공식 주소의 검증된 좌표 없음',
+        STORED_COORDINATE_UNVERIFIED:'등록 주소에 연결된 확인 좌표 없음',
+        STORED:'기존 좌표와 현행 등록 주소의 재연결 근거 미확인',
+        OFFICIAL:'건물·지번 단위 검증 좌표 없음'
+      })[status];
+      const entry={note:note||'공식 주소 조회 결과 미확인',...(verified&&{point}),until:now+300_000};
+      usable.set(customerCode,entry);
+      if(!error&&note){
+        if(cache.size>=128)cache.delete(cache.keys().next().value);
+        cache.set(customerCode,entry);
+      }
     });
+    const located=new Map();
+    for(const [code,{note,point}] of usable){
+      checked.set(code,note);
+      if(point)located.set(code,{...evidence.unlocatedStores.get(code).registered,...point});
+    }
+    if(!checked.size)return;
     const verifiedLocations=located.size?{codes:located,index:MapPeriodUi.spatialIndex([...evidence.locationRows,...located.values()])}:null;
     judged.forEach((row,index)=>{
       if(!row)return;
@@ -6433,7 +6462,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261208-partial-week');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261208-charter-per-trip');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;
@@ -6765,8 +6794,7 @@
 
   function logisticsAssessmentLines(row) {
     if(row.logisticsJejuExcluded)return [];
-    const week=row.logisticsWeek,rate=row.charterRate,weekly=row.logisticsWeeklyEstimateAmount;
-    const provisional=row.logisticsTentativeWeeklyAmount;
+    const week=row.logisticsWeek,rate=row.charterRate;
     const band=({WITHIN_1KM:'1km 이내 기준호차 합산',WITHIN_5KM:'인근호차 활용 검토',
       FAR:'5km 이내 기준호차 없음 · 별도 용차 검토',EXCLUDED:'배송외권역'})[row.logisticsBand];
     return [
@@ -6776,9 +6804,7 @@
         (row.logisticsOutside?'':' · 주 '+week.requiredTrips+'회 용차 검토'):'',
       !week?.complete&&week?.uncoveredDays?.length?'미확인·부족 후보 요일 '+week.uncoveredDays.join('·'):'',
       Number.isSafeInteger(row.logisticsReferenceAmount)?'확인된 지역 회당 단가 · 용차비 확정 전 참고':'',
-      rate?.basis||rate?.reason||(row.logisticsCharterRateUnconfirmed?'단가 확인 필요':''),
-      Number.isSafeInteger(weekly)?'주간 예상 용차비 '+weekly.toLocaleString('ko-KR')+'원':'',
-      Number.isSafeInteger(provisional)?'잠정 주간 용차비 최대 '+provisional.toLocaleString('ko-KR')+'원 · 나머지 요일 모두 용차 가정':''
+      rate?.basis||rate?.reason||(row.logisticsCharterRateUnconfirmed?'단가 확인 필요':'')
     ].filter(Boolean);
   }
 

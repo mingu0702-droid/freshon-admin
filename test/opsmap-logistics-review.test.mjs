@@ -52,7 +52,6 @@ test('500, 999, 1000, 1001, 4999, 5000 and 5001 metres use unrounded distance',(
     assert.equal(result.logisticsCandidates.length,band==='FAR'?0:1);
     const priced=applyLogisticsCharterRate(result,()=>price(100000));
     assert.equal(priced.logisticsEstimateAmount,100000);
-    assert.equal(priced.logisticsWeeklyEstimateAmount,band==='FAR'?null:300000);
   }
 });
 
@@ -69,10 +68,9 @@ test('within 1 km all routes contribute once per Monday–Saturday day, includin
   assert.equal(selectLogisticsCandidate(result,'osan:102').logisticsWeek.requiredTrips,0);
   const priced=applyLogisticsCharterRate(result,()=>assert.fail('six verified days do not incur cost'));
   assert.equal(priced.logisticsEstimateAmount,0);
-  assert.equal(priced.logisticsWeeklyEstimateAmount,0);
 });
 
-test('five, four, and three known days price only the uncovered workdays',()=>{
+test('five, four, and three known days keep the same per-trip rate and separate missing weekdays',()=>{
   for(const [second,missing] of [[{Tue:'102',Thu:'102'},['토']],[{Tue:'102'},['목','토']],
     [{...three('102')},['화','목','토']]]){
     const result=review(addressed,[store('S10001',650),store('S10002',800)],
@@ -80,29 +78,29 @@ test('five, four, and three known days price only the uncovered workdays',()=>{
     assert.deepEqual(result.logisticsWeek.missingDays,missing);
     const priced=applyLogisticsCharterRate(result,()=>price(120000));
     assert.equal(priced.logisticsEstimateAmount,120000);
-    assert.equal(priced.logisticsWeeklyEstimateAmount,120000*missing.length);
+    assert.equal(priced.logisticsWeek.requiredTrips,missing.length);
+    assert.equal(Object.hasOwn(priced,'logisticsWeeklyEstimateAmount'),false);
   }
 });
 
-test('a route beyond 1 km cannot fill a missing day or turn a confirmed weekly estimate into zero',()=>{
+test('a route beyond 1 km cannot fill a missing day or turn a confirmed per-trip rate into zero',()=>{
   const result=review(addressed,[store('S10001',500),store('S10002',1001)],
     [assignment('S10001','101',{...three('101'),Tue:'101',Thu:'101'}),assignment('S10002','102',{Sat:'102'})]);
   assert.deepEqual(result.logisticsWeek.missingDays,['토']);
   assert.deepEqual(result.logisticsCandidates.map(c=>c.vehicle),['101']);
-  assert.equal(applyLogisticsCharterRate(result,()=>price(170000)).logisticsWeeklyEstimateAmount,170000);
+  assert.equal(applyLogisticsCharterRate(result,()=>price(170000)).logisticsEstimateAmount,170000);
 });
 
-test('even a six-day route between 1 and 5 km quotes the per-trip rate without a weekly commitment',()=>{
+test('every route between 1 and 5 km quotes the per-trip rate',()=>{
   const all=Object.fromEntries(Object.keys(noAssignment).slice(0,6).map(day=>[day,'101']));
   const result=review(addressed,[store('S10001',3200),store('S10002',3800)],
     [assignment('S10001','101',all),assignment('S10002','102',{Sat:'102'})]);
   assert.equal(result.logisticsWeek.requiredTrips,0);
   const quoted=applyLogisticsCharterRate(result,()=>price(120000));
   assert.equal(quoted.logisticsEstimateAmount,120000);
-  assert.equal(quoted.logisticsWeeklyEstimateAmount,null);
   const alternative=selectLogisticsCandidate(result,'osan:102');
   assert.equal(alternative.logisticsWeek.requiredTrips,5);
-  assert.equal(applyLogisticsCharterRate(alternative,()=>price(120000)).logisticsWeeklyEstimateAmount,600000);
+  assert.equal(applyLogisticsCharterRate(alternative,()=>price(120000)).logisticsEstimateAmount,120000);
 });
 
 test('a verified territory registration controls the center regardless of the nearest store',()=>{
@@ -151,7 +149,6 @@ test('missing weekdays, an unverified rate, or an incomplete 90-day view never s
   const reference=applyLogisticsCharterRate(noLocal,()=>price(120000));
   assert.equal(reference.logisticsEstimateAmount,null);
   assert.equal(reference.logisticsReferenceAmount,120000);
-  assert.equal(reference.logisticsWeeklyEstimateAmount,null);
 });
 
 test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support',()=>{
@@ -163,7 +160,6 @@ test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support
   assert.equal(applyLogisticsCharterRate(result,null).logisticsEstimateAmount,null);
   const reference=applyLogisticsCharterRate(result,()=>price(120000));
   assert.equal(reference.logisticsReferenceAmount,120000);
-  assert.equal(reference.logisticsWeeklyEstimateAmount,null);
   const sourceUnavailable=review(addressed,[],[],{source:null});
   assert.equal(sourceUnavailable.logisticsCenter,'osan');
   assert.equal(applyLogisticsCharterRate(sourceUnavailable,()=>price(120000)).logisticsReferenceAmount,120000);
@@ -179,10 +175,9 @@ test('a nearby unlocated store prevents confirming a shortfall but cannot undo s
   assert.deepEqual(partial.logisticsWeek.uncoveredDays,['화','목','토']);
   assert.match(partial.reviewReason,/운영 매장 위치 확인 필요/);
   const rated=applyLogisticsCharterRate(partial,()=>price(240000));
-  assert.equal(rated.logisticsWeeklyEstimateAmount,null);
   assert.equal(rated.logisticsEstimateAmount,null);
   assert.equal(rated.logisticsReferenceAmount,240000);
-  assert.equal(rated.logisticsTentativeWeeklyAmount,720000);
+  assert.equal(Object.hasOwn(rated,'logisticsTentativeWeeklyAmount'),false);
   const all={...three('101'),Tue:'101',Thu:'101',Sat:'101'};
   const confirmed=review(addressed,[nearby],[assignment('S10001','101',all)],options);
   assert.equal(confirmed.reviewStatus,'READY');
