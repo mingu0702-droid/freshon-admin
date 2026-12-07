@@ -103,3 +103,20 @@ test('ordinary keywords and non-interactive requests never gain a PO3 restrictio
   assert.equal(f.calls.length,2);
   assert.ok(f.calls.every(url=>!url.searchParams.has('category_group_code')));
 });
+
+test('Seogwipo Yeongnam-dong resolves to its verified jurisdiction office only',async()=>{
+  const f=connection([
+    {...office('대천동주민센터','제주 서귀포시 도순동'),road_address_name:'제주 서귀포시 도순로 44'},
+    office('대천동주민센터','제주 서귀포시 도순로 44-1'),
+    office('대천동주민센터','충남 보령시 도순로 44'),
+    office('대천동주민센터','제주 서귀포시 도순로 44','CE7')
+  ]);
+  const options=await f.service.lookup('영남',lookup);
+  assert.deepEqual(options.data.resolution.areas.map(a=>a.label),['전라남도 고흥군 영남면','제주특별자치도 서귀포시 영남동']);
+  assert.equal(f.calls.length,0);
+  const selection=await f.service.lookup('제주특별자치도 서귀포시 영남동',lookup);
+  assert.equal(f.calls[0].searchParams.get('query'),'대천동주민센터');
+  assert.equal(selection.data.resolution.kind,'ADMINISTRATIVE_OFFICE');
+  assert.equal(selection.data.documents.length,1);
+  assert.equal(selection.data.documents[0].road_address.address_name,'제주 서귀포시 도순로 44');
+});

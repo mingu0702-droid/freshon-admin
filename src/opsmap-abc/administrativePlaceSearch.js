@@ -12,6 +12,11 @@ const requestedRegionAliases=new Map([
   ['부산','부산광역시'],['오산','경기도오산시'],
   ['진접읍사무소','경기도남양주시진접읍'],['진접읍행정복지센터','경기도남양주시진접읍']
 ]);
+const jurisdictionOffices=new Map([
+  ['제주특별자치도 서귀포시 영남동',{
+    names:['대천동주민센터','대천동행정복지센터'],road:'도순로',number:'44'
+  }]
+]);
 const compact=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,'');
 const stripSuffix=name=>name.replace(/[시군구읍면동]$/,'');
 let catalogue;
@@ -74,6 +79,8 @@ export function matchAdministrativeAreas(query){
 }
 
 function acceptedInstitutionNames(area){
+  const jurisdiction=jurisdictionOffices.get(area.label);
+  if(jurisdiction)return jurisdiction.names;
   if(area.kind==='metro')return [area.name+'청',...area.aliases.map(alias=>alias.endsWith('시')?alias+'청':alias+'시청')];
   if(['시','군','구'].includes(area.kind))return [area.name+'청'];
   const names=['행정복지센터','사무소','주민센터'].map(suffix=>area.name+suffix);
@@ -93,6 +100,11 @@ function addressMatchesArea(address,area){
   if(province!==area.province&&!provinceNames[area.province].includes(province))return false;
   if(area.kind==='metro')return true;
   if(!area.parent.every((component,i)=>words[i]===component))return false;
+  const jurisdiction=jurisdictionOffices.get(area.label);
+  if(jurisdiction){
+    const [road,number]=words.slice(area.parent.length);
+    return road===jurisdiction.road&&number===jurisdiction.number;
+  }
   const district=words[area.parent.length];
   if(district===area.name)return true;
   // Security of an administrative result depends on both its exact office
