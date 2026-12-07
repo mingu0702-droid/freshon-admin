@@ -246,6 +246,7 @@ try{
     await layout(1366);
   }
   await page.locator('[data-dispatch-customer="S9010"]').click();
+  await page.locator('.dispatch-pin-card').waitFor();
   assert.match(await page.locator('.dispatch-pin-card').innerText(),/현재 기준호차\s*315호/);
   assert.equal(await page.locator('.dispatch-compare-selection').count(),0);
   await resetCameraFits();
@@ -290,6 +291,8 @@ try{
   const card=page.getByRole('article',{name:'WMS 배송 매장 상세'});
   await card.getByText('조회일 확정호차',{exact:true}).waitFor();
   assert.equal(await page.locator('[data-dispatch-customer="S1027"] .pin').innerText(),'228');
+  const cardBounds=await card.boundingBox(), pinBounds=await page.locator('[data-dispatch-customer="S1027"] .pin').boundingBox();
+  assert(cardBounds.y+cardBounds.height<=pinBounds.y+1 || cardBounds.y>=pinBounds.y+pinBounds.height-1);
   await page.getByRole('button',{name:'이관 목록에 담기',exact:true}).click();
   await page.getByRole('heading',{name:'가상 이관 1곳',exact:true}).waitFor();
   assert.match(await page.locator('.dispatch-v4-simulation-values').innerText(),/201호 착수\s+전 2착\s+후 미확인/);

@@ -92,7 +92,7 @@ if (tabs && sidebar && bridge) {
           rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261208-wms-view',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
-        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261208-wms-pin-detail');
+        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261208-wms-pin-anchor');
         if (opening!==attempt||!session()) return;
         const createReview=comparisonEnabled?(await import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail')).createDispatchScreenReview:null;
         if (opening!==attempt||!session()) return;
