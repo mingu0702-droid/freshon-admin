@@ -1,6 +1,6 @@
-import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-view';
+import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-unlocated';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
-import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261208-wms-route-count';
+import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4} from './dispatch-reference-v4.mjs?v=20261208-wms-unlocated';
 
 const meters = km => Number.isFinite(km) ? new Intl.NumberFormat('ko-KR').format(Math.round(km*1000))+'m' : '미확인';
 const sourceClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',
@@ -100,6 +100,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   };
   const observer=new ResizeObserver(()=>{queueMarkers();queuePinCard();});
   let active=false, model, routes, comparisons, selection, selectedPostcodes=[], markerRows=[], request, outlineRequest, frame;
+  let requestKey=null;
   let deliveryRows=[], boardPostal=null, lastBoardFit=null;
   let period, analysis, chosenArea, choicesPostcodes=[];
   let dayVehicles=[], periodVehicles=[], focusedAnchor=null, discoveries=[];
@@ -1019,6 +1020,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   function reset() {
     request?.abort();
     request=null;
+    requestKey=null;
     boardPostal=lastBoardFit=null;
     model=routes=comparisons=period=analysis=chosenArea=null;
     board?.setDay(null);
@@ -1047,10 +1049,13 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const prior=[primary.value,secondary.value];
     const periodMode=mode.value==='period';
     const today=updateDateLimit(periodMode), selectedDate=date.value;
+    const key=periodMode?'period|'+selectedDate+'|'+days.value:'day|'+selectedDate;
+    if(key===requestKey)return;
     reset();
     if(!selectedDate||!date.validity.valid)return;
     if(boardMode())board.setOverlapDate(selectedDate);
     const controller=request=new AbortController();
+    requestKey=key;
     status.textContent=periodMode?'확정된 기간 자료를 분석하고 있습니다.':'확정 배차와 WMS 금액을 조회하고 있습니다.';
     try {
       const options={signal:controller.signal};
@@ -1103,6 +1108,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       else updateRoutes();
     } catch {
       if (!controller.signal.aborted) status.textContent='배송 자료를 불러오지 못했습니다. 다시 조회하세요.';
+    } finally {
+      if(request===controller){request=null;requestKey=null;}
     }
   };
   date.onchange=()=>{ if (date.validity.valid && date.value) form.requestSubmit(); };

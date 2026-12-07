@@ -169,8 +169,12 @@ test('a matched current address supplies only the district, even without a verif
   const known=projectOpsmapWmsDispatch(exported,byCode(entry));
   assert.equal(known.route.rows[0].deliveryArea,'경기 수원시 팔달구');
   assert.equal(known.route.rows[0].lat,null);
+  assert.equal(known.route.rows[0].coordinateReason,'REGISTRY_COORDINATE_UNVERIFIED');
   assert(!JSON.stringify(known).includes(districtAddress));
   assert.equal(projectOpsmapWmsDispatch(exported,byCode({...entry,center:'yeongnam'})).route.rows[0].deliveryArea,null);
+  assert.equal(projectOpsmapWmsDispatch(exported,byCode({...entry,center:'yeongnam'})).route.rows[0].coordinateReason,'REGISTRY_CENTER_MISMATCH');
+  assert.equal(projectOpsmapWmsDispatch(exported,byCode({...entry,addressHash:'a'.repeat(64)})).route.rows[0].coordinateReason,'REGISTRY_ADDRESS_MISMATCH');
+  assert.equal(projectOpsmapWmsDispatch(exported,new Map()).route.rows[0].coordinateReason,'REGISTRY_CUSTOMER_NOT_FOUND');
   const ambiguous='합성로 20';
   rows[1][5]=ambiguous;
   assert.equal(projectOpsmapWmsDispatch(parse(workbook(rows)),byCode({...entry,address:ambiguous,

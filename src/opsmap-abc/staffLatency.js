@@ -2,7 +2,8 @@ import { performance } from 'node:perf_hooks';
 
 const endpoints = new Set([
   '/api/map-phase2b/auth/login', '/api/map-phase2b/auth/session', '/api/map-phase2b/auth/logout',
-  '/api/map-phase2b/private/customer-detail', '/api/map-phase2b/private/driver-history', '/api/map-phase2b/preview/detail', '/api/map-phase2b/preview/route-plan'
+  '/api/map-phase2b/private/customer-detail', '/api/map-phase2b/private/driver-history', '/api/map-phase2b/preview/detail', '/api/map-phase2b/preview/route-plan',
+  '/api/map-phase2b/private/dispatch-reference-day'
 ]);
 const stageReadEndpoints = new Set([
   '/api/map-phase2b/private/dated-delivery',

@@ -7,6 +7,9 @@ import { deliverySourceObservation } from '../src/snapshotRefreshEvidence.js';
 import { coordinateAddressHash } from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {createDispatchReference} from '../public/opsmap/dispatch-reference.mjs';
 import { summarizeDispatchPeriod } from '../public/opsmap/dispatch-reference-period.mjs';
+import {mountMapStaffEntryGate} from '../src/opsmap-abc/mapStaffEntryGate.js';
+import {mountProductionMapApi} from '../src/opsmap-abc/productionMapIntegration.js';
+import {createStaffPasswordHash} from '../src/opsmap-abc/mapStaffAuth.js';
 
 const date = '2026-11-21';
 const timestamp = date+'T09:00:00.000Z';
@@ -36,7 +39,8 @@ test('one exact published Osan day keeps separate WMS provenance and exact posta
     }});
   const data = await read(date);
   assert.deepEqual(data.route.rows,[{vehicle:'101',customerCode:'S91001',customerName:'검증 매장',postalCode:'01234',lat:37.1,lng:127.1,coordinateVerified:true},
-    {vehicle:'108',customerCode:'S91002',customerName:'이전한 매장',postalCode:null,lat:null,lng:null,coordinateVerified:false}]);
+    {vehicle:'108',customerCode:'S91002',customerName:'이전한 매장',postalCode:null,lat:null,lng:null,coordinateVerified:false,
+      coordinateReason:'DELIVERY_ADDRESS_UNVERIFIED'}]);
   assert.equal(data.center,'osan');
   assert.equal(data.route.source,'PUBLISHED_DELIVERY_ARCHIVE');
   assert.equal(data.route.unassigned,1);
@@ -231,4 +235,107 @@ test('tomorrow only reads the verified WMS archive and refuses delivery or futur
   assert.equal(absent.amounts.state,'UNAVAILABLE');
   assert.equal(wmsReads,2);
   assert.equal(otherReads,0);
+});
+
+test('a stable WMS day reuses the verified projection and refreshes on source or postal changes',async()=>{
+  const readyRegistry=new Map([['S91001',{...registry.get('S91001'),center:'osan'}]]);
+  let publication={generation:'active-generation',postalGeneration:'postal-1',registry:readyRegistry};
+  let posted={source:'WMS_CONFIRMED_DISPATCH_FRESHON_JSON',date,center:'osan',observedAt:timestamp,deliveryCount:1,total:10,
+    vehicles:[{vehicle:'101',amount:10,detailTotal:10,difference:0,deliveryCount:1,
+      details:[{customerCode:'S91001',amount:10,addressHash:address}]}]};
+  let postalReads=0,postalUnavailable=false;
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>publication,readWmsExport:()=>posted,
+    readPostcodes:async()=>{
+      postalReads++;
+      if(postalUnavailable)return null;
+      await new Promise(resolve=>setTimeout(resolve,25));
+      return new Map([['S91001','01234']]);
+    }});
+  const readTiming={},joinTiming={},warmTiming={};
+  const [first,joined]=await Promise.all([read.day(date,readTiming),read.day(date,joinTiming)]);
+  assert.strictEqual(first,joined);
+  const warm=await read.day(date,warmTiming);
+  assert.strictEqual(first,warm);
+  assert.equal(postalReads,1);
+  assert.equal(warm.route.rows[0].postalCode,'01234');
+  assert(Number.isFinite(readTiming.wmsPostcodes)&&Number.isFinite(readTiming.wmsProject));
+  assert(Number.isFinite(joinTiming.wmsModelReuse)&&Number.isFinite(warmTiming.wmsModelReuse));
+  assert.equal(warmTiming.wmsPostcodes,undefined);
+  publication={...publication,postalGeneration:'postal-2'};
+  postalUnavailable=true;
+  assert.equal((await read(date)).route.rows[0].postalCode,null);
+  postalUnavailable=false;
+  assert.equal((await read(date)).route.rows[0].postalCode,'01234');
+  assert.equal(postalReads,3);
+  posted={...posted,observedAt:date+'T10:00:00Z'};
+  assert.equal((await read(date)).route.observedAt,posted.observedAt);
+  assert.equal(postalReads,4);
+});
+
+test('the existing map entry gate validates exactly before and after the WMS read',async t=>{
+  const app=express();
+  let validations=0,authorized=true,reads=0;
+  const requireStaff=(_req,res,next)=>{
+    validations++;
+    return authorized?next():res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
+  };
+  mountMapStaffEntryGate(app,requireStaff);
+  mountOpsmapDispatchReference(app,{requireStaff,today:()=>date,read:()=>{
+    reads++;
+    if(reads===2)authorized=false;
+    return {date};
+  }});
+  const listener=app.listen(0,'127.0.0.1');
+  await once(listener,'listening');
+  t.after(()=>new Promise(resolve=>listener.close(resolve)));
+  const endpoint='http://127.0.0.1:'+listener.address().port+'/api/map-phase2b/private/dispatch-reference-day?date='+date;
+  assert.deepEqual(await (await fetch(endpoint)).json(),{date});
+  assert.equal(validations,2);
+  const revoked=await fetch(endpoint);
+  assert.equal(revoked.status,401);
+  assert.deepEqual(await revoked.json(),{error:'STAFF_LOGIN_REQUIRED'});
+  assert.equal(validations,4);
+  assert.equal((await fetch(endpoint)).status,401);
+  assert.equal(reads,2);
+});
+
+test('the full production middleware validates the durable session twice and times WMS reads',async t=>{
+  const app=express();
+  const origin='https://staff-fixture.test';
+  const lease=new Map();
+  let validations=0,reads=0;
+  const password='synthetic-wms-test-password';
+  const env={MAP_STAFF_ID:'fixture',MAP_STAFF_PASSWORD_HASH:await createStaffPasswordHash(password),
+    MAP_STAFF_SESSION_SECRET:'m'.repeat(43),MAP_STAFF_ORIGIN:origin,OPSMAP_STAGE_VERIFY_ONLY:'1'};
+  const read=()=>({date});
+  read.day=(_date,timing)=>{
+    reads++;
+    timing.wmsProject=1;
+    if(reads===2)lease.clear();
+    return {date};
+  };
+  mountProductionMapApi(app,{authOptions:{env,sessionStore:{
+    async get(key){validations++;return lease.get(key);},
+    async set(key,value){lease.set(key,value);}
+  }},previewEnabled:()=>true,requireView:(_req,_res,next)=>next(),phase2bKstDate:()=>date,
+    callHub:async()=>assert.fail('No external API call is needed'),
+    mountPrivateExtensions:({requireStaff})=>mountOpsmapDispatchReference(app,{requireStaff,read,today:()=>date})});
+  const listener=app.listen(0,'127.0.0.1');
+  await once(listener,'listening');
+  t.after(()=>new Promise(resolve=>listener.close(resolve)));
+  const base='http://127.0.0.1:'+listener.address().port+'/api/map-phase2b';
+  const login=await fetch(base+'/auth/login',{method:'POST',headers:{origin,'content-type':'application/json'},
+    body:JSON.stringify({id:'fixture',password})});
+  assert.equal(login.status,200);
+  const options={headers:{origin,cookie:login.headers.get('set-cookie').split(';')[0]}};
+  const endpoint=base+'/private/dispatch-reference-day?date='+date;
+  const success=await fetch(endpoint,options);
+  assert.deepEqual(await success.json(),{date});
+  assert.match(success.headers.get('server-timing'),/session;dur=[\d.]+.*wmsProject;dur=1.00/);
+  assert.match(success.headers.get('x-app-uptime-ms'),/^\d+$/);
+  assert.equal(validations,2);
+  const revoked=await fetch(endpoint,options);
+  assert.equal(revoked.status,401);
+  assert.deepEqual(await revoked.json(),{error:'STAFF_LOGIN_REQUIRED'});
+  assert.equal(validations,4);
 });

@@ -1,5 +1,5 @@
 import { archivedDatedDispatch } from './datedDeliveryContract.js';
-import { projectOpsmapWmsDispatch, withVerifiedWmsAddresses } from './opsmapWmsDispatchExport.js';
+import { measureWms, projectOpsmapWmsDispatch, withVerifiedWmsAddresses } from './opsmapWmsDispatchExport.js';
 import { WMS_OFFICIAL_ROUND_SOURCE } from './stageWmsOfficialRound.js';
 import { DISPATCH_PERIODS, dispatchPeriodDates, projectDispatchPeriodDay } from './opsmapDispatchPeriod.js';
 import { assertDeliverySourceObservation } from './snapshotRefreshEvidence.js';
@@ -28,6 +28,7 @@ function exactDay(value) {
 
 export function createOpsmapDispatchReferenceReader({getPublication, readAmounts, readPostcodes, readWmsExport, readDated,
   readRetainedDated, retainedDatedDates}) {
+  const modelCache=new Map();
   async function withPostcodes(rows,publication) {
     const codes=[...new Set(rows.filter(row=>row.addressMatches).map(row=>row.customerCode))];
     return codes.length&&readPostcodes
@@ -42,6 +43,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       const located=addressMatches&&store.hasPoint===true&&Number.isFinite(store.lat)&&Number.isFinite(store.lng);
       return {...row,postalCode:addressMatches?postcodes?.get(row.customerCode)??null:null,
         ...(located&&typeof store.address==='string'&&store.address.trim()?{address:store.address}:{}),
+        ...(!located&&{coordinateReason:addressMatches?'REGISTRY_COORDINATE_UNVERIFIED':!store?'REGISTRY_CUSTOMER_NOT_FOUND':'DELIVERY_ADDRESS_UNVERIFIED'}),
         lat:located?store.lat:null,lng:located?store.lng:null,coordinateVerified:Boolean(located)};
     });
     return {rows,...(includeCompleted?{completedRows:rows.filter((_,index)=>scoped[index].delivered)}:{})};
@@ -100,9 +102,64 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       ...(includeCompleted?{completedCoverage:complete?'VERIFIED':'PARTIAL'}:{})};
   }
 
-  async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false) {
+  async function projectWmsDay(date,verifiedExport,publication,includeCompleted,timing) {
+    let wms=verifiedExport,addressEvidence;
+    const supplemental=publication?.registry&&wms.source===WMS_OFFICIAL_ROUND_SOURCE&&readWmsExport.addressEvidence&&
+      wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash));
+    if(supplemental)addressEvidence=await measureWms(timing,'wmsAddressEvidence',()=>
+      readWmsExport.addressEvidence(date,timing)).catch(()=>undefined);
+    const cacheable=!includeCompleted&&publication?.registry&&publication.generation&&(!supplemental||addressEvidence!==undefined);
+    const samePublication=active=>active?.generation===publication?.generation&&active?.postalGeneration===publication?.postalGeneration&&
+      active?.registry===publication?.registry;
+    const cached=modelCache.get(date);
+    if(cacheable&&samePublication(getPublication())&&cached?.export===verifiedExport&&cached.addressEvidence===addressEvidence&&
+        cached.registry===publication.registry&&cached.generation===publication.generation&&cached.postalGeneration===publication.postalGeneration) {
+      const reused=await measureWms(timing,'wmsModelReuse',()=>cached.task);
+      if(samePublication(getPublication()))return reused.result;
+    }
+    const entry={export:verifiedExport,addressEvidence,registry:publication?.registry,
+      generation:publication?.generation,postalGeneration:publication?.postalGeneration};
+    entry.task=Promise.resolve().then(async()=>{
+      if(supplemental)wms=await measureWms(timing,'wmsProject',()=>withVerifiedWmsAddresses(wms,addressEvidence));
+      const codes=await measureWms(timing,'wmsProject',()=>[...new Set(wms.vehicles.flatMap(({details})=>details.filter(row=>
+        row.addressHash&&publication?.registry?.get(row.customerCode)?.addressHash===row.addressHash).map(row=>row.customerCode)))]);
+      const needsPostcodes=codes.length>0&&readPostcodes&&publication?.postalGeneration;
+      const postcodes=needsPostcodes
+        ? await measureWms(timing,'wmsPostcodes',()=>readPostcodes(codes,publication.postalGeneration)).catch(()=>null)
+        : null;
+      let completion;
+      if(includeCompleted){
+        completion=await archivedRoute(date,publication,true);
+        if((!completion.completedRows||completion.completedCoverage==='PARTIAL'&&!completion.completedRows.length)&&readRetainedDated) {
+          completion=await confirmedRoute(date,publication,readRetainedDated,true).catch(()=>null);
+        }
+      }
+      const matching=samePublication(getPublication());
+      const projected=await measureWms(timing,'wmsProject',()=>projectOpsmapWmsDispatch(wms,matching?publication?.registry:null,
+        matching?postcodes??undefined:undefined));
+      if(matching&&completion?.completedRows){
+        projected.route.completedRows=completion.completedRows;
+        projected.route.completedCoverage=completion.completedCoverage??'VERIFIED';
+      }
+      if(!matching)projected.route.projectionFailure='PROJECTION_PUBLICATION_CHANGED';
+      else if(projected.route.rows.length&&!projected.route.rows.some(row=>row.coordinateVerified)) {
+        projected.route.projectionFailure='PROJECTION_NO_VERIFIED_COORDINATES';
+      }
+      return {result:{contract:CONTRACT,...projected},retain:matching&&(!needsPostcodes||postcodes instanceof Map)};
+    });
+    if(cacheable&&samePublication(getPublication())){
+      modelCache.delete(date);
+      if(modelCache.size>=3)modelCache.delete(modelCache.keys().next().value);
+      modelCache.set(date,entry);
+      const discard=()=>{if(modelCache.get(date)===entry)modelCache.delete(date);};
+      entry.task.then(({retain})=>{if(!retain)discard();},discard);
+    }
+    return (await entry.task).result;
+  }
+
+  async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false,timing) {
     let wmsFailure = null;
-    let wms = await Promise.resolve().then(()=>readWmsExport?.(date)).catch(error=>{
+    const wms = await measureWms(timing,'wmsExport',()=>readWmsExport?.(date,timing)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;
     });
@@ -112,35 +169,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     }
     let projectionFailure = null;
     if (wms?.date===date && wms.center===CENTER) try {
-      if (publication?.registry && wms.source===WMS_OFFICIAL_ROUND_SOURCE && readWmsExport.addressEvidence &&
-          wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash))) {
-        const evidence=await readWmsExport.addressEvidence(date).catch(()=>null);
-        wms=withVerifiedWmsAddresses(wms,evidence);
-      }
-      const codes = [...new Set(wms.vehicles.flatMap(({details})=>details.filter(row=>
-        row.addressHash && publication?.registry?.get(row.customerCode)?.addressHash===row.addressHash).map(row=>row.customerCode)))];
-      const postcodes = codes.length && readPostcodes
-        ? await Promise.resolve().then(()=>readPostcodes(codes,publication?.postalGeneration)).catch(()=>null)
-        : null;
-      let completion;
-      if (includeCompleted) {
-        completion=await archivedRoute(date,publication,true);
-        if ((!completion.completedRows||completion.completedCoverage==='PARTIAL'&&!completion.completedRows.length)&&readRetainedDated) {
-          completion=await confirmedRoute(date,publication,readRetainedDated,true).catch(()=>null);
-        }
-      }
-      const current = getPublication();
-      const matching = current?.generation===publication?.generation;
-      const projected=projectOpsmapWmsDispatch(wms,matching?publication?.registry:null,matching?postcodes??undefined:undefined);
-      if (matching&&completion?.completedRows) {
-        projected.route.completedRows=completion.completedRows;
-        projected.route.completedCoverage=completion.completedCoverage??'VERIFIED';
-      }
-      if (!matching) projected.route.projectionFailure='PROJECTION_PUBLICATION_CHANGED';
-      else if (projected.route.rows.length && !projected.route.rows.some(row=>row.coordinateVerified)) {
-        projected.route.projectionFailure='PROJECTION_NO_VERIFIED_COORDINATES';
-      }
-      return {contract:CONTRACT,...projected};
+      return await projectWmsDay(date,wms,publication,includeCompleted,timing);
     } catch {
       projectionFailure='PROJECTION_FAILED';
       // A registry/projection error can still leave verified amounts intact.
@@ -153,12 +182,12 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       route:{...unavailableRoute(),...(projectionFailure?{projectionFailure}:{})},
       amounts:{...unavailableAmounts(date),...(wmsFailure?{exportFailure:wmsFailure}:{})}};
     const amountsRead = Promise.resolve().then(() => readAmounts?.(date)).catch(() => null);
-    let route=await archivedRoute(date,publication,includeCompleted);
+    let route=await measureWms(timing,'wmsDeliveryArchive',()=>archivedRoute(date,publication,includeCompleted));
     if (route.state!=='VERIFIED'&&readRetainedDated) {
-      route=await confirmedRoute(date,publication,readRetainedDated,includeCompleted).catch(()=>null)||route;
+      route=await measureWms(timing,'wmsRetainedDated',()=>confirmedRoute(date,publication,readRetainedDated,includeCompleted)).catch(()=>null)||route;
     }
     if (route.state!=='VERIFIED'&&allowSource&&readDated) {
-      route=await confirmedRoute(date,publication,readDated,includeCompleted).catch(()=>null)||route;
+      route=await measureWms(timing,'wmsLiveDated',()=>confirmedRoute(date,publication,readDated,includeCompleted)).catch(()=>null)||route;
     }
     const amounts = await amountsRead;
     return {contract:CONTRACT,date,center:CENTER,
@@ -166,8 +195,9 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
         ...(projectionFailure?{projectionFailure}:{})},
       amounts:{...(amounts?.date===date ? amounts : unavailableAmounts(date)), ...(wmsFailure?{exportFailure:wmsFailure}:{})}};
   }
-  read.dated=date=>read(date,getPublication(),true);
-  read.archiveOnly=date=>read(date,getPublication(),false,false,true);
+  read.day=(date,timing)=>read(date,getPublication(),false,false,false,timing);
+  read.dated=(date,timing)=>read(date,getPublication(),true,false,false,timing);
+  read.archiveOnly=(date,timing)=>read(date,getPublication(),false,false,true,timing);
 
   const dayJobs=new Map();
   function periodDay(date,publication) {
@@ -207,7 +237,10 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
 
 export function mountOpsmapDispatchReference(app,{requireStaff, read, readOverlaps, today, onDay}) {
   if(readOverlaps)mountOpsmapDispatchOverlaps(app,{requireStaff,read:readOverlaps,today});
-  app.get('/api/map-phase2b/private/dispatch-reference-day',requireStaff,async (req,res) => {
+  // The staff entry gate already requires an active session at entry and wraps
+  // every response in a fresh check. An independent mount still needs both.
+  const withDayStaff=(req,res,next)=>res.locals.staffReadResponseGuard===true?next():requireStaff(req,res,next);
+  app.get('/api/map-phase2b/private/dispatch-reference-day',withDayStaff,async (req,res) => {
     res.set('Cache-Control','private, no-store').vary('Cookie');
     const {date,source} = req.query;
     const current=today();
@@ -218,15 +251,17 @@ export function mountOpsmapDispatchReference(app,{requireStaff, read, readOverla
       return res.status(400).json({error:'DISPATCH_REFERENCE_DATE_INVALID'});
     }
     try {
-      const result = await (date===tomorrow?read.archiveOnly(date):source==='dated'&&read.dated?read.dated(date):read(date));
+      const timing=res.locals.staffTiming;
+      const result = await (date===tomorrow?read.archiveOnly(date,timing):source==='dated'&&read.dated?read.dated(date,timing):
+        read.day?read.day(date,timing):read(date));
       if (res.destroyed || res.writableEnded) return;
-      return requireStaff(req,res,()=>{
+      return withDayStaff(req,res,()=>{
         onDay?.(result);
         return res.json(result);
       });
     } catch {
       if (res.destroyed || res.writableEnded) return;
-      return requireStaff(req,res,()=>res.status(503).json({error:'DISPATCH_REFERENCE_UNAVAILABLE'}));
+      return withDayStaff(req,res,()=>res.status(503).json({error:'DISPATCH_REFERENCE_UNAVAILABLE'}));
     }
   });
   app.get('/api/map-phase2b/private/dispatch-reference-period',requireStaff,async (req,res)=>{

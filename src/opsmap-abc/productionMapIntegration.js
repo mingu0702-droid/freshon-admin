@@ -103,9 +103,9 @@ export function mountProductionMapApi(app,{
   app.use('/api/map-phase2b/auth',securityAudit,mapStaff.router);
   mountMapStaffEntryGate(app,mapStaff.requireStaff,{isInlineSessionCurrent:stageOnly ? mapStaff.isSessionCurrent : undefined});
   app.use('/api/map-phase2b/private/driver-history',(req,res,next)=>historyDeadline(req,res,next,{milliseconds:readStoredStaffHistory?20000:5000}));
-  // The entry gate authenticates driver history on ingress and again on response.
+  // The entry gate authenticates these reads on ingress and again on response.
   app.use('/api/map-phase2b/private',(req,res,next)=>{
-    if(req.method==='GET'&&req.path==='/driver-history'&&res.locals.staffReadResponseGuard===true)return next();
+    if(req.method==='GET'&&['/driver-history','/dispatch-reference-day'].includes(req.path)&&res.locals.staffReadResponseGuard===true)return next();
     return stageOnly&&
     (req.path==='/stage-address-evidence'||req.path==='/shadow-coverage/point'||req.path==='/map-sdk-config'&&req.query.sdkOnly==='1'||
       (req.method==='GET'&&/^\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search|dispatch-density)$/.test(req.path))||

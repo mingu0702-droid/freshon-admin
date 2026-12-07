@@ -46,7 +46,8 @@ function daily(date) {
   for(let i=0;i<110;i++){
     const vehicle=i===106?'척01':i===108?'오산신규':String(201+i),customerCode='S'+(1000+i);
     const amount=(date===day?10_000:20_000)+i+(i>=108?12_000_000:0);
-    rows.push({...member(vehicle,customerCode,i),postalCode:i===0||i===27?'01234':'01235',
+    rows.push({...member(vehicle,customerCode,i,i!==109),postalCode:i===0||i===27?'01234':'01235',
+      ...(i===109&&{coordinateReason:'REGISTRY_ADDRESS_MISMATCH'}),
       deliveryArea:i===109?longArea:i%2?'충남 검증시':'경기 가상시'});
     vehicles.push({vehicle,amount,deliveryCount:3,waypointCount:i===0?2:null,uniqueCustomerCount:1,
       detailState:'VERIFIED',detailRows:[{customerCode,amount}]});
@@ -166,6 +167,12 @@ try{
   await row('201').click();
   assert.match(await row('228').innerText(),/228호\s+10,027원\s+충남 검증시\s+착수 미확인/);
   assert.equal(await row('310').locator('.dispatch-v4-area').textContent(),longArea);
+  await row('310').click();
+  const unlocated=page.locator('.dispatch-v4-unlocated');
+  await unlocated.getByText('좌표 미확인 배송처 1곳').click();
+  assert.match(await unlocated.innerText(),/S1109\s+당일 배송 주소와 등록 주소 불일치/);
+  assert.equal(await page.locator('[data-dispatch-customer="S1109"]').count(),0);
+  await row('310').click();
   const layout=async width=>{
     await page.setViewportSize({width,height:width===1920?1080:768});
     return page.evaluate(()=>{

@@ -217,6 +217,12 @@ body[data-dispatch-v4] .workspace > .maparea { position:relative; }
 .dispatch-pin-card dd { margin:0; overflow-wrap:anywhere; font-weight:600; }
 .dispatch-pin-card label { margin:5px 0; }
 .dispatch-pin-card select { padding:4px; }
+.dispatch-v4-unlocated:not([hidden]) { margin:4px 0 8px; padding:4px 6px; border:1px solid #d8e1ec; border-radius:6px; }
+.dispatch-v4-unlocated summary { cursor:pointer; font-weight:600; overflow-wrap:anywhere; }
+.dispatch-v4-unlocated ul { list-style:none; margin:4px 0 0; padding:0; max-height:170px; overflow:auto; }
+.dispatch-v4-unlocated li { padding:4px 0; border-top:1px solid #e3e9f3; overflow-wrap:anywhere; }
+.dispatch-v4-unlocated span,.dispatch-v4-unlocated small { color:#536781; }
+.dispatch-v4-unlocated small { display:block; }
 body[data-dispatch-v4] .dispatch-compare-totals { grid-template-columns:minmax(0,1fr); }
 body[data-dispatch-v4] .dispatch-v4-simulation-values { margin:4px 0; }
 body[data-dispatch-v4] .dispatch-v4-simulation-values div { display:block; border:0; border-bottom:1px solid #e3e9f3; padding:4px 0; }

@@ -14,6 +14,13 @@ const vehicleKey = value => typeof value==='string' && value.trim()===value && B
 const normalize = value => String(value??'').normalize('NFKC').toLowerCase();
 const normalizeVehicleQuery = value => normalize(value).replace(/\s+/g,'').replace(/호(?:차)?$/,'');
 const overlapVehicleKey = vehicle => vehicle.replace(/^(용|척)\s+(?=\d+$)/,'$1');
+const coordinateReasons=new Map([
+  ['DELIVERY_ADDRESS_UNVERIFIED','당일 배송 주소 근거 미확인'],
+  ['REGISTRY_CUSTOMER_NOT_FOUND','등록 고객코드 미연결'],
+  ['REGISTRY_CENTER_MISMATCH','등록 센터 불일치'],
+  ['REGISTRY_ADDRESS_MISMATCH','당일 배송 주소와 등록 주소 불일치'],
+  ['REGISTRY_COORDINATE_UNVERIFIED','등록 주소의 검증 좌표 없음']
+]);
 export const dispatchVehicleColor=vehicle=>globalThis.Phase2bUi?.vehicleColor(overlapVehicleKey(vehicle))??'#1767d4';
 
 export function dispatchOverlapVehicles(model) {
@@ -116,6 +123,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     '<p class="dispatch-v4-source" role="status"></p>'+
     '<p class="dispatch-v4-roster-count"></p>'+
     '<p class="dispatch-v4-roster-count" data-route-coverage role="status" hidden></p>'+
+    '<details class="dispatch-v4-unlocated" hidden><summary></summary><ul></ul></details>'+
     '<p class="dispatch-v4-unassigned"></p>'+
     '<div class="dispatch-v4-table-head" aria-label="호차 정렬"><button type="button" data-sort="vehicle">호차</button>'+
     '<button type="button" data-sort="area" title="확인된 배송 매장에서 가장 많이 나타난 지역">주 배송지역</button>'+
@@ -139,9 +147,11 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   const table=roster.querySelector('.dispatch-v4-table'), unassigned=roster.querySelector('.dispatch-v4-unassigned');
   const candidates=panel.querySelector('.dispatch-v4-candidates'), summary=panel.querySelector('.dispatch-v4-overlap-status');
   const rosterCount=roster.querySelector('.dispatch-v4-roster-count'), selectedPanel=panel.querySelector('.dispatch-v4-selected-overlap');
+  const unlocated=roster.querySelector('.dispatch-v4-unlocated');
+  const unlocatedLabel=unlocated.querySelector('summary'),unlocatedList=unlocated.querySelector('ul');
   const daySummary=panel.querySelector('.dispatch-v4-overview'), summaryValues=daySummary.querySelector('dl');
   let active=false, overlapDate=null, model=null, rosterRows=[], overview=null, current=null;
-  let sort='vehicle',descending=false, selectedVehicle='', summaryRequest=null, detailRequest=null, overviewState='loading';
+  let sort='vehicle',descending=false, selectedVehicle='', summaryRequest=null, detailRequest=null, overviewState='loading', overviewReadAt=0;
 
   const numberFilter = input => input.value==='' ? null : input.valueAsNumber;
   const inRange = (value,min,max) => min===null&&max===null ||
@@ -182,7 +192,8 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     rosterCount.textContent=rosterRows.length
       ?(filtered?'검색 '+count(rows.length,'대')+' / ':'')+'확정호차 '+count(rosterRows.length,'대'):'';
     const routeCoverage=roster.querySelector('[data-route-coverage]');
-    const selected=model?.vehicles.get(selectedVehicle)?.deliveryCoverage;
+    const route=model?.vehicles.get(selectedVehicle);
+    const selected=route?.deliveryCoverage;
     routeCoverage.hidden=!selected;
     routeCoverage.textContent=selected?[
       '공식 착수 '+count(selected.officialWaypoints,'착'),
@@ -193,6 +204,14 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       '동일 위치 매장 '+count(selected.sharedLocationCustomers,'곳'),
       '좌표 미확인 '+count(selected.unlocatedCustomers,'곳')
     ].join(' · '):'';
+    const missing=route?.stops.filter(stop=>!stop.point)??[];
+    if(unlocated.dataset.vehicle!==selectedVehicle)unlocated.open=false;
+    unlocated.dataset.vehicle=selectedVehicle;
+    unlocated.hidden=!missing.length;
+    unlocatedLabel.textContent=missing.length?'좌표 미확인 배송처 '+count(missing.length,'곳'):'';
+    unlocatedList.innerHTML=missing.map(stop=>'<li><strong>'+escape(stop.name)+'</strong> <span>'+escape(stop.customerCode)+
+      '</span>'+(stop.address?'<small>'+escape(stop.address)+'</small>':'')+
+      '<small>'+escape(coordinateReasons.get(stop.coordinateReason)??'검증 좌표 없음')+'</small></li>').join('');
     const pending=model?.vehicles.get('미배정');
     unassigned.textContent=pending?'미배정 · 배송 '+count(pending.deliveryCount,'건')+' · '+money(pending.amount):
       validCount(model?.unassigned)&&model.unassigned>0?'미배정 · 배송 '+count(model.unassigned,'건'):'';
@@ -261,9 +280,12 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       const value=await readOverlaps({date:requestedDate,signal:controller.signal});
       if(!active||controller.signal.aborted)return;
       overview=dispatchOverlapOverview(value,requestedDate); overviewState='ready';
+      overviewReadAt=Date.now();
     } catch {
       if(!active||controller.signal.aborted)return;
       overviewState='error';
+    } finally {
+      if(summaryRequest===controller)summaryRequest=null;
     }
     renderCandidates();
     if(overview)onOverlapEvidence?.(overview.excludedCustomers);
@@ -337,6 +359,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       if(active){renderRoster();renderCandidates();}
     },
     setOverlapDate(next){
+      if(next===overlapDate&&(summaryRequest||overview&&Date.now()-overviewReadAt<15_000))return;
       clearCandidate();
       summaryRequest?.abort();summaryRequest=null;
       overlapDate=next;
