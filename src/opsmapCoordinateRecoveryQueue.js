@@ -1,0 +1,187 @@
+import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
+import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
+import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
+
+const maxAttempts = 3;
+const retryMs = 24 * 60 * 60_000;
+const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
+const transientErrors = new Set(['EAGAIN', 'EBUSY', 'EIO', 'ETIMEDOUT', 'ECONNRESET']);
+const addressOf = row => row?.basicAddress || row?.customerAddress || row?.address || '';
+const kstDay = at => new Date(at + 9 * 60 * 60_000).toISOString().slice(0, 10);
+
+export function recoveryCustomerCode(value) {
+  const code = typeof value === 'string' ? value.normalize('NFKC').trim().toUpperCase() : '';
+  return /^[A-Z]\d{1,20}$/.test(code) ? code : null;
+}
+
+// Sources are already verified by the scheduled registry and dispatch readers.
+// Missing/day-mismatched delivery proof never falls back to the current address.
+export function planCoordinateRecovery({stores, deliveries, priorBindings = {}}) {
+  if (!Array.isArray(stores) || stores.length > 30_000 ||
+      !Array.isArray(deliveries) || deliveries.length > 30_000) throw Error('COORDINATE_QUEUE_SCOPE');
+  const byCode = new Map(), bindings = {}, targets = new Map(), counts = {};
+  let unkeyed = 0;
+  const add = (code, reason, dates = [], row = null, addressHash = null) => {
+    targets.set(code, {code, reason, dates, row, addressHash});
+  };
+  let eligibleStores = 0, locatedStores = 0;
+  for (const row of stores) {
+    const code = recoveryCustomerCode(row.customerCode || row.code);
+    if (!code || row.registered === false || row.lifecycle && row.lifecycle !== 'ACTIVE') continue;
+    if (byCode.has(code)) {
+      byCode.set(code, null);
+      continue;
+    }
+    byCode.set(code, row);
+  }
+  for (const [code, row] of byCode) {
+    eligibleStores++;
+    if (!row) {
+      add(code, 'AMBIGUOUS_CUSTOMER_CODE');
+      continue;
+    }
+    const hash = coordinateAddressHash(addressOf(row));
+    if (hash) bindings[code] = hash;
+    if (row.coordinateSource === 'MANUAL_PIN' || row.manualProtected === true || code === 'S191541') {
+      if (hasFixedCoordinatePoint(row) && !row.addressChanged && !row.reviewAddressChanged) locatedStores++;
+      continue;
+    }
+    const changed = row.addressChanged === true || row.reviewAddressChanged === true ||
+      row.coordinateStatus === 'CONFLICT' || row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' ||
+      priorBindings[code] && priorBindings[code] !== hash;
+    if (hasFixedCoordinatePoint(row) && (!changed || row.recoveryBound === true)) {
+      locatedStores++;
+      continue;
+    }
+    if (!hash || row.currentAddressHash && row.currentAddressHash !== hash) {
+      add(code, 'REGISTRY_ADDRESS_UNVERIFIED');
+      continue;
+    }
+    // Drop stale coordinates from the candidate only; retained ledger history is untouched.
+    const candidate = {...row, customerCode:code, ...(changed && {
+      addressChanged:true, lat:null, lng:null, latitude:null, longitude:null
+    })};
+    if (changed) {
+      delete candidate.originalAddressHash;
+      delete candidate.coordinateAddressHash;
+      delete candidate.addressHash;
+    }
+    add(code, changed ? 'ADDRESS_CHANGED' : 'MISSING_REGISTRY_POINT', [], candidate, hash);
+  }
+  const unlocated = new Map();
+  for (const stop of deliveries) {
+    if (!dayPattern.test(stop.date || '') || stop.finalized !== true || stop.coordinateVerified === true) continue;
+    const code = recoveryCustomerCode(stop.customerCode);
+    if (!code) {
+      unkeyed++;
+      continue;
+    }
+    if (!unlocated.has(code)) unlocated.set(code, []);
+    unlocated.get(code).push(stop);
+  }
+  for (const [code, stops] of unlocated) {
+    const dates = [...new Set(stops.map(s => s.date))].sort();
+    const current = targets.get(code), row = byCode.get(code);
+    const verifiedHashes = new Set(stops.map(s => s.deliveryAddressHash).filter(syncHash));
+    let reason;
+    if (!byCode.has(code)) reason = 'REGISTRY_CUSTOMER_NOT_FOUND';
+    else if (!row) reason = 'AMBIGUOUS_CUSTOMER_CODE';
+    else if (stops.some(s => s.center && s.center !== (row.centerGroup || row.center))) reason = 'REGISTRY_CENTER_MISMATCH';
+    else if (verifiedHashes.size > 1 || [...verifiedHashes].some(hash => hash !== bindings[code])) reason = 'REGISTRY_ADDRESS_MISMATCH';
+    else if (stops.some(s => !syncHash(s.deliveryAddressHash))) reason = 'DELIVERY_ADDRESS_UNVERIFIED';
+    if (reason) {
+      // The registry job and the dated WMS case can have different eligibility.
+      if (current?.row) targets.set(code, {...current, dates, deliveryReview:reason});
+      else add(code, reason, dates, null, bindings[code] || null);
+      continue;
+    }
+    if (current?.row) targets.set(code, {...current, dates});
+    else add(code, 'REVIEW_EXISTING_BINDING', dates, null, bindings[code] || null);
+  }
+  for (const target of targets.values()) counts[target.reason] = (counts[target.reason] ?? 0) + 1;
+  return {bindings, targets, counts, eligibleStores, locatedStores, unkeyed};
+}
+
+// Isolated runner. The store must compare-and-swap the ledger and checkpoint
+// together. The production adapter must use the collector's guarded queue and
+// authenticated private generation publisher before enabling this runner.
+export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50}) {
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
+      !store?.read || !store?.commit || typeof readInputs !== 'function') throw Error('COORDINATE_QUEUE_CONFIG');
+  const snapshot = await store.read();
+  const input = await readInputs();
+  if (!Array.isArray(input?.stores) || input.stores.length > 30_000 ||
+      !syncHash(input.registryVersion) || !syncHash(input.dispatchVersion) ||
+      !syncHash(input.evidenceVersion) || input.complete !== true) throw Error('COORDINATE_QUEUE_INCOMPLETE');
+  const at = now(), date = kstDay(at), old = snapshot.checkpoint ?? {};
+  const resolver = createFixedCoordinateResolver(snapshot.ledger, {manualRows:input.manualRows});
+  const stores = input.stores.map(row => {
+    const code = recoveryCustomerCode(row.customerCode || row.code);
+    const hash = coordinateAddressHash(addressOf(row));
+    const point = resolver.get(code, hash);
+    if (!point || row.currentAddressHash && row.currentAddressHash !== hash) return row;
+    const changed = row.addressChanged || row.reviewAddressChanged || row.coordinateStatus === 'CONFLICT' ||
+      row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' || old.bindings?.[code] && old.bindings[code] !== hash;
+    if (!changed && hasFixedCoordinatePoint(row)) return row;
+    if (changed && point.coordinateSource === 'MANUAL_PIN') return row;
+    const retired = {...row, customerCode:code, lat:null, lng:null, latitude:null, longitude:null,
+      addressChanged:false, reviewAddressChanged:false, coordinateStatus:'MISSING', resolutionStatus:'COORDINATE_CONFIRMED',
+      originalAddressHash:hash, coordinateAddressHash:hash, addressHash:hash};
+    return {...resolver.join([retired])[0], recoveryBound:true};
+  });
+  const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings});
+  const manualCodes = new Set((input.manualRows ?? []).map(row => row.customerCode));
+  const jobs = {}, ready = [];
+  let newlyMissing = 0;
+  const lastRecoveryAt = old.lastRecoveryAt ?? null;
+  for (const [code, target] of plan.targets) {
+    const key = syncDigest([target.reason, target.addressHash, input.evidenceVersion]);
+    const prior = old.jobs?.[code];
+    const job = prior?.key === key ? {...prior} : {key, firstSeen:date, attempts:0, nextAt:0, status:target.reason};
+    if (!prior) newlyMissing++;
+    if (target.row && !manualCodes.has(code) && job.attempts < maxAttempts && job.nextAt <= at) ready.push({code, target, job});
+    jobs[code] = {...job, deliveryReview:target.deliveryReview ?? null};
+  }
+  const picked = ready.sort((a, b) => a.job.attempts - b.job.attempts ||
+    a.job.firstSeen.localeCompare(b.job.firstSeen) || a.code.localeCompare(b.code)).slice(0, batchSize);
+  let ledger = snapshot.ledger, recovered = 0;
+  if (picked.length) {
+    try {
+      const result = await completeFixedCoordinatesFromCatalog({
+        stores:picked.map(item => item.target.row), ledger, manualRows:input.manualRows, now
+      }, catalog);
+      ledger = result.ledger;
+      for (const decision of result.decisions) {
+        const job = jobs[decision.customerCode];
+        job.status = decision.status;
+        if (decision.status.startsWith('RESOLVED_') || decision.status === 'ADDRESS_CHANGED_REBOUND') {
+          recovered++;
+          if (job.deliveryReview) job.status = job.deliveryReview;
+          else delete jobs[decision.customerCode];
+        } else {
+          job.nextAt = Number.MAX_SAFE_INTEGER;
+        }
+      }
+    } catch (error) {
+      if (!transientErrors.has(error?.code)) throw error;
+      for (const {code} of picked) {
+        const job = jobs[code];
+        job.attempts++;
+        job.status = job.attempts === maxAttempts ? 'RETRY_EXHAUSTED' : 'RETRY_PENDING';
+        job.nextAt = at + retryMs;
+      }
+    }
+  }
+  const todayRecovered = (old.date === date ? old.todayRecovered ?? 0 : 0) + recovered;
+  const reasons = {};
+  for (const job of Object.values(jobs)) reasons[job.status] = (reasons[job.status] ?? 0) + 1;
+  const metrics = {registered:plan.eligibleStores, located:plan.locatedStores + recovered,
+    missing:plan.eligibleStores - plan.locatedStores - recovered, unresolved:Object.keys(jobs).length + plan.unkeyed,
+    todayNew:(old.date === date ? old.metrics?.todayNew ?? 0 : 0) + newlyMissing,
+    todayRecovered, lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
+  const checkpoint = {date, todayRecovered, lastRecoveryAt:metrics.lastRecoveryAt, bindings:plan.bindings, jobs, metrics,
+    registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion};
+  await store.commit({version:snapshot.version, ledger, checkpoint});
+  return metrics;
+}
