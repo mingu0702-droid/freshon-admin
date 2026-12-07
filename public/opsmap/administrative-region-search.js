@@ -8,7 +8,7 @@
   const possible=text=>/^[가-힣\d·.\s]{2,45}$/.test(text)&&/[가-힣]/.test(text);
   let reading, index;
   function load(){
-    return reading??=fetch('assets/administrative-regions-v1.json?v=20261208', {cache:'force-cache'})
+    return reading??=fetch('assets/administrative-regions-v1.json?v=20261208a', {cache:'force-cache',priority:'low'})
       .then(response=>{if(!response.ok)throw Error('REGION_INDEX_UNAVAILABLE');return response.json();})
       .then(data=>{index=createIndex(data.rows);return index;})
       .catch(error=>{reading=null;throw error;});
@@ -40,4 +40,5 @@
   root.OpsmapAdministrativeRegions=Object.freeze({possible,createIndex,async match(text){
     return possible(text)?(index||await load())(text):[];
   }});
+  if(typeof root.fetch==='function')void load().catch(()=>{});
 })(window);
