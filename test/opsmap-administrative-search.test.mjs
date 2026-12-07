@@ -37,6 +37,7 @@ test('administrative directory resolves shorthand and exact parent-qualified nam
   for(const [term,label,officeName] of [
     ['부산','부산광역시','부산광역시청'],
     ['진접','경기도 남양주시 진접읍','진접오남행정복지센터'],
+    ['진접읍사무소','경기도 남양주시 진접읍','진접오남행정복지센터'],
     ['울진군','경상북도 울진군','울진군청'],
     ['울진읍','경상북도 울진군 울진읍','울진읍행정복지센터'],
     ['오산','경기도 오산시','오산시청'],

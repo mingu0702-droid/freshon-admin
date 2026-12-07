@@ -51,6 +51,7 @@ const server=http.createServer((req,res)=>{
    if(compact==='서울강남구수동대로7')found=[rows[0]];
    if(compact==='서울강남구변경된길900')found=[rows[4]];
    if(delayed)found=[rows[1]];
+   if(q==='울진')found=[{...rows[0],customerName:'합성 울진점'}];
    if(q==='password=test-only-fixture')found=[rows[0]];
    data={ok:true,data:found.map(r=>r.customerCode==='S990005'?{...r,lat:null,lng:null,addressChanged:true,resolutionStatus:'ADDRESS_CHANGED_REVIEW_REQUIRED'}:r),meta:{source:'SYNTHETIC_CURRENT_CUSTOMER',customerMatchVerified:true,matchedBy:compact.includes('합성대로')?'ADDRESS':'NAME'}};
    if(delayed){setTimeout(()=>{if(!res.destroyed){res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify(data));}},450);return;}
@@ -206,9 +207,13 @@ try{
  }
  for(const width of [1440,390]){
   await page.setViewportSize({width,height:900});
-  await page.evaluate(()=>{
-   KAKAO_MAP_CONFIG.allowExternalAddressLookup=true;
-   KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
+  await page.evaluate(firstSearch=>{
+   KAKAO_MAP_CONFIG.allowExternalAddressLookup=!firstSearch;
+   KAKAO_MAP_CONFIG.allowExternalPlaceLookup=!firstSearch;
+   KakaoMapsAdapter.refreshAddressLookup=async()=>{
+    KAKAO_MAP_CONFIG.allowExternalAddressLookup=true;
+    KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
+   };
    window.fixtureAdministrativeCalls=[];
    window.kakaoGeocoder={serverProxy:true,addressSearch(query,callback,{mode}){
     window.fixtureAdministrativeCalls.push({query,mode});
@@ -221,7 +226,7 @@ try{
     ], 'OK',{resolution:{kind:'ADMINISTRATIVE_OFFICE',area:query}});
     callback([], 'ZERO_RESULT');
    }};
-  });
+  },width===1440);
   await search('울진');
   const candidates=page.locator('#results [data-address-candidate]');
   await candidates.nth(1).waitFor({state:'visible'});

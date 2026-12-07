@@ -8,7 +8,10 @@ const provinceNames={
   전북특별자치도:['전북','전라북도'], 전라남도:['전남'], 경상북도:['경북'],
   경상남도:['경남'], 제주특별자치도:['제주','제주도']
 };
-const requestedRegionAliases=new Map([['부산','부산광역시'],['오산','경기도오산시']]);
+const requestedRegionAliases=new Map([
+  ['부산','부산광역시'],['오산','경기도오산시'],
+  ['진접읍사무소','경기도남양주시진접읍'],['진접읍행정복지센터','경기도남양주시진접읍']
+]);
 const compact=value=>String(value||'').normalize('NFKC').trim().replace(/\s+/g,'');
 const stripSuffix=name=>name.replace(/[시군구읍면동]$/,'');
 let catalogue;
