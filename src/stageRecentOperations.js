@@ -173,12 +173,13 @@ export function mergeRecentOperations(previous, endDate, days,{preserveDispatchE
     recovery:previous.recovery?.filter(item=>item.date>=startDate)});
 }
 
-function nextHistoricalScope({base, additions, day, receiptDate, sources,journal,unreadableDates}) {
+function nextHistoricalScope({base, additions, day, receiptDate, sources,journal,unreadableDates,deliveryCenters}) {
   const observed=new Set([...base.days,...additions].filter(row=>row.coverage==='complete' ||
     row.source==='freshon_orders'&&row.rows.some(item=>item.nightOrder)).map(dayKey));
   const dates=datesFor(day,90).slice(0,-1).reverse();
   const priorities=['yeongnam','honam','osan'];
   const eligible=scope=>{
+    if(scope.source==='delivery_admin'&&!deliveryCenters.includes(scope.centerKey))return false;
     const attempt=journal.get(dayKey(scope));
     if(unreadableDates.has(scope.date)||observed.has(dayKey(scope)))return false;
     if(!attempt)return true;
@@ -566,7 +567,7 @@ async function boundedRecentCommit(commit) {
 // Persist each verified center before reading the next one. Retain only that
 // day's observations while the source is in memory and merge the ledger once.
 export async function syncStageRecentSource({store,receipt,source,readSeed,readScope:readSource,checkpointOnly=false,
-  release=()=>{},onPhase=()=>{},now=Date.now}={}) {
+  deliveryCenters=recentOperationsCenters,release=()=>{},onPhase=()=>{},now=Date.now}={}) {
   const at=now(),day=latestClosedDay(at),date=new Date(at+9*3600000).toISOString().slice(0,10);
   if(!store?.write||!store?.saveScope||!hash.test(receipt?.runId||'')||receipt.date!==date||
       !historicalSources.includes(source)||(!checkpointOnly&&typeof readSource!=='function')||
@@ -588,7 +589,8 @@ export async function syncStageRecentSource({store,receipt,source,readSeed,readS
   release();
   onPhase('AFTER_SCOPE_INDEX');
   const verified=[],outcomes=[],missing=[];
-  for(const centerKey of recentOperationsCenters){
+  const centers=source==='delivery_admin' ? deliveryCenters : recentOperationsCenters;
+  for(const centerKey of centers){
     const scope={date:day,centerKey,source};
     if(observed.has(centerKey)&&!checkpointOnly)continue;
     let saved=await store.readScope(scope);
@@ -655,7 +657,7 @@ export async function syncStageRecentSource({store,receipt,source,readSeed,readS
 
 export async function syncStageRecentOperations({store,receipt,readSeed,readSource,readLatestDay,readLatestDispatch,
   readNightDispatch,onNightDispatch=()=>{},retryDates=[],repairDate,
-  readHistoricalScope,recoverySources=[],recoveryScopeLimit=1,now=Date.now}={}) {
+  readHistoricalScope,recoverySources=[],recoveryScopeLimit=1,deliveryCenters=recentOperationsCenters,now=Date.now}={}) {
   const startedAt=now();
   const day=latestClosedDay(startedAt);
   const kstDate=new Date(startedAt+9*3600000).toISOString().slice(0,10);
@@ -769,7 +771,7 @@ export async function syncStageRecentOperations({store,receipt,readSeed,readSour
     const archives=new Map(),unreadableDates=new Set();
     let claimed=false;
     for (let slot=0;slot<recoveryScopeLimit&&now()-startedAt<recoveryBudgetMs;slot++) {
-      const scope=nextHistoricalScope({base,additions:days,day,receiptDate:kstDate,sources,journal,unreadableDates});
+      const scope=nextHistoricalScope({base,additions:days,day,receiptDate:kstDate,sources,journal,unreadableDates,deliveryCenters});
       if(!scope)break;
       let archive;
       try {
