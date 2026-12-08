@@ -137,9 +137,13 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   const app=express(), generation='a'.repeat(64);
   const stored='경기도 오산시 저장로 124';
   const snapshot={sourceGeneration:generation,rows:[{customerCode:'T12345',address:stored,...point}]};
+  const lot='경기도 오산시 가상동 57', registryVersion='c'.repeat(64);
+  const master={ref:{version:registryVersion},lastSuccessAt:'2026-11-11T06:00:00Z',rows:[
+    {customerCode:'S12345',customerName:'주소 변형 시험',basicAddress:lot+'번지',centerGroup:'osan',lifecycle:'ACTIVE'}
+  ]};
   let dayReads=0;
   let prepared={generation,readNearbyDay:async date=>{assert.equal(date,'2026-11-11');dayReads++;return null;}};
-  let prechecks=0, providerCalls=0, invalidateProvider=false;
+  let prechecks=0, providerCalls=0, invalidateProvider=false, alternate=false, currentMaster=master;
   const requireStaff=(req,res,next)=>{
     if(req.get('X-Test-Staff')!=='ok')return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
     res.locals.staffSession={key:'local-test-only'};
@@ -148,6 +152,7 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   mountStageAbValidation(app,{requireStaff,isSessionCurrent:(_req,key)=>key==='local-test-only',
     validation:{active:()=>prepared,addressGenerationError:(value,current)=>value===current?.generation?null:'STAGE_BATCH_GENERATION_CHANGED'},
     readReadySnapshot:()=>snapshot,readSnapshot:async()=>snapshot,
+    readAddressMaster:async()=>master,readReadyAddressMaster:()=>currentMaster,
     readOfficialIndex:()=>({lookup:q=>q===address?point:null}),
     externalAddressLookup:{
       async prepareReservation(){prechecks++;},
@@ -158,7 +163,8 @@ test('single Stage evidence resolves only an approved unmatched address and leav
         if(invalidateProvider)prepared={generation:'b'.repeat(64)};
         assertCurrent();
         return {ledgerReservationMs:5,providerDurationMs:20,githubRequests:{reads:0,writes:1},
-          data:{documents:[{x:'127.07',y:'37.15'}],exact:true,resolution:{kind:'EXACT'}}};
+          data:{documents:[{x:'127.07',y:'37.15',road_address:{address_name:address+'-2'},
+            ...(alternate&&{address:{address_name:lot}})}],exact:true,resolution:{kind:'EXACT'}}};
       }
     }});
   const server=app.listen(0,'127.0.0.1');
@@ -198,7 +204,15 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   const resolved=(await exact.json()).data[0];
   assert.equal(resolved.external.resolution.kind,'EXACT');
   assert.equal(resolved.state,'EXTERNAL_VERIFIED');
+  assert.deepEqual(resolved.registeredMatch,{version:registryVersion,complete:true,rows:[]});
   assert.equal(providerCalls,1);
+  alternate=true;
+  const aliased=(await (await request([[address+'-2']],'resolve')).json()).data[0];
+  assert.equal(aliased.registeredMatch.complete,true);
+  assert.deepEqual(aliased.registeredMatch.rows.map(row=>row.customerCode),['S12345']);
+  currentMaster={...master,ref:{version:'d'.repeat(64)}};
+  const changed=(await (await request([[address+'-2']],'resolve')).json()).data[0];
+  assert.equal(changed.registeredMatch,undefined);
   invalidateProvider=true;
   const expired=await request([[address+'-2']],'resolve');
   assert.equal(expired.status,409);

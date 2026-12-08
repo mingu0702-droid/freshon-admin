@@ -12,7 +12,7 @@ import {readStageArchivedDelivery} from './stageArchivedDelivery.js';
 import {createOfficialAddressLookup,createOfficialAddressReview,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {addStaffTiming} from './opsmap-abc/staffLatency.js';
 import {createLegacyNearbyVehicleReader, readStageNearbyEvidence, stageNearbyResponse} from './stageNearbyEvidence.js';
-import {preparePreservedAddressIndex,prepareStageAddressMasterIndex,resolvePreservedAddressBatch,searchPreservedRegistry} from './privateCustomerSearch.js';
+import {preparePreservedAddressIndex,prepareStageAddressMasterIndex,resolvePreservedAddressBatch,searchPreservedRegistry,targetedRegisteredCustomers} from './privateCustomerSearch.js';
 import {archivedOpsmapAssignments} from './opsmapSyncGeneration.js';
 import {collectStageVehicleWeekdays, opsmapVehicleDeliveryPage} from './opsmapVehicleDeliveryEvidence.js';
 import {SYNC_DELIVERY_SOURCES} from './opsmapSyncPolicy.js';
@@ -554,6 +554,19 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           }else{
             externalResult=await externalAddressLookup.lookup(rows[0][0],{mode:'address',assertCurrent});
             data[0].external=externalResult.data;
+            const {documents,resolution}=externalResult.data;
+            const masterVersion=master?.ref?.version;
+            if(resolution?.kind==='EXACT'&&documents?.length===1&&masterVersion&&
+                (!readReadyAddressMaster||readReadyAddressMaster()?.ref?.version===masterVersion)){
+              const document=documents[0];
+              const aliases=[...new Set([document.road_address?.address_name,document.address?.address_name||document.address_name].filter(Boolean))];
+              const aliasStarted=performance.now();
+              if(aliases.length&&aliases.every(address=>queryOk(address)&&officialAddressKey(address))){
+                const result=targetedRegisteredCustomers({groups:[aliases]},master,saved,masterVersion,{singleLookup:true});
+                if(result)data[0].registeredMatch={version:result.version,...result.groups[0]};
+              }
+              baseTiming['opsmap-address-alias']=performance.now()-aliasStarted;
+            }
             data[0].state=externalResult.data.exact===true&&externalResult.data.resolution?.kind==='EXACT'?'EXTERNAL_VERIFIED':
               externalResult.data.resolution?.kind==='ZERO_RESULT'?'SOURCE_NOT_COVERED':'CANDIDATE_REVIEW';
             addStaffTiming(res,'geocodeLedger',externalResult.ledgerReservationMs);

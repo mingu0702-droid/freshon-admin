@@ -231,7 +231,7 @@ export function verifiedKeywordCustomerCodes(query,registry,snapshot,version){
 
 const sensitiveText=/비밀번호|보안키|bearer\s|(?:01[016789])[- ]?\d{3,4}[- ]?\d{4}/i;
 
-export function targetedRegisteredCustomers(request,registry,snapshot,version) {
+export function targetedRegisteredCustomers(request,registry,snapshot,version,{singleLookup=false}={}) {
  if(registry?.ref?.version!==version||!/^[a-f0-9]{64}$/.test(version??'')||
     !registry.lastSuccessAt||!Array.isArray(registry.rows)||registry.rows.length>30000||
     !Array.isArray(snapshot?.rows)||snapshot.rows.length>30000)return null;
@@ -239,8 +239,8 @@ export function targetedRegisteredCustomers(request,registry,snapshot,version) {
  if(!Array.isArray(request?.groups)||!request.groups.length||request.groups.length>100)return null;
  const match=query=>{
   const value=query.trim();
-  const active=preservedMatches(value,master.snapshot).matches;
-  const historical=preservedMatches(value,snapshot).matches.filter(row=>!master.registered.has(row.customerCode));
+  const active=preservedMatches(value,master.snapshot,{singleLookup}).matches;
+  const historical=preservedMatches(value,snapshot,{singleLookup}).matches.filter(row=>!master.registered.has(row.customerCode));
   return [...active,...historical].map(row=>row.customerCode);
  };
  const rowsFor=codes=>[...new Set(codes)].flatMap(customerCode=>{
