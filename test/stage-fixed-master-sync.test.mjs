@@ -5,7 +5,7 @@ import {PassThrough,Readable} from 'node:stream';
 import test from 'node:test';
 import express from 'express';
 import XLSX from 'xlsx';
-import {FIXED_MASTER_EXCEL_SOURCE,createStageDailyFixedMasterReader,createStageFixedMasterSource,stageFixedMasterScope,stageFixedMasterStorage,syncStageFixedMaster}
+import {FIXED_MASTER_EXCEL_SOURCE,createStageDailyFixedMasterReader,createStageFixedMasterSource,stageFixedMasterScope,stageFixedMasterStorage,syncStageFixedMaster,publishStageFixedMasterAdditions}
   from '../src/stageFixedMasterSync.js';
 import {fixedEnvelope} from '../src/fixedVehicleStore.js';
 import {createStaffPasswordHash} from '../src/opsmap-abc/mapStaffAuth.js';
@@ -823,4 +823,46 @@ test('the existing Stage receipt route passes only the verified registry scope t
   assert.deepEqual(logs[2],{component:'opsmap-fixed-master-sync',runId:signed.runId,state:'PUBLISHED',version:sha('version'),
     checkedAt:null,matchedCount:16100,error:null});
   assert.equal(logs.length,4);
+});
+
+test('exact registered fixed-master additions serve current reads without changing official observations or schedule',async()=>{
+  const store=memory();
+  const published=await syncStageFixedMaster({store,receipt:receipt(start),now:()=>start,scope,
+    readMaster:async()=>source('122'),loadBaseline:reader(base()).load});
+  const original=(await store.read(head)).value;
+  const now=()=>start+hour;
+  const registryVersion=sha('current national registration');
+  const extra='S10004';
+  const rows=projectFixedVehicles([{estCd:extra,logCd:'011',mainCarSeqNm:'153',
+    ...Object.fromEntries(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day=>['carSeq'+day+'Nm','153']))}]);
+  const options={store,baseVersion:published.version,runId:original.lastSuccess.runId,registryVersion,
+    expectedRegistryVersion:registryVersion,rows,checkedAt:new Date(now()).toISOString(),now};
+  await assert.rejects(publishStageFixedMasterAdditions({...options,rows:[{...rows[0],customerCode:codes[0]}]}),
+    {code:'FIXED_MASTER_ADDITIONS_SCOPE'});
+  assert.equal((await publishStageFixedMasterAdditions(options)).state,'PREVIEW');
+  assert.deepEqual((await store.read(head)).value,original);
+  const current=createStageDailyFixedMasterReader({store,baseline:reader(base()),now});
+  let cacheTime=now();
+  const cache=createFixedVehicleCache({store:current,readOnly:true,reloadReadOnlyAfterMs:1,now:()=>cacheTime});
+  assert.equal((await cache.get([extra])).data[0].baseVehicleState,'NOT_IN_MASTER');
+  const patched=await publishStageFixedMasterAdditions({...options,preview:false});
+  cacheTime++;
+  const {currentAdditions,...untouched}=(await store.read(head)).value;
+  assert.deepEqual(untouched,original);
+  assert.equal(currentAdditions.overlay.count,1);
+  const result=await cache.get([codes[0],extra,'S10005']);
+  assert.equal(result.meta.version,patched.mergedVersion);
+  assert.equal(result.meta.checkedAt,original.lastSuccess.at);
+  assert.equal(result.meta.viewUpdatedAt,options.checkedAt);
+  assert.equal(result.meta.scheduledLastSuccessAt,original.lastSuccess.at);
+  assert.deepEqual(result.data.map(row=>[row.baseVehicle,row.baseVehicleState]),
+    [['122','VERIFIED_MASTER'],['153','VERIFIED_MASTER'],['','NOT_IN_MASTER']]);
+  assert.equal(result.data[1].weekdays.Mon,'153');
+  assert.deepEqual((await current.readObservation(receipt(start).date,[extra])).data,[]);
+  const next=start+24*hour;
+  assert.equal((await syncStageFixedMaster({store,receipt:receipt(next),now:()=>next,scope,
+    readMaster:async()=>source('122'),loadBaseline:reader(base()).load})).state,'VERIFIED_NOOP');
+  const refreshed=createStageDailyFixedMasterReader({store,baseline:reader(base()),now:()=>next});
+  assert.equal((await refreshed.load()).version,published.version);
+  assert.equal(refreshed.status().lastSuccessAt,new Date(next).toISOString());
 });

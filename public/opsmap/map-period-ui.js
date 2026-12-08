@@ -359,7 +359,7 @@
   }
   function acceptsBaseVersion(previous, incoming) {
     if(!previous?.version)return true;
-    const before=Date.parse(previous.checkedAt),after=Date.parse(incoming?.checkedAt);
+    const before=Date.parse(previous.viewUpdatedAt||previous.checkedAt),after=Date.parse(incoming?.viewUpdatedAt||incoming?.checkedAt);
     if(!Number.isFinite(after))return incoming?.version===previous.version;
     if(Number.isFinite(before)&&after<before)return false;
     return !Number.isFinite(before)||after!==before||incoming?.version===previous.version;

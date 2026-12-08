@@ -316,8 +316,51 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   }
 }
 
+// Apply exact current source observations for newly registered customers without
+// rewriting historical runs or marking the next scheduled collection complete.
+export async function publishStageFixedMasterAdditions({store, baseVersion, runId, registryVersion,
+  expectedRegistryVersion, rows, checkedAt, now=Date.now, preview=true}) {
+  const {head,sha}=await readHead(store);
+  if (head.current?.version!==baseVersion||head.lastSuccess?.runId!==runId||
+      head.attempt?.state==='RUNNING'||!hash.test(registryVersion||'')||registryVersion!==expectedRegistryVersion||
+      !validTime(checkedAt)||checkedAt<=head.lastSuccess.at||Date.parse(checkedAt)>now()||
+      !Array.isArray(rows)||!rows.length||rows.length>120) throw fail('FIXED_MASTER_ADDITIONS_SCOPE');
+  const base=await verifiedObject(store,head.current);
+  const old=readCurrentAdditions(head,base,now);
+  if(old)throw fail('FIXED_MASTER_ADDITIONS_ALREADY_PUBLISHED');
+  const overlay=fixedEnvelope(rows,checkedAt);
+  const additions={baseVersion,runId,registryVersion,overlay};
+  const merged=readCurrentAdditions({...head,currentAdditions:additions},base,now);
+  if(!merged)throw fail('FIXED_MASTER_ADDITIONS_SCOPE');
+  if(!preview) {
+    await store.write(headFile,{...head,currentAdditions:additions},sha);
+    const {head:committed}=await readHead(store);
+    if(readCurrentAdditions(committed,base,now)?.version!==merged.version)
+      throw fail('FIXED_STORE_ADDITIONS_READBACK');
+  }
+  return {state:preview?'PREVIEW':'PUBLISHED',sourceDate:base.checkedAt,checkedAt,count:overlay.count,
+    baseVersion,mergedVersion:merged.version,registryVersion};
+}
+
+function readCurrentAdditions(head, base, now) {
+  const patch=head.currentAdditions;
+  if(patch?.baseVersion!==base.version||patch.runId!==head.lastSuccess?.runId||
+      !hash.test(patch.registryVersion||'')||!Number.isSafeInteger(patch.overlay?.count)||
+      patch.overlay.count<1||patch.overlay.count>120) return null;
+  const {envelope}=validateFixedEnvelope(patch.overlay,{materialize:false});
+  if(envelope.checkedAt<=head.lastSuccess.at||Date.parse(envelope.checkedAt)>now()||
+      base.count+envelope.count>maxRegisteredStores||envelope.rows.some(row=>
+        !customerCode.test(row[0])||!row[2]||!row[4]||!row[4].every(Boolean)||
+        row[3]!=='VERIFIED_MASTER'&&!(row[3]==='UNASSIGNED'&&row[5]===true))) return null;
+  const occupied=new Set(envelope.rows.map(row=>row[0]));
+  if(base.rows.some(row=>occupied.has(row[0])))return null;
+  const rows=[...base.rows,...envelope.rows].sort((left,right)=>left[0]<right[0]?-1:1);
+  const body={schema:base.schema,checkedAt:base.checkedAt,rows};
+  return {...body,count:rows.length,version:digest(body)};
+}
+
 export function createStageDailyFixedMasterReader({store, baseline,now=Date.now}) {
-  let cached=null, currentKey, recentProjection, pendingProjection, baselineValue, info=null;
+  let cached=null, currentKey, currentPatched, recentProjection, pendingProjection, baselineValue, info=null;
   const refKey=ref=>JSON.stringify([ref.version,ref.checkedAt,ref.rowsHash,ref.count]);
   async function readProjection(ref) {
     const key=refKey(ref);
@@ -388,24 +431,35 @@ export function createStageDailyFixedMasterReader({store, baseline,now=Date.now}
           }
           cached=await readProjection(head.current);
           currentKey=refKey(head.current);
+          const patch=head.currentAdditions;
+          const patchVersion=JSON.stringify([patch?.baseVersion,patch?.runId,patch?.registryVersion,patch?.overlay?.version]);
+          if(currentPatched?.key!==currentKey||currentPatched?.runId!==head.lastSuccess.runId||
+              currentPatched?.patchVersion!==patchVersion) {
+            let envelope=null;
+            try {envelope=readCurrentAdditions(head,cached,now);} catch { /* Retain the verified base projection. */ }
+            currentPatched={key:currentKey,runId:head.lastSuccess.runId,patchVersion,envelope};
+          }
+          const published=currentPatched.envelope??cached;
           const success=head.lastSuccess;
           const prior=head.retainedByDate?.[observedDate(success.coverage?.sourceObservedAt)];
-          info={state,version:cached.version,lastSuccessAt:success.at,runId:success.runId,
+          info={state,version:published.version,lastSuccessAt:success.at,runId:success.runId,
+            ...(currentPatched.envelope&&{currentAdditionsCheckedAt:patch.overlay.checkedAt,currentAdditionsBaseVersion:cached.version}),
             retainedCustomerCodes:prior?.runId===success.runId?prior.codes:[],
             sourceObservedAt:validTime(success.coverage?.sourceObservedAt)?success.coverage.sourceObservedAt:null,
             sourceObservationDate:observedDate(success.coverage?.sourceObservedAt),
             registryGeneration:hash.test(success.coverage?.registryGeneration || '')?success.coverage.registryGeneration:null,
             sourceRows:Number.isSafeInteger(success.coverage?.sourceRows)?success.coverage.sourceRows:null,
-            matchedCount:cached.count,
+            matchedCount:published.count,
             lastFailureAt:head.lastFailure?.at || null,lastError};
-          return cached;
+          return published;
         }
         info={state,lastError:lastError||head.lastFailure?.code||null,
           lastFailureAt:head.lastFailure?.at||null};
       } catch (e) {
-        const retained=cached && info?.version===cached.version ? info : null;
+        const visible=currentPatched?.envelope??cached;
+        const retained=visible && info?.version===visible.version ? info : null;
         info={...retained,state:'READ_FAILED',lastError:failureCode(e)};
-        if (cached) return cached;
+        if (visible) return visible;
         if (head?.previous) {
           cached=await readProjection(head.previous).catch(()=>null);
           if(cached)currentKey=refKey(head.previous);
