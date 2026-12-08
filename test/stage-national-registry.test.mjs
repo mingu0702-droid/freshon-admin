@@ -396,3 +396,33 @@ test('collector can recover its abandoned national reservation once and keeps th
   assert.equal(head.current.version,previous.version);
   assert.equal(objects.size,1);
 });
+
+test('the same approved FreshOn registration source supports bounded exact customer reads',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'FIRST_ROW',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const record={totalCnt:'1',estCd:codes.honam,estName:'합성 매장',address:'전남 합성시 합성로 10',
+    logCd:'013',useYn:'Y',updateDate:'2026-12-08T11:00:00+09:00',zipCode:'012-34',phone:'must not be projected'};
+  let response=[record],calls=0;
+  const read=createStageNationalRegistrationSource({env,fetchImpl:async(url,options)=>{
+    calls++;
+    const params=new URLSearchParams(options.body);
+    assert.equal(url.pathname,'/bo/sm/standard/ciList');
+    assert.equal(params.get('estCd'),codes.honam);
+    assert.equal(params.get('logCd'),'');
+    assert.equal(params.get('useYn'),'');
+    assert.equal(params.get('size'),'5');
+    return Response.json({data:response});
+  }});
+  const found=await read.readCustomer(codes.honam);
+  assert.deepEqual(found,{...row('honam',{basicAddress:record.address}),addressHash:customerRegistryAddressHash(record.address),
+    sourceUpdatedAt:record.updateDate,postalCode:'01234'});
+  response=[];
+  assert.equal(await read.readCustomer(codes.honam),null);
+  response=[{...record,estCd:codes.osan}];
+  await assert.rejects(read.readCustomer(codes.honam),{code:'NATIONAL_REGISTRY_TARGET_NOT_EXACT'});
+  response=[{...record,totalCnt:'2'}];
+  await assert.rejects(read.readCustomer(codes.honam),{code:'NATIONAL_REGISTRY_TARGET_NOT_EXACT'});
+  await assert.rejects(read.readCustomer('not-a-code'),{code:'NATIONAL_REGISTRY_SOURCE_SCOPE'});
+  assert.equal(calls,4);
+});

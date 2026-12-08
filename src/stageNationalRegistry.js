@@ -214,10 +214,13 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     cookie=result.cookie;
   }
   const readField=(value,key)=>value&&Object.hasOwn(value,key)?value[key]:undefined;
-  async function readPage(center,status,page,expectedTotal,collectedRows) {
+  async function readPage(center,status,page,expectedTotal,collectedRows,code) {
     await ensureSession();
-    const params=new URLSearchParams({logCd:centerCodes[center],useYn:status,sort:membership?'est_cd,ASC':'ASC',page:String(page),
-      size:contract.mode==='PAGED'?'1000':'100',isPaging:contract.mode==='PAGED'?'true':'false',isCount:'true'});
+    const params=new URLSearchParams({logCd:code?'':centerCodes[center],useYn:code?'':status,sort:membership&&!code?'est_cd,ASC':'ASC',page:String(page),
+      size:code?'5':contract.mode==='PAGED'?'1000':'100',isPaging:code||contract.mode==='PAGED'?'true':'false',isCount:'true'});
+    if(code)params.set('estCd',code);
+    const responseLimit=code?128*1024:maxClearBytes;
+    const selectedFields=code?new Set([...fields,contract.updatedAtField??'updateDate','zipCode']):fields;
     const url=new URL(registrationPath,freshonOrigin);
     const headers={Cookie:cookie,Accept:'application/json, text/plain, */*','X-Requested-With':'XMLHttpRequest',
       Origin:freshonOrigin,Referer:freshonOrigin+'/bo/main'};
@@ -242,7 +245,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         }
         throw failure(loginPage?'NATIONAL_REGISTRY_AUTH_REQUIRED':response.status===403?'NATIONAL_REGISTRY_FORBIDDEN':'NATIONAL_REGISTRY_SOURCE_HTTP');
       }
-      if (!response.body || Number(response.headers.get('content-length'))>maxClearBytes) {
+      if (!response.body || Number(response.headers.get('content-length'))>responseLimit) {
         await response.body?.cancel().catch(()=>{});
         throw failure('NATIONAL_REGISTRY_SOURCE_SIZE');
       }
@@ -250,18 +253,18 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       const slab=new Uint8Array(64*1024);
       let bytes=0,filled=0,firstRowTotal;
       const envelope=nationalRegistryEnvelope(contract.rowsKey,contract.totalField,(row,index)=>{
-        if(contract.mode==='PAGED'&&index>=1000)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
+        if(code?index>=5:contract.mode==='PAGED'&&index>=1000)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
           expectedTotal,collectedRows,pageRows:index+1});
         if(index===0 && contract.totalLocation==='FIRST_ROW')firstRowTotal=readField(row,contract.totalField);
         const projected=Object.create(null);
-        for(const key of fields)if(row&&Object.hasOwn(row,key))projected[key]=row[key];
+        for(const key of selectedFields)if(row&&Object.hasOwn(row,key))projected[key]=row[key];
         rows.push(projected);
       });
       let bodyTotal;
       try {
         for await (const chunk of response.body) {
           bytes+=chunk.length;
-          if (bytes>maxClearBytes) throw failure('NATIONAL_REGISTRY_SOURCE_SIZE');
+          if (bytes>responseLimit) throw failure('NATIONAL_REGISTRY_SOURCE_SIZE');
           for(let offset=0;offset<chunk.length;){
             const take=Math.min(slab.length-filled,chunk.length-offset);
             slab.set(chunk.subarray(offset,offset+take),filled);
@@ -280,14 +283,15 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         throw error;
       }
       const declared=contract.totalLocation==='BODY'?bodyTotal:firstRowTotal;
-      const total=typeof declared==='number'||typeof declared==='string'&&/^\d+$/.test(declared)?Number(declared):null;
+      const total=typeof declared==='number'||typeof declared==='string'&&/^\d+$/.test(declared)?Number(declared):
+        code&&contract.totalLocation==='FIRST_ROW'&&!rows.length&&declared==null?0:null;
       if (!Number.isSafeInteger(total) || total<0 || total>(membership?scanLimit:limit))
         throw failure('NATIONAL_REGISTRY_SOURCE_CONTRACT');
       return {rows,total};
     }
     throw failure('NATIONAL_REGISTRY_SOURCE_HTTP');
   }
-  return async center => {
+  async function readCenter(center) {
     if (!Object.hasOwn(centerCodes,center)) throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
     const sourceCenter=contract.centerField==='logCdName'?centerNames[center]:centerCodes[center];
     const rows=[];
@@ -360,7 +364,24 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     }
     return {center,rows,total:membership?rows.length:total,complete:true,
       ...(verifiedChanges?{activeCustomers:rows.map(row=>row.customerCode)}:{})};
-  };
+  }
+
+  async function readCustomer(code) {
+    if(!customerCode(code))throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
+    const {rows,total}=await readPage(null,null,0,null,0,code);
+    if(total===0&&!rows.length)return null;
+    if(total!==1||rows.length!==1||rows[0].estCd!==code)throw failure('NATIONAL_REGISTRY_TARGET_NOT_EXACT');
+    const row=rows[0], active=readField(row,contract.activeField);
+    const centers=contract.centerField==='logCdName'?centerNames:centerCodes;
+    const centerGroup=SYNC_CENTERS.find(center=>centers[center]===readField(row,contract.centerField));
+    if(!['Y','N'].includes(active))throw failure('NATIONAL_REGISTRY_SOURCE_CONTRACT');
+    const sourceUpdatedAt=readField(row,contract.updatedAtField??'updateDate')??'';
+    const zip=String(row.zipCode??'').trim().replace(/(?<=^\d{3})-(?=\d{2}$)/,'');
+    return {...rowOf({customerCode:code,customerName:row.estName??'',basicAddress:readField(row,contract.addressField)??'',
+      centerGroup,lifecycle:active==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
+  }
+
+  return Object.assign(readCenter,{readCustomer});
 }
 
 const normalizeAddress=value=>value.normalize('NFKC').trim().replace(/\s+/g,' ');
