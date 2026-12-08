@@ -381,7 +381,44 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       centerGroup,lifecycle:active==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
   }
 
-  return Object.assign(readCenter,{readCustomer});
+  async function readCustomerLogistics(code) {
+    if(!customerCode(code))throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
+    await ensureSession();
+    const request=()=>fetchImpl(new URL('/bo/sm/standard/getDetailInfoForSOSTCU001Page',freshonOrigin),{
+      method:'POST',body:new URLSearchParams({reqEstCd:code}).toString(),redirect:'manual',
+      headers:{Cookie:cookie,Accept:'application/json','X-Requested-With':'XMLHttpRequest',
+        'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8',
+        Origin:freshonOrigin,Referer:freshonOrigin+'/bo/main'},
+      signal:AbortSignal.any([budget,AbortSignal.timeout(15_000)])
+    });
+    const needsSession=response=>response.status===401||response.status>=300&&response.status<400||
+      response.headers.get('content-type')?.includes('text/html');
+    let response=await request();
+    if(needsSession(response)&&!loginAttempted) {
+      await response.body?.cancel();
+      await ensureSession(true);
+      response=await request();
+    }
+    if(!response.ok||needsSession(response)) {
+      await response.body?.cancel();
+      throw failure('NATIONAL_REGISTRY_SOURCE_HTTP');
+    }
+    const chunks=[];
+    let bytes=0;
+    for await(const chunk of response.body) {
+      bytes+=chunk.length;
+      if(bytes>128*1024)throw failure('NATIONAL_REGISTRY_SOURCE_SIZE');
+      chunks.push(chunk);
+    }
+    const detail=JSON.parse(Buffer.concat(chunks).toString('utf8'))?.data;
+    if(detail?.estCd!==code)return null;
+    const centerGroup=SYNC_CENTERS.find(center=>centerCodes[center]===detail.logCd);
+    if(!centerGroup||typeof detail.address!=='string')return null;
+    return {customerCode:code,centerGroup,basicAddress:detail.address.trim(),postalCode:detail.zipCode,
+      detailAddress:typeof detail.address2==='string'?detail.address2.trim():''};
+  }
+
+  return Object.assign(readCenter,{readCustomer,readCustomerLogistics});
 }
 
 const normalizeAddress=value=>value.normalize('NFKC').trim().replace(/\s+/g,' ');
@@ -562,7 +599,7 @@ async function readHead(store) {
 // Add verified dispatch customers to the existing registration snapshot without
 // changing the scheduling receipt or any row already present in that snapshot.
 export async function publishVerifiedDispatchRegistryAdditions({
-  store, additions, operatingCodes, expectedVersion, publish = false, now = Date.now
+  store, additions, operatingCodes, expectedVersion, publish = false, allowMetadataOnly = false, now = Date.now
 }) {
   if (!store?.readHead || !hash(expectedVersion) || !(operatingCodes instanceof Set) ||
       !Array.isArray(additions) || !additions.length || additions.length > 100 ||
@@ -576,7 +613,7 @@ export async function publishVerifiedDispatchRegistryAdditions({
   const existing = new Set(previous.map(row => row.customerCode));
   const incoming = normalizeRows(additions, true);
   if (incoming.some(row => existing.has(row.customerCode) || !operatingCodes.has(row.customerCode) ||
-      row.lifecycle !== 'ACTIVE' || !row.basicAddress.trim() || !row.verifiedLocation))
+      row.lifecycle !== 'ACTIVE' || !row.basicAddress.trim() || (!allowMetadataOnly&&!row.verifiedLocation)))
     throw failure('NATIONAL_REGISTRY_TARGETED_SCOPE');
   const rows = [...previous, ...incoming].sort(byCustomerCode);
   assertStageNationalRegistryDelta(previous, rows);

@@ -10,6 +10,7 @@ import {realpath} from 'node:fs/promises';
 import {boundedRead,privateCoverageDirectory} from './shadowCoverage/coverageFiles.js';
 import {createOfficialAddressLookup} from './opsmapOfficialAddressLookup.js';
 import {openPublicAddressCatalog} from './opsmapPublicAddressCatalog.js';
+import {deterministicFreshonSearchAddress} from './freshonLogisticsAddress.js';
 
 const oneDay=86_400_000, kst=9*3600_000;
 const dayAt=at=>new Date(at).toISOString().slice(0,10);
@@ -66,12 +67,12 @@ export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(
   const bytes=await boundedRead(file,512*1024);
   const index=createOfficialAddressLookup(bytes,{sha256:settings.sha256});
   const {source:sourceDataset}=JSON.parse(bytes.toString('utf8'));
-  return {canResolve:address=>Boolean(index.resolve(address)),resolveMany:async()=>({
-    resolve(address){
-      const point=index.resolve(address);
-      return point&&{...point,sourceDataset,customerAddressHash:coordinateAddressHash(address)};
-    }
-  })};
+  function resolve(address) {
+    const query=deterministicFreshonSearchAddress(address);
+    const point=index.resolve(address)??(query&&query!==address ? index.resolve(query) : null);
+    return point&&{...point,sourceDataset,customerAddressHash:coordinateAddressHash(address)};
+  }
+  return {canResolve:address=>Boolean(resolve(address)),resolveMany:async()=>({resolve})};
 }
 
 export async function runPublishedCoordinateRecovery({

@@ -470,3 +470,22 @@ test('only missing customers on an unambiguous confirmed route are looked up by 
   assert.deepEqual(requested,['S10004']);
   assert.equal(selected[0].customerCode,'S10004');
 });
+
+test('exact FreshOn logistics detail captures the logistics address and rejects an unrelated result',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const code='S10001';
+  let returned=code;
+  const read=createStageNationalRegistrationSource({env,fetchImpl:async(url,request)=>{
+    assert.equal(url.pathname,'/bo/sm/standard/getDetailInfoForSOSTCU001Page');
+    assert.equal(request.method,'POST');
+    assert.deepEqual([...new URLSearchParams(request.body)],[['reqEstCd',code]]);
+    return Response.json({data:{estCd:returned,logCd:'011',address:'경기 합성시 합성로 8 (합성동)',
+      address2:'101호',zipCode:'01007',phone:'must not leave the source'}});
+  }});
+  assert.deepEqual(await read.readCustomerLogistics(code),{customerCode:code,centerGroup:'osan',
+    basicAddress:'경기 합성시 합성로 8 (합성동)',postalCode:'01007',detailAddress:'101호'});
+  returned='S10099';
+  assert.equal(await read.readCustomerLogistics(code),null);
+});

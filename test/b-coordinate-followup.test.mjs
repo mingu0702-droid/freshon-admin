@@ -1,3 +1,4 @@
+import {prepareFreshonLogisticsAddress,deterministicFreshonSearchAddress} from '../src/freshonLogisticsAddress.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -41,7 +42,7 @@ test('crash/unknown historical receipts do not trigger an automatic repeat reque
 test('same query across two bound identities calls A once; completed receipts skip on restart',async()=>{const f=fixture();await run(f,{plan:plan(['T990001','T990002'])});assert.equal(f.calls(),1);await run(f,{plan:plan(['T990001','T990002'])});assert.equal(f.calls(),1);});
 test('receipt files reject provider coordinates, addresses, checksum changes and competing writers',async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'b-lookup-')),store=createLookupCheckpointFile({file:path.join(dir,'state.json')}),empty=sealLookupCheckpoint([]);store.write(empty,null);assert.equal(store.read().sha256,empty.sha256);assert.throws(()=>store.write(empty,'0'.repeat(64)),/CAS/);assert.throws(()=>validateLookupCheckpoint({...empty,lat:37.1}),/CHECKPOINT/);assert.throws(()=>validateLookupCheckpoint({...empty,sha256:'0'.repeat(64)}),/HASH/);assert.throws(()=>createLookupCheckpointFile({file:path.resolve('private.json')}),/OUTSIDE_APP/);});
 test('quota/auth origin errors survive the callback interface without turning into zero-result',async()=>{const c=vm.createContext({setTimeout,clearTimeout});vm.runInContext(fs.readFileSync('public/opsmap/new-area-requests.js','utf8'),c);for(const status of ['GEOCODE_DAILY_LIMIT','GEOCODE_SESSION_EXPIRED','GEOCODE_ORIGIN_REJECTED','GEOCODE_AUTOMATICALLY_BLOCKED'])await assert.rejects(c.NewAreaRequests.lookup({addressSearch:(_q,cb)=>cb([],status)},address),e=>e.code===status);});
-test('adapter preserves local HTTP status and server code; no provider connection is created',async()=>{const c=vm.createContext({fetch:async()=>({ok:false,status:429,json:async()=>({ok:false,error:'GEOCODE_DAILY_LIMIT'})})});vm.runInContext(fs.readFileSync('public/opsmap/kakao-maps-adapter.js','utf8'),c);const result=await new Promise(resolve=>c.KakaoMapsAdapter.geocoder().addressSearch(address,(rows,status,receipt)=>resolve({rows,status,receipt})));assert.equal(result.status,'GEOCODE_DAILY_LIMIT');assert.equal(result.receipt.httpStatus,429);assert.equal(result.rows.length,0);});
+test('adapter preserves local HTTP status and server code; no provider connection is created',async()=>{const c=vm.createContext({AbortController,setTimeout,clearTimeout,fetch:async()=>({ok:false,status:429,json:async()=>({ok:false,error:'GEOCODE_DAILY_LIMIT'})})});vm.runInContext(fs.readFileSync('public/opsmap/kakao-maps-adapter.js','utf8'),c);const result=await new Promise(resolve=>c.KakaoMapsAdapter.geocoder().addressSearch(address,(rows,status,receipt)=>resolve({rows,status,receipt})));assert.equal(result.status,'GEOCODE_DAILY_LIMIT');assert.equal(result.receipt.httpStatus,429);assert.equal(result.rows.length,0);});
 
 test('HTTP200 nonexact metadata is distinct from provider zero-result in the client',async()=>{const c=vm.createContext({setTimeout,clearTimeout});vm.runInContext(fs.readFileSync('public/opsmap/new-area-requests.js','utf8'),c);for(const kind of ['MULTIPLE_CANDIDATES','TRUNCATED','ADDRESS_OR_COORDINATE_MISMATCH','INVALID_RESPONSE'])await assert.rejects(c.NewAreaRequests.lookup({addressSearch:(_q,cb)=>cb([],'ZERO_RESULT',{httpStatus:200,resolution:{kind}})},address));const rows=await c.NewAreaRequests.lookup({addressSearch:(_q,cb)=>cb([],'ZERO_RESULT',{httpStatus:200,resolution:{kind:'ZERO_RESULT'}})},address);assert.equal(rows.length,0);});
 
@@ -51,4 +52,18 @@ test('actual A connector exposes redacted resolution and provider HTTP without s
  const {createKakaoCoordinateConnection,createKakaoGeocodeLedger}=await import('../src/opsmap-abc/kakaoCoordinateConnection.js'),{createHash}=await import('node:crypto');
  const key='a'.repeat(32),env={KAKAO_REST_API_KEY:key,KAKAO_MAP_APP_ID:'1464792',OPSMAP_KAKAO_REST_KEY_SHA256:createHash('sha256').update(key).digest('hex'),OPSMAP_KAKAO_FREE_QUOTA_VERIFIED:'1',OPSMAP_KAKAO_PAID_API_DISABLED:'1',OPSMAP_KAKAO_GEOCODING_ENABLED:'1'};
  for(const kind of ['EXACT','ZERO_RESULT','MULTIPLE_CANDIDATES','ADDRESS_OR_COORDINATE_MISMATCH','HTTP_401','ADMIN_PAREN']){let ledger={...createKakaoGeocodeLedger(),diagnosticPassed:true};const doc={address_name:kind==='ADDRESS_OR_COORDINATE_MISMATCH'?address+' 2':address,x:'127.1',y:'37.1'},docs=kind==='ZERO_RESULT'?[]:kind==='MULTIPLE_CANDIDATES'?[doc,doc]:[doc],service=createKakaoCoordinateConnection({env,store:{durable:true,transaction:work=>work(ledger,async value=>{ledger=value;})},fetchImpl:async()=>({ok:kind!=='HTTP_401',status:kind==='HTTP_401'?401:200,headers:{get:()=>null},json:async()=>({documents:docs,meta:{is_end:true,total_count:docs.length}})})});if(kind==='HTTP_401')await assert.rejects(service.lookup(address),e=>e.status===502&&e.providerHttp===401);else{const r=await service.lookup(kind==='ADMIN_PAREN'?address+' (합성동)':address);assert.equal(r.data.providerHttp,200);assert.equal(r.data.resolution.kind,kind==='ADMIN_PAREN'?'EXACT':kind);assert.equal(r.data.coordinatePersistence,false);}assert.equal(ledger.used,1);assert(!JSON.stringify(ledger).includes('127.1'));assert(!JSON.stringify(ledger).includes(address));}
+});
+
+test('FreshOn recovery keeps the building search separate from postal and detail formatting',()=>{
+  const {addressKind,postcode,queries}=prepareFreshonLogisticsAddress('(081-25)서울 합성구 합성대로 6바길 11 – 16, 101호 (합성동)','08125');
+  assert.equal(addressKind,'ROAD');
+  assert.equal(postcode,'08125');
+  assert.deepEqual(queries,['서울 합성구 합성대로6바길 11-16']);
+  assert.deepEqual(prepareFreshonLogisticsAddress('울산 합성구 합성동 1633번지',null).queries,['울산 합성구 합성동 1633']);
+  assert.deepEqual(prepareFreshonLogisticsAddress('세종특별자치시, 합성북1로 22, 111, 112호 (합성동)',null).queries,
+    ['세종특별자치시 합성북1로 22']);
+  assert.deepEqual(prepareFreshonLogisticsAddress('충북 합성시 합성로 1861층','08125','1층').queries,['충북 합성시 합성로 186']);
+  assert.equal(deterministicFreshonSearchAddress('충북 합성시 합성로 1861층'),null);
+  assert.deepEqual(prepareFreshonLogisticsAddress('충북 합성시 합성로 1861층').queries,['충북 합성시 합성로 186']);
+  assert.equal(prepareFreshonLogisticsAddress('08125서울 합성구 합성로 22','08126').postalConflict,true);
 });

@@ -194,10 +194,15 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   if(onPendingAddress && old.archive?.allBindings){
     for(const [code,target] of plan.targets){
       const job=jobs[code];
+      const previousJob=old.jobs?.[code];
+      const newOrChanged=old.archive.allBindings[code]!==target.addressHash ||
+        previousJob?.key===job?.key&&previousJob?.providerNewOrChanged===true;
       if(target.row&&job?.status==='PENDING_OFFICIAL_COVERAGE'&&!manualCodes.has(code)&&
          ['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(target.reason)&&
-         (reviewBacklog||old.archive.allBindings[code]!==target.addressHash||old.jobs?.[code]?.geoapifyPending===true))
+         (reviewBacklog||newOrChanged||previousJob?.key===job.key&&previousJob.geoapifyPending===true)){
         job.geoapifyPending=true;
+        job.providerNewOrChanged=newOrChanged;
+      }
     }
   }
   const todayRecovered = (old.date === date ? old.todayRecovered ?? 0 : 0) + recovered;
@@ -220,7 +225,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       return previous?.addressHash!==target.addressHash ||
         !previous.candidate&&at-previous.attemptedAt>=geoapifyAddressRetryMs;
     });
-    for (const [,target] of open.slice(0,5)) await onPendingAddress(target);
+    for (const [code,target] of open.slice(0,5)) await onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true});
   }
   return metrics;
 }

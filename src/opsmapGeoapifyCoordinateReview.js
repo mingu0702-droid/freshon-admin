@@ -75,7 +75,7 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
   const key = env.OPSMAP_GEOAPIFY_API_KEY?.trim();
   const limit = Number(env.OPSMAP_GEOAPIFY_DAILY_LIMIT);
   if (env.OPSMAP_GEOAPIFY_RECOVERY_ENABLED !== '1' || env.OPSMAP_GEOAPIFY_FREE_PLAN_CONFIRMED !== '1' ||
-      !key || !Number.isInteger(limit) || limit < 1 || limit > 100 ||
+      !key || !Number.isInteger(limit) || limit < 1 || limit > 1000 ||
       quota?.durable !== true || typeof quota.reserve !== 'function') return null;
 
   let queue = Promise.resolve(), lastRequest = -Infinity, blockedDay;
@@ -133,7 +133,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
   return {durable:true, async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash}) {
     const at = now();
     if (provider !== source || day !== kstDay(at) || credits !== (source==='juso'?2:1) ||
-        !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 100 ||
+        !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > (source==='geoapify'?1000:100) ||
         !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return false;
     const state = await store.read();
     if (!state?.checkpoint || !state.version || !state.ledger) return false;

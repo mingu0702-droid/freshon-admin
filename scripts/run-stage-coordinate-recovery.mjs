@@ -1,3 +1,6 @@
+import {prepareFreshonLogisticsAddress} from '../src/freshonLogisticsAddress.js';
+import {officialAddressKey} from '../src/opsmapOfficialAddressLookup.js';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {fileURLToPath} from 'node:url';
 import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
 import {openApprovedCoordinateCatalog,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
@@ -46,12 +49,19 @@ async function main(){
   const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
   const providerApproved=env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED==='1';
   const geoapify=providerApproved?createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state)}):null;
-  const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'})});
-  const kakaoStore=providerApproved&&env.OPSMAP_KAKAO_COORDINATE_CORROBORATION_APPROVED==='1'&&
-    env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER&&env.OPSMAP_PIN_STORE_REPO&&env.OPSMAP_PIN_STORE_BRANCH
-    ? createProductionGeocodeBudgetGithubStore({repo:env.OPSMAP_PIN_STORE_REPO,
-      token:env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER,branch:env.OPSMAP_PIN_STORE_BRANCH}) : null;
-  const kakao=kakaoStore?createKakaoCoordinateConnection({env,store:kakaoStore}):null;
+  const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'})})
+    .catch(()=>null);
+  let kakao=null;
+  if(providerApproved&&env.OPSMAP_KAKAO_COORDINATE_CORROBORATION_APPROVED==='1'&&
+     env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER&&env.OPSMAP_PIN_STORE_REPO&&env.OPSMAP_PIN_STORE_BRANCH) {
+    try {
+      const store=createProductionGeocodeBudgetGithubStore({repo:env.OPSMAP_PIN_STORE_REPO,
+        token:env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER,branch:env.OPSMAP_PIN_STORE_BRANCH});
+      if(store)kakao=createKakaoCoordinateConnection({env,store});
+    } catch {
+      // Invalid optional provider configuration must not block recovery from local data.
+    }
+  }
   const deliveryDays=new Map();
   const readDelivery=async input=>{
     if(input.centerGroup!=='osan'||!input.lastDeliveryDate) return {status:'OUTSIDE_DELIVERY_SCOPE'};
@@ -69,15 +79,35 @@ async function main(){
     return {status:outcome.data?.exact?'KAKAO_REQUEST_ONLY_MATCH':'NO_VERIFIED_BUILDING'};
   }:null;
   const providers=[['juso',juso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
-  const readCustomer=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomer;
-  const reviewMissingAddress=readCustomer ? async target=>{
-    const customer=await readCustomer(target.row.customerCode);
-    if (customer?.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup||
-        customer.addressHash!==target.addressHash||!customer.postalCode) return {status:'ADDRESS_UNVERIFIED'};
-    const result=await reviewCoordinateSources({address:customer.basicAddress,postcode:customer.postalCode,
+  const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
+  const reviewMissingAddress=readCustomerLogistics ? async target=>{
+    // Scope comes from the active registry and the verified 90-day dispatch population.
+    let customer;
+    let failure;
+    try {
+      customer=await readCustomerLogistics(target.row.customerCode);
+    } catch {
+      failure='SOURCE_UNAVAILABLE';
+    }
+    const fail=(status)=>storeCoordinateReviewDecision(config.state,{
+      customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate
+    },{checked:[{provider:'freshon',status}]});
+    if (failure) return fail(failure);
+    if (!customer||target.row.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
+    const fresh=prepareFreshonLogisticsAddress(customer.basicAddress,customer.postalCode,customer.detailAddress);
+    const registered=prepareFreshonLogisticsAddress(target.row.basicAddress);
+    const addressKey=officialAddressKey(fresh.queries[0]);
+    const sameRegistration=!registered.requiresBuildingProof&&registered.queries.some(query=>officialAddressKey(query)===addressKey);
+    const sameOriginalAddress=coordinateAddressHash(customer.basicAddress)===target.addressHash;
+    if (fresh.postalConflict||!fresh.postcode||fresh.requiresBuildingProof||fresh.queries.length!==1||!addressKey||
+        !(sameRegistration||sameOriginalAddress))
+      return fail('ADDRESS_UNVERIFIED');
+    const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
-      newOrChanged:true},providers);
-    return storeCoordinateReviewDecision(config.state,{...customer,lastDeliveryDate:target.row.lastDeliveryDate},result,{
+      newOrChanged:target.newOrChanged===true},providers);
+    return storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
+      lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],addressHash:target.addressHash,
+      lastDeliveryDate:target.row.lastDeliveryDate},result,{
       publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
     });
   } : null;
