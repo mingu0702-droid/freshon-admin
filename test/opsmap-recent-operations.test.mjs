@@ -60,6 +60,23 @@ test('isolated recent runs keep sealed centers across a worker loss and resolve 
   assert.equal(current.recovery.find(row=>row.centerKey==='yeongnam').state,'NO_ACCEPTED_EVIDENCE');
 });
 
+test('Osan-only Delivery collection retains existing regional evidence without reading regional sources',async()=>{
+  const date='2026-11-29', source='delivery_admin', sourceReads=[];
+  const existing=makeDay('2026-11-28',source,'partial',['A2'],'honam');
+  let current=mergeRecentOperations(ledger(),date,[existing]);
+  const store={async read(){return {ledger:current,sha:1};},async write(next){current=next;},
+    async readScope(){return null;},async saveScope(scope,outcome,evidence){return {outcome,evidence};}};
+  const result=await syncStageRecentSource({store,source,deliveryCenters:['osan'],
+    receipt:{date:'2026-11-30',runId:'c'.repeat(64)},now:()=>Date.parse('2026-11-30T00:00Z'),
+    async readScope({centerKey}){
+      sourceReads.push(centerKey);
+      return {rows:[makeDay(date,source,'partial',['A1'],centerKey)],state:'VERIFIED_PARTIAL'};
+    }});
+  assert.equal(result.state,'PUBLISHED');
+  assert.deepEqual(sourceReads,['osan']);
+  assert.deepEqual(current.days.find(row=>row.centerKey==='honam'),existing);
+});
+
 test('an unavailable center alone is read again while accepted empty responses are never published as zero deliveries',async()=>{
   let current=mergeRecentOperations(ledger(),'2026-11-29',[]);
   const sealed=new Map(),reads=[];
@@ -691,6 +708,24 @@ test('one bounded historical scope resumes on the next signed day, preserving ar
   assert.equal((await syncStageRecentOperations(options())).state,'RECOVERY_CHECKPOINTED');
   assert.equal(current.ledger.recovery.find(r=>r.centerKey==='honam').state,'NO_ACCEPTED_EVIDENCE');
   assert.equal(mergeRecentOperations(current.ledger,'2027-02-22',[]).recovery,undefined);
+});
+
+test('Osan-only historical repair does not contact a previously scheduled regional Delivery source',async()=>{
+  const previous='2026-11-22', latest='2026-11-23', source='delivery_admin', reads=[];
+  const existing=makeDay(previous,source,'partial',['A2'],'honam');
+  const outstanding={date:previous,centerKey:'yeongnam',source,state:'RETRY_LATER',
+    attemptedOn:'2026-11-23',nextEligibleOn:'2026-11-24',attemptCount:1};
+  let current=normalizeRecentOperations({...mergeRecentOperations(ledger(),latest,[existing]),recovery:[outstanding]});
+  await syncStageRecentOperations({
+    store:{async read(){return {ledger:current,sha:1};},async readDay(){return null;},
+      async claimRecovery(){return true;},async write(next){current=next;}},
+    receipt:{date:'2026-11-24',runId:'c'.repeat(64)},now:()=>Date.parse('2026-11-24T00:00Z'),
+    recoverySources:[source],deliveryCenters:['osan'], async readLatestDay(){return [];},
+    async readHistoricalScope(scope){reads.push(scope.centerKey);return [];}
+  });
+  assert.deepEqual(reads,['osan']);
+  assert.deepEqual(current.days.find(row=>row.centerKey==='honam'),existing);
+  assert.deepEqual(current.recovery.find(row=>row.centerKey==='yeongnam'),outstanding);
 });
 
 test('explicit multi-scope budget shares one claim, persists cooldown, and stops retrying blocked scopes',async()=>{
