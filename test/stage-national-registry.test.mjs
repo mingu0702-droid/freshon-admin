@@ -573,3 +573,28 @@ test('only confirmed-window customers trigger metadata requests and fixed weekda
   assert.equal(byCode.get('S50504').baseVehicle,undefined);
   assert.deepEqual(result.unresolved,[['S50503','FIXED_MASTER_CENTER_UNCONFIRMED']]);
 });
+
+test('a tied overflow is verified by customer-code pages for only the affected center and status',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const ordered=[];let drift=false;
+  const source=createStageNationalRegistrationSource({env,fetchImpl:async(_url,opts)=>{
+    const query=new URLSearchParams(opts.body),sort=query.get('sort'),page=Number(query.get('page')),size=Number(query.get('size'));
+    assert.equal(query.get('logCd'),'011');
+    assert.equal(query.get('useYn'),'Y');
+    if(sort==='est_cd,ASC')ordered.push(page);
+    const offset=sort==='est_cd,ASC'?page*size:0;
+    const data=Array.from({length:Math.min(size,1801-offset)},(_,i)=>({estCd:'S'+(100000+offset+i),
+      logCd:'011',useYn:'Y',estName:drift&&ordered.length===4&&page===1?'변경':'검증용 매장',
+      address:'경기도 오산시 경기대로 10',updateDate:'2026-12-08'}));
+    return Response.json({totalCnt:1801,data});
+  }});
+  const args=['osan','Y','2026-12-08T00:00:00+09:00',{operatingCodes:new Set(['S101800'])}];
+  const out=await source.readUpdatedSince(...args);
+  assert.deepEqual(out.changes.map(row=>row.customerCode),['S101800']);
+  assert.deepEqual(ordered,[0,1,0,1]);
+  assert.equal(out.overflow,true);
+  ordered.length=0;drift=true;
+  await assert.rejects(source.readUpdatedSince(...args),{code:'NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED'});
+});

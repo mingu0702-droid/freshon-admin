@@ -215,15 +215,15 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     cookie=result.cookie;
   }
   const readField=(value,key)=>value&&Object.hasOwn(value,key)?value[key]:undefined;
-  async function readPage(center,status,page,expectedTotal,collectedRows,{code,updated=false,updateSize=100}={}) {
+  async function readPage(center,status,page,expectedTotal,collectedRows,{code,updated=false,ordered=false,updateSize=100}={}) {
     await ensureSession();
-    const pageSize=code?5:updated?updateSize:contract.mode==='FULL'?100:1000;
-    const sort=updated?'update_date,DESC':membership&&!code?'est_cd,ASC':'ASC';
+    const pageSize=code?5:updated?updateSize:ordered?1000:contract.mode==='FULL'?100:1000;
+    const sort=updated?'update_date,DESC':(ordered||membership&&!code)?'est_cd,ASC':'ASC';
     const params=new URLSearchParams({logCd:code?'':centerCodes[center],useYn:code?'':status,sort,page:String(page),
-      size:String(pageSize),isPaging:code||updated||contract.mode==='PAGED'?'true':'false',isCount:'true'});
+      size:String(pageSize),isPaging:code||updated||ordered||contract.mode==='PAGED'?'true':'false',isCount:'true'});
     if(code)params.set('estCd',code);
     const responseLimit=code?128*1024:updated?Math.ceil(updateSize/100)*1024*1024:maxClearBytes;
-    const selectedFields=code||updated?new Set([...fields,contract.updatedAtField??'updateDate','zipCode']):fields;
+    const selectedFields=code||updated||ordered?new Set([...fields,contract.updatedAtField??'updateDate','zipCode']):fields;
     const url=new URL(registrationPath,freshonOrigin);
     const headers={Cookie:cookie,Accept:'application/json, text/plain, */*','X-Requested-With':'XMLHttpRequest',
       Origin:freshonOrigin,Referer:freshonOrigin+'/bo/main'};
@@ -256,7 +256,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       const slab=new Uint8Array(64*1024);
       let bytes=0,filled=0,firstRowTotal;
       const envelope=nationalRegistryEnvelope(contract.rowsKey,contract.totalField,(row,index)=>{
-        if((code||updated||contract.mode==='PAGED')&&index>=pageSize)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
+        if((code||updated||ordered||contract.mode==='PAGED')&&index>=pageSize)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
           expectedTotal,collectedRows,pageRows:index+1});
         if(index===0 && contract.totalLocation==='FIRST_ROW')firstRowTotal=readField(row,contract.totalField);
         const projected=Object.create(null);
@@ -288,7 +288,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       const declared=contract.totalLocation==='BODY'?bodyTotal:firstRowTotal;
       const total=typeof declared==='number'||typeof declared==='string'&&/^\d+$/.test(declared)?Number(declared):
         (code||updated)&&contract.totalLocation==='FIRST_ROW'&&!rows.length&&declared==null?0:null;
-      if (!Number.isSafeInteger(total) || total<0 || total>(membership||updated?scanLimit:limit))
+      if (!Number.isSafeInteger(total) || total<0 || total>(membership||updated||ordered?scanLimit:limit))
         throw failure('NATIONAL_REGISTRY_SOURCE_CONTRACT');
       return {rows,total,bytes};
     }
@@ -438,45 +438,90 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     return {...row,sourceUpdatedAt:detail.sourceUpdatedAt,postalCode:/^\d{5}$/.test(zip)?zip:row.postalCode};
   }
 
-  async function readUpdatedSince(center,status,since,{maxPages=4}={}) {
+  async function verifyOverflowScope(center,status,lowerDay,cutoff,operatingCodes) {
+    // Sort by the unique source key. Verify two scans before trusting offset pages
+    // that could have shifted while FreshOn was updating this center.
+    const scan=async retain=>{
+      let total, last=null, scanned=0, pages=0;
+      const hash=createHash('sha256'), changes=[];
+      do {
+        const response=await readPage(center,status,pages,total,scanned,{ordered:true});
+        total??=response.total;
+        if(response.total!==total||response.rows.length!==Math.min(1000,total-scanned))
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
+        for(const raw of response.rows){
+          const code=readField(raw,'estCd');
+          const expectedCenter=contract.centerField==='logCdName'?centerNames[center]:centerCodes[center];
+          if(typeof code!=='string'||!code||last!==null&&code<=last||
+              readField(raw,contract.centerField)!==expectedCenter||readField(raw,contract.activeField)!==status)
+            throw failure('NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED');
+          last=code;
+          hash.update(JSON.stringify(raw)+'\n');
+          if(!retain||!operatingCodes.has(code))continue;
+          const row=selectedRecord(raw);
+          const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
+          if(!calendarOnly&&!offsetTimestamp(row.sourceUpdatedAt))
+            throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIMESTAMP_UNVERIFIED');
+          if(calendarOnly?row.sourceUpdatedAt>=lowerDay:Date.parse(row.sourceUpdatedAt)>=cutoff)changes.push(row);
+        }
+        scanned+=response.rows.length;
+        pages++;
+      } while(scanned<total);
+      return {changes,scanned,pages,digest:hash.digest('hex')};
+    };
+    const first=await scan(true), second=await scan(false);
+    if(first.digest!==second.digest||first.scanned!==second.scanned)
+      throw failure('NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
+    return {changes:first.changes,scanned:first.scanned+second.scanned,pages:first.pages+second.pages,overflow:true};
+  }
+
+  async function readUpdatedSince(center,status,since,{maxPages=4,operatingCodes}={}) {
     if(!Object.hasOwn(centerCodes,center)||!['Y','N'].includes(status)||!time(since)||
         !/(?:Z|[+-]\d{2}:\d{2})$/.test(since)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>4)
       throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
     const lowerDay=new Date(Date.parse(since)+9*3_600_000).toISOString().slice(0,10);
-    const cutoff=Date.parse(since), sizes=maxPages===1?[100]:[100,maxPages*100];
-    let scanned=0,bytesRead=0;
-    for(const [request,updateSize] of sizes.entries()){
-      // FreshOn sorts equal modification times without a reliable tiebreaker.
-      // Expand page zero rather than stitching independently sorted offsets together.
-      const {rows,total,bytes}=await readPage(center,status,0,null,0,{updated:true,updateSize});
-      bytesRead+=bytes;
-      if(rows.length!==Math.min(updateSize,total))
-        throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
-      const changes=[], seen=new Set();
-      let previous=Infinity,passedCutoff=false,dateOnly=false;
-      for(const [index,raw] of rows.entries()){
-        const row=selectedRecord(raw);
-        const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
-        const timestamp=Date.parse(calendarOnly?row.sourceUpdatedAt+'T00:00:00+09:00':row.sourceUpdatedAt);
-        const reason=row.centerGroup!==center?'CENTER_MISMATCH':
-          readField(raw,contract.activeField)!==status?'STATUS_MISMATCH':
-          !Number.isFinite(timestamp)?'INVALID_UPDATED_AT':
-          timestamp>previous?'UNSORTED_UPDATED_AT':seen.has(row.customerCode)?'DUPLICATE_CUSTOMER':null;
-        if(reason)throw Object.assign(failure('NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'),{
-          registryDiagnostic:{center,status,page:1,position:index+1,reason}
-        });
-        seen.add(row.customerCode);
-        previous=timestamp;
-        if(calendarOnly?row.sourceUpdatedAt<lowerDay:timestamp<cutoff)passedCutoff=true;
-        else {
-          dateOnly||=calendarOnly;
-          changes.push(row);
+    const cutoff=Date.parse(since), sizes=maxPages===1?[100]:operatingCodes?[100,400,800,1600]:[100,maxPages*100];
+    let scanned=0,bytesRead=0,requests=0;
+    try {
+      for(const [request,updateSize] of sizes.entries()){
+        // FreshOn sorts equal modification times without a reliable tiebreaker.
+        // Expand page zero rather than stitching independently sorted offsets together.
+        requests++;
+        const {rows,total,bytes}=await readPage(center,status,0,null,0,{updated:true,updateSize});
+        bytesRead+=bytes;
+        if(rows.length!==Math.min(updateSize,total))
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
+        const changes=[], seen=new Set();
+        let previous=Infinity,passedCutoff=false,dateOnly=false;
+        for(const [index,raw] of rows.entries()){
+          const row=selectedRecord(raw);
+          const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
+          const timestamp=Date.parse(calendarOnly?row.sourceUpdatedAt+'T00:00:00+09:00':row.sourceUpdatedAt);
+          const reason=row.centerGroup!==center?'CENTER_MISMATCH':
+            readField(raw,contract.activeField)!==status?'STATUS_MISMATCH':
+            !Number.isFinite(timestamp)?'INVALID_UPDATED_AT':
+            timestamp>previous?'UNSORTED_UPDATED_AT':seen.has(row.customerCode)?'DUPLICATE_CUSTOMER':null;
+          if(reason)throw Object.assign(failure('NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'),{
+            registryDiagnostic:{center,status,page:1,position:index+1,reason}
+          });
+          seen.add(row.customerCode);
+          previous=timestamp;
+          if(calendarOnly?row.sourceUpdatedAt<lowerDay:timestamp<cutoff)passedCutoff=true;
+          else {
+            dateOnly||=calendarOnly;
+            changes.push(row);
+          }
         }
+        scanned+=rows.length;
+        if(passedCutoff||rows.length===total)return {changes,scanned,bytesRead,pages:request+1,boundaryTie:false,...(dateOnly?{dateOnly:true}:{})};
       }
-      scanned+=rows.length;
-      if(passedCutoff||rows.length===total)return {changes,scanned,bytesRead,pages:request+1,boundaryTie:false,...(dateOnly?{dateOnly:true}:{})};
+    } catch(error){
+      if(!operatingCodes||!['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED','NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED',
+        'NATIONAL_REGISTRY_CENTER_INCOMPLETE','NATIONAL_REGISTRY_SOURCE_SIZE'].includes(error.code))throw error;
     }
-    throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
+    if(!operatingCodes)throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
+    const expanded=await verifyOverflowScope(center,status,lowerDay,cutoff,operatingCodes);
+    return {...expanded,scanned:expanded.scanned+scanned,pages:expanded.pages+requests};
   }
 
   return Object.assign(readCenter,{readCustomer,readCustomerLogistics,readScopedCustomer,readUpdatedSince,
@@ -504,11 +549,11 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
   let detailReads=0;
   for(const {center,status,key} of incrementalScopes){
     const saved=Object.hasOwn(completed,key);
-    const scope=saved?completed[key]:await readUpdatedSince(center,status,lowerBound);
+    const scope=saved?completed[key]:await readUpdatedSince(center,status,lowerBound,{operatingCodes});
     if(scope?.boundaryTie===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIED_BOUNDARY');
-    if(!Array.isArray(scope?.changes)||scope.changes.length>400||
-        !Number.isSafeInteger(scope.scanned)||scope.scanned<scope.changes.length||scope.scanned>500||
-        !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>4)
+    if(!Array.isArray(scope?.changes)||scope.changes.length>limit||
+        !Number.isSafeInteger(scope.scanned)||scope.scanned<scope.changes.length||scope.scanned>2*scanLimit+3000||
+        !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>2*Math.ceil(scanLimit/1000)+4)
       throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
     const changes=[];
     for(const value of scope.changes){
@@ -521,7 +566,7 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
         if(saved||!/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt)||!readCustomerLogistics)
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIMESTAMP_UNVERIFIED');
         if(!details.has(row.customerCode)){
-          if(detailReads>=400)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
+          if(detailReads>=limit)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
           details.set(row.customerCode,await readCustomerLogistics(row.customerCode));
           detailReads++;
         }
@@ -673,7 +718,7 @@ export function mergeStageNationalRegistry(previous, incoming, official=[], revi
 }
 
 export async function planDispatchScopedNationalRegistry({dispatch,previousRows,window,currentFixed,previousFixed,
-  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint}) {
+  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint,targetCheckpointInterval=1}) {
   if(!dispatch?.complete||dispatch.verifiedScopes!==270||!hash(dispatch.version)||!Array.isArray(dispatch.rows)||
       dispatch.rows.length>limit||typeof readCustomer!=='function'||window?.state!=='WAITING_RECONCILIATION'||
       !Array.isArray(window.candidates)||!Array.isArray(window.conflictedCodes))
@@ -705,14 +750,14 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
     if(next.baseVehicle!==prior.baseVehicle||next.baseVehicleGroup!==prior.baseVehicleGroup)fixedVehicleChanges.push(code);
     if(JSON.stringify(fixedKeys(next))!==JSON.stringify(fixedKeys(prior)))weekdayChanges.push(code);
   }
-  if(lookup.size>400)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
+  if(lookup.size>limit)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
   const binding=sha(JSON.stringify([dispatch.version,window.checkpoint?.binding,window.upperBound,[...lookup].sort()]));
   let outcomes=targetCheckpoint?.outcomes??{};
   if(targetCheckpoint&&(targetCheckpoint.binding!==binding||!outcomes||Array.isArray(outcomes)||
       typeof outcomes!=='object'||Object.keys(outcomes).some(code=>!lookup.has(code))))
     throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
   const unresolved=new Map();
-  let targetedReads=0;
+  let targetedReads=0, savedTargets=Object.keys(outcomes).length;
   for(const code of lookup){
     const resumed=Object.hasOwn(outcomes,code);
     const row=resumed?outcomes[code]:await readCustomer(code);
@@ -721,9 +766,13 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
       if(row&&row.customerCode!==code)throw failure('NATIONAL_REGISTRY_TARGET_NOT_EXACT');
       if(saveTargetCheckpoint){
         const next={...outcomes,[code]:row?rowOf(row,false,true):null};
-        if(await saveTargetCheckpoint({binding,outcomes:next},Object.keys(outcomes).length)!==true)
-          throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT');
         outcomes=next;
+        const finished=Object.keys(outcomes).length;
+        if(finished===lookup.size||finished-savedTargets>=targetCheckpointInterval){
+          if(await saveTargetCheckpoint({binding,outcomes},savedTargets)!==true)
+            throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT');
+          savedTargets=finished;
+        }
       }
     }
     if(row?.customerCode===code&&offsetTimestamp(row.sourceUpdatedAt)&&Date.parse(row.sourceUpdatedAt)<=Date.parse(window.upperBound))
@@ -808,7 +857,7 @@ async function encode(bytes,key,version) {
   return {version,packed};
 }
 
-async function decode(store, ref) {
+async function decodeRegistryObject(store, ref) {
   const saved=await store.readObject(ref.version);
   if (saved?.version!==ref.version || typeof saved.packed!=='string' || saved.packed.length>maxSealedBytes)
     throw failure('NATIONAL_REGISTRY_STORAGE_OBJECT');
@@ -819,7 +868,11 @@ async function decode(store, ref) {
   decipher.setAuthTag(packed.subarray(-16));
   const bytes=await unzip(Buffer.concat([decipher.update(packed.subarray(12,-16)),decipher.final()]),{maxOutputLength:maxClearBytes});
   if (sha(bytes)!==ref.version) throw failure('NATIONAL_REGISTRY_STORAGE_INTEGRITY');
-  const rows=normalizeRows(JSON.parse(bytes.toString('utf8')),true);
+  return JSON.parse(bytes.toString('utf8'));
+}
+
+async function decode(store,ref) {
+  const rows=normalizeRows(await decodeRegistryObject(store,ref),true);
   if (ref.count!==undefined&&rows.length!==ref.count) throw failure('NATIONAL_REGISTRY_STORAGE_COUNT');
   return rows;
 }
@@ -889,7 +942,7 @@ export async function readStageNationalRegistryCompletion(store,receipt) {
 }
 
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
-  nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
+  prepareIncremental,nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
   const {head,etag}=await readHead(store);
   if (head.lastSuccessAt && kstDay(Date.parse(head.lastSuccessAt))===receipt.date) return {state:'ALREADY_VERIFIED'};
@@ -900,6 +953,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
   if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
   const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{})};
+  if(prepareIncremental&&sameRun&&hash(head.attempt?.progress))attempt.progress=head.attempt.progress;
   try {await store.writeHead({...head,attempt},etag);}
   catch(error) {if(error.code==='FIXED_STORE_CONFLICT') return {state:'BUSY'};throw error;}
   async function finish(next) {
@@ -911,6 +965,30 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
   async function prepareCommit() {
     const official=await readOfficial?.() || [];
     const previous=head.current ? await decode(store,head.current) : official;
+    if(prepareIncremental){
+      if(!head.current||!head.lastSuccessAt)throw failure('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
+      const checkpoint=attempt.progress?await decodeRegistryObject(store,{version:attempt.progress}):null;
+      const next=await prepareIncremental({previous,official,ref:head.current,lowerBound:head.lastSuccessAt,checkpoint,
+        async saveCheckpoint(progress){
+          const bytes=Buffer.from(JSON.stringify(progress)),version=sha(bytes);
+          if(version===attempt.progress)return;
+          try{await store.writeObject(version,await encode(bytes,store.key,version));}
+          catch(error){if(error.code!=='FIXED_STORE_CONFLICT')throw error;}
+          await decodeRegistryObject(store,{version});
+          await finish({attempt:{...attempt,progress:version}});
+          attempt.progress=version;
+        }});
+      if(next?.state!=='SCOPED_COMPARISON_READY')throw failure('NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
+      const rows=normalizeRows(next.rows,true);
+      assertStageNationalRegistryDelta(previous,rows);
+      const text=JSON.stringify(rows),version=sha(text),checkedAt=new Date(now()).toISOString();
+      const unchanged=head.current.version===version;
+      return {current:unchanged?head.current:{version,count:rows.length,checkedAt},checkedAt,unchanged,
+        bytes:unchanged?null:Buffer.from(text),count:rows.length,counts:next.counts,
+        changes:{sourceUpdates:next.sourceUpdates,targetedReads:next.targetedReads,scanned:next.scanned,pages:next.pages},
+        ...(includeCodes&&{activeCodes:rows.filter(row=>row.lifecycle==='ACTIVE').map(row=>row.customerCode),
+          retiredCodes:rows.filter(row=>row.lifecycle==='DELETED').map(row=>row.customerCode)})};
+    }
     const source=prepareSource?await prepareSource(previous,head.current):{readCenter};
     const observed=await collectStageNationalRegistry(source.readCenter);
     let accepted=observed.rows, withheld=new Set();
@@ -966,7 +1044,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       release();
     }
     await finish({current,previous:unchanged?head.previous:head.current,
-      attempt:{...attempt,state:'VERIFIED'},lastSuccessAt:checkedAt,lastError:null});
+      attempt:{id:attempt.id,at:attempt.at,state:'VERIFIED',...(attempt.nationalRetry&&{nationalRetry:true})},lastSuccessAt:checkedAt,lastError:null});
     const committed=(await readHead(store)).head;
     if (committed.current?.version!==current.version || committed.attempt?.id!==receipt.runId ||
         committed.lastSuccessAt!==checkedAt) throw failure('NATIONAL_REGISTRY_STORAGE_READBACK');

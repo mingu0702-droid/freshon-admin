@@ -140,7 +140,7 @@ test('collector serves no staff route and preserves the full signed morning and 
   }
   const daily=files.get('fixed-master-daily-v1/primary-jobs-'+date+'.json').value;
   assert.equal(daily.receipt.runId,receipt.runId);
-  assert.deepEqual(daily.jobs.map(job=>job.kind),['fixed','recent','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
+  assert.deepEqual(daily.jobs.map(job=>job.kind),['recent','fixed','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
   at=Date.parse(date+'T20:40:00+09:00');
   const evening=sign(at,true);
   const response=await post(OPSMAP_WMS_NIGHT_SCHEDULED_ROUTE,evening);
@@ -422,6 +422,6 @@ test('signed morning receipt preempts coordinate background without changing the
   assert.equal(response.status,202);
   assert.equal((await finished)[0].reason,'OFFICIAL_WORK');
   const queued=files.get('fixed-master-daily-v1/primary-jobs-'+date+'.json').value;
-  assert.deepEqual(queued.jobs.map(job=>job.kind),['fixed','recent','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
+  assert.deepEqual(queued.jobs.map(job=>job.kind),['recent','fixed','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
   assert.equal(children.length,1);
 });

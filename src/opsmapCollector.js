@@ -4,9 +4,9 @@ import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun
 import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
 import {createStageWmsReleaseStore} from './stageWmsExportIndex.js';
 import {opsmapPrimaryCollector,primaryScheduledArchiveEnv} from './stageScope.js';
-import {stageFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
-import {createStageNationalRegistryReader,createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
-import {createStageStaffRegistryAsset} from './stageStaffRegistryAsset.js';
+import {stageDispatchFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
+import {createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
+import {createNightDispatchOperatingReader,createStageNightDispatchArchive} from './stageNightDispatchArchive.js';
 import {createCoordinateRecoveryPriority} from './opsmapCoordinateRecoveryPriority.js';
 
 const requiredApprovals=[
@@ -58,6 +58,7 @@ export function createOpsmapCollectorApp({
   const nationalStore=createStageNationalRegistryStorage({env:archive,fetchImpl,now});
   if(!nationalStore)throw Error('OPSMAP_COLLECTOR_REGISTRY_CONFIG');
   const activeRegistry=readRegistry({env:archive,fetchImpl});
+  const readDispatch=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env:archive,fetchImpl,now}),now});
   const app=express();
   let dailyQueue,scheduled;
   const recovery=createCoordinateRecoveryPriority({env:archive,launch,measureMemory,now,log});
@@ -80,12 +81,10 @@ export function createOpsmapCollectorApp({
     readNationalCompletion:receipt=>readStageNationalRegistryCompletion(nationalStore,receipt),
     readNationalScope:async()=>stageNationalRegistryScope(await activeRegistry()),
     readFixedScope:async()=>{
-      const staff=createStageStaffRegistryAsset({env:archive,fetchImpl,now,coordinateManifest:null});
-      if(!staff)return null;
+      if(!readDispatch)return null;
+      const dispatch=await readDispatch();
       const active=await activeRegistry();
-      const additional=await staff.read();
-      const published=await createStageNationalRegistryReader({store:nationalStore,now}).read();
-      return stageFixedMasterScope(active,additional,published);
+      return stageDispatchFixedMasterScope(active,dispatch);
     }});
   return app;
 }

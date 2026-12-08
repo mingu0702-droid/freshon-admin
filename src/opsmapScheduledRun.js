@@ -184,9 +184,9 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_ORDERS_APPROVED==='1'?['recent-orders']:[]),
     ...(env.OPSMAP_STAGE_RECENT_OPERATIONS_AUTO_REPAIR_APPROVED==='1'?['recent-repair']:[])
   ]:[];
-  // The published fixed roster gates dispatch overlaps. On the primary
-  // instance, give its worker the memory available before the recent scan.
-  const primaryFixed=fixedJob&&opsmapArchiveSite(env)==='primary';
+  // The collector needs the official dispatch archive before selecting fixed-master customers.
+  // Preserve the existing priority on other deployment paths.
+  const primaryFixed=fixedJob&&opsmapArchiveSite(env)==='primary'&&!requiredDailyJobs;
   const jobPlan=[...(fullJob?['generation']:[]),...(primaryFixed?['fixed']:[]),...(recentJob?['recent']:[]),
     ...(fixedJob&&!primaryFixed?['fixed']:[]),...(nationalJob?['national']:[]),
     ...(wmsPublish?['wms']:[]),

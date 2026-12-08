@@ -63,6 +63,13 @@ function validateFixedMasterScope(scope) {
   return {generation, ledgerSha256, codes};
 }
 
+export function stageDispatchFixedMasterScope(active, dispatch) {
+  if(!hash.test(active?.ledger?.sha256||'')||dispatch?.complete!==true||
+      dispatch.verifiedScopes!==270||!hash.test(dispatch.version||'')||!Array.isArray(dispatch.rows))return null;
+  return validateFixedMasterScope({generation:dispatch.version,ledgerSha256:active.ledger.sha256,
+    codes:dispatch.rows.map(([code])=>code).sort()});
+}
+
 export function stageFixedMasterScope(active, additionalRegistry, nationalRegistry) {
   if (active?.expiresAt !== Infinity || !(active.registry instanceof Map) ||
       active.registry.size !== active.counts?.registered) return null;

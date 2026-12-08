@@ -17,7 +17,10 @@ const checkpointRetry=new Set(['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIX
 const registryCountDrift='NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT';
 // Recover the already-signed incident once. New jobs retry only an observed count change.
 const registryIncidentDate='2026-12-03';
-export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||
+const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
+  'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
+  'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
+export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE';
 const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_JOBS_MEMORY_GUARD',
   'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_UNEXPLAINED_SIGKILL','OPSMAP_WORKER_HEAP_EXHAUSTED',
@@ -194,7 +197,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
   function nextAttempt(job,reason,expiresAt) {
     const retryAt=now()+retryDelayMs;
     const eligible=recentKinds.includes(job.kind)&&recentRetry.has(reason)||
-      job.kind==='national'&&reason===registryCountDrift||
+      job.kind==='national'&&(reason===registryCountDrift||incrementalRegistryRetry.has(reason))||
       recoverInterruptedJobs&&reason==='OPSMAP_JOBS_WORKER_LOST'&&recoverableWorkerLoss.has(job.kind);
     return eligible&&(job.attempts??1)<2&&retryAt<expiresAt?retryAt:null;
   }
