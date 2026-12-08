@@ -143,7 +143,8 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   ]};
   let dayReads=0;
   let prepared={generation,readNearbyDay:async date=>{assert.equal(date,'2026-11-11');dayReads++;return null;}};
-  let prechecks=0, providerCalls=0, invalidateProvider=false, alternate=false, currentMaster=master, cold=false;
+  let prechecks=0, providerCalls=0, registryReads=0, invalidateProvider=false;
+  let alternate=false, currentMaster=master, cold=false, changeRegistryOnLookup=false;
   const requireStaff=(req,res,next)=>{
     if(req.get('X-Test-Staff')!=='ok')return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
     res.locals.staffSession={key:'local-test-only'};
@@ -153,7 +154,7 @@ test('single Stage evidence resolves only an approved unmatched address and leav
     validation:{active:()=>prepared,addressGenerationError:(value,current)=>value===current?.generation?null:'STAGE_BATCH_GENERATION_CHANGED'},
     useCurrentAddressRegistry:true,
     readReadySnapshot:()=>cold?null:snapshot,readSnapshot:async()=>{assert(!cold);return snapshot;},
-    readAddressMaster:async()=>master,readReadyAddressMaster:()=>currentMaster,
+    readAddressMaster:async()=>{registryReads++;return currentMaster=master;},readReadyAddressMaster:()=>currentMaster,
     readOfficialIndex:()=>({lookup:q=>q===address?point:null}),
     externalAddressLookup:{
       async prepareReservation(){prechecks++;},
@@ -163,6 +164,7 @@ test('single Stage evidence resolves only an approved unmatched address and leav
         providerCalls++;
         if(invalidateProvider)prepared={generation:'b'.repeat(64)};
         assertCurrent();
+        if(changeRegistryOnLookup)currentMaster={...master,ref:{version:'d'.repeat(64)}};
         return {ledgerReservationMs:5,providerDurationMs:20,githubRequests:{reads:0,writes:1},
           data:{documents:[{x:'127.07',y:'37.15',road_address:{address_name:address+'-2'},
             ...(alternate&&{address:{address_name:lot}})}],exact:true,resolution:{kind:'EXACT'}}};
@@ -211,16 +213,19 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   const aliased=(await (await request([[address+'-2']],'resolve')).json()).data[0];
   assert.equal(aliased.registeredMatch.complete,true);
   assert.deepEqual(aliased.registeredMatch.rows.map(row=>row.customerCode),['S12345']);
-  currentMaster={...master,ref:{version:'d'.repeat(64)}};
+  assert.equal(registryReads,0);
+  changeRegistryOnLookup=true;
   const changed=(await (await request([[address+'-2']],'resolve')).json()).data[0];
   assert.equal(changed.registeredMatch,undefined);
-  currentMaster=master;
+  changeRegistryOnLookup=false;
+  currentMaster=null;
   cold=true;
   const initial=await request([[address+'-2']],'resolve',{},null);
   assert.equal(initial.status,200);
   const initialPayload=await initial.json();
   assert.equal(initialPayload.generation,null);
   assert.deepEqual(initialPayload.data[0].registeredMatch.rows.map(row=>row.customerCode),['S12345']);
+  assert.equal(registryReads,1);
   cold=false;
   invalidateProvider=true;
   const expired=await request([[address+'-2']],'resolve');

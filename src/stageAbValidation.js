@@ -487,17 +487,13 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const loaded=generation!==null||currentLookup ? prepared?.scheduled?.snapshot||readReadySnapshot?.() : null;
         const immediate=loaded?.sourceGeneration===generation&&Array.isArray(loaded?.rows);
         const prepareIndexes=!includeCustomers&&rows.some(row=>row.some(query=>!/^[A-Z]\d{1,20}$/i.test(query)));
-        // The in-memory snapshot index can be ready while the current
-        // registration archive is being checked. Match only after both are ready.
         const savedIndex=immediate&&prepareIndexes?preparePreservedAddressIndex(loaded):null;
         void savedIndex?.catch(()=>{}); // The request handles this after the current generation check.
-        // Prepare the verified rows while confirming the current head. A
-        // different version still gets its own index before matching.
-        const readyMaster=prepareIndexes?readReadyAddressMaster?.():null;
-        const readyMasterIndex=readyMaster?prepareStageAddressMasterIndex(readyMaster):null;
-        void readyMasterIndex?.catch(()=>{});
+        // Use the verified registry for this request. Its refresh runs outside search.
+        const readyMaster=readReadyAddressMaster?.();
         const [saved,master]=await Promise.all([
-          immediate||currentLookup?loaded:readSnapshot(),Promise.resolve().then(()=>readAddressMaster?.()).catch(()=>null)
+          immediate||currentLookup?loaded:readSnapshot(),
+          readyMaster?.lastSuccessAt?readyMaster:Promise.resolve().then(()=>readAddressMaster?.()).catch(()=>null)
         ]);
         const changed=validation.addressGenerationError(generation,validation.active());
         if(!currentLookup&&(changed||validation.active()!==prepared||generation!==null&&saved?.sourceGeneration!==generation)){
@@ -517,7 +513,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const preparing=performance.now();
         if(prepareIndexes)await Promise.all([
           savedIndex??preparePreservedAddressIndex(saved),
-          readyMasterIndex&&readyMaster.rows===master?.rows?readyMasterIndex:prepareStageAddressMasterIndex(master)
+          prepareStageAddressMasterIndex(master)
         ]);
         if(res.destroyed||res.writableEnded)return;
         const matching=performance.now();

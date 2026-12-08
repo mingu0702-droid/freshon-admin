@@ -576,7 +576,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       }
       void Promise.resolve(refreshBaseline()).then(auditRegionalCoordinates);
       void refreshScheduled();
-      void coordinateRegistry?.refresh?.();
+      // Refresh the registry head on the existing poll so staff search can use verified rows in memory.
+      if(primary)void coordinateRegistry?.read().catch(()=>{});
+      else void coordinateRegistry?.refresh?.();
       auditRegionalCoordinates();
     };
     refresh();
@@ -895,7 +897,11 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       manual.mount(binding);
       photos.mount(binding);
       mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,
-        readKeywordRegistry:primary?async()=>({registry:await coordinateRegistry?.read(),snapshot:selectSnapshot(snapshot)}):undefined,
+        readKeywordRegistry:primary?async()=>{
+          const ready=coordinateRegistry?.lastVerified();
+          const registry=ready?.lastSuccessAt?ready:await coordinateRegistry?.read();
+          return {registry,snapshot:selectSnapshot(snapshot)};
+        }:undefined,
         searchMaster:(q,options)=>callHub('customerSearch',{q,limit:50},{...options,useCache:false,privateRead:true,maxResponseBytes:65536})});
       const snapshotTransfer=createSnapshotTransfer();
       router.get('/api/map-phase2b/preview/snapshot',requireStageRead,async(req,res)=>{
