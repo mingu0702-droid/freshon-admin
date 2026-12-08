@@ -4389,7 +4389,7 @@
         const refreshed=snapshotMeta?.sourceGeneration??null;
         if(active()&&refreshed&&refreshed!==generation){
           generation=refreshed;
-          ({reply,error}=await resolveEvidence(generation));
+          ({reply,error}=await resolveEvidence(generation,combinedExternal?'resolve':undefined));
         }
       }else if(active()&&!external&&NewAreaRequests.storedAddressUnavailable(error)&&generation===(snapshotMeta?.sourceGeneration??null)){
         ({reply,error}=await resolveEvidence(generation));
