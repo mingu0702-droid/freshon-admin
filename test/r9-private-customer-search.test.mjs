@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import fs from 'node:fs';import crypto from 'node:crypto';
 import express from 'express';
-import {mountPrivateCustomerSearch,preparePreservedAddressIndex,searchCustomerSummaries,searchPreservedRegistry,verifiedKeywordCustomerCodes} from '../src/privateCustomerSearch.js';
+import {mountPrivateCustomerSearch,preparePreservedAddressIndex,searchCustomerSummaries,searchPreservedRegistry,targetedRegisteredCustomers,verifiedKeywordCustomerCodes} from '../src/privateCustomerSearch.js';
 
 test('a scoped keyword proof includes verified names and preserved address aliases without leaking rows',()=>{
  const version='a'.repeat(64);
@@ -96,4 +96,42 @@ test('one-address lookup returns the same identities and points before the full 
  assert.equal(cold[0].status,'STORED');
  await preparePreservedAddressIndex(saved);
  assert.deepEqual(resolvePreservedAddressBatch(input,saved,null,{includeCustomers:true}),cold);
+});
+
+
+test('targeted registration preserves exact ambiguity, verifies address version and omits unrelated/sensitive rows', async()=>{
+ const version='a'.repeat(64), currentHash='b'.repeat(64), point={lat:37.1,lng:127.1};
+ const active=(customerCode,address)=>({customerCode,basicAddress:address,customerName:'합성 '+customerCode,
+   lifecycle:'ACTIVE',centerGroup:'osan',addressHash:currentHash,accessMemo:'DO_NOT_RETURN'});
+ const same='경기 오산시 경기대로 10';
+ const registry={ref:{version},lastSuccessAt:now,rows:[
+  {...active('S16001',same),verifiedLocation:{...point,addressHash:currentHash}},
+  {...active('S16002',same),verifiedLocation:{...point,addressHash:'e'.repeat(64)}},
+  {...active('S16003',same),lifecycle:'DELETED'},
+  active('S16004','경기 오산시 경기대로 100') ]};
+ const snapshot={rows:[{customerCode:'S16003',address:same},{customerCode:'S16005',address:'경기 오산시 경기대로 11',password:'DO_NOT_RETURN'}]};
+ const request={groups:[[same],['S16002'],['S16003'],['경기 오산시 경기대로 11'],['경기 오산시 경기대로 1']]};
+ const data=targetedRegisteredCustomers(request,registry,snapshot,version);
+ assert.deepEqual(data.groups.map(g=>g.rows.map(r=>r.customerCode)),
+  [['S16001','S16002'],['S16002'],[],['S16005'],[]]);
+ assert.equal(data.groups[0].rows[0].lat,point.lat);
+ assert.equal(data.groups[0].rows[1].lat,undefined);
+ assert(!JSON.stringify(data).includes('DO_NOT_RETURN'));
+ assert.equal(targetedRegisteredCustomers(request,registry,snapshot,'c'.repeat(64)),null);
+
+ const app=express();let reads=0;
+ mountPrivateCustomerSearch({app,requireStaff:(req,res,next)=>req.get('x-test-staff')==='1'?next():res.sendStatus(401),
+  readKeywordRegistry:async()=>{reads++;return {registry,snapshot};}});
+ const server=app.listen(0,'127.0.0.1');
+ try {
+  if(!server.listening)await new Promise(resolve=>server.once('listening',resolve));
+  const url='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/customer-search/targeted';
+  const headers={'Content-Type':'application/json','x-map-known-registry':version};
+  assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(request)})).status,401);
+  assert.equal(reads,0);
+  const reply=await fetch(url,{method:'POST',headers:{...headers,'x-test-staff':'1'},body:JSON.stringify(request)});
+  assert.equal(reply.status,200);
+  assert.deepEqual((await reply.json()).data,data);
+  assert.equal(reads,1);
+ }finally{await new Promise(resolve=>server.close(resolve));}
 });

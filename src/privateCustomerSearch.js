@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import express from 'express';
 import {createPrivateDetailReadScope} from './opsmap-abc/privateDetailRequest.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {officialAddressKey} from './opsmapOfficialAddressLookup.js';
@@ -228,7 +229,64 @@ export function verifiedKeywordCustomerCodes(query,registry,snapshot,version){
  return {version,customerCodes:[...matches]};
 }
 
+const sensitiveText=/비밀번호|보안키|bearer\s|(?:01[016789])[- ]?\d{3,4}[- ]?\d{4}/i;
+
+export function targetedRegisteredCustomers(request,registry,snapshot,version) {
+ if(registry?.ref?.version!==version||!/^[a-f0-9]{64}$/.test(version??'')||
+    !registry.lastSuccessAt||!Array.isArray(registry.rows)||registry.rows.length>30000||
+    !Array.isArray(snapshot?.rows)||snapshot.rows.length>30000)return null;
+ const master=stageMasterSnapshot(registry);
+ if(!Array.isArray(request?.groups)||!request.groups.length||request.groups.length>100)return null;
+ const match=query=>{
+  const value=query.trim();
+  const active=preservedMatches(value,master.snapshot).matches;
+  const historical=preservedMatches(value,snapshot).matches.filter(row=>!master.registered.has(row.customerCode));
+  return [...active,...historical].map(row=>row.customerCode);
+ };
+ const rowsFor=codes=>[...new Set(codes)].flatMap(customerCode=>{
+  const current=master.registered.get(customerCode);
+  if(current?.lifecycle==='DELETED')return [];
+  if(current?.lifecycle==='ACTIVE'){
+   const address=current.basicAddress;
+   if(typeof address!=='string'||!address.trim()||sensitiveText.test(address))return [];
+   const coordinates=current.verifiedLocation?.addressHash===current.addressHash?safePoint(current.verifiedLocation):null;
+   return [{customerCode,customerName:sensitiveText.test(current.customerName??'')?customerCode:current.customerName,
+     address,addressHash:current.addressHash,centerGroup:current.centerGroup,nationalRegistry:true,
+     ...(coordinates&&{...coordinates,coordinateStatus:'CONFIRMED',coordinateSource:'STAGE_REGISTERED_OFFICIAL'})}];
+  }
+  const rows=snapshotIndex(snapshot).byCode.get(customerCode)??[];
+  if(rows.length!==1)return [];
+  const row=rows[0];
+  const address=row.address||row.customerAddress||row.basicAddress;
+  if(row.customerLifecycle==='DELETED'||row.customerRegistryStatus==='DELETED'||row.deliveryOnly||row.raw?.deliveryOnly||
+      typeof address!=='string'||!address.trim()||sensitiveText.test(address))return [];
+  return [{...projection(row),address}];
+ });
+ const groups=[];
+ for(const queries of request.groups){
+  if(!Array.isArray(queries)||!queries.length||queries.length>6||
+     queries.some(query=>typeof query!=='string'||!query.trim()||query.length>200))return null;
+  const hits=[...new Set(queries.flatMap(match))];
+  const rows=rowsFor(hits.slice(0,50));
+  groups.push({complete:rows.length===hits.length,rows});
+ }
+ return {version,groups};
+}
+
 export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry}){
+ if(readKeywordRegistry)app.post('/api/map-phase2b/private/customer-search/targeted',requireStaff,
+  express.json({limit:'128kb'}),async(req,res)=>{
+   res.set('Cache-Control','private, no-store');
+   const scope=createPrivateDetailReadScope(req,res,{deadline:Date.now()+17000});
+   try{
+    const {registry,snapshot}=await readKeywordRegistry();
+    const data=targetedRegisteredCustomers(req.body,registry,snapshot,req.get('x-map-known-registry'));
+    if(scope.canRespond())await requireStaff(req,res,()=>scope.canRespond()&&(data?
+      res.json({ok:true,data}):res.status(409).json({error:'TARGETED_REGISTRY_UNAVAILABLE'})));
+   }catch{
+    if(scope.canRespond())res.status(503).json({error:'TARGETED_REGISTRY_UNAVAILABLE'});
+   }finally{scope.dispose();}
+  });
  app.get('/api/map-phase2b/private/customer-search',requireStaff,async(req,res)=>{
   res.set('Cache-Control','private, no-store');let query;
   try{query=decodeURIComponent(req.get('x-map-customer-query')||'').normalize('NFKC').trim();}catch{return res.status(400).json({error:'INVALID_QUERY'});}
@@ -237,7 +295,12 @@ export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,search
   try{
    if(readKeywordRegistry&&req.get('x-map-search-scope')==='verified-keyword'){
     const {registry,snapshot}=await readKeywordRegistry();
-    const result=verifiedKeywordCustomerCodes(query,registry,snapshot,req.get('x-map-known-registry'));
+    const version=req.get('x-map-known-registry');
+    const result=verifiedKeywordCustomerCodes(query,registry,snapshot,version);
+    if(result&&req.get('x-map-customer-rows')==='1'&&result.customerCodes.length){
+      const targets=targetedRegisteredCustomers({groups:result.customerCodes.map(code=>[code])},registry,snapshot,version);
+      if(targets)result.rows=targets.groups.flatMap(group=>group.rows);
+    }
     if(!scope.canRespond())return;
     return await requireStaff(req,res,()=>scope.canRespond()&&(result?
       res.json({ok:true,data:result}):res.status(409).json({error:'KEYWORD_REGISTRY_UNAVAILABLE'})));
