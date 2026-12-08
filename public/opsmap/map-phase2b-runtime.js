@@ -2672,7 +2672,21 @@
     return new basePinOverlayClass(options);
   }
 
+  let showNetworkPlus = false;
+  let networkPlusCache;
+  const isNetworkPlus = row => /^N\+/i.test(String(row?.customerName || '').normalize('NFKC').trim());
+
+  function networkPlusRows() {
+    const source = nightOperatingRows(allStores);
+    if(networkPlusCache?.source !== source){
+      const unique = new Map(source.filter(isNetworkPlus).map(row=>[row.customerCode,row]));
+      networkPlusCache = {source, rows:[...unique.values()]};
+    }
+    return networkPlusCache.rows;
+  }
+
   function buildMapPinIndex(rows, assignmentMode) {
+    if(state.mode === 'BASE_60D' && !showNetworkPlus) rows = rows.filter(row=>!isNetworkPlus(row));
     if (assignmentMode !== 'BASE_60D') return MapPeriodUi.spatialIndex(rows);
     if(usesNightDispatchOperating()&&usesRecentOperations())return MapPeriodUi.spatialIndex(rows.filter(hasVerifiedStageStorePoint));
     const verifiedStage = hasVerifiedStageLocations();
@@ -4987,15 +5001,24 @@
       const nearby=usesNightDispatchOperating()&&searchNeighborhood&&periodVehicleScope==='all'
         ?nearbyVerifiedStores(searchNeighborhood.point,newAreaLocations().locationIndex):[];
       const matchingNew=new Set(nearby.filter(row=>optionalNewVehicle(row.baseVehicle||row.vehicle)).map(row=>row.customerCode));
-      const projectionKey=[...enabled].join(',')+'|'+[...matchingNew].sort().join(',');
-      if(usesNightDispatchOperating()&&operatingMapProjection?.source===candidates&&operatingMapProjection.key===projectionKey)
+      const plus = showNetworkPlus ? networkPlusRows() : null;
+      const center = searchNeighborhood?.center ?? state.centerFilter;
+      const projectionKey=[...enabled].join(',')+'|'+[...matchingNew].sort().join(',')+'|'+center;
+      if(usesNightDispatchOperating()&&operatingMapProjection?.source===candidates&&operatingMapProjection.plus===plus&&operatingMapProjection.key===projectionKey)
         stores=operatingMapProjection.rows;
       else {
-        stores=candidates.filter(row=>mapShowsNewVehicle(row,enabled)||matchingNew.has(row.customerCode))
-          .map(row=>({...row,color:vehicleColor(row.vehicle)}));
-        if(usesNightDispatchOperating())operatingMapProjection={source:candidates,key:projectionKey,rows:stores};
+        stores=candidates.filter(row=>!isNetworkPlus(row)&&(mapShowsNewVehicle(row,enabled)||matchingNew.has(row.customerCode)));
+        const verifiedStage = hasVerifiedStageLocations();
+        if(plus) stores.push(...plus.filter(row=>!center||registrationCenter(row,verifiedStage)===center));
+        stores=stores.map(row=>({...row,color:vehicleColor(row.vehicle)}));
+        if(usesNightDispatchOperating())operatingMapProjection={source:candidates,plus,key:projectionKey,rows:stores};
       }
     }
+    const networkControl = $('#networkPlusToggle');
+    networkControl.hidden = daily;
+    networkControl.disabled = !recentOperationsReport;
+    networkControl.textContent = !daily && recentOperationsReport ? 'N+ (' + networkPlusRows().length + ')' : 'N+';
+    networkControl.setAttribute('aria-pressed', String(showNetworkPlus));
     stores.forEach(row=>{if(!daily||!archivedDatedAssignments(dailyMeta)){window.MapManualPins?.apply(row);liveAddressLocations?.apply(row);}});
     renderStops(stores,{numbered:daily,vehicles:selected,viewportOnly});
     if(daily){drawRoute();void loadDailyCompletionEvidence();}
@@ -7188,6 +7211,21 @@
     catch (error) { $('#manualStatus').textContent = error.message; }
   }
   initVehicles();
+  const networkPlusToggle = document.createElement('button');
+  networkPlusToggle.id = 'networkPlusToggle';
+  networkPlusToggle.type = 'button';
+  networkPlusToggle.className = 'mapControl';
+  networkPlusToggle.textContent = 'N+';
+  networkPlusToggle.disabled = true;
+  networkPlusToggle.setAttribute('aria-pressed','false');
+  networkPlusToggle.onclick = () => {
+    showNetworkPlus = !showNetworkPlus;
+    if(!showNetworkPlus && isNetworkPlus(state.selected) &&
+       state.selected.customerCode !== recentOperationsSearchCode) clearSelection({preserveSearch:true});
+    state.fitRequested = false;
+    void loadBaseMap({viewportOnly:true});
+  };
+  $('#mapReset').before(networkPlusToggle);
   const freshnessFields=document.createElement('div');
   freshnessFields.innerHTML='<div id="packageReadState" role="status"></div>';
   $('#leftPanel .fresh').append(freshnessFields);

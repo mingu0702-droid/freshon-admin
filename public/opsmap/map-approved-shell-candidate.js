@@ -173,7 +173,7 @@
   const readout=document.createElement('div');readout.id='mapTopReadout';readout.append(context);
   const controls=document.createElement('div');controls.id='mapTopControls';controls.className='row';
   const mapReset=$('#mapReset');mapReset.addEventListener('click',()=>queueMicrotask(syncCenterButtons));
-  controls.append(centers,mapReset);mapTop.append(readout,controls);maparea.append(mapTop);
+  controls.append(centers,$('#networkPlusToggle'),mapReset);mapTop.append(readout,controls);maparea.append(mapTop);
   const toolbarSize=new ResizeObserver(([entry])=>maparea.style.setProperty('--map-toolbar-height',`${entry.contentRect.height}px`));
   toolbarSize.observe(mapTop);
   window.addEventListener('pagehide',event=>{if(!event.persisted)toolbarSize.disconnect();},{once:true});
