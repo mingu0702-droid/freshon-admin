@@ -447,10 +447,64 @@ test('update-window reads keep the cutoff inclusive and reject an unproven page 
   assert.equal(result.changes.length,101);
   assert.equal(result.changes.at(-1).sourceUpdatedAt,cutoff);
   assert.equal(result.scanned,102);
+  assert.equal(result.boundaryTie,true);
   await assert.rejects(read.readUpdatedSince('osan','Y',cutoff,{maxPages:1}),
     {code:'NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE'});
   tail=[raw(100,'2026-12-08 12:00:01'),tail[1]];
   await assert.rejects(read.readUpdatedSince('osan','Y',cutoff),{code:'NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'});
   tail=[raw(0,'2026-12-08 12:00:00'),tail[1]];
   await assert.rejects(read.readUpdatedSince('osan','Y',cutoff),{code:'NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'});
+});
+
+test('an incremental checkpoint resumes incomplete center and lifecycle scopes without advancing the publication',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const requested=[];
+  let checkpoint, fail=true, saves=0;
+  const values={
+    '011:Y':[
+      ['S50001','2026-12-08 12:02:00'],
+      ['S50003','2026-12-08 12:01:00'],
+      ['S50004','2026-12-08 11:59:59']
+    ],
+    '011:N':[
+      ['S50002','2026-12-08 12:00:30']
+    ],
+    '012:Y':[
+      ['S50002','2026-12-08 12:00:55'],
+      ['S50003','2026-12-08 12:01:00']
+    ],
+    '013:N':[
+      ['S50005','2026-12-08 12:00:00']
+    ]
+  };
+  // Serve a conflicting equal timestamp for S50003 across different centers.
+  values['012:Y'].reverse();
+  const read=createStageNationalRegistrationSource({env,fetchImpl:async(_url,options)=>{
+    const params=new URLSearchParams(options.body);
+    const logCd=params.get('logCd'), useYn=params.get('useYn'), scope=logCd+':'+useYn;
+    requested.push(scope);
+    if(fail&&scope==='012:Y')throw Error('FIXTURE_INTERRUPTION');
+    const rows=(values[scope]??[]).map(([estCd,updateDate])=>({estCd,updateDate,logCd,useYn,estName:'합성 매장',
+      address:'경기 합성시 합성로 10',zipCode:'012-34'}));
+    return Response.json({totalCnt:rows.length,data:rows});
+  }});
+  const window={lowerBound:'2026-12-08T12:00:00+09:00',upperBound:'2026-12-08T12:01:00+09:00',
+    baseRegistryVersion:'f'.repeat(64),dispatchVersion:'a'.repeat(64),
+    operatingCodes:new Set(['S50001','S50002','S50003','S50004','S50005']),
+    async saveCheckpoint(next,expectedScopes){assert.equal(expectedScopes,saves++);checkpoint=structuredClone(next);return true;}};
+  await assert.rejects(read.readIncrementalWindow(window),/FIXTURE_INTERRUPTION/);
+  assert.equal(saves,2);
+  fail=false;
+  const result=await read.readIncrementalWindow({...window,checkpoint});
+  assert.deepEqual(requested,['011:Y','011:N','012:Y','012:Y','012:N','013:Y','013:N']);
+  assert.equal(result.state,'WAITING_RECONCILIATION');
+  assert.deepEqual(result.conflictedCodes,['S50003']);
+  assert.deepEqual(result.candidates.map(r=>[r.customerCode,r.centerGroup,r.lifecycle]),
+    [['S50002','yeongnam','ACTIVE'],['S50005','honam','DELETED']]);
+  await assert.rejects(read.readIncrementalWindow({...window,checkpoint,operatingCodes:new Set(['S50005'])}),
+    {code:'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT'});
+  await assert.rejects(read.readIncrementalWindow({...window,saveCheckpoint:async()=>false}),
+    {code:'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT'});
 });

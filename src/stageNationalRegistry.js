@@ -394,15 +394,16 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         !/(?:Z|[+-]\d{2}:\d{2})$/.test(since)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>12)
       throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
     const cutoff=Date.parse(since), changes=[], seen=new Set();
-    let previous=Infinity,expectedTotal,scanned=0;
+    let previous=Infinity,expectedTotal,scanned=0,boundaryTie=false;
     for(let page=0;page<maxPages;page++){
       const {rows,total}=await readPage(center,status,page,expectedTotal,scanned,{updated:true});
       expectedTotal??=total;
       if(total!==expectedTotal||rows.length!==Math.min(100,total-scanned))
         throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
       let passedCutoff=false;
-      for(const raw of rows){
+      for(const [index,raw] of rows.entries()){
         const row=selectedRecord(raw), timestamp=Date.parse(row.sourceUpdatedAt);
+        if(page>0&&index===0&&timestamp===previous&&timestamp>=cutoff)boundaryTie=true;
         if(row.centerGroup!==center||readField(raw,contract.activeField)!==status||
             !Number.isFinite(timestamp)||timestamp>previous||seen.has(row.customerCode))
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED');
@@ -412,12 +413,64 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         else changes.push(row);
       }
       scanned+=rows.length;
-      if(passedCutoff||scanned===total)return {changes,scanned,pages:page+1};
+      if(passedCutoff||scanned===total)return {changes,scanned,pages:page+1,boundaryTie};
     }
     throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
   }
 
-  return Object.assign(readCenter,{readCustomer,readUpdatedSince});
+  return Object.assign(readCenter,{readCustomer,readUpdatedSince,
+    readIncrementalWindow:options=>stageNationalRegistrationIncrementalWindow({...options,readUpdatedSince})});
+}
+
+const incrementalScopes=SYNC_CENTERS.flatMap(center=>['Y','N'].map(status=>({center,status,key:center+':'+status})));
+const offsetTimestamp=value=>time(value)&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value);
+
+async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, lowerBound, upperBound, baseRegistryVersion,
+  dispatchVersion, operatingCodes, checkpoint, saveCheckpoint}) {
+  if(!offsetTimestamp(lowerBound)||!offsetTimestamp(upperBound)||Date.parse(lowerBound)>=Date.parse(upperBound)||
+      !hash(baseRegistryVersion)||!hash(dispatchVersion)||!(operatingCodes instanceof Set)||operatingCodes.size>limit||
+      typeof saveCheckpoint!=='function')throw failure('NATIONAL_REGISTRY_INCREMENTAL_SCOPE');
+  const lower=Date.parse(lowerBound),upper=Date.parse(upperBound);
+  const binding=sha(JSON.stringify([lowerBound,upperBound,baseRegistryVersion,dispatchVersion,[...operatingCodes].sort()]));
+  let completed=checkpoint?.completed??{};
+  if(checkpoint&&(checkpoint.binding!==binding||!completed||typeof completed!=='object'||Array.isArray(completed)||
+      Object.keys(completed).some(key=>!incrementalScopes.some(scope=>scope.key===key))))
+    throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+  const accepted=new Map(),conflicts=new Set();
+  for(const {center,status,key} of incrementalScopes){
+    const saved=Object.hasOwn(completed,key);
+    const scope=saved?completed[key]:await readUpdatedSince(center,status,lowerBound);
+    if(scope?.boundaryTie===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIED_BOUNDARY');
+    if(!Array.isArray(scope?.changes)||scope.changes.length>400||
+        !Number.isSafeInteger(scope.scanned)||scope.scanned<scope.changes.length||scope.scanned>400||
+        !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>4)
+      throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+    const changes=scope.changes.flatMap(value=>{
+      const row=rowOf(value), timestamp=Date.parse(row.sourceUpdatedAt);
+      if(!offsetTimestamp(row.sourceUpdatedAt)||timestamp<lower||row.centerGroup!==center||
+          row.lifecycle!==(status==='Y'?'ACTIVE':'DELETED'))throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+      return timestamp<=upper&&operatingCodes.has(row.customerCode)?
+        [{...row,postalCode:/^\d{5}$/.test(value.postalCode??'')?value.postalCode:null}]:[];
+    });
+    if(!saved){
+      const next={...completed,[key]:{changes,scanned:scope.scanned,pages:scope.pages}};
+      // Compare-and-set the completed scope only. Never resume an unstable page offset.
+      if(await saveCheckpoint({binding,completed:next},Object.keys(completed).length)!==true)
+        throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT');
+      completed=next;
+    }
+    for(const row of changes){
+      const previous=accepted.get(row.customerCode);
+      const difference=Date.parse(row.sourceUpdatedAt)-Date.parse(previous?.sourceUpdatedAt??0);
+      if(!previous||difference>0){
+        accepted.set(row.customerCode,row);
+        conflicts.delete(row.customerCode);
+      }else if(difference===0&&JSON.stringify(row)!==JSON.stringify(previous))conflicts.add(row.customerCode);
+    }
+  }
+  return {state:'WAITING_RECONCILIATION',upperBound,checkpoint:{binding,completed},
+    candidates:[...accepted.values()].filter(row=>!conflicts.has(row.customerCode)).sort(byCustomerCode),
+    conflictedCodes:[...conflicts].sort(),scanned:Object.values(completed).reduce((n,scope)=>n+scope.scanned,0)};
 }
 
 const normalizeAddress=value=>value.normalize('NFKC').trim().replace(/\s+/g,' ');
