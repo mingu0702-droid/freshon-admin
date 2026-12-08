@@ -151,11 +151,18 @@ export async function runPublishedCoordinateRecovery({
       baseline={version:baselineVersion,points:await readBaselinePoints()};
     }
     let operating=recent?.operating;
-    if (readOperating && operating?.through!==through) {
+    const due=dayAt(kstNow-7*3600_000);
+    const currentWindow=operating?.endDate>=due;
+    const checkedRecently=Number.isSafeInteger(operating?.checkedAt)&&
+      started>=operating.checkedAt&&started-operating.checkedAt<15*60_000;
+    if (readOperating && !currentWindow && !checkedRecently) {
       const report=await readOperating();
-      if (!report?.complete||report.verifiedScopes!==270||report.staleWindow||!syncHash(report.version))
+      if (!report?.complete||report.verifiedScopes!==270||!syncHash(report.version)||
+          !/^\d{4}-\d{2}-\d{2}$/.test(report.endDate)||report.endDate>through||
+          !Array.isArray(report.rows))
         throw publishError('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
-      operating={through,version:report.version,rows:report.rows};
+      if(operating?.endDate>report.endDate)throw publishError('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
+      operating={through,endDate:report.endDate,checkedAt:started,version:report.version,rows:report.rows};
     }
     const operatingDates=operating&&new Map(operating.rows);
 
@@ -177,7 +184,7 @@ export async function runPublishedCoordinateRecovery({
       const alreadyProtected=previousPoint?.[1]===true;
       const previous=recent?.allBindings?.[row.customerCode];
       const previousCandidate=old?.bindings?.[row.customerCode];
-      if(!active.has(row.centerGroup+':'+row.customerCode)&&!datedCodes.has(row.customerCode)&&
+      if(!operatingDates&&!active.has(row.centerGroup+':'+row.customerCode)&&!datedCodes.has(row.customerCode)&&
           !previousCandidate&&(!recent||previous===row.addressHash))continue;
       const coordinates=point??(locatedInBaseline?{lat:previousPoint[2],lng:previousPoint[3]}:null);
       const historicalAddressMismatch=Boolean(previousPoint&&!locatedInBaseline&&!point&&!recoveredPoint&&
