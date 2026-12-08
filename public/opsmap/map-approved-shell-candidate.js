@@ -324,7 +324,8 @@
       const format=count=>count.toLocaleString('ko-KR');
       const text=scope.nightDispatch?[
         scope.operating===null?'90일 확정배차 확인 중':'90일 확정배차 '+format(scope.operating)+'곳',
-        '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+'곳')
+        '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+'곳'),
+        ...(scope.operatingUnlinked>0?['등록 연결 미확인 '+format(scope.operatingUnlinked)+'곳']:[])
       ].join(' · '):`${label} ${format(scope.registered)}곳 · 위치 확인 ${format(scope.located)}곳`;
       if(registrationScope.textContent!==text)registrationScope.textContent=text;
     }

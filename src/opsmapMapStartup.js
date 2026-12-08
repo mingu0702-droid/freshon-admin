@@ -30,7 +30,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
 
     let operatingCodes;
     if (operatingOnly) {
-      if (report?.ok !== true || !digest(report.version) || !Array.isArray(report.rows) ||
+      if (report?.ok !== true || report.complete !== true || report.verifiedScopes !== 270 ||
+          !digest(report.version) || !Array.isArray(report.rows) ||
           !report.rows.length || report.rows.length > maxRows) return null;
       operatingCodes = new Set(report.rows.map(row => row[0]));
       if (operatingCodes.size !== report.rows.length || [...operatingCodes].some(value => !code(value))) return null;
@@ -120,7 +121,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   return async function read(operatingOnly = false) {
     if (operatingOnly && readOperating) {
       const scoped = await readScope(operating, true).catch(() => null);
-      if (scoped) return scoped;
+      return scoped ?? operating.saved ?? null;
     }
     return readScope(full, false);
   };

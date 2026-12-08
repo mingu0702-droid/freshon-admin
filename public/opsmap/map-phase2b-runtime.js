@@ -103,7 +103,7 @@
   let periodSelectionCache = null;
   let baseVehicles = new Map(), baseVehicleRequest = null, baseVehicleTimer = null, baseVehicleTries = 0;
   let baseVehicleTransfers=new Map(),snapshotTransferVersion=null;
-  let primaryStartupVersion=null,primaryMapFlight=null,fullRegistryScheduledFor=null;
+  let primaryStartupVersion=null,primaryMapFlight=null;
   let deferredBatchMapRefresh=null;
   let recentPeriodMode = true;
   let recentPeriodDays = 90;
@@ -631,7 +631,12 @@
     if(usesNightDispatchOperating()){
       const locations=newAreaLocations();
       const scope=center?locations.centers[center]:locations.totals;
-      return {...count,registered:customerRegistry?.operatingOnly()?null:count.registered,nightDispatch:true,operating:recentOperationsReport?(scope?.registered??0):null,
+      const linked=recentOperationsReport?(scope?.registered??0):null;
+      const official=recentOperationsReport
+        ? center?linked:recentOperationsReport.latest.size
+        : null;
+      return {...count,registered:customerRegistry?.operatingOnly()?null:count.registered,nightDispatch:true,
+        operating:official, operatingUnlinked:!center&&official!==null?Math.max(0,official-linked):null,
         operatingLocated:recentOperationsReport?(scope?.verifiedCoordinates??0):null,source:'AVAILABLE'};
     }
     return {...count,source:stageRegistrationOnly()?(center==='yeongnam'||center==='honam'?'REGISTERED':center?'PUBLISHED':'AVAILABLE'):'PUBLISHED'};
@@ -758,10 +763,10 @@
       const dateWasReady=dateReady;
       try{
         let version;
-        const scopedRequest=primaryStartup&&!known&&!full;
+        const scopedRequest=primaryStartup&&!full&&(!known||customerRegistry?.operatingOnly());
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
-          headers:known?{'X-Opsmap-Known-Startup':known}:scopedRequest?{'X-Opsmap-Operating-Startup':'1'}:undefined,
+          headers:{...(known&&{'X-Opsmap-Known-Startup':known}),...(scopedRequest&&{'X-Opsmap-Operating-Startup':'1'})},
           onHeaders:headers=>{version=headers.get('X-Opsmap-Startup-Version');},
           prefetch:!known&&!full?window.MapStaffEntry?.takeInitialSnapshot:undefined
         });
@@ -847,7 +852,7 @@
           if(attempt<2){
             clearTimeout(snapshotRecoveryTimer);
             const delay=Math.min(7000,Math.max(2000,error.retryAfterMs||2000));
-            snapshotRecoveryTimer=setTimeout(()=>void loadVerifiedRegisteredMap(owner,attempt+1,{full:primaryStartup}),delay);
+            snapshotRecoveryTimer=setTimeout(()=>void loadVerifiedRegisteredMap(owner,attempt+1,{full}),delay);
           }else window.MapDataSync?.setChecking?.(false);
         }
         return {ok:false,changed:false};
@@ -2861,12 +2866,6 @@
     renderMetrics.renders++; renderMetrics.created+=reconciled.created-restored; renderMetrics.removed+=reconciled.removed; renderMetrics.reused+=reconciled.reused+restored;
     renderMetrics.restored=(renderMetrics.restored||0)+restored;
     renderMetrics.lastMs=+(performance.now()-started).toFixed(2);
-    if(base&&markerEntries.size&&primaryStartup&&customerRegistry?.operatingOnly()&&fullRegistryScheduledFor!==initialRequestId){
-      const owner=fullRegistryScheduledFor=initialRequestId;
-      afterSearchPaint(()=>{
-        if(owner===initialRequestId&&customerRegistry.operatingOnly())void loadVerifiedRegisteredMap(owner,0,{full:true});
-      });
-    }
     if(markerEntries.size&&renderMetrics.firstMs===undefined){
       renderMetrics.firstMs=renderMetrics.lastMs;
       performance.mark('opsmap-first-markers');

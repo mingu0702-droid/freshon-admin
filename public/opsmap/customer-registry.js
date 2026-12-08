@@ -131,7 +131,8 @@
       if (page.scope !== scope || scoped && complete || page.mode !== 'FULL' || !page.complete || page.nextCursor || !hash(page.version) ||
           !page.rows.length || page.rows.length !== page.total || page.rows.some(row=>row.nationalRegistry!==true))
         throw failure('CUSTOMER_REGISTRY_PAGE_INVALID');
-      if (page.version !== version || operatingOnly && !scoped) {
+      if (scoped || page.version !== version || operatingOnly && !scoped) {
+        if (scoped) records.clear();
         generationNewCodes = new Set(sourceInitialized && !operatingOnly ? page.rows.filter(row=>row.lifecycle==='ACTIVE'&&!records.has(row.customerCode)).map(row=>row.customerCode) : []);
         for (const customerCode of generationNewCodes) liveNewCodes.add(customerCode);
         for (const row of page.rows) records.set(row.customerCode,row);

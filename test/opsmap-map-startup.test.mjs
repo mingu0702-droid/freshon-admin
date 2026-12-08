@@ -193,7 +193,10 @@ test('operating startup uses the verified 90-day scope with a distinct transfer 
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(preparations,1);
   reportUnavailable=true;
-  assert.equal(await scoped(true),nationwide);
+  assert.equal(await scoped(true),map);
+  const cold=reader({snapshot:()=>snapshots,registry:()=>({ref:{version,count:rows.length,checkedAt},rows}),
+    fixed:()=>{throw Error('must not materialize the full registry');},readOperating:()=>({...report,complete:false,verifiedScopes:269})});
+  assert.equal(await cold(true),null);
   t.diagnostic(JSON.stringify({fullBytes:nationwide.compressed.length,operatingBytes:map.compressed.length,
     fullRows:rows.length,operatingRows:approved.length}));
 });
@@ -217,4 +220,20 @@ test('an operating registry upgrades to the full same-version registry and never
   await assert.rejects(api.installVerifiedComplete(operating,()=>true,{scope:'OPERATING'}),/CUSTOMER_REGISTRY_PAGE_INVALID/);
   api.purge();
   assert.equal(api.summary().count,0);
+});
+
+
+test('changing only the dispatch window replaces the scoped client rows without deleting saved registration history',async()=>{
+  const context={window:{crypto:webcrypto},TextEncoder,AbortController};
+  vm.runInNewContext(readFileSync(new URL('../public/opsmap/customer-registry.js',import.meta.url),'utf8'),context);
+  const api=context.window.MapCustomerRegistry.create();
+  const [expired,added]=[registryRow(0),registryRow(1)].map(row=>({...row,nationalRegistry:true}));
+  const payload=row=>({contract:'customer-registry-v1',version,sourceVersion:version,mode:'FULL',complete:true,
+    deletionPolicy:'EXPLICIT_ONLY',scope:'OPERATING',afterCursor:null,nextCursor:null,total:1,rows:[row]});
+  await api.installVerifiedComplete(payload(expired),()=>true,{scope:'OPERATING'});
+  assert.deepEqual(Array.from(api.merge([]),r=>r.customerCode),[expired.customerCode]);
+  await api.installVerifiedComplete(payload(added),()=>true,{scope:'OPERATING'});
+  assert.deepEqual(Array.from(api.merge([]),r=>r.customerCode),[added.customerCode]);
+  assert.equal(api.isRetired(expired.customerCode),false);
+  assert.equal(api.operatingOnly(),true);
 });
