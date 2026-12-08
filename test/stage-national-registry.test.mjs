@@ -566,8 +566,10 @@ test('only confirmed-window customers trigger metadata requests and fixed weekda
   const requested=[];
   const fixed=weekdays=>({data:[{customerCode:'S50501',baseVehicle:'126',baseVehicleGroup:'osan',
     baseVehicleState:'VERIFIED_MASTER',baseVehicleSource:'FIXED_DISPATCH_PRIMARY',weekdays}]});
-  const result=await planDispatchScopedNationalRegistry({dispatch:{complete:true,verifiedScopes:270,version:'c'.repeat(64),
+  const result=await planDispatchScopedNationalRegistry({dispatch:{complete:true,verifiedScopes:270,version:'c'.repeat(64),endDate:'2026-12-08',
     rows:[['S50501','2026-12-08','777'],['S50503','2026-12-08','999'],['S50504','2026-12-08','300']]},
+    previousDispatch:{complete:true,verifiedScopes:270,version:'b'.repeat(64),endDate:'2026-12-07',
+      rows:[['S50501','2026-12-06'],['S50502','2026-09-09'],['S50503','2026-12-07']]},
     previousRows,window,currentFixed:fixed({Tue:'126'}),previousFixed:fixed({Mon:'126'}),async readCustomer(code){
       requested.push(code);
       return row(code,first,{postalCode:'18100'});
@@ -584,6 +586,66 @@ test('only confirmed-window customers trigger metadata requests and fixed weekda
   assert.equal(byCode.get('S50504').postalCode,'18100');
   assert.equal(byCode.get('S50504').baseVehicle,undefined);
   assert.deepEqual(result.unresolved,[['S50503','FIXED_MASTER_CENTER_UNCONFIRMED']]);
+});
+
+test('re-entering customers with an older update get exact verification and never inherit a previous building point',async()=>{
+  const oldAddress='경기도 오산시 경기대로 123';
+  const newAddress='경기도 오산시 경기대로 125';
+  const oldTime='2026-11-01T10:00:00+09:00';
+  const reentryTime='2026-12-05T10:00:00+09:00';
+  const customer=(code,extra={})=>row('osan',{customerCode:code,basicAddress:oldAddress,postalCode:'18100',
+    sourceUpdatedAt:oldTime,...extra});
+  const oldPoint={addressHash:customerRegistryAddressHash(oldAddress),lat:37.1,lng:127,kind:'BUILDING'};
+  const known=customer('S50601',{verifiedLocation:oldPoint});
+  const departed=customer('S50603',{verifiedLocation:oldPoint});
+  const request=[];
+  let targetCheckpoint;
+  const unavailable=customer('S50604',{verifiedLocation:oldPoint});
+  const alreadyVerified=customer('S50605',{verifiedLocation:oldPoint});
+  const sameFixed={data:[{customerCode:known.customerCode,baseVehicle:'126',baseVehicleGroup:'osan',
+    baseVehicleState:'VERIFIED_MASTER',baseVehicleSource:'FIXED_DISPATCH_PRIMARY',weekdays:{Mon:'126'}}]};
+  const args={
+    dispatch:{complete:true,verifiedScopes:270,version:'c'.repeat(64),endDate:'2026-12-09',
+      rows:[['S50601','2026-12-09'],['S50602','2026-12-09'],['S50604','2026-12-09'],['S50605','2026-12-09']]},
+    previousDispatch:{complete:true,verifiedScopes:270,version:'b'.repeat(64),endDate:'2026-12-08',
+      rows:[['S50603','2026-09-10']]},
+    previousRows:[known,departed,unavailable,alreadyVerified],
+    window:{state:'WAITING_RECONCILIATION',upperBound:'2026-12-09T06:20:00+09:00',conflictedCodes:[],
+      candidates:[customer('S50602',{sourceUpdatedAt:'2026-12-08T10:00:00+09:00'}),
+        customer('S50605',{basicAddress:newAddress,postalCode:'18101',sourceUpdatedAt:'2026-12-08T10:00:00+09:00'})]},
+    currentFixed:sameFixed,previousFixed:sameFixed,
+    async readCustomer(code){
+      request.push(code);
+      return code===known.customerCode?customer(code,{basicAddress:newAddress,postalCode:'18101',sourceUpdatedAt:reentryTime}):null;
+    },
+    async saveTargetCheckpoint(next){targetCheckpoint=next;return true;}
+  };
+  const result=await planDispatchScopedNationalRegistry(args);
+  assert.deepEqual(request,['S50601','S50604']);
+  assert.deepEqual(result.fixedVehicleChanges,[]);
+  assert.deepEqual(result.weekdayChanges,[]);
+  assert.equal(result.state,'NEEDS_REVIEW');
+  assert.deepEqual(result.unresolved,[['S50604','FRESHON_CUSTOMER_UNCONFIRMED']]);
+  const byCode=new Map(result.rows.map(r=>[r.customerCode,r]));
+  assert.equal(byCode.get('S50601').basicAddress,newAddress);
+  assert.equal(byCode.get('S50601').postalCode,'18101');
+  assert.equal(byCode.get('S50601').verifiedLocation,undefined);
+  assert.equal(result.operatingCodes.has('S50603'),false);
+  assert.equal(byCode.get('S50603').lifecycle,'ACTIVE');
+  assert.deepEqual(byCode.get('S50603').verifiedLocation,oldPoint);
+  assert.equal(byCode.get('S50604').basicAddress,oldAddress);
+  assert.equal(byCode.get('S50605').postalCode,'18101');
+  assert.equal(byCode.get('S50605').verifiedLocation,undefined);
+  const resumed=await planDispatchScopedNationalRegistry({...args,targetCheckpoint,
+    readCustomer:async()=>assert.fail('a proven checkpoint must not query the same customer')});
+  assert.equal(resumed.targetedReads,0);
+  assert.deepEqual(resumed.rows,result.rows);
+  await assert.rejects(planDispatchScopedNationalRegistry({...args,previousDispatch:{...args.previousDispatch,complete:false}}),
+    {code:'NATIONAL_REGISTRY_PREVIOUS_DISPATCH_SCOPE_UNAVAILABLE'});
+  const verified=await planDispatchScopedNationalRegistry({...args,async readCustomer(code){
+    return customer(code,{basicAddress:newAddress,postalCode:'18101',sourceUpdatedAt:reentryTime});
+  }});
+  assert.equal(verified.state,'SCOPED_COMPARISON_READY');
 });
 
 test('a tied overflow is verified by customer-code pages for only the affected center and status',async()=>{

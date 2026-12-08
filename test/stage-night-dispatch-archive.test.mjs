@@ -7,6 +7,7 @@ import {collectStageNightDispatch,collectStageNightDispatchRun,collectTodayNight
 import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
 import {readNightDispatchOperations} from '../public/opsmap/recent-operations.mjs';
 import {syncStageRecentOperations,projectRecentOperations} from '../src/stageRecentOperations.js';
+import {readStageDispatchRegistryWindows} from '../src/stageDispatchRegistryWorker.js';
 
 const date='2026-11-26',now=()=>Date.parse('2026-11-26T21:05:00Z');
 const hash='a'.repeat(64),signedSha='b'.repeat(40);
@@ -327,6 +328,33 @@ test('the 90-day map uses the archived official scopes and retains the full wind
   clock+=61_000;
   assert.equal((await read(updated.version)).notModified,true);
   assert.deepEqual(readCalls,[next,next]);
+});
+
+test('registry windows share archive reads and require the exact proven prior day',async()=>{
+  const today='2026-12-09', previous='2026-11-28';
+  const currentStart=datesFor(today,90)[0];
+  const previousStart=datesFor(previous,90)[0];
+  const reads=[];
+  let includeOlderScope=true;
+  const scopes=day=>nightDispatchCenters.map(center=>result(center,
+    center==='osan'&&day===today?[['S50601',['126']]]:
+      center==='osan'&&day===previousStart?[['S50603',['118']]]:[],day));
+  const archive={
+    readOperatingBaseline:async()=>datesFor('2026-11-25',90).filter(day=>includeOlderScope||day!==previousStart).flatMap(scopes),
+    async readDay(day){reads.push(day);return scopes(day);}
+  };
+  const args={archive,date:today,lowerBound:'2026-11-27T23:30:00Z',now:()=>Date.parse(today+'T07:15:00+09:00')};
+  const {dispatch,previousDispatch}=await readStageDispatchRegistryWindows(args);
+  assert.equal(dispatch.startDate,currentStart);
+  assert.equal(previousDispatch.startDate,previousStart);
+  assert.equal(previousDispatch.endDate,previous);
+  assert.deepEqual(dispatch.rows,[['S50601',today]]);
+  assert.deepEqual(previousDispatch.rows,[['S50603',previousStart]]);
+  assert.equal(reads.length,new Set(reads).size);
+  includeOlderScope=false;
+  await assert.rejects(readStageDispatchRegistryWindows(args),/NATIONAL_REGISTRY_PREVIOUS_DISPATCH_SCOPE_UNAVAILABLE/);
+  const sameDay=await readStageDispatchRegistryWindows({...args,lowerBound:today+'T06:15:00+09:00'});
+  assert.equal(sameDay.previousDispatch.endDate,'2026-12-08');
 });
 
 test('the cold archive reads recent days while the sealed baseline is pending within the read budget',async()=>{

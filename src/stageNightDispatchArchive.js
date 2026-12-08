@@ -213,8 +213,10 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
 }
 
 // Only the sealed FreshOn night-dispatch archive can establish membership or verified zero.
-export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
+export function createNightDispatchOperatingReader({archive,now=Date.now,previousEndDate}={}){
   if(!archive)return null;
+  if(previousEndDate!==undefined&&!isDay(previousEndDate))throw fail('ARCHIVE_SCOPE');
+  const previousDays=previousEndDate?datesFor(previousEndDate,90):[];
   const scopes=new Map();
   let baselineLoaded=false, saved, nextRead=0, flight, projectedThrough;
   const localDay=offset=>new Date(now()+9*3_600_000-offset).toISOString().slice(0,10);
@@ -255,7 +257,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     // only absent centers, including a short lookback for a cold-start fallback.
     const days=datesFor(expectedEndDate,90);
     const lookback=datesFor(days[0],90).slice(-8);
-    const oldest=lookback[0];
+    const oldest=previousDays.length&&previousDays[0]<lookback[0]?previousDays[0]:lookback[0];
     let changed=projectedThrough!==expectedEndDate;
     const loadBaseline=async()=>{
       if(baselineLoaded||oldest>nightDispatchBaselineEnd)return;
@@ -264,7 +266,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
         baselineLoaded=true;
       } catch {}
     };
-    const missing=[...lookback.slice(0,-1),...days].filter(date=>
+    const missing=[...new Set([...lookback.slice(0,-1),...days,...previousDays])].filter(date=>
       date>nightDispatchBaselineEnd&&scopes.get(date)?.size!==nightDispatchCenters.length);
     let index=0;
     const loadDays=async()=>{
@@ -311,6 +313,11 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
       ?{ok:true,notModified:true,version:saved.version,expectedEndDate}
       :{...saved,expectedEndDate};
   }
+  read.previousWindow=async()=>{
+    await read();
+    const previous=previousDays.length?project(previousDays):null;
+    return previous?.complete?previous:null;
+  };
   read.confirmedWindow=async()=>{
     const {version,endDate}=await read();
     const batches=[];

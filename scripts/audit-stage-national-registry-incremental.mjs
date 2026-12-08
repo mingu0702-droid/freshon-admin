@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile, rename, writeFile} from 'node:fs/promises';
-import {createNightDispatchOperatingReader, createStageNightDispatchArchive} from '../src/stageNightDispatchArchive.js';
+import {createStageNightDispatchArchive} from '../src/stageNightDispatchArchive.js';
+import {readStageDispatchRegistryWindows} from '../src/stageDispatchRegistryWorker.js';
 import {
   createStageNationalRegistrationSource, createStageNationalRegistryReader, createStageNationalRegistryStorage,
   planDispatchScopedNationalRegistry, readStageNationalRegistryRows, reconcileStageNationalRegistryWindow
@@ -24,11 +25,7 @@ if (fullDate !== expectedDate || fullAt <= Date.parse(lowerBound)) {
   process.exit(2);
 }
 
-const dispatch = await createNightDispatchOperatingReader({archive})();
-if (dispatch.endDate !== expectedDate || !dispatch.complete || dispatch.verifiedScopes !== 270) {
-  console.log(JSON.stringify({state: 'SCHEDULED_DISPATCH_WINDOW_NOT_COMPLETE', endDate:dispatch.endDate, expectedDate}));
-  process.exit(2);
-}
+const {dispatch,previousDispatch}=await readStageDispatchRegistryWindows({archive,date:expectedDate,lowerBound});
 const previousRows = await readStageNationalRegistryRows(store, baselineVersion);
 const operatingCodes = new Set(dispatch.rows.map(([code]) => code));
 const priorCheckpoint = await readFile(checkpointFile, 'utf8').then(JSON.parse).catch(error => {
@@ -61,7 +58,7 @@ if (currentFixed?.meta.state !== 'SCHEDULED_OBSERVATION') {
   console.log(JSON.stringify({state:'CURRENT_FIXED_OBSERVATION_NOT_AVAILABLE',expectedDate}));
   process.exit(2);
 }
-const projected = await planDispatchScopedNationalRegistry({dispatch,previousRows,window,currentFixed,previousFixed,
+const projected = await planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows,window,currentFixed,previousFixed,
   readCustomer:source.readScopedCustomer, targetCheckpoint:checkpoint?.targeted,
   async saveTargetCheckpoint(next, expectedTargets) {
     if (Object.keys(checkpoint?.targeted?.outcomes??{}).length !== expectedTargets) return false;

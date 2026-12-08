@@ -717,7 +717,7 @@ export function mergeStageNationalRegistry(previous, incoming, official=[], revi
   return [...current.values()].sort(byCustomerCode);
 }
 
-export async function planDispatchScopedNationalRegistry({dispatch,previousRows,window,currentFixed,previousFixed,
+export async function planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows,window,currentFixed,previousFixed,
   readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint,targetCheckpointInterval=1}) {
   if(!dispatch?.complete||dispatch.verifiedScopes!==270||!hash(dispatch.version)||!Array.isArray(dispatch.rows)||
       dispatch.rows.length>limit||typeof readCustomer!=='function'||window?.state!=='WAITING_RECONCILIATION'||
@@ -726,12 +726,25 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
   const scope=new Set(dispatch.rows.map(([code])=>code));
   if(scope.size!==dispatch.rows.length||[...scope].some(code=>!customerCode(code)))
     throw failure('NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE');
+  if(!previousDispatch?.complete||previousDispatch.verifiedScopes!==270||!hash(previousDispatch.version)||
+      !time(previousDispatch.endDate)||!time(dispatch.endDate)||previousDispatch.endDate>=dispatch.endDate||
+      !Array.isArray(previousDispatch.rows)||previousDispatch.rows.length>limit)
+    throw failure('NATIONAL_REGISTRY_PREVIOUS_DISPATCH_SCOPE_UNAVAILABLE');
+  const priorScope=new Set(previousDispatch.rows.map(([code])=>code));
+  if(priorScope.size!==previousDispatch.rows.length||[...priorScope].some(code=>!customerCode(code)))
+    throw failure('NATIONAL_REGISTRY_PREVIOUS_DISPATCH_SCOPE_UNAVAILABLE');
 
   const previous=normalizeRows(previousRows,true);
   const byCode=rows=>new Map(rows.map(row=>[row.customerCode,row]));
   const existing=byCode(previous);
   const changes=byCode(window.candidates.filter(row=>scope.has(row.customerCode)));
   const lookup=new Set(window.conflictedCodes.filter(code=>scope.has(code)));
+  const entrants=new Set([...scope].filter(code=>!priorScope.has(code)||!existing.has(code)));
+  const upper=Date.parse(window.upperBound);
+  const verifiesMetadata=(row,old)=>row&&offsetTimestamp(row.sourceUpdatedAt)&&
+    Date.parse(row.sourceUpdatedAt)<=upper&&
+    (!old?.sourceUpdatedAt||Date.parse(row.sourceUpdatedAt)>=Date.parse(old.sourceUpdatedAt))&&
+    (row.lifecycle==='DELETED'||!!row.customerName?.trim()&&!!row.basicAddress?.trim()&&/^\d{5}$/.test(row.postalCode??''));
   const isFixed=row=>row?.baseVehicleSource==='FIXED_DISPATCH_PRIMARY'&&
     (row.baseVehicleState==='VERIFIED_MASTER'||row.baseVehicleEmptyVerified===true);
   const lastFixed=byCode((previousFixed?.data??[]).filter(isFixed));
@@ -744,14 +757,17 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
     const hint=fixedMetadataHints?.get(code);
     const hintChanged=old&&hint&&(hint.nameHash&&hint.nameHash!==customerRegistryAddressHash(old.customerName)||
       hint.addressHash&&hint.addressHash!==old.addressHash);
-    if(!old||old.lifecycle==='ACTIVE'&&(!old.customerName||!old.basicAddress)||
+    if(entrants.has(code)){
+      // Previous registry rows may have stopped receiving updates while outside the dispatch window.
+      if(!verifiesMetadata(changes.get(code),old))lookup.add(code);
+    }else if(old.lifecycle==='ACTIVE'&&(!old.customerName||!old.basicAddress)||
         (hintChanged||next&&old.centerGroup!==next.baseVehicleGroup)&&!changes.has(code))lookup.add(code);
     if(!next||!prior)continue;
     if(next.baseVehicle!==prior.baseVehicle||next.baseVehicleGroup!==prior.baseVehicleGroup)fixedVehicleChanges.push(code);
     if(JSON.stringify(fixedKeys(next))!==JSON.stringify(fixedKeys(prior)))weekdayChanges.push(code);
   }
   if(lookup.size>limit)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
-  const binding=sha(JSON.stringify([dispatch.version,window.checkpoint?.binding,window.upperBound,[...lookup].sort()]));
+  const binding=sha(JSON.stringify([dispatch.version,previousDispatch.version,window.checkpoint?.binding,window.upperBound,[...lookup].sort()]));
   let outcomes=targetCheckpoint?.outcomes??{};
   if(targetCheckpoint&&(targetCheckpoint.binding!==binding||!outcomes||Array.isArray(outcomes)||
       typeof outcomes!=='object'||Object.keys(outcomes).some(code=>!lookup.has(code))))
@@ -775,7 +791,8 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
         }
       }
     }
-    if(row?.customerCode===code&&offsetTimestamp(row.sourceUpdatedAt)&&Date.parse(row.sourceUpdatedAt)<=Date.parse(window.upperBound))
+    if(row?.customerCode===code&&offsetTimestamp(row.sourceUpdatedAt)&&Date.parse(row.sourceUpdatedAt)<=upper&&
+        (!entrants.has(code)||verifiesMetadata(row,existing.get(code))))
       changes.set(code,row);
     else unresolved.set(code,'FRESHON_CUSTOMER_UNCONFIRMED');
   }

@@ -4,13 +4,28 @@ import {createStageNationalRegistrationSource,createStageNationalRegistryReader,
   planDispatchScopedNationalRegistry,publishDispatchScopedRegistryRefresh} from './stageNationalRegistry.js';
 import {opsmapPrimaryCollector} from './stageScope.js';
 
+export async function readStageDispatchRegistryWindows({archive,date,lowerBound,now=Date.now}) {
+  const baselineAt=Date.parse(lowerBound);
+  if(!Number.isFinite(baselineAt))throw Error('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
+  const baselineDay=new Date(baselineAt+9*3_600_000).toISOString().slice(0,10);
+  if(baselineDay>date)throw Error('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
+  // A same-day full-registry receipt does not establish an earlier operating cohort.
+  const previousEndDate=baselineDay===date?new Date(Date.parse(date)-86_400_000).toISOString().slice(0,10):baselineDay;
+  const read=createNightDispatchOperatingReader({archive,previousEndDate,now});
+  const dispatch=await read?.();
+  if(!dispatch?.complete||dispatch.endDate!==date||dispatch.verifiedScopes!==270)
+    throw Error('NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE');
+  const previousDispatch=await read.previousWindow();
+  if(!previousDispatch?.complete||previousDispatch.endDate!==previousEndDate||previousDispatch.verifiedScopes!==270)
+    throw Error('NATIONAL_REGISTRY_PREVIOUS_DISPATCH_SCOPE_UNAVAILABLE');
+  return {dispatch,previousDispatch};
+}
+
 export async function prepareStageDispatchRegistry({
   env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint
 }) {
-  const readDispatch=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
-  const dispatch=await readDispatch?.();
-  if(!dispatch?.complete||dispatch.endDate!==receipt.date||dispatch.verifiedScopes!==270)
-    throw Error('NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE');
+  const {dispatch,previousDispatch}=await readStageDispatchRegistryWindows({
+    archive:createStageNightDispatchArchive({env}),date:receipt.date,lowerBound});
   const codes=new Set(dispatch.rows.map(([code])=>code));
   const fixedStore=stageFixedMasterStorage({env});
   const reader=createStageDailyFixedMasterReader({store:fixedStore,baseline:stageFixedMasterBaseline({env,store:fixedStore})});
@@ -36,7 +51,7 @@ export async function prepareStageDispatchRegistry({
       await persist({...progress,window:next});
       return true;
     }});
-  const projected=await planDispatchScopedNationalRegistry({dispatch,previousRows:previous,window,currentFixed,
+  const projected=await planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows:previous,window,currentFixed,
     readCustomer:source.readScopedCustomer,targetCheckpoint:progress.targeted,targetCheckpointInterval:25,
     async saveTargetCheckpoint(next,expected){
       if(Object.keys(progress.targeted?.outcomes??{}).length!==expected)return false;
