@@ -393,6 +393,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     if(!Object.hasOwn(centerCodes,center)||!['Y','N'].includes(status)||!time(since)||
         !/(?:Z|[+-]\d{2}:\d{2})$/.test(since)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>4)
       throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
+    const lowerDay=new Date(Date.parse(since)+9*3_600_000).toISOString().slice(0,10);
     const cutoff=Date.parse(since), sizes=maxPages===1?[100]:[100,maxPages*100];
     let scanned=0,bytesRead=0;
     for(const [request,updateSize] of sizes.entries()){
@@ -403,9 +404,11 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       if(rows.length!==Math.min(updateSize,total))
         throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
       const changes=[], seen=new Set();
-      let previous=Infinity,passedCutoff=false;
+      let previous=Infinity,passedCutoff=false,dateOnly=false;
       for(const [index,raw] of rows.entries()){
-        const row=selectedRecord(raw), timestamp=Date.parse(row.sourceUpdatedAt);
+        const row=selectedRecord(raw);
+        const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
+        const timestamp=Date.parse(calendarOnly?row.sourceUpdatedAt+'T00:00:00+09:00':row.sourceUpdatedAt);
         const reason=row.centerGroup!==center?'CENTER_MISMATCH':
           readField(raw,contract.activeField)!==status?'STATUS_MISMATCH':
           !Number.isFinite(timestamp)?'INVALID_UPDATED_AT':
@@ -415,11 +418,14 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         });
         seen.add(row.customerCode);
         previous=timestamp;
-        if(timestamp<cutoff)passedCutoff=true;
-        else changes.push(row);
+        if(calendarOnly?row.sourceUpdatedAt<lowerDay:timestamp<cutoff)passedCutoff=true;
+        else {
+          dateOnly||=calendarOnly;
+          changes.push(row);
+        }
       }
       scanned+=rows.length;
-      if(passedCutoff||rows.length===total)return {changes,scanned,bytesRead,pages:request+1,boundaryTie:false};
+      if(passedCutoff||rows.length===total)return {changes,scanned,bytesRead,pages:request+1,boundaryTie:false,...(dateOnly?{dateOnly:true}:{})};
     }
     throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
   }
@@ -447,6 +453,7 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, low
     const saved=Object.hasOwn(completed,key);
     const scope=saved?completed[key]:await readUpdatedSince(center,status,lowerBound);
     if(scope?.boundaryTie===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIED_BOUNDARY');
+    if(scope?.dateOnly===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIMESTAMP_UNVERIFIED');
     if(!Array.isArray(scope?.changes)||scope.changes.length>400||
         !Number.isSafeInteger(scope.scanned)||scope.scanned<scope.changes.length||scope.scanned>500||
         !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>4)
@@ -477,6 +484,35 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, low
   return {state:'WAITING_RECONCILIATION',upperBound,checkpoint:{binding,completed},
     candidates:[...accepted.values()].filter(row=>!conflicts.has(row.customerCode)).sort(byCustomerCode),
     conflictedCodes:[...conflicts].sort(),scanned:Object.values(completed).reduce((n,scope)=>n+scope.scanned,0)};
+}
+
+export function reconcileStageNationalRegistryWindow({previousRows, fullRows, window, operatingCodes}) {
+  if(window?.state!=='WAITING_RECONCILIATION'||!Array.isArray(window.candidates)||
+      !Array.isArray(window.conflictedCodes)||Object.keys(window.checkpoint?.completed??{}).length!==incrementalScopes.length||
+      !(operatingCodes instanceof Set))throw failure('NATIONAL_REGISTRY_INCREMENTAL_SCOPE');
+
+  const byCode=rows=>new Map(rows.map(row=>[row.customerCode,row]));
+  const previous=byCode(normalizeRows(previousRows,true));
+  const full=byCode(normalizeRows(fullRows,true));
+  const changes=byCode(window.candidates);
+  const conflicts=new Set(window.conflictedCodes);
+  const fields=['customerName','addressHash','centerGroup','lifecycle'];
+  const discrepancies=[];
+  let compared=0;
+  for(const code of operatingCodes){
+    const before=previous.get(code);
+    const reference=full.get(code);
+    const change=changes.get(code);
+    const observed=change??before;
+    if(reference||observed)compared++;
+    const differences=fields.filter(field=>observed?.[field]!==reference?.[field]);
+    if(conflicts.has(code)||differences.length){
+      discrepancies.push({customerCode:code,reason:conflicts.has(code)?'TIED_SOURCE_CONFLICT':
+        !reference?'FULL_REFERENCE_ABSENT':!observed?'INCREMENTAL_RECORD_MISSING':'FIELD_MISMATCH',fields:differences});
+    }
+  }
+  return {state:discrepancies.length?'MISMATCH':'MATCH_ON_COMPARABLE_FIELDS',compared,discrepancies,
+    fields,unverifiedFields:['postalCode']};
 }
 
 const normalizeAddress=value=>value.normalize('NFKC').trim().replace(/\s+/g,' ');
