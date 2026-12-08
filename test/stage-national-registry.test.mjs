@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {planDispatchScopedNationalRegistry} from '../src/stageNationalRegistry.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createStageNationalRegistrationSource,createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,
@@ -537,4 +538,38 @@ test('date-only rows use the scoped customer detail and hold a concurrent source
   updateDate='2026-12-08 12:01:01';
   await assert.rejects(read.readIncrementalWindow({...window,saveCheckpoint:async()=>assert.fail('unexpected commit')}),
     {code:'NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED'});
+});
+
+test('only confirmed-window customers trigger metadata requests and fixed weekdays are compared independently',async()=>{
+  const first='경기도 오산시 경기대로 123';
+  const second='경기도 오산시 경기대로 125';
+  const update='2026-12-08T12:00:00+09:00';
+  const row=(customerCode,basicAddress,extra={})=>({
+    customerCode,basicAddress,customerName:'합성 매장',centerGroup:'osan',lifecycle:'ACTIVE',sourceUpdatedAt:update,...extra
+  });
+  const oldPoint={addressHash:customerRegistryAddressHash(first),lat:37.1,lng:127,kind:'BUILDING'};
+  const previousRows=[row('S50501',first,{verifiedLocation:oldPoint,postalCode:'18100'}), row('S50502',first), row('S50503',first)];
+  const window={state:'WAITING_RECONCILIATION',upperBound:'2026-12-08T12:02:00+09:00',conflictedCodes:[],
+    candidates:[row('S50501',second,{postalCode:'18101'}),row('S50503',first,{centerGroup:'honam'}),row('S50502',second)]};
+  const requested=[];
+  const fixed=weekdays=>({data:[{customerCode:'S50501',baseVehicle:'126',baseVehicleGroup:'osan',
+    baseVehicleState:'VERIFIED_MASTER',baseVehicleSource:'FIXED_DISPATCH_PRIMARY',weekdays}]});
+  const result=await planDispatchScopedNationalRegistry({dispatch:{complete:true,verifiedScopes:270,version:'c'.repeat(64),
+    rows:[['S50501','2026-12-08','777'],['S50503','2026-12-08','999'],['S50504','2026-12-08','300']]},
+    previousRows,window,currentFixed:fixed({Tue:'126'}),previousFixed:fixed({Mon:'126'}),async readCustomer(code){
+      requested.push(code);
+      return row(code,first,{postalCode:'18100'});
+    }});
+  const byCode=new Map(result.rows.map(r=>[r.customerCode,r]));
+  assert.deepEqual(requested,['S50504']);
+  assert.deepEqual(result.fixedVehicleChanges,[]);
+  assert.deepEqual(result.weekdayChanges,['S50501']);
+  assert.equal(result.operatingCodes.has('S50502'),false);
+  assert.equal(byCode.get('S50502').basicAddress,first);
+  assert.equal(byCode.get('S50501').postalCode,'18101');
+  assert.equal(byCode.get('S50501').verifiedLocation,undefined);
+  assert.equal(byCode.get('S50503').centerGroup,'osan');
+  assert.equal(byCode.get('S50504').postalCode,'18100');
+  assert.equal(byCode.get('S50504').baseVehicle,undefined);
+  assert.deepEqual(result.unresolved,[['S50503','FIXED_MASTER_CENTER_UNCONFIRMED']]);
 });
