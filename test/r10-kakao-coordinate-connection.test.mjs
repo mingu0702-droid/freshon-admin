@@ -317,6 +317,39 @@ test('expired unused permits can be reused only after proving the same ledger; c
  assert.equal(f.usage().ledger.used,3);
 });
 
+test('map startup renews unspent permits without charging another batch',async()=>{
+ const f=permitFixture({limit:3}),service=f.instance();
+ await service.warmAddressPermits(()=>{});
+ await interactive(service,20);
+ f.advance(5*60_000+1);
+ await Promise.all([service.warmAddressPermits(()=>{}),service.warmAddressPermits(()=>{})]);
+ assert.deepEqual(f.reads,[false,true]);
+ assert.equal(f.usage().writes,1);
+ const next=await interactive(service,21);
+ assert.equal(next.serverTimings.geocodePermitReady,1);
+ assert.equal(next.githubRequests.writes,0);
+});
+
+test('a lookup waiting on a background warm can still reserve the last allowed credit',async()=>{
+ const f=permitFixture({limit:1}),service=f.instance();
+ let unblock,ready,authChecks=0;
+ const pending=new Promise(resolve=>{unblock=resolve;}),started=new Promise(resolve=>{ready=resolve;});
+ const warm=service.warmAddressPermits(()=>{
+  if(++authChecks!==2)return;
+  ready();
+  return pending;
+ });
+ await started;
+ const lookup=interactive(service,22);
+ unblock();
+ await warm;
+ await lookup;
+ assert.equal(f.usage().ledger.used,1);
+ assert.equal(f.usage().writes,1);
+ assert.equal(f.calls.length,1);
+ await assert.rejects(interactive(service,23),/GEOCODE_DAILY_LIMIT/);
+});
+
 test('changed or blocked ledgers cannot renew expired permits',async()=>{
  const f=permitFixture({limit:3}),service=f.instance();
  await service.warmAddressPermits(()=>{});

@@ -44,7 +44,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
  const dailyLimit=Number.isSafeInteger(configuredLimit)&&configuredLimit>=1&&configuredLimit<=1000?configuredLimit:100;
  let blocked=false,cooldownUntil=0,lastProviderAt=0,providerQueue=Promise.resolve();const pending=new Map();
  const permitsEnabled=enableAddressPermits&&store?.supportsAddressPermits===true;
- let addressPermits,permitFill,warmedDay;
+ let addressPermits,permitFill,permitFillWarming,warmedDay;
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const providerRequest=work=>{const task=providerQueue.catch(()=>{}).then(async()=>{const delay=250-(Date.now()-lastProviderAt);if(delay>0)await wait(delay);lastProviderAt=Date.now();return work();});providerQueue=task;return task;};
  const proof=()=>{
@@ -67,10 +67,10 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
   if(blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
   if(now()<cooldownUntil)fail('GEOCODE_RETRY_COOLDOWN');
  }
- function fillAddressPermits(assertCurrent,options,warming=false){
+ function fillAddressPermits(assertCurrent,options,warming=false,renewOnly=false){
   if(permitFill)return permitFill;
   const expired=addressPermits;
-  const recoverable=!warming&&expired?.revision&&expired.remaining>0&&expired.day===day(now());
+  const recoverable=expired?.revision&&expired.remaining>0&&expired.day===day(now());
   const fill=transaction(async(state,commit,revision)=>{
    requireAddressApproval();
    if(state.blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
@@ -88,6 +88,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
     addressPermits={...expired,expiresAt:stamp+addressPermitLifetimeMs};
     return;
    }
+   if(renewOnly){addressPermits=null;return;}
    const remaining=Math.min(addressPermitCount,dailyLimit-charged);
    if(warming&&remaining<addressPermitCount)return;
    if(remaining<=0)fail('GEOCODE_DAILY_LIMIT',429);
@@ -99,23 +100,42 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    state.addressPermitDays={...permitDays,[today]:previouslyReserved+remaining};
    const savedRevision=await commit(state);
    addressPermits={day:today,expiresAt:stamp+addressPermitLifetimeMs,remaining,revision:savedRevision};
-  },{reservation:true,...options,forceFresh:Boolean(recoverable)}).finally(()=>{if(permitFill===fill)permitFill=null;});
+  },{reservation:true,...options,forceFresh:Boolean(recoverable)}).finally(()=>{
+   if(permitFill===fill){permitFill=null;permitFillWarming=false;}
+  });
+  permitFillWarming=warming;
   return permitFill=fill;
  }
  async function warmAddressPermits(assertCurrent){
-  if(!permitsEnabled||availablePermits()||permitFill||warmedDay===day(now()))return;
+  if(!permitsEnabled||availablePermits()||permitFill)return;
   await assertCurrent();
-  if(availablePermits()||permitFill||warmedDay===day(now()))return;
-  warmedDay=day(now());
-  await fillAddressPermits(assertCurrent,undefined,true);
+  if(availablePermits()||permitFill)return;
+  requireAddressApproval();
+  const today=day(now()), renewOnly=addressPermits?.day===today&&addressPermits.remaining>0;
+  if(!renewOnly&&warmedDay===today)return;
+  warmedDay=today;
+  const started=performance.now(), timings={}, requests={GET:0,PUT:0};
+  try{
+   await fillAddressPermits(assertCurrent,{onTiming:(phase,ms)=>{timings[phase]=Math.round(ms*100)/100;},
+    onRequest:method=>{requests[method]++;}},true,renewOnly);
+  }finally{
+   console.info(JSON.stringify({component:'opsmap-geocode-prewarm',renewOnly,available:availablePermits(),
+    totalMs:Math.round(performance.now()-started),requests,...timings}));
+  }
  }
  async function takeAddressPermit(assertCurrent,options){
   await assertCurrent();
   requireAddressApproval();
   while(!availablePermits()){
-   await fillAddressPermits(assertCurrent,options);
+   const joinedWarm=permitFillWarming;
+   try{await fillAddressPermits(assertCurrent,options);}
+   catch(error){
+    if(!joinedWarm||!['STAFF_LOGIN_REQUIRED','GEOCODE_SESSION_EXPIRED','STAGE_ADDRESS_CANCELLED'].includes(error.code||error.message))throw error;
+   }
    await assertCurrent();
    requireAddressApproval();
+   // A background warm can decline near the daily cap or lose its own session.
+   if(joinedWarm&&!availablePermits())continue;
    if(!permitOpen(addressPermits))fail('GEOCODE_RETRY_COOLDOWN');
   }
   // Claim exactly once without yielding between the availability check and debit.

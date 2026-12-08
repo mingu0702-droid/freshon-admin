@@ -616,7 +616,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         route===addressDiagnosticRoute&&stageAddressApproved || isRoadRouteRequest(req))) return next();
     return res.status(403).json({error:'STAGE_READ_ONLY'});
   });
-  let staffView;
+  let staffView, staffIsCurrent;
   const regionalBoundary=createOfficialAdminBoundaryQuery();
   router.get('/api/map-phase2b/private/administrative-region-boundary/:code',
     (req,res,next)=>staffView(req,res,next),async(req,res)=>{
@@ -629,6 +629,13 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   // This endpoint checks the durable staff session before and after its read.
   // Mount it ahead of the legacy page gates so those checks are not repeated.
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),
+    prepareAddressPermits:primaryBatchAddressApproved?(req,res)=>{
+      const sessionKey=res.locals.staffSession?.key;
+      if(!sessionKey)return;
+      void addressLookupService.warmAddressPermits(()=>{
+        if(!staffIsCurrent(req,sessionKey))throw Error('STAFF_LOGIN_REQUIRED');
+      }).catch(()=>{});
+    }:undefined,
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
     readSnapshot,readRegistry:()=>coordinateRegistry?.read(),readOperating:readNightOperating,
@@ -659,6 +666,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
+      staffIsCurrent = isSessionCurrent;
       if(charterRates)mountCharterRates(router,{requireStaff,read:stageCharter?()=>{
         if(stageCharter.active())return charterRates();
         return {snapshot:null,stale:false,error:'CHARTER_RATES_STAGE_VALIDATION_EXPIRED'};

@@ -32,7 +32,7 @@ export function createProductionManualPinGithubStore({repo,token,branch,producti
   const r=await request(root,{},onRequest);if(!r.ok)fail('MANUAL_PIN_GITHUB_PERMISSION');
   const repoInfo=await r.json();
   if(repoInfo.private!==true||repoInfo.permissions?.push!==true)fail('MANUAL_PIN_GITHUB_PRIVATE_WRITE_REQUIRED');
-  if(geocode)repositoryUntil=checkedAt+geocodeReadLeaseMs;
+  if(geocode)repositoryUntil=clock()+geocodeReadLeaseMs;
  }
  async function readFile(onRequest){
   const v=await request(api+'?ref='+encodeURIComponent(branch),{},onRequest);
@@ -75,14 +75,20 @@ export function createProductionManualPinGithubStore({repo,token,branch,producti
    const writeStarted=performance.now();
    try {
     if(geocode&&reservation&&clock()>=repositoryUntil)await verifyPermission(false,onRequest);
+    const putStarted=performance.now();
     const response=await request(api,{method:'PUT',body:JSON.stringify({message:geocode?'Reserve isolated geocode request count':'Update isolated Stage manual pins',branch,sha:old.sha,content:bytes.toString('base64')})},onRequest);
+    onTiming?.('geocodeLedgerPut',performance.now()-putStarted);
     if([409,422].includes(response.status))fail('MANUAL_PIN_GITHUB_CONFLICT',409);
     if(!response.ok)fail('MANUAL_PIN_GITHUB_WRITE');
     // Kakao is called only after proving the write. A valid Git object receipt
     // proves the same content as a readback without another repository request.
+    const receiptStarted=performance.now();
     let saved=geocode&&reservation?await verifiedReceipt(response,bytes):null;
+    if(geocode&&reservation)onTiming?.('geocodeLedgerReceipt',performance.now()-receiptStarted);
     if(!saved){
+     const readbackStarted=performance.now();
      try{saved=geocode?await readFile(onRequest):await read(options);}catch{fail('MANUAL_PIN_GITHUB_READBACK_UNKNOWN');}
+     finally{if(geocode)onTiming?.('geocodeLedgerReadback',performance.now()-readbackStarted);}
      if(hash(Buffer.from(JSON.stringify(saved.value),'utf8'))!==hash(bytes))fail('MANUAL_PIN_GITHUB_READBACK_UNKNOWN');
     }
     if(geocode){committedLedger=saved;ledgerUntil=clock()+geocodeReadLeaseMs;return saved.sha;}
