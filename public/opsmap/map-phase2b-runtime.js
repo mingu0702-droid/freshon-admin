@@ -4283,7 +4283,10 @@
     const canPrepare=stageLookup&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
       completeAddressRegion(lookupText)&&lookupText.length<=200&&
       NewAreaRequests.addressQueries(text,Phase2bUi.addressVariants).length===1&&!NewAreaRequests.temporaryPoint(text);
-    const combinedExternal=canPrepare&&primaryStartup&&window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true;
+    // The protected endpoint decides eligibility and enforces the quota.
+    // A cold tab need not wait for the SDK capability request to ask it.
+    const combinedExternal=stageLookup&&primaryStartup&&completeAddressRegion(lookupText)&&lookupText.length<=200&&
+      NewAreaRequests.addressQueries(text,Phase2bUi.addressVariants).length===1&&!NewAreaRequests.temporaryPoint(text);
     const resolveEvidence=(generation,external)=>{
       const cached=NewAreaRequests.cachedStageAddress?.(text,generation);
       if(cached&&!(external==='resolve'&&cached.status==='ADDRESS_NOT_MATCHED')){
@@ -4305,7 +4308,7 @@
     // index is ready. Its miss can then use the single protected resolution.
     const coldRegistration=coldIndex&&stageRegistrationOnly();
     trace.count('localIndexReady',Boolean(registryVersion&&!coldIndex));
-    const evidenceFlight=stageLookup&&initialGeneration&&!snapshotRetryAfter&&coldIndex&&!coldRegistration&&completeAddressRegion(lookupText)
+    const evidenceFlight=stageLookup&&!combinedExternal&&initialGeneration&&!snapshotRetryAfter&&coldIndex&&!coldRegistration&&completeAddressRegion(lookupText)
       ?resolveEvidence(initialGeneration,canPrepare?'prepare':undefined):null;
     let local, verifiedScopedMatches=false;
     if(keywordCandidatesAllowed()&&primaryStartup&&customerRegistry?.operatingOnly()&&nationalRegistryPublished()&&!snapshotRetryAfter){
