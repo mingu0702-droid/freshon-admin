@@ -13,7 +13,7 @@
   const state = { mode: "BASE_60D", connectionLines:false, rangeStart: "", rangeEnd: "", routeDate: "", selectedVehicles: [], driverKey: "", centerFilter: DEFAULT_PERIOD_CENTER, selectedDate: "", latestDate: "", map: null, overlays: [], lines: [], selected: null, virtual: null, currentRows: [], routeRows: [], newAreaResults: [], fitRequested: true, userMovedMap: false, suppressMapEventsUntil: 0, baseRequestId: 0, routeRequestId: 0, searchRequestId: 0, addressRequestId: 0, detailRequestId: 0, todayRequestId: 0 };
   let mapInitializing=null,mapObserver=null,mapHandlers=[],mapGestureEvents=null,mapCamera=null,cameraSelection=0;
   let dispatchReferenceFitsMap=false;
-  const selectedMapPins=new Set(),mapMarkerRows=new WeakMap();
+  const mapMarkerRows=new WeakMap();
   let activeMapPinKey='';
   const temporaryPins=new Map();
   let temporaryDetailPoint=null,searchTemporaryClick=null,temporaryRemoveFrame=null;
@@ -2177,7 +2177,7 @@
     markerEntries.clear(); indexedRows = null; pointIndex = null;
   }
 
-  function clearSelection({preserveSearch=false,fast=false,keepMapPins=false}={}) {
+  function clearSelection({preserveSearch=false,fast=false}={}) {
     const hadRecentSearchPoint = usesRecentOperations() && Boolean(recentOperationsSearchCode);
     recentOperationsSearchCode = '';
     clearSearchSelectedOverlay();
@@ -2191,7 +2191,6 @@
     if($("#detail").contains($("#staffAuxContent")))$("#detailSection").append($("#staffAuxContent"));
     ++state.detailRequestId;
     requestControllers.get("store-detail")?.controller.abort("superseded");
-    if(!keepMapPins)selectedMapPins.clear();
     activeMapPinKey='';state.selected=null;
     refreshMapPinSelection();
     window.dispatchEvent(new CustomEvent("map-store-selected",{detail:{customerCode:null}}));
@@ -2210,8 +2209,7 @@
 
   function closeMapDetail(){
     if(temporaryDetailPoint===searchNeighborhood?.point)endAreaViewport();
-    selectedMapPins.delete(activeMapPinKey);
-    clearSelection({keepMapPins:true});
+    clearSelection();
   }
 
   function closeClusterPanel(){
@@ -2227,7 +2225,7 @@
     closeClusterPanel();
     const detail=$('#detail'),section=$('#detailSection');
     if(!members.has(storeKey(state.selected))||!detail.querySelector('.detailBody')){
-      clearSelection({preserveSearch:true,fast:true,keepMapPins:true});
+      clearSelection({preserveSearch:true,fast:true});
       section.classList.add('open');
       section.toggleAttribute('data-temporary-inspection',Boolean(state.virtual));
       detail.className='detailCard';
@@ -2277,7 +2275,7 @@
       return true;
     }
     if($('#detailSection').classList.contains('open')&&!state.virtual?.searchTemporary){
-      clearSelection({preserveSearch:true,fast:true,keepMapPins:true});
+      clearSelection({preserveSearch:true,fast:true});
     }
     const level=row.overviewRoutes?Math.min(9,current-2):current-2;
     jumpToMapRegion(row,Math.max(1,level));
@@ -2297,7 +2295,7 @@
       Math.abs(item.lat)<=90&&Math.abs(item.lng)<=180);
     if(!locations.length)return;
     if(state.selected&&MapViewPolicy.pinAssignment(state.selected).code!==vehicle){
-      clearSelection({preserveSearch:true,fast:true,keepMapPins:true});
+      clearSelection({preserveSearch:true,fast:true});
     }else closeClusterPanel();
     state.fitRequested=false;drilledBaseVehicle=vehicle;
     setSelectedVehicles(choices,{keepRoadRoute:true});
@@ -2342,14 +2340,14 @@
   }
 
   function markerShowsDetail(row){
-    if(state.mode==='BASE_60D')return markerHasStore(row,state.selected?.customerCode);
-    return Boolean(state.selected&&row.customerCode&&runVisitId(row)===runVisitId(state.selected));
+    if(!state.selected||!row.customerCode||row.clusterCount||row.overviewRoutes||row.representative||row.nearbyVehicle||row.virtual)return false;
+    return markerPinKey(row)===markerPinKey(state.selected);
   }
 
   function markerIsSelected(row){
-    if(row.overviewRoutes?.some(route=>selectedMapPins.has(markerPinKey(route))))return true;
-    return selectedMapPins.has(markerPinKey(row))||markerShowsDetail(row)||
-      Boolean(state.mode==='BASE_60D'&&selectedMapPins.size&&row.memberCodes?.some(code=>selectedMapPins.has('store:'+code)));
+    if(state.selected)return markerShowsDetail(row);
+    return Boolean(activeMapPinKey&&(markerPinKey(row)===activeMapPinKey||
+      row.overviewRoutes?.some(route=>markerPinKey(route)===activeMapPinKey)));
   }
 
   const isStoreLocationPin=row=>row&&!row.virtual&&!row.representative&&!row.nearbyVehicle&&
@@ -2393,16 +2391,12 @@
       const preserveCamera=state.mode==='BASE_60D'&&(state.virtual?.searchTemporary||hit.nearbyVehicle);
       if(preserveCamera)mapCamera?.releaseFocus();
       const pinOffset=preserveCamera?null:mapCamera?.capturePinOffset?.(markerPosition(hit),target.querySelector('.pin')||target)||{x:0,y:0};
-      if(hitKey){
-        const wasSelected=selectedMapPins.delete(hitKey);
-        if(!wasSelected)selectedMapPins.add(hitKey);
-        if(wasSelected&&!hit.clusterCount&&!hit.overviewRoutes&&!hit.representative&&!hit.nearbyVehicle){
-          if(markerShowsDetail(hit))clearSelection({keepMapPins:true});
-          refreshMapPinSelection();
-          if(pinOffset)focusMapPoint(hit,{pinOffset});
-          return;
-        }
+      if(markerShowsDetail(hit)){
+        clearSelection();
+        if(pinOffset)focusMapPoint(hit,{pinOffset});
+        return;
       }
+      activeMapPinKey=hit.clusterCount||hit.overviewRoutes||hit.representative||hit.nearbyVehicle?hitKey:'';
       let centerPin=true;
       if(hit.overviewRoutes||hit.clusterCount)centerPin=drillIntoMapGroup(hit,hitKey,pinOffset);
       else if(hit.representative||hit.nearbyVehicle){
@@ -3180,7 +3174,7 @@
     const keepView=!focus&&!trace;
     if(keepView){state.fitRequested=false;mapCamera?.releaseFocus();}
     ++cameraSelection;
-    activeMapPinKey=element?markerPinKey(row):'';
+    activeMapPinKey='';
     closeClusterPanel();
     ++state.detailRequestId;requestControllers.get("store-detail")?.controller.abort("superseded");
     window.MapStaff?.clear();selectedDriverContact?.clear();
@@ -3211,10 +3205,13 @@
     addressFocusRequest=unlocated?{code:row.customerCode,interaction:mapCamera?.interaction()}:null;
     // Rebuild the selected entry in both views, even if it was inside a cluster
     // or outside the current vehicle filter. Its overlay must be above peers.
-    if(trace||unlocated)refreshMapPinSelection();
+    refreshMapPinSelection();
     if(state.map&&!unlocated){
       state.fitRequested=false;
-      if(trace&&state.mode==='BASE_60D'&&window.kakao?.maps?.CustomOverlay){
+      if(trace&&state.mode==='BASE_60D'&&window.kakao?.maps?.CustomOverlay&&!state.overlays.some(overlay=>{
+        const row=mapMarkerRows.get(overlay.getContent?.());
+        return row&&markerShowsDetail(row);
+      })){
         const pin=markerElement(row,null,'store');pin.classList.add('selected');
         const overlay=searchSelectedOverlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),
           content:pin,clickable:true,xAnchor:.5,yAnchor:1,zIndex:40});
@@ -3939,7 +3936,7 @@
     const owner=invalidateUnifiedSearch();
     clearTemporaryPins();
     closeUnifiedSearchResults();
-    clearSelection({preserveSearch:true,fast:true,keepMapPins:true});
+    clearSelection({preserveSearch:true,fast:true});
     const trace=startSearchTrace(undefined,text);
     if(!state.map)await initMap();
     if(owner!==state.searchRequestId||state.mode!=='BASE_60D')return;
@@ -3984,7 +3981,7 @@
     cancelAddressLookup();
     endAreaViewport();
     for(const entry of temporaryPins.values())disposeTemporaryPin(entry);
-    if(temporaryDetailPoint)clearSelection({preserveSearch:true,fast:true,keepMapPins:true});
+    if(temporaryDetailPoint)clearSelection({preserveSearch:true,fast:true});
     clearTemporaryContext();
   }
 
@@ -4004,7 +4001,7 @@
     const entry=temporaryPins.get(point.temporaryKey);
     if(entry?.point!==point)return;
     disposeTemporaryPin(entry);
-    if(temporaryDetailPoint===point)clearSelection({preserveSearch:true,fast:true,keepMapPins:true});
+    if(temporaryDetailPoint===point)clearSelection({preserveSearch:true,fast:true});
     if(searchNeighborhood?.point===point)endAreaViewport();
     if(state.virtual===point){clearTemporaryContext();setSearchState('');}
   }
@@ -4676,7 +4673,7 @@
   }
 
   function openTemporaryPin(row,{focus=false,keepViewport=false,trace}={}) {
-    clearSelection({preserveSearch:true,fast:!!trace,keepMapPins:true});
+    clearSelection({preserveSearch:true,fast:!!trace});
     if(state.virtual!==row){
       clearTemporaryContext();state.virtual=row;
       temporaryDistancePending=true;
