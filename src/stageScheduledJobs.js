@@ -233,6 +233,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const national=record.jobs.find(job=>job.kind==='national');
     const nationalObservation=national&&[record.receipt.runId,national.state,national.attempts,national.finishedAt].join(':');
     if(!night&&readNationalCompletion&&national&&uncommittedNational!==nationalObservation&&
+       !national.scopedFollowupAt&&
        (national.state==='INTERRUPTED'||national.state==='FAILED'||
         national.state==='RUNNING'&&oldLease?.kind==='national')){
       const committed=await readNationalCompletion(record.receipt);
@@ -283,9 +284,12 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
         (job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD'||
          date===fixedCustomerIncidentDate&&job.attempts===2&&job.error==='FIXED_MASTER_EXCEL_HTTP'));
+    // The follow-up needs its own verified publish, not just a readback of the morning receipt.
     const scopedRegistryFollowup=!night&&namespace==='primary-jobs'&&date===fixedCustomerIncidentDate&&
-      national?.state==='PUBLISHED'&&national.attempts===1&&record.jobs.every(job=>finished.has(job.state))&&
-      record.jobs.some(job=>job.kind==='fixed'&&job.state==='PUBLISHED'&&job.attempts===3)?national:null;
+      national?.state==='PUBLISHED'&&!national.scopedFollowupAt&&national.attempts<=2&&
+      record.jobs.every(job=>finished.has(job.state))&&
+      record.jobs.some(job=>job.kind==='fixed'&&job.state==='PUBLISHED'&&job.attempts===3)
+        ?national:null;
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
     // Postal publication binds to the exact registration version produced by national.
@@ -299,11 +303,13 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     const checkpointOnly=next===checkpointRecovery;
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs,...(checkpointOnly&&{checkpointOnly:true})};
+    const isScopedRegistryFollowup=next===scopedRegistryFollowup;
     record.lease=lease;
     const workerRecovery=next===fixedFieldRecovery||recoverInterruptedJobs&&next.attempts===1&&
       next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
-    const nationalRetry=next.kind==='national'&&next.attempts===1&&!workerRecovery;
+    const nationalRetry=isScopedRegistryFollowup||next.kind==='national'&&next.attempts===1&&!workerRecovery;
     next.state='RUNNING';
+    if(isScopedRegistryFollowup)next.scopedFollowupAt=now();
     if(checkpointOnly){
       next.checkpointRecoveryAt??=now();
       next.checkpointVerificationAt=now();

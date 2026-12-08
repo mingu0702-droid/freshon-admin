@@ -444,3 +444,25 @@ test('collector recovers an invalid fixed export once without reopening the morn
   assert.deepEqual(calls,[['fixed',false],['national',false],['fixed',true]]);
   assert.deepEqual(inspect().jobs.map(job=>job.attempts),[2,1]);
 });
+
+test('a scoped registry follow-up runs once and never substitutes the morning receipt for its outcome',async()=>{
+  const date='2026-12-09';
+  const time=Date.parse(date+'T06:15:00+09:00');
+  const tick={...receipt,date,issuedAt:new Date(time).toISOString()};
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json');
+  const calls=[];
+  let fixedTries=0,normalCompletionReads=0;
+  const jobs=createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,now:()=>time,
+    measure:async()=>memory(260),log(){},async readNationalCompletion(){normalCompletionReads++;return {state:'PUBLISHED'};},
+    async execute({kind,nationalRetry}) {
+      calls.push([kind,nationalRetry]);
+      if(kind==='fixed'&&++fixedTries<=2)return {state:'FAILED',error:fixedTries===1?'FIXED_MASTER_EXCEL_FIELD':'FIXED_MASTER_EXCEL_HTTP'};
+      return nationalRetry?{state:'FAILED',error:'NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED'}:{state:'PUBLISHED'};
+    }});
+  await jobs.accept(tick,['fixed','national']);
+  for(let i=0;i<5;i++)await jobs.drain();
+  assert.deepEqual(await jobs.drain(),{done:true});
+  assert.deepEqual(calls,[['fixed',false],['national',false],['fixed',false],['fixed',false],['national',true]]);
+  assert.equal(normalCompletionReads,0);
+  assert.equal(inspect().jobs.find(j=>j.kind==='national').error,'NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
+});
