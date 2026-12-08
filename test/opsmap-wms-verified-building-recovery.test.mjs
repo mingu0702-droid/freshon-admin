@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {indexArchivedCoordinates} from '../src/opsmapArchivedCoordinates.js';
 import {createOpsmapDispatchReferenceReader} from '../src/opsmapDispatchReference.js';
 import {projectOpsmapWmsDispatch,withVerifiedWmsAddresses} from '../src/opsmapWmsDispatchExport.js';
 import {officialAddressSha256,OFFICIAL_BUSINESS_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
@@ -140,4 +141,37 @@ test('dated building lookup reuses the requested official shard and rejects an u
   const index=createWmsOfficialBuildingIndex();
   assert.equal(index.resolveSha256('a'.repeat(63)),null);
   assert.equal(index.resolveSha256('z'.repeat(64)),null);
+});
+
+
+test('staff read links the archived address without current registration and preserves official totals',async()=>{
+  const proof={...point,customerCode:code,addressHash,coordinateSource:'BUILDING_VERIFIED',
+    measurementKind:'BUILDING_LOCATION',evidenceSource:'OFFICIAL_ADDRESS_DATA',evidenceSha256:'e'.repeat(64),
+    observedAt:'2026-11-07T01:00:00Z',verifiedAt:'2026-11-07T01:00:00Z'};
+  const archive=registry=>indexArchivedCoordinates({registry,index:{asOf:'2026-11-07'}});
+  const prior=archive(register({...former,proof}));
+  assert.equal(prior.get(code,addressHash,'2026-11-06'),null);
+  assert.equal(prior.get(code,'a'.repeat(64),day),null);
+  assert.equal(archive(register({...former,proof:{...proof,evidenceSource:'HISTORICAL_GPS'}})).get(code,addressHash,day),null);
+  const primary=wms(addressHash);
+  const evidence={date:day,observedAt,source:FRESHON_JSON_WMS_SOURCE,sourceComplete:true,center:'osan',
+    vehicles:[{vehicle:'126',details:[{customerCode:code,amount:151,addressHash,officialAddressSha256:addressSha256}]}]};
+  const readWmsExport=Object.assign(async()=>primary,{addressEvidence:async()=>evidence});
+  const publication={generation:'fixture-generation',registry:register()};
+  let index=null;
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>publication,readWmsExport,getArchivedCoordinates:()=>index});
+  assert.equal((await read.day(day)).route.rows[0].coordinateVerified,false);
+  index=prior;
+  const result=await read.day(day);
+  assert.equal(result.route.rows[0].coordinateSource,'VERIFIED_HISTORICAL_ADDRESS');
+  assert.equal(result.route.rows[0].registryMatched,false);
+  assert.equal(result.amounts.vehicles[0].waypointCount,1);
+  assert.equal(result.amounts.vehicles[0].amount,150);
+  assert.equal(projectOpsmapWmsDispatch(primary,register(),undefined,{archivedCoordinates:prior})
+    .route.rows[0].coordinateVerified,false);
+  const signed=withVerifiedWmsAddresses(primary,evidence);
+  assert.equal(projectOpsmapWmsDispatch(signed,register(),undefined,{archivedCoordinates:prior,isManualProtected:()=>true})
+    .route.rows[0].coordinateVerified,false);
+  assert.equal(projectOpsmapWmsDispatch(signed,register({...former,center:'osan',lat:37.7}),undefined,{archivedCoordinates:prior})
+    .route.rows[0].lat,37.7);
 });

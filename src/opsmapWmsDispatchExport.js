@@ -173,7 +173,7 @@ function projectedDatedBuilding(row, entry, current, officialBuildings, isManual
 }
 
 export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map(),
-  {currentRegistry,officialBuildings,isManualProtected}={}) {
+  {currentRegistry,officialBuildings,isManualProtected,archivedCoordinates}={}) {
   const rows = [];
   const officialRound = exported.source===WMS_OFFICIAL_ROUND_SOURCE;
   const recoveryRows=new Map();
@@ -210,16 +210,21 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
           known.lat>=33&&known.lat<=39.5&&known.lng>=124&&known.lng<=132;
         const dated = !located&&!recovered&&officialRound&&exported.sourceComplete===true&&registry instanceof Map
           ? projectedDatedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings,isManualProtected) : null;
-        if (located||recovered||dated) locatedCustomerCount++;
+        const historical = !located&&!recovered&&!dated&&officialRound&&exported.sourceComplete===true&&
+          registry instanceof Map&&row[datedBuildingProof]&&row.customerCode!=='S191541'&&
+          !isManualProtected?.(row.customerCode)&&entry?.coordinateSource!=='MANUAL_PIN'&&
+          entry?.proof?.coordinateSource!=='MANUAL_PIN'&&(!entry||known)
+          ? archivedCoordinates?.get(row.customerCode,row.addressHash,exported.date) : null;
+        if (located||recovered||dated||historical) locatedCustomerCount++;
         const coordinateReason=!row.addressHash?'DELIVERY_ADDRESS_UNVERIFIED':!known?'REGISTRY_CUSTOMER_NOT_FOUND':
           known.center!=='osan'?'REGISTRY_CENTER_MISMATCH':!matched?'REGISTRY_ADDRESS_MISMATCH':'REGISTRY_COORDINATE_UNVERIFIED';
         rows.push({customerCode:row.customerCode,vehicle,customerName:row.customerName||(matched?known.name:row.customerCode),
           ...(located&&typeof known.address==='string'&&known.address.trim()?{address:known.address}:{}),
-          ...(!located&&!recovered&&!dated&&{coordinateReason}),...(row.amountReview&&{amountReview:row.amountReview}),
+          ...(!located&&!recovered&&!dated&&!historical&&{coordinateReason}),...(row.amountReview&&{amountReview:row.amountReview}),
           deliveryArea:matched||recovered?matchedDeliveryArea(recovered?.address??known.address):null,
           postalCode:matched||recovered?postcodes.get(row.customerCode)??null:null,
-          lat:located?known.lat:null,lng:located?known.lng:null,coordinateVerified:Boolean(located||recovered||dated),
-          registryMatched:Boolean(matched||recovered),...recovered,...dated});
+          lat:located?known.lat:null,lng:located?known.lng:null,coordinateVerified:Boolean(located||recovered||dated||historical),
+          registryMatched:Boolean(matched||recovered),...recovered,...dated,...historical});
         detailRows.push({customerCode:row.customerCode,amount:row.amount});
       }
     }
