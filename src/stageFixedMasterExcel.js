@@ -213,17 +213,35 @@ export function createStageFixedMasterCustomerReader({env=process.env,fetchImpl=
   if(!stageFixedMasterSyncEnabled(env)||env.FRESHON_BASE_URL&&new URL(env.FRESHON_BASE_URL).origin!==origin)
     throw fail('FIXED_MASTER_STAGE_SOURCE_SCOPE');
   let session;
+  let renewed=false;
   return async function readCustomer(center,customerCode){
     if(!centers.includes(center)||normalizeFixedMasterCustomerKey(customerCode)!==customerCode)
       throw fail('FIXED_MASTER_EXCEL_CUSTOMER_KEY');
     session??=env.FRESHON_COOKIE?Promise.resolve({cookie:env.FRESHON_COOKIE}):login();
-    const {cookie}=await session;
     const body=new URLSearchParams({page:'0',size:'2',isPaging:'true',isCount:'true',sort:'est_cd,ASC',
       estCd:customerCode,logCd:center,estName:'',estNm:'',estGbn:'',startDate:'',endDate:'',carCd:'',carNm:'',
-      shipGbn:'1',baecha:FRESHON_NIGHT_DISPATCH});
-    const response=await fetchImpl(endpoint,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(15_000),
-      headers:{Cookie:cookie,Origin:origin,Referer:origin+'/bo/main','X-Requested-With':'XMLHttpRequest',Accept:'application/json'}});
-    if(!response.ok)throw fail('FIXED_MASTER_EXCEL_HTTP',{status:response.status});
+      shipGbn:'1',baecha:FRESHON_NIGHT_DISPATCH,excelFileNm:'고정배차정보 내역_'+day(Date.now()).replaceAll('-','')});
+    const request=async()=>{
+      const {cookie}=await session;
+      return fetchImpl(endpoint,{method:'POST',body,redirect:'manual',signal:AbortSignal.timeout(15_000),
+        headers:{Cookie:cookie,Origin:origin,Referer:origin+'/bo/main','X-Requested-With':'XMLHttpRequest',
+          Accept:'application/json','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}});
+    };
+    const missingSession=response=>response.status===401||response.status>=300&&response.status<400||
+      response.status===200&&response.headers.get('content-type')?.includes('text/html');
+    let response=await request();
+    if(missingSession(response)&&!renewed&&env.FRESHON_ID&&env.FRESHON_PASSWORD){
+      await response.body?.cancel().catch(()=>{});
+      renewed=true;
+      session=Promise.resolve().then(login);
+      response=await request();
+    }
+    if(missingSession(response)||!response.ok){
+      await response.body?.cancel().catch(()=>{});
+      const code=missingSession(response)?'FIXED_MASTER_AUTH_REQUIRED':
+        response.status===403?'FIXED_MASTER_FORBIDDEN':'FIXED_MASTER_EXCEL_HTTP';
+      throw fail(code,{status:response.status,phase:'TARGETED_CUSTOMER'});
+    }
     const json=await response.json();
     if(Number(json?.status)!==200||!Array.isArray(json.data)||json.data.length>1)
       throw fail('FIXED_MASTER_EXCEL_COUNT');

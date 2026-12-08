@@ -241,15 +241,19 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   if (today) return {state:'ALREADY_VERIFIED',runId};
   // A signed collector retry reuses the receipt and the fenced head. The
   // dispatch-scoped worker can also recheck a failed Excel field once by code.
-  const fieldRecovery=input.dispatchScoped===true&&old?.state==='FAILED'&&
-    head.lastFailure?.runId===runId&&head.lastFailure?.code==='FIXED_MASTER_EXCEL_FIELD';
-  const takeover=workerRecovery&&sameDay&&old.runId===runId&&old.count===1&&
-    (old.state==='RUNNING'||fieldRecovery);
+  const failedScopedRun=input.dispatchScoped===true&&old?.state==='FAILED'&&head.lastFailure?.runId===runId;
+  const customerRecovery=failedScopedRun&&receipt.date==='2026-12-09'&&old.count===2&&
+    old.customerRecovery!==true&&head.lastFailure.code==='FIXED_MASTER_EXCEL_HTTP';
+  const fieldRecovery=failedScopedRun&&(customerRecovery||old.count===1&&head.lastFailure.code==='FIXED_MASTER_EXCEL_FIELD');
+  const takeover=workerRecovery&&sameDay&&old.runId===runId&&
+    (fieldRecovery||old.count===1&&old.state==='RUNNING');
   if (!takeover&&old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
-  if (old?.runId===runId&&!takeover || sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
+  if (old?.runId===runId&&!takeover || !takeover&&sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
     return {state:'RETRY_HELD',runId};
   }
-  const attempt={runId,date:receipt.date,count:sameDay?old.count+1:1,startedAt:nowISO(now()),state:'RUNNING'};
+  // Keep the stored count readable by existing staff builds; the incident can be claimed only once.
+  const attempt={runId,date:receipt.date,count:customerRecovery?old.count:sameDay?old.count+1:1,
+    startedAt:nowISO(now()),state:'RUNNING',...(customerRecovery&&{customerRecovery:true})};
   try {await store.write(headFile,{...head,attempt},sha);}
   catch (e) {if (e.code==='FIXED_STORE_CONFLICT') return {state:'BUSY',runId};throw e;}
   async function finish(fields) {

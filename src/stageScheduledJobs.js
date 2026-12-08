@@ -17,6 +17,7 @@ const checkpointRetry=new Set(['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIX
 const registryCountDrift='NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT';
 // Recover the already-signed incident once. New jobs retry only an observed count change.
 const registryIncidentDate='2026-12-03';
+const fixedCustomerIncidentDate='2026-12-09';
 const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
   'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
@@ -279,8 +280,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const recovery=incidentComplete&&national?.state==='FAILED'&&national.attempts===1&&
       national.error==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'?national:null;
     const fixedFieldRecovery=!night&&namespace==='primary-jobs'&&recoverInterruptedJobs&&
-      record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&
-        job.state==='FAILED'&&job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD');
+      record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
+        (job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD'||
+         date===fixedCustomerIncidentDate&&job.attempts===2&&job.error==='FIXED_MASTER_EXCEL_HTTP'));
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
     // Postal publication binds to the exact registration version produced by national.

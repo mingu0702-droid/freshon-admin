@@ -15,7 +15,7 @@ import {claimQueuedOpsmapSchedule,mountOpsmapScheduledRun,opsmapScheduleConfig,O
   from '../src/opsmapScheduledRun.js';
 import {STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
 import {createStageVerificationApp} from '../src/stageVerificationEntry.js';
-import {createStageFixedMasterExcelSource,projectFixedMasterExcel,readFixedMasterExcel} from '../src/stageFixedMasterExcel.js';
+import {createStageFixedMasterCustomerReader,createStageFixedMasterExcelSource,projectFixedMasterExcel,readFixedMasterExcel} from '../src/stageFixedMasterExcel.js';
 
 const sha=(text,length=64)=>createHash(length===64?'sha256':'sha1').update(text).digest('hex');
 const codes=['S10001','S10002','S10003'], centers=['011','012','013'], head='fixed-master-daily-v1/head.json';
@@ -25,6 +25,28 @@ const env={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,OPSM
   OPSMAP_STAGE_SYNC_TRIGGER_ID:triggerId,OPSMAP_STAGE_SYNC_EXECUTOR_SHA256:executor,OPSMAP_STAGE_SYNC_SCHEDULER_SECRET:hmac,
   OPSMAP_STAGE_SYNC_READ_TOKEN:'fixture-reader',OPSMAP_STAGE_SYNC_WRITE_TOKEN:'fixture-writer'};
 const start=Date.parse('2026-11-08T07:00:00Z'), hour=3600000;
+
+test('targeted fixed dispatch uses the source form contract and renews an expired session once',async()=>{
+  let calls=0,logins=0;
+  const readCustomer=createStageFixedMasterCustomerReader({
+    env:{...env,FRESHON_COOKIE:'expired-session',FRESHON_ID:'test',FRESHON_PASSWORD:'test'},
+    login:async()=>{logins++;return {cookie:'renewed-session'};},
+    fetchImpl:async(_url,{headers,body,redirect})=>{
+      assert.equal(redirect,'manual');
+      assert.match(headers['Content-Type'],/charset=UTF-8/);
+      assert.match(body.get('excelFileNm'),/[0-9]{8}$/);
+      assert.equal(body.get('estCd'),codes[0]);
+      if(++calls===1)return new Response(null,{status:401});
+      assert.equal(headers.Cookie,'renewed-session');
+      if(calls===2)return Response.json({status:200,data:[]});
+      return new Response(null,{status:403});
+    }
+  });
+  assert.equal(await readCustomer(centers[0],codes[0]),null);
+  await assert.rejects(readCustomer(centers[0],codes[0]),error=>
+    error.code==='FIXED_MASTER_FORBIDDEN'&&error.fixedDiagnostic.status===403);
+  assert.equal(logins,1);
+});
 function receipt(t) {
   const date=new Date(t+9*hour).toISOString().slice(0,10), issuedAt=new Date(t).toISOString(), slot=Math.floor(t/hour);
   const runId=sha(JSON.stringify([1,origin,triggerId,executor,slot]));
