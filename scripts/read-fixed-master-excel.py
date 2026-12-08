@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import sys
+import unicodedata
 from tempfile import TemporaryFile
 from xml.etree import ElementTree as XML
 from zipfile import ZipFile
@@ -56,7 +57,18 @@ def xml_part(archive, name, limit):
     return XML.fromstring(archive.read(name))
 
 
-def read_sheet(archive, expected, eligible):
+def metadata_hash(cell, shared, row, column, maximum):
+    try:
+        raw = cell_text(cell, shared, row, column)
+    except SheetError:
+        return None
+    normalized = " ".join(unicodedata.normalize("NFKC", raw).strip().lower().split())
+    if not normalized or len(normalized) > maximum:
+        return None
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def read_sheet(archive, expected, eligible, metadata_codes=None):
     workbook = xml_part(archive, "xl/workbook.xml", 1024**2)
     sheets = workbook.findall(".//" + NS + "sheet")
     if len(sheets) != 1 or sheets[0].get("name") != "Sheet0":
@@ -75,6 +87,9 @@ def read_sheet(archive, expected, eligible):
     codes, ordered, selected, first = set(), [], [], None
     data = None
     number = 0
+    observed = []
+    capture_metadata = bool(metadata_codes)
+    columns = COLUMNS + ("B", "Q") if capture_metadata else COLUMNS
     with archive.open("xl/worksheets/sheet1.xml") as stream:
         for event, node in XML.iterparse(stream, events=("start", "end")):
             if event == "start" and node.tag == NS + "sheetData":
@@ -89,7 +104,7 @@ def read_sheet(archive, expected, eligible):
             cells = {}
             for cell in node:
                 address = CELL_ADDRESS.fullmatch(cell.get("r") or "")
-                if address and address[1] in COLUMNS:
+                if address and address[1] in columns:
                     column = address[1]
                     if column in cells or address[2] != str(number):
                         raise SheetError("FIXED_MASTER_EXCEL_LAYOUT", number, column, "CELL_LAYOUT")
@@ -98,6 +113,12 @@ def read_sheet(archive, expected, eligible):
                 for column, expected_header in zip(COLUMNS, ["고객", "주 호차정보", *"월화수목금토일"]):
                     if cell_text(cells.get(column), shared, number, column) != expected_header:
                         raise SheetError("FIXED_MASTER_EXCEL_LAYOUT", number, column, "HEADER_MISMATCH")
+                if capture_metadata:
+                    try:
+                        capture_metadata = all(cell_text(cells.get(col), shared, number, col) == label
+                                               for col, label in [("B", "고객명"), ("Q", "주소")])
+                    except SheetError:
+                        capture_metadata = False
             else:
                 code = cell_text(cells.get("A"), shared, number, "A").strip().upper()
                 if len(code) > 64 or not CUSTOMER_CODE.fullmatch(code):
@@ -106,6 +127,9 @@ def read_sheet(archive, expected, eligible):
                     raise SheetError("FIXED_MASTER_EXCEL_CUSTOMER_KEY", number, "A", "DUPLICATE")
                 codes.add(code)
                 ordered.append(code)
+                if capture_metadata and code in metadata_codes:
+                    observed.append([code, metadata_hash(cells.get("B"), shared, number, "B", 200),
+                                     metadata_hash(cells.get("Q"), shared, number, "Q", 500)])
                 if first is None or code in eligible:
                     row = [code, *(cell_text(cells.get(c), shared, number, c) for c in COLUMNS[1:])]
                     if first is None:
@@ -115,12 +139,18 @@ def read_sheet(archive, expected, eligible):
             data.remove(node)
     if len(codes) != expected:
         raise SheetError("FIXED_MASTER_EXCEL_ROW_COUNT", max(number, 1), "A", "DECLARED_COUNT_MISMATCH")
-    return dict(codes=ordered, selected=selected, first=first)
+    result = dict(codes=ordered, selected=selected, first=first)
+    if capture_metadata:
+        result["metadataHints"] = observed
+    return result
 
 
 def read_export(config, source):
     expected = config["declaredRows"]
     eligible = set(config["codes"])
+    metadata_codes = set(config.get("metadataCodes") or ())
+    if len(metadata_codes) > 30_000 or any(not CUSTOMER_CODE.fullmatch(code) for code in metadata_codes):
+        raise ValueError("FIXED_MASTER_EXCEL_METADATA_SCOPE")
     digest = hashlib.sha256()
     size = 0
     with TemporaryFile() as spool:
@@ -137,7 +167,7 @@ def read_export(config, source):
         with ZipFile(spool) as archive:
             if sum(entry.file_size for entry in archive.infolist()) > MAX_EXPANDED:
                 raise ValueError("FIXED_MASTER_EXCEL_EXPANSION_LIMIT")
-            return dict(sha256=checksum, **read_sheet(archive, expected, eligible))
+            return dict(sha256=checksum, **read_sheet(archive, expected, eligible, metadata_codes))
 
 
 if __name__ == "__main__":

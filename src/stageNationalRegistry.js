@@ -673,7 +673,7 @@ export function mergeStageNationalRegistry(previous, incoming, official=[], revi
 }
 
 export async function planDispatchScopedNationalRegistry({dispatch,previousRows,window,currentFixed,previousFixed,
-  readCustomer,officialRows=[],targetCheckpoint,saveTargetCheckpoint}) {
+  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint}) {
   if(!dispatch?.complete||dispatch.verifiedScopes!==270||!hash(dispatch.version)||!Array.isArray(dispatch.rows)||
       dispatch.rows.length>limit||typeof readCustomer!=='function'||window?.state!=='WAITING_RECONCILIATION'||
       !Array.isArray(window.candidates)||!Array.isArray(window.conflictedCodes))
@@ -696,8 +696,11 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
   const fixedVehicleChanges=[],weekdayChanges=[],verifiedCenterMoves=new Set();
   for(const code of scope) {
     const old=existing.get(code), next=freshFixed.get(code), prior=lastFixed.get(code);
+    const hint=fixedMetadataHints?.get(code);
+    const hintChanged=old&&hint&&(hint.nameHash&&hint.nameHash!==customerRegistryAddressHash(old.customerName)||
+      hint.addressHash&&hint.addressHash!==old.addressHash);
     if(!old||old.lifecycle==='ACTIVE'&&(!old.customerName||!old.basicAddress)||
-        next&&old.centerGroup!==next.baseVehicleGroup&&!changes.has(code))lookup.add(code);
+        (hintChanged||next&&old.centerGroup!==next.baseVehicleGroup)&&!changes.has(code))lookup.add(code);
     if(!next||!prior)continue;
     if(next.baseVehicle!==prior.baseVehicle||next.baseVehicleGroup!==prior.baseVehicleGroup)fixedVehicleChanges.push(code);
     if(JSON.stringify(fixedKeys(next))!==JSON.stringify(fixedKeys(prior)))weekdayChanges.push(code);

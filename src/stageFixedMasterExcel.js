@@ -23,7 +23,7 @@ const worksheetColumns=Object.fromEntries([...'ACDEFGHIJ'].map((column,index)=>[
 const fail=(code,fixedDiagnostic)=>Object.assign(Error(code),{code,...(fixedDiagnostic?{fixedDiagnostic}:{})});
 const day=now=>new Date(now+9*3600_000).toISOString().slice(0,10);
 
-export async function readFixedMasterExcel(workbook,{codes,declaredRows,sha256,signal,
+export async function readFixedMasterExcel(workbook,{codes,metadataCodes,declaredRows,sha256,signal,
   python=process.platform==='win32'?'python':'python3'}={}) {
   const {PATH,Path,SystemRoot,SYSTEMROOT,TMP,TEMP,TMPDIR,USERPROFILE,HOME}=process.env;
   const child=spawn(python,['-X','utf8','-B',helper,String(process.pid)],{
@@ -43,7 +43,7 @@ export async function readFixedMasterExcel(workbook,{codes,declaredRows,sha256,s
     child.once('close',resolve);
   });
   const input=Readable.from((async function*(){
-    yield Buffer.from(JSON.stringify({codes:[...codes],declaredRows,sha256})+'\n');
+    yield Buffer.from(JSON.stringify({codes:[...codes],declaredRows,sha256,...(metadataCodes?.size&&{metadataCodes:[...metadataCodes]})})+'\n');
     yield* workbook;
   })(),{objectMode:false});
   const [status,pipeError]=await Promise.all([closed,pipeline(input,child.stdin,{signal}).then(()=>null,error=>error)]);
@@ -84,7 +84,7 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
   if(!stageFixedMasterSyncEnabled(env)||env.FRESHON_BASE_URL&&new URL(env.FRESHON_BASE_URL).origin!==origin) {
     throw fail('FIXED_MASTER_STAGE_SOURCE_SCOPE');
   }
-  return async (codes,baseline)=>{
+  return async (codes,baseline,{metadataCodes}={})=>{
     if(!baseline?.version) throw fail('FIXED_MASTER_EXCEL_BASELINE');
     const timeout=AbortSignal.timeout(15*60_000);
     let cookie=env.FRESHON_COOKIE||'',attemptedLogin=false;
@@ -163,8 +163,8 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
         throw fail('FIXED_MASTER_EXCEL_DOWNLOAD_LIMIT',{reason:'DOWNLOAD_SIZE'});
       }
       const observedAt=new Date(now()).toISOString();
-      const {sha256,codes:keys,selected,first}=await parseExcel(Readable.fromWeb(response.body),{
-        codes,declaredRows:before.count,signal
+      const {sha256,codes:keys,selected,first,metadataHints}=await parseExcel(Readable.fromWeb(response.body),{
+        codes,metadataCodes,declaredRows:before.count,signal
       });
       const after=await readCount(center);
       const firstRow=projectFixedVehicles([fixedMasterExcelRaw(first,center)])[0];
@@ -173,7 +173,7 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
         throw fail('FIXED_MASTER_EXCEL_CENTER_DRIFT',{row:2,reason:'FIRST_ROW_CHANGED'});
       }
       if(keys.length!==before.count)throw fail('FIXED_MASTER_EXCEL_ROW_COUNT',{field:'totalCnt',reason:'DECLARED_COUNT_MISMATCH'});
-      return {sha256,keys,selected,observedAt};
+      return {sha256,keys,selected,observedAt,metadataHints};
     }
     async function readCenterWithRetry(center){
       for(let attempt=1;;attempt++){
@@ -187,9 +187,10 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
         }
       }
     }
-    const seen=new Set(), raw=[], evidence=[], locations=new Map();
+    const seen=new Set(), raw=[], evidence=[], locations=new Map(),metadata=new Map();
     for(const center of centers){
-      const {sha256,keys,selected,observedAt}=await readCenterWithRetry(center);
+      const {sha256,keys,selected,observedAt,metadataHints}=await readCenterWithRetry(center);
+      for(const [code,nameHash,addressHash] of metadataHints??[])metadata.set(code,{nameHash,addressHash});
       for(const [index,key] of keys.entries()){
         if(seen.has(key))throw fail('FIXED_MASTER_EXCEL_CUSTOMER_KEY',{center,row:index+2,field:'estCd',reason:'DUPLICATE'});
         if(codes.has(key))locations.set(key,{center,row:index+2});
@@ -202,7 +203,7 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
       onCenter?.(item);
     }
     const data=projectFixedMasterExcel(raw,locations);
-    return {data,locations,meta:{source:FIXED_MASTER_EXCEL_SOURCE,baselineVersion:baseline.version,
+    return {data,locations,...(metadataCodes?.size&&{metadataHints:metadata}),meta:{source:FIXED_MASTER_EXCEL_SOURCE,baselineVersion:baseline.version,
       sourceRows:seen.size,uniqueCustomers:seen.size,projectedCustomers:data.length,centers:evidence}};
   };
 }
