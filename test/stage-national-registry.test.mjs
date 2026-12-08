@@ -493,7 +493,7 @@ test('an incremental checkpoint resumes incomplete center and lifecycle scopes w
   }});
   const window={lowerBound:'2026-12-08T12:00:00+09:00',upperBound:'2026-12-08T12:01:00+09:00',
     baseRegistryVersion:'f'.repeat(64),dispatchVersion:'a'.repeat(64),
-    operatingCodes:new Set(['S50001','S50002','S50003','S50004','S50005']),
+    operatingCodes:new Set(['S50002','S50003','S50004','S50005']),
     async saveCheckpoint(next,expectedScopes){assert.equal(expectedScopes,saves++);checkpoint=structuredClone(next);return true;}};
   await assert.rejects(read.readIncrementalWindow(window),/FIXTURE_INTERRUPTION/);
   assert.equal(saves,2);
@@ -508,4 +508,33 @@ test('an incremental checkpoint resumes incomplete center and lifecycle scopes w
     {code:'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT'});
   await assert.rejects(read.readIncrementalWindow({...window,saveCheckpoint:async()=>false}),
     {code:'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT'});
+});
+
+test('date-only rows use the scoped customer detail and hold a concurrent source change',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const address='경기도 오산시 경기대로 123';
+  let detailReads=0, updateDate='2026-12-08 12:00:31';
+  const read=createStageNationalRegistrationSource({env,fetchImpl:async(url,options)=>{
+    const params=new URLSearchParams(options.body);
+    if(new URL(url).pathname.endsWith('/getDetailInfoForSOSTCU001Page')){
+      detailReads++;
+      assert.equal(params.get('reqEstCd'),'S50501');
+      return Response.json({data:{estCd:'S50501',logCd:'011',address,zipCode:'181-00',updateDate}});
+    }
+    const data=params.get('logCd')==='011'&&params.get('useYn')==='Y'?
+      [{estCd:'S50501',estName:'합성 매장',logCd:'011',useYn:'Y',address,updateDate:'2026-12-08'}]:[];
+    return Response.json({totalCnt:data.length,data});
+  }});
+  const window={lowerBound:'2026-12-08T12:00:00+09:00',upperBound:'2026-12-08T12:01:00+09:00',
+    baseRegistryVersion:'f'.repeat(64),dispatchVersion:'a'.repeat(64),operatingCodes:new Set(['S50501']),
+    saveCheckpoint:async()=>true};
+  const first=await read.readIncrementalWindow(window);
+  assert.equal(detailReads,1);
+  assert.equal(first.candidates[0].sourceUpdatedAt,'2026-12-08T12:00:31+09:00');
+  assert.equal(first.candidates[0].postalCode,'18100');
+  updateDate='2026-12-08 12:01:01';
+  await assert.rejects(read.readIncrementalWindow({...window,saveCheckpoint:async()=>assert.fail('unexpected commit')}),
+    {code:'NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED'});
 });

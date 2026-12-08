@@ -389,6 +389,43 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     return selectedRecord(rows[0]);
   }
 
+  async function readCustomerLogistics(code) {
+    if(!customerCode(code))throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
+    await ensureSession();
+    const request=()=>fetchImpl(new URL('/bo/sm/standard/getDetailInfoForSOSTCU001Page',freshonOrigin),{
+      method:'POST',body:new URLSearchParams({reqEstCd:code}).toString(),redirect:'manual',
+      headers:{Cookie:cookie,Accept:'application/json','X-Requested-With':'XMLHttpRequest',
+        'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8',
+        Origin:freshonOrigin,Referer:freshonOrigin+'/bo/main'},
+      signal:AbortSignal.any([budget,AbortSignal.timeout(15_000)])
+    });
+    const needsSession=response=>response.status===401||response.status>=300&&response.status<400||
+      response.headers.get('content-type')?.includes('text/html');
+    let response=await request();
+    if(needsSession(response)&&!loginAttempted) {
+      await response.body?.cancel();
+      await ensureSession(true);
+      response=await request();
+    }
+    if(!response.ok||needsSession(response)) {
+      await response.body?.cancel();
+      throw failure('NATIONAL_REGISTRY_SOURCE_HTTP');
+    }
+    const chunks=[];
+    let bytes=0;
+    for await(const chunk of response.body) {
+      bytes+=chunk.length;
+      if(bytes>128*1024)throw failure('NATIONAL_REGISTRY_SOURCE_SIZE');
+      chunks.push(chunk);
+    }
+    const detail=JSON.parse(Buffer.concat(chunks).toString('utf8'))?.data;
+    if(detail?.estCd!==code)return null;
+    const centerGroup=SYNC_CENTERS.find(center=>centerCodes[center]===detail.logCd);
+    if(!centerGroup||typeof detail.address!=='string')return null;
+    return {customerCode:code,centerGroup,basicAddress:detail.address.trim(),postalCode:detail.zipCode,sourceUpdatedAt:offsetDateTime(detail.updateDate),
+      detailAddress:typeof detail.address2==='string'?detail.address2.trim():''};
+  }
+
   async function readUpdatedSince(center,status,since,{maxPages=4}={}) {
     if(!Object.hasOwn(centerCodes,center)||!['Y','N'].includes(status)||!time(since)||
         !/(?:Z|[+-]\d{2}:\d{2})$/.test(since)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>4)
@@ -430,14 +467,17 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
   }
 
-  return Object.assign(readCenter,{readCustomer,readUpdatedSince,
-    readIncrementalWindow:options=>stageNationalRegistrationIncrementalWindow({...options,readUpdatedSince})});
+  return Object.assign(readCenter,{readCustomer,readCustomerLogistics,readUpdatedSince,
+    readIncrementalWindow:options=>stageNationalRegistrationIncrementalWindow({...options,readUpdatedSince,readCustomerLogistics})});
 }
 
 const incrementalScopes=SYNC_CENTERS.flatMap(center=>['Y','N'].map(status=>({center,status,key:center+':'+status})));
 const offsetTimestamp=value=>time(value)&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value);
+const offsetDateTime=value=>typeof value!=='string'?'':offsetTimestamp(value)?value:
+  /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value)?value.replace(' ','T')+'+09:00':'';
+const koreanDay=value=>new Date(Date.parse(value)+9*3_600_000).toISOString().slice(0,10);
 
-async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, lowerBound, upperBound, baseRegistryVersion,
+async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, readCustomerLogistics, lowerBound, upperBound, baseRegistryVersion,
   dispatchVersion, operatingCodes, checkpoint, saveCheckpoint}) {
   if(!offsetTimestamp(lowerBound)||!offsetTimestamp(upperBound)||Date.parse(lowerBound)>=Date.parse(upperBound)||
       !hash(baseRegistryVersion)||!hash(dispatchVersion)||!(operatingCodes instanceof Set)||operatingCodes.size>limit||
@@ -448,23 +488,42 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, low
   if(checkpoint&&(checkpoint.binding!==binding||!completed||typeof completed!=='object'||Array.isArray(completed)||
       Object.keys(completed).some(key=>!incrementalScopes.some(scope=>scope.key===key))))
     throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
-  const accepted=new Map(),conflicts=new Set();
+  const accepted=new Map(),conflicts=new Set(),details=new Map();
+  let detailReads=0;
   for(const {center,status,key} of incrementalScopes){
     const saved=Object.hasOwn(completed,key);
     const scope=saved?completed[key]:await readUpdatedSince(center,status,lowerBound);
     if(scope?.boundaryTie===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIED_BOUNDARY');
-    if(scope?.dateOnly===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIMESTAMP_UNVERIFIED');
     if(!Array.isArray(scope?.changes)||scope.changes.length>400||
         !Number.isSafeInteger(scope.scanned)||scope.scanned<scope.changes.length||scope.scanned>500||
         !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>4)
       throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
-    const changes=scope.changes.flatMap(value=>{
-      const row=rowOf(value), timestamp=Date.parse(row.sourceUpdatedAt);
-      if(!offsetTimestamp(row.sourceUpdatedAt)||timestamp<lower||row.centerGroup!==center||
-          row.lifecycle!==(status==='Y'?'ACTIVE':'DELETED'))throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
-      return timestamp<=upper&&operatingCodes.has(row.customerCode)?
-        [{...row,postalCode:/^\d{5}$/.test(value.postalCode??'')?value.postalCode:null}]:[];
-    });
+    const changes=[];
+    for(const value of scope.changes){
+      const row=rowOf(value,false,true);
+      if(row.centerGroup!==center||row.lifecycle!==(status==='Y'?'ACTIVE':'DELETED'))
+        throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+      if(!operatingCodes.has(row.customerCode))continue;
+      let postalCode=value.postalCode;
+      if(!offsetTimestamp(row.sourceUpdatedAt)){
+        if(saved||!/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt)||!readCustomerLogistics)
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIMESTAMP_UNVERIFIED');
+        if(!details.has(row.customerCode)){
+          if(detailReads>=400)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
+          details.set(row.customerCode,await readCustomerLogistics(row.customerCode));
+          detailReads++;
+        }
+        const detail=details.get(row.customerCode);
+        if(!detail||!offsetTimestamp(detail.sourceUpdatedAt)||koreanDay(detail.sourceUpdatedAt)!==row.sourceUpdatedAt||
+            detail.centerGroup!==center||customerRegistryAddressHash(detail.basicAddress)!==row.addressHash)
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH');
+        row.sourceUpdatedAt=detail.sourceUpdatedAt;
+        postalCode=String(detail.postalCode??'').replace(/^([0-9]{3})-([0-9]{2})$/,'$1$2');
+      }
+      const timestamp=Date.parse(row.sourceUpdatedAt);
+      if(timestamp>upper)throw failure('NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
+      if(timestamp>=lower)changes.push({...row,postalCode:/^\d{5}$/.test(postalCode??'')?postalCode:null});
+    }
     if(!saved){
       const next={...completed,[key]:{changes,scanned:scope.scanned,pages:scope.pages}};
       // Compare-and-set the completed scope only. Never resume an unstable page offset.
@@ -481,7 +540,7 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, low
       }else if(difference===0&&JSON.stringify(row)!==JSON.stringify(previous))conflicts.add(row.customerCode);
     }
   }
-  return {state:'WAITING_RECONCILIATION',upperBound,checkpoint:{binding,completed},
+  return {state:'WAITING_RECONCILIATION',upperBound,detailReads,checkpoint:{binding,completed},
     candidates:[...accepted.values()].filter(row=>!conflicts.has(row.customerCode)).sort(byCustomerCode),
     conflictedCodes:[...conflicts].sort(),scanned:Object.values(completed).reduce((n,scope)=>n+scope.scanned,0)};
 }
