@@ -105,6 +105,7 @@ export function mountProductionMapApi(app,{
   app.use('/api/map-phase2b/private/driver-history',(req,res,next)=>historyDeadline(req,res,next,{milliseconds:readStoredStaffHistory?20000:5000}));
   // The entry gate authenticates these reads on ingress and again on response.
   app.use('/api/map-phase2b/private',(req,res,next)=>{
+    if(req.method==='POST'&&req.path==='/customer-search/targeted'&&res.locals.staffReadResponseGuard===true)return next();
     if(req.method==='GET'&&['/driver-history','/dispatch-reference-day','/dispatch-reference-overlaps'].includes(req.path)&&
         res.locals.staffReadResponseGuard===true)return next();
     return stageOnly&&

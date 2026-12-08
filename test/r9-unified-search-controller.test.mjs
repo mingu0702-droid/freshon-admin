@@ -56,6 +56,27 @@ function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddres
 }
 const store=(customerCode,customerName,address,more={})=>({customerCode,customerName,address,lat:37.5,lng:127.1,vehicle:'101',lastDeliveryDate:'2026-11-02',...more});
 
+test('primary broad address and building searches use local candidates without calling the remote customer search',async()=>{
+ const row=store('S990001','합성 배송점','서울 종로구 중앙로 10');
+ const other=store('S990002','중앙빌딩 매장','서울 종로구 중앙로 100');
+ const {context,queries}=fixture({rows:[row,other]});
+ const results=[];
+ Object.assign(context,{primaryStartup:true,nationalRegistryPublished:()=>true,
+   searchExternalAddress:async(text,{findLocalCandidates})=>{
+    results.push({text,codes:Array.from(await findLocalCandidates(),row=>row.customerCode)});
+   }});
+ vm.runInContext(declaration('executePeriodSearch'),context);
+ for(const query of ['중앙로 10','서울 종로구 중앙로','중앙빌딩']){
+  await context.executePeriodSearch(query,context.startSearchTrace(),0,new AbortController());
+ }
+ assert.deepEqual(results,[
+  {text:'중앙로 10',codes:['S990001']},
+  {text:'서울 종로구 중앙로',codes:['S990002','S990001']},
+  {text:'중앙빌딩',codes:['S990002']}
+ ]);
+ assert.equal(queries.length,0);
+});
+
 test('a selected provider location matches both address forms in the verified registry',async()=>{
  const road='서울 종로구 합성로 31',lot='서울 종로구 합성동 78-2';
  const byRoad=store('S990001','합성 도로명',road+' (합성건물)');

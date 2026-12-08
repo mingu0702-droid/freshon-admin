@@ -9,13 +9,55 @@ import {createProductionGeocodeBudgetGithubStore} from '../src/opsmap-abc/manual
 // All credentials, staff sessions, sources and provider responses are synthetic.
 const hash=text=>createHash('sha256').update(text).digest('hex'),stamp=Date.parse('2026-11-03T06:00:00Z');
 const doc=address=>({address_name:address,x:'127.01',y:'37.51'}),body=address=>({documents:[doc(address)],meta:{is_end:true,total_count:1}});
-function fixture({ledger=createKakaoGeocodeLedger(),reply,enabled='0',dailyLimit}={}){
+function fixture({ledger=createKakaoGeocodeLedger(),reply,enabled='0',dailyLimit,useProviderInteractiveQuota}={}){
  const env={KAKAO_REST_API_KEY:'a'.repeat(32),KAKAO_MAP_APP_ID:'1464792',OPSMAP_KAKAO_REST_KEY_SHA256:hash('a'.repeat(32)),
   OPSMAP_KAKAO_FREE_QUOTA_VERIFIED:'1',OPSMAP_KAKAO_PAID_API_DISABLED:'1',OPSMAP_KAKAO_DIAGNOSTIC_ENABLED:'1',OPSMAP_KAKAO_GEOCODING_ENABLED:enabled,...(dailyLimit===undefined?{}:{OPSMAP_KAKAO_GEOCODING_DAILY_LIMIT:dailyLimit})};
  const calls=[],store={...createMemoryCoordinateStore(ledger),durable:true};let clock=stamp;
- const service=createKakaoCoordinateConnection({env,store,now:()=>clock,fetchImpl:async(url,options)=>{calls.push({url,options});return reply?reply(url,options):{ok:true,json:async()=>body(url.searchParams.get('query'))};}});
+ const service=createKakaoCoordinateConnection({env,store,useProviderInteractiveQuota,now:()=>clock,fetchImpl:async(url,options)=>{calls.push({url,options});return reply?reply(url,options):{ok:true,json:async()=>body(url.searchParams.get('query'))};}});
  return {env,calls,store,service,advance:ms=>clock+=ms};
 }
+test('interactive address accepts a short numbered address and cancels a disconnected lookup before the next one',async()=>{
+ const first=new AbortController();
+ let started;
+ const inFlight=new Promise(resolve=>{started=resolve;});
+ const f=fixture({enabled:'1',useProviderInteractiveQuota:true,reply:(url,{signal})=>{
+  const query=url.searchParams.get('query');
+  if(query==='중앙동 1'){
+   started();
+   return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  }
+  return Response.json(body(query));
+ }});
+ const old=f.service.lookup('중앙동 1',{mode:'address',signal:first.signal});
+ await inFlight;
+ const cancelled=assert.rejects(old,/STAGE_ADDRESS_CANCELLED/);
+ const next=f.service.lookup('중앙로 10',{mode:'address'});
+ first.abort();
+ await cancelled;
+ assert.equal((await next).data.status,'OK');
+ assert.equal(f.calls.length,2);
+ assert.equal(f.store.snapshot().used,0);
+});
+
+test('cancelling one subscriber leaves the same Kakao request open for another staff member',async()=>{
+ const first=new AbortController();
+ let ready,sendReply;
+ const started=new Promise(resolve=>{ready=resolve;});
+ const f=fixture({enabled:'1',useProviderInteractiveQuota:true,reply:(_url,options)=>{
+  ready(options.signal);
+  return new Promise(resolve=>{sendReply=()=>resolve(Response.json(body('중앙로 10')));});
+ }});
+ const old=f.service.lookup('중앙로 10',{mode:'address',signal:first.signal});
+ const signal=await started;
+ const other=f.service.lookup('중앙로 10',{mode:'address'});
+ const cancelled=assert.rejects(old,/STAGE_ADDRESS_CANCELLED/);
+ first.abort();
+ assert.equal(signal.aborted,false);
+ sendReply();
+ await cancelled;
+ assert.equal((await other).data.status,'OK');
+ assert.equal(f.calls.length,1);
+});
 test('initial OFF permits only one exact allowlist diagnostic, without resetting historical250',async()=>{
  const f=fixture();assert.equal((await f.service.status()).enabled,false);
  await assert.rejects(f.service.lookup(KAKAO_DIAGNOSTIC_ADDRESS),/GEOCODING_DISABLED/);

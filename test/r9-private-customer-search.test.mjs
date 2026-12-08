@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import vm from 'node:vm';import fs from 'node:fs';import crypto from 'node:crypto';
 import express from 'express';
 import {mountPrivateCustomerSearch,preparePreservedAddressIndex,searchCustomerSummaries,searchPreservedRegistry,targetedRegisteredCustomers,verifiedKeywordCustomerCodes} from '../src/privateCustomerSearch.js';
+import {mountMapStaffEntryGate} from '../src/opsmap-abc/mapStaffEntryGate.js';
 
 test('a scoped keyword proof includes verified names and preserved address aliases without leaking rows',()=>{
  const version='a'.repeat(64);
@@ -122,8 +123,13 @@ test('targeted registration preserves exact ambiguity, verifies address version 
  assert(!JSON.stringify(data).includes('DO_NOT_RETURN'));
  assert.equal(targetedRegisteredCustomers(request,registry,snapshot,'c'.repeat(64)),null);
 
- const app=express();let reads=0;
- mountPrivateCustomerSearch({app,requireStaff:(req,res,next)=>req.get('x-test-staff')==='1'?next():res.sendStatus(401),
+ const app=express();let reads=0,checks=0,revokeOnResponse=false;
+ const requireStaff=(req,res,next)=>{
+  checks++;
+  return req.get('x-test-staff')==='1'&&!(revokeOnResponse&&checks===2)?next():res.sendStatus(401);
+ };
+ mountMapStaffEntryGate(app,requireStaff);
+ mountPrivateCustomerSearch({app,requireStaff,
   readKeywordRegistry:async()=>{reads++;return {registry,snapshot};}});
  const server=app.listen(0,'127.0.0.1');
  try {
@@ -132,9 +138,15 @@ test('targeted registration preserves exact ambiguity, verifies address version 
   const headers={'Content-Type':'application/json','x-map-known-registry':version};
   assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify(request)})).status,401);
   assert.equal(reads,0);
+  checks=0;
   const reply=await fetch(url,{method:'POST',headers:{...headers,'x-test-staff':'1'},body:JSON.stringify(request)});
   assert.equal(reply.status,200);
   assert.deepEqual((await reply.json()).data,data);
   assert.equal(reads,1);
+  assert.equal(checks,2);
+  checks=0;revokeOnResponse=true;
+  const revoked=await fetch(url,{method:'POST',headers:{...headers,'x-test-staff':'1'},body:JSON.stringify(request)});
+  assert.equal(revoked.status,401);
+  assert.equal(checks,2);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });

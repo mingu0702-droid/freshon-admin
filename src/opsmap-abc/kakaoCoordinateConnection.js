@@ -11,6 +11,25 @@ export const createKakaoGeocodeLedger=()=>({schema:1,epoch:KAKAO_GEOCODE_EPOCH,h
 const hash=text=>createHash('sha256').update(text,'utf8').digest('hex');
 const fail=(code,status=503)=>{throw Object.assign(Error(code),{code,status});};
 const day=stamp=>new Date(stamp+32400000).toISOString().slice(0,10);
+const cancelled=()=>Object.assign(Error('STAGE_ADDRESS_CANCELLED'),{code:'STAGE_ADDRESS_CANCELLED',status:499});
+export async function lookupKakaoForResponse(service,query,options,res){
+ const controller=new AbortController();
+ const onClose=()=>controller.abort(cancelled());
+ res.once('close',onClose);
+ if(res.destroyed||res.writableEnded)onClose();
+ try{return await service.lookup(query,{...options,signal:controller.signal});}
+ finally{res.off('close',onClose);}
+}
+function subscribeToLookup(flight,assertCurrent,signal){
+ if(signal?.aborted)throw cancelled();
+ const leave=()=>{
+  signal?.removeEventListener('abort',leave);
+  if(flight.callers.delete(assertCurrent)&&!flight.callers.size)flight.controller?.abort(cancelled());
+ };
+ flight.callers.add(assertCurrent);
+ signal?.addEventListener('abort',leave,{once:true});
+ return leave;
+}
 const safePlaceQuery=value=>{
  const text=value.normalize('NFKC').trim().replace(/ +/g,' ');
  return text.length>=2&&text.length<=100&&/^[가-힣a-z0-9 ()·.,&'-]+$/i.test(text)&&
@@ -79,7 +98,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
   if(useProviderInteractiveQuota||externalDisabled||!proof()||blocked||now()<cooldownUntil||env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1')return;
   await transaction(()=>{}, {reservation:true,onRequest});
  };
- const lookup=async(query,{diagnostic=false,mode='exact',assertCurrent=async()=>{}}={})=>{
+ const lookup=async(query,{diagnostic=false,mode='exact',assertCurrent=async()=>{},signal}={})=>{
   if(typeof query!=='string'||query.normalize('NFKC').trim().length>200||
      !['exact','address','place','interactive-place','region','official'].includes(mode)||(diagnostic&&mode!=='exact'))fail('GEOCODE_QUERY_INVALID',400);
   if(mode==='official'){
@@ -103,8 +122,12 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
   const place=mode==='place'||mode==='interactive-place';
   const region=mode==='region';
   const providerQuota=useProviderInteractiveQuota&&!diagnostic;
-  const safe=place||region?null:externalCoordinateAddress(query.normalize('NFKC').replace(/ +/g,' ').trim().replace(/(동|읍|면|리|대로|로|길)(\d+(?:-\d+)?)$/,'$1 $2'));
-  const address=region?verifiedRegionQuery(query):place?safePlaceQuery(query):safe?prepareRecoveryCoordinateAddress(safe).query:null;
+  const addressInput=query.normalize('NFKC').replace(/ +/g,' ').trim().replace(/(동|읍|면|리|대로|로|길)(\d+(?:-\d+)?)$/,'$1 $2');
+  const shortAddress=providerQuota&&mode==='address'&&addressInput.length<8&&
+   /^[가-힣]+(?:동|읍|면|리|가|대로|로|길) \d+(?:-\d+)?$/.test(addressInput);
+  const safe=place||region?null:externalCoordinateAddress(addressInput)||(shortAddress?addressInput:null);
+  const address=region?verifiedRegionQuery(query):place?safePlaceQuery(query):
+   shortAddress?addressInput:safe?prepareRecoveryCoordinateAddress(safe).query:null;
   if(!address)fail('GEOCODE_QUERY_INVALID',400);
   if(!proof())fail('TARGET_APP_FREE_QUOTA_UNVERIFIED');
   if(place&&!keywordProof())fail('TARGET_APP_KEYWORD_FREE_QUOTA_UNVERIFIED');
@@ -116,10 +139,33 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
   }
   if(diagnostic&&address!==KAKAO_DIAGNOSTIC_ADDRESS)fail('DIAGNOSTIC_ADDRESS_REJECTED',400);
   const queryHash=coordinateAddressHash(address),key=(diagnostic?'diagnostic':mode)+':'+queryHash;
+  const assertCaller=()=>{
+   if(signal?.aborted)throw cancelled();
+   return assertCurrent();
+  };
   const shared=pending.get(key);
-  if(shared){await assertCurrent();const result=await shared;await assertCurrent();return {...result,githubRequests:undefined,serverTimings:undefined};}
+  if(shared&&!shared.controller?.signal.aborted){
+   const leave=subscribeToLookup(shared,assertCaller,signal);
+   try{
+    await assertCaller();
+    const result=await shared.task;
+    await assertCaller();
+    return {...result,githubRequests:undefined,serverTimings:undefined};
+   }finally{leave();}
+  }
+  const flight={controller:providerQuota?new AbortController():null,callers:new Set()};
+  const leave=subscribeToLookup(flight,assertCaller,signal);
+  const assertFlight=async()=>{
+   if(!providerQuota)return assertCaller();
+   let rejection;
+   for(const caller of flight.callers){
+    try{await caller();if(flight.callers.has(caller))return;}
+    catch(error){rejection=error;}
+   }
+   throw rejection||cancelled();
+  };
   const task=(async()=>{
-   await assertCurrent();
+   await assertFlight();
    const reservationStarted=performance.now();
    let reservationAuthMs=0;
    const githubRequests={reads:0,writes:0},serverTimings={};
@@ -144,7 +190,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    return providerRequest(async()=>{
     let stage='PROVIDER_REQUEST',providerHttp=null,providerStarted=null,providerDurationMs=null;const started=now();
     try{
-     await assertCurrent();
+     await assertFlight();
      if(blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
      if(now()<cooldownUntil)fail('GEOCODE_RETRY_COOLDOWN');
      if(providerQuota&&providerQuotaDay===day(now()))fail('GEOCODE_DAILY_LIMIT',429);
@@ -154,7 +200,9 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      url.searchParams.set('size',place?'15':'30');
      providerStarted=performance.now();
      serverTimings.geocodeProviderQueue=providerStarted-providerQueued;
-     const response=await fetchImpl(url,{method:'GET',headers:{Authorization:'KakaoAK '+String(env.KAKAO_REST_API_KEY).trim()},signal:AbortSignal.timeout(6000),redirect:'error',cache:'no-store'});
+     const timeout=AbortSignal.timeout(6000);
+     const providerSignal=flight.controller?AbortSignal.any([timeout,flight.controller.signal]):timeout;
+     const response=await fetchImpl(url,{method:'GET',headers:{Authorization:'KakaoAK '+String(env.KAKAO_REST_API_KEY).trim()},signal:providerSignal,redirect:'error',cache:'no-store'});
      const received=performance.now();
      serverTimings.geocodeProviderHeaders=received-providerStarted;
      providerHttp=response.status;stage='PROVIDER_HEADERS';
@@ -182,10 +230,11 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      if(diagnostic&&!point)fail('KAKAO_DIAGNOSTIC_NOT_EXACT',409);
      stage='LEDGER_COMPLETION';if(diagnostic)await transaction(async(state,commit)=>{state.diagnosticPassed=true;await commit(state);});
      stage='SESSION_RECHECK';
-     await assertCurrent();
+     await assertFlight();
      return {ok:true,providerDurationMs,ledgerReservationMs,githubRequests,serverTimings,data:{documents,status:documents.length||region?'OK':'ZERO_RESULT',exact:!!point,
       diagnostic,providerHttp:200,responseAppId:appHeader||null,resolution:results,retention:'REQUEST_ONLY',coordinatePersistence:false}};
     }catch(error){
+     if(flight.controller?.signal.aborted)throw cancelled();
      if(['GEOCODE_SESSION_EXPIRED','GEOCODE_RETRY_COOLDOWN','GEOCODE_AUTOMATICALLY_BLOCKED','GEOCODE_DAILY_LIMIT',
        'STAGE_BATCH_GENERATION_CHANGED','STAGE_ADDRESS_CANCELLED'].includes(error?.code))throw error;
      if(providerDurationMs===null&&providerStarted!==null)providerDurationMs=Math.round(performance.now()-providerStarted);
@@ -200,7 +249,11 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      throw Object.assign(Error(code),{code,status:502,providerHttp:lastAttempt.providerHttp,providerDurationMs});
     }
    });
-  })();pending.set(key,task);try{return await task;}finally{pending.delete(key);}
+  })();
+  flight.task=task;
+  pending.set(key,flight);
+  try{const result=await task;await assertCaller();return result;}
+  finally{leave();if(pending.get(key)===flight)pending.delete(key);}
  };
  const configuration=async({javascriptKey=env.KAKAO_MAP_JAVASCRIPT_KEY}={})=>{
   const key=String(env.KAKAO_REST_API_KEY||'').trim(),js=String(javascriptKey||'').trim();
@@ -234,7 +287,7 @@ export function mountKakaoCoordinateConnection({app,requireStaff,isSessionCurren
     try{if(!await isSessionCurrent(req,sessionKey))fail('GEOCODE_SESSION_EXPIRED',401);}
     finally{addStaffTiming(res,'session',performance.now()-started);}
    };
-   const {providerDurationMs,ledgerReservationMs,githubRequests,serverTimings,...payload}=await service.lookup(req.body.query,{diagnostic,mode:req.body.mode,assertCurrent});
+   const {providerDurationMs,ledgerReservationMs,githubRequests,serverTimings,...payload}=await lookupKakaoForResponse(service,req.body.query,{diagnostic,mode:req.body.mode,assertCurrent},res);
    addStaffTiming(res,'geocodeLedger',ledgerReservationMs);
    for(const [phase,ms] of Object.entries(serverTimings||{}))addStaffTiming(res,phase,ms);
    if(res.destroyed||res.writableEnded)return;

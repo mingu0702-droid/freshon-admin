@@ -274,14 +274,15 @@ export function targetedRegisteredCustomers(request,registry,snapshot,version,{s
 }
 
 export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry}){
- if(readKeywordRegistry)app.post('/api/map-phase2b/private/customer-search/targeted',requireStaff,
+ const targetedStaff=(req,res,next)=>res.locals.staffReadResponseGuard===true?next():requireStaff(req,res,next);
+ if(readKeywordRegistry)app.post('/api/map-phase2b/private/customer-search/targeted',targetedStaff,
   express.json({limit:'128kb'}),async(req,res)=>{
    res.set('Cache-Control','private, no-store');
    const scope=createPrivateDetailReadScope(req,res,{deadline:Date.now()+17000});
    try{
     const {registry,snapshot}=await readKeywordRegistry();
     const data=targetedRegisteredCustomers(req.body,registry,snapshot,req.get('x-map-known-registry'));
-    if(scope.canRespond())await requireStaff(req,res,()=>scope.canRespond()&&(data?
+    if(scope.canRespond())await targetedStaff(req,res,()=>scope.canRespond()&&(data?
       res.json({ok:true,data}):res.status(409).json({error:'TARGETED_REGISTRY_UNAVAILABLE'})));
    }catch{
     if(scope.canRespond())res.status(503).json({error:'TARGETED_REGISTRY_UNAVAILABLE'});

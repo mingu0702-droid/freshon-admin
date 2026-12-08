@@ -11,6 +11,7 @@ import {isDay, parseCoverageIndex, PERIODS} from './shadowCoverage/coverageFiles
 import {readStageArchivedDelivery} from './stageArchivedDelivery.js';
 import {createOfficialAddressLookup,createOfficialAddressReview,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {addStaffTiming} from './opsmap-abc/staffLatency.js';
+import {lookupKakaoForResponse} from './opsmap-abc/kakaoCoordinateConnection.js';
 import {createLegacyNearbyVehicleReader, readStageNearbyEvidence, stageNearbyResponse} from './stageNearbyEvidence.js';
 import {preparePreservedAddressIndex,prepareStageAddressMasterIndex,resolvePreservedAddressBatch,searchPreservedRegistry,targetedRegisteredCustomers} from './privateCustomerSearch.js';
 import {archivedOpsmapAssignments} from './opsmapSyncGeneration.js';
@@ -559,7 +560,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
             };
             void externalAddressLookup.prepareReservation(()=>reads++).then(()=>record('READY'),()=>record('UNAVAILABLE'));
           }else{
-            externalResult=await externalAddressLookup.lookup(rows[0][0],{mode:'address',assertCurrent});
+            externalResult=await lookupKakaoForResponse(externalAddressLookup,rows[0][0],{mode:'address',assertCurrent},res);
             data[0].external=externalResult.data;
             const {documents,resolution}=externalResult.data;
             const masterVersion=master?.ref?.version;
