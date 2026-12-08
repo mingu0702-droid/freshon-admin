@@ -1,5 +1,6 @@
 import express from 'express';
 import compression from 'compression';
+import {isSmallInteractiveSearchResponse} from './opsmap-abc/staffLatency.js';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -601,7 +602,14 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   app.get(['/','/index.html','/map-phase2b-preview.html'],(_req,res)=>res.redirect(302,'/opsmap/'));
   app.use('/opsmap',router);
   app.use((req,res,next)=>req.path.startsWith('/api/') ? router(req,res,next) : next());
-  router.use(compression());
+  router.use(compression({filter(req,res){
+    if(primary&&isSmallInteractiveSearchResponse(req,res)){
+      const cacheControl=String(res.getHeader('Cache-Control')||'private, no-store');
+      if(!/\bno-transform\b/i.test(cacheControl))res.setHeader('Cache-Control',cacheControl+', no-transform');
+      return false;
+    }
+    return compression.filter(req,res);
+  }}));
   // The bundled index contains only public SGIS and ePOST locality data.
   router.get('/assets/administrative-regions-v1.json',(_req,res)=>{
     res.set('Cache-Control','public, max-age=86400');

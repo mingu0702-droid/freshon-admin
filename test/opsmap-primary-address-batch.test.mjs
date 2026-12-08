@@ -107,6 +107,9 @@ test('Primary login, map initialization, and address search do not read a usage 
     const result=await directLookup();
     assert.equal(result.status,200);
     assert.equal(result.headers.get('x-opsmap-geocode-github'),'0,0');
+    assert.match(result.headers.get('x-opsmap-search-trace'),/^[0-9a-f-]{36}$/);
+    assert.match(result.headers.get('cache-control'),/\bno-transform\b/);
+    assert.equal(result.headers.get('content-encoding'),null);
     assert.equal((await result.json()).data.coordinatePersistence,false);
   }
   assert.equal((await config()).allowExternalBatchAddressLookup,true);

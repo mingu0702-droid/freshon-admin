@@ -4893,8 +4893,10 @@
       scheduleTemporaryRemoveButtons();
       trace?.record('mapSettled');
       const refreshed=neighborhood.paintedView===searchPinView();
-      if(!refreshed)neighborhood.paintedView=null;
-      if(dateReady&&state.mode==='BASE_60D')renderStops(state.currentRows,{viewportOnly:true,fromIdle:true});
+      if(!refreshed){
+        neighborhood.paintedView=null;
+        if(dateReady&&state.mode==='BASE_60D')renderStops(state.currentRows,{viewportOnly:true,fromIdle:true});
+      }
     }:undefined});
     positionTemporaryRemoveButtons();
     if(neighborhood&&dateReady){
@@ -4971,6 +4973,7 @@
     if(!point?.searchTemporary||point!==state.virtual||temporaryDetailPoint!==point)return;
     const panel=$('#nearWrap');
     if(!panel)return;
+    trace?.record('nearbyStart');
     const locations=usesNightDispatchOperating()?newAreaLocations():null;
     const index=locations?.locationIndex??(stageRegistrationOnly()?newAreaLocations().locationIndex:registeredAreaIndex());
     if(temporaryAreaPanel?.point!==point||temporaryAreaPanel.index!==index||temporaryAreaPanel.master!==baseVehicleMeta){
@@ -5000,6 +5003,7 @@
       ?'<p class="areaPanelHint">최근 90일 확정배차 매장 위치 확인 필요</p>'
       :window.MapNewAreaDetailPanel.nearby({nearest,stores,storeCount,expanded,operating:!!locations});
     window.MapNewAreaDetailPanel.bindMore(panel,stores,{storeCount,readPage});
+    trace?.record('nearbyEnd');
     if(trace&&nearest)requestAnimationFrame(()=>{
       if(temporaryDetailPoint===point&&visibleSearchPin(point))trace.record('completeResult');
     });
