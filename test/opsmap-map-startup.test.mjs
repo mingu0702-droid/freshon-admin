@@ -63,11 +63,11 @@ test('a full-size startup response is compressed once, reuses source versions an
 });
 
 test('the response is protected before loading, after loading, and when the version matches',async()=>{
-  const app=express();let active=true,reads=0,warmed=0,release,recovery='RESTORING';
+  const app=express();let active=true,reads=0,release,recovery='RESTORING';
   const fixture=reader({snapshot:()=>base,registry:()=>({ref:{version,count:1,checkedAt},rows:[registryRow(0)]}),
     fixed:()=>({ok:true,meta:fixedMeta(1),data:[fixedRow(0)],transferVersion:sha('fixed-transfer')})});
   const requireStaff=(req,res,next)=>active&&req.get('authorization')==='fixture'?next():res.sendStatus(401);
-  mountMapStartup(app,{requireStaff,prepareAddressPermits:()=>{warmed++;},recovery:()=>recovery,restoreMs:()=>575,read:async()=>{
+  mountMapStartup(app,{requireStaff,recovery:()=>recovery,restoreMs:()=>575,read:async()=>{
     reads++;
     if(reqWait)await new Promise(resolve=>{release=resolve;});
     return recovery==='READY'?fixture():null;
@@ -79,13 +79,11 @@ test('the response is protected before loading, after loading, and when the vers
     const url='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/map-startup';
     assert.equal((await fetch(url,{headers:{'X-Opsmap-Operating-Startup':'1'}})).status,401);
     assert.equal(reads,0);
-    assert.equal(warmed,0);
     const headers={authorization:'fixture','accept-encoding':'gzip'};
     const preparing=await fetch(url,{headers:{...headers,'X-Opsmap-Operating-Startup':'1'}});
     assert.equal(preparing.status,503);
     assert.equal(preparing.headers.get('retry-after'),'2');
     assert.deepEqual(await preparing.json(),{error:'OPSMAP_STARTUP_NOT_READY'});
-    assert.equal(warmed,1);
     recovery='UNAVAILABLE';
     const unavailable=await fetch(url,{headers});
     assert.equal(unavailable.status,503);

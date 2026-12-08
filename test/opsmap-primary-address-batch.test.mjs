@@ -17,7 +17,7 @@ const preservation=JSON.stringify({
   legacyRegistryUnconfirmed:0,legacyFixedUnconfirmed:0,stagePinsUnconfirmed:0
 });
 
-async function addressFixture(t,{approved,dailyLimit='1',durable=true}){
+async function addressFixture(t,{approved,dailyLimit='1',durable=true,quotaStatus}){
   const sessionData=new Map();
   const sessions={
     get:async key=>sessionData.get(key),
@@ -59,6 +59,7 @@ async function addressFixture(t,{approved,dailyLimit='1',durable=true}){
       assert.equal(url.searchParams.get('query'),fixtureAddress);
       assert.equal(options.method,'GET');
       counts.provider++;
+      if(quotaStatus)return Response.json({code:-10},{status:quotaStatus});
       return Response.json({meta:{is_end:true},documents:[{x:'127.07',y:'37.15',address_name:fixtureAddress}]});
     }
   });
@@ -80,41 +81,45 @@ async function addressFixture(t,{approved,dailyLimit='1',durable=true}){
   return {config,directLookup,counts,ledger,env};
 }
 
-test('Primary batch capability needs explicit Primary approval without disabling the existing direct lookup',async t=>{
+
+test('Primary batch requires explicit approval while direct staff search uses the provider quota',async t=>{
   const {config,directLookup,counts}=await addressFixture(t,{approved:false});
   const status=await config();
   assert.equal(status.allowExternalAddressLookup,true);
   assert.equal(status.allowExternalBatchAddressLookup,false);
   assert.equal((await directLookup()).status,200);
-  assert.equal(counts.writes,1);
-  assert.equal(counts.provider,1);
+  assert.deepEqual(counts,{reads:0,writes:0,provider:1});
 });
 
-test('Primary batch capability checks the existing proof and ledger without adding startup work or consumption',async t=>{
-  const {config,directLookup,counts,ledger,env}=await addressFixture(t,{approved:true});
+test('Primary login, map initialization, and address search do not read a usage ledger',async t=>{
+  const {config,directLookup,counts,env}=await addressFixture(t,{approved:true,durable:false});
   assert.equal((await config(true)).allowExternalBatchAddressLookup,false);
-  assert.deepEqual(counts,{reads:0,writes:0,provider:0});
   assert.equal((await config()).allowExternalBatchAddressLookup,true);
-  assert.deepEqual(counts,{reads:1,writes:0,provider:0});
-  ledger.diagnosticPassed=false;
+  assert.deepEqual(counts,{reads:0,writes:0,provider:0});
+
+  env.OPSMAP_KAKAO_PAID_API_DISABLED='0';
   assert.equal((await config()).allowExternalBatchAddressLookup,false);
-  ledger.diagnosticPassed=true;
-  env.OPSMAP_KAKAO_FREE_QUOTA_VERIFIED='0';
-  assert.equal((await config()).allowExternalBatchAddressLookup,false);
-  env.OPSMAP_KAKAO_FREE_QUOTA_VERIFIED='1';
-  assert.equal((await directLookup()).status,200);
-  assert.equal((await config()).allowExternalBatchAddressLookup,false);
-  const blocked=await directLookup();
-  assert.equal(blocked.status,429);
-  assert.equal((await blocked.json()).error,'GEOCODE_DAILY_LIMIT');
-  assert.equal(counts.writes,1);
-  assert.equal(counts.provider,1);
+  assert.equal((await directLookup()).status,503);
+  assert.deepEqual(counts,{reads:0,writes:0,provider:0});
+
+  env.OPSMAP_KAKAO_PAID_API_DISABLED='1';
+  for(let i=1;i<=2;i++){
+    const result=await directLookup();
+    assert.equal(result.status,200);
+    assert.equal(result.headers.get('x-opsmap-geocode-github'),'0,0');
+    assert.equal((await result.json()).data.coordinatePersistence,false);
+  }
+  assert.equal((await config()).allowExternalBatchAddressLookup,true);
+  assert.deepEqual(counts,{reads:0,writes:0,provider:2});
 });
 
-test('Primary batch stays disabled with an invalid limit or a non-durable ledger',async t=>{
-  const invalid=await addressFixture(t,{approved:true,dailyLimit:'1001'});
-  assert.equal((await invalid.config()).allowExternalBatchAddressLookup,false);
-  const volatile=await addressFixture(t,{approved:true,durable:false});
-  assert.equal((await volatile.config()).allowExternalBatchAddressLookup,false);
-  assert.deepEqual(volatile.counts,{reads:0,writes:0,provider:0});
+for(const quotaStatus of [400,429])test('Primary stops requests after Kakao reports quota exhaustion ('+quotaStatus+')',async t=>{
+  const {config,directLookup,counts}=await addressFixture(t,{approved:true,quotaStatus});
+  const response=await directLookup();
+  assert.equal(response.status,429);
+  assert.equal((await response.json()).error,'GEOCODE_DAILY_LIMIT');
+  const responses=await Promise.all([directLookup(),directLookup()]);
+  assert(responses.every(result=>result.status===429));
+  assert.equal((await config()).addressLookupReason,'GEOCODE_DAILY_LIMIT');
+  assert.deepEqual(counts,{reads:0,writes:0,provider:1});
 });

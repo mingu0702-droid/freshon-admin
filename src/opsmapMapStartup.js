@@ -127,7 +127,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   };
 }
 
-export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,prepareAddressPermits}) {
+export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs}) {
   app.get('/api/map-phase2b/private/map-startup',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
     const started=performance.now();
@@ -137,7 +137,6 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,prepar
     try {
       if (!Object.keys(req.query).length) {
         const operating=req.get('X-Opsmap-Operating-Startup')==='1';
-        if(operating)prepareAddressPermits?.(req,res);
         result=await read(operating);
       }
       if (result && !acceptsGzip && known!==result.version) identity=await result.identity();

@@ -11,8 +11,6 @@ export const createKakaoGeocodeLedger=()=>({schema:1,epoch:KAKAO_GEOCODE_EPOCH,h
 const hash=text=>createHash('sha256').update(text,'utf8').digest('hex');
 const fail=(code,status=503)=>{throw Object.assign(Error(code),{code,status});};
 const day=stamp=>new Date(stamp+32400000).toISOString().slice(0,10);
-const addressPermitCount=3;
-const addressPermitLifetimeMs=5*60_000;
 const safePlaceQuery=value=>{
  const text=value.normalize('NFKC').trim().replace(/ +/g,' ');
  return text.length>=2&&text.length<=100&&/^[가-힣a-z0-9 ()·.,&'-]+$/i.test(text)&&
@@ -38,13 +36,11 @@ function interactiveDocuments(body,mode){
  return [...found.values()];
 }
 
-export function createKakaoCoordinateConnection({env=process.env,store,independentAddressLookup=()=>null,stageAddressApproved=false,enableAddressPermits=false,now=Date.now,fetchImpl=globalThis.fetch}={}) {
+export function createKakaoCoordinateConnection({env=process.env,store,independentAddressLookup=()=>null,stageAddressApproved=false,useProviderInteractiveQuota=false,now=Date.now,fetchImpl=globalThis.fetch}={}) {
  const externalDisabled=env.OPSMAP_STAGE_VERIFY_ONLY==='1'&&!stageAddressApproved;
  const configuredLimit=Number(env.OPSMAP_KAKAO_GEOCODING_DAILY_LIMIT||100);
  const dailyLimit=Number.isSafeInteger(configuredLimit)&&configuredLimit>=1&&configuredLimit<=1000?configuredLimit:100;
- let blocked=false,cooldownUntil=0,lastProviderAt=0,providerQueue=Promise.resolve();const pending=new Map();
- const permitsEnabled=enableAddressPermits&&store?.supportsAddressPermits===true;
- let addressPermits,permitFill,permitFillWarming,warmedDay;
+ let blocked=false,cooldownUntil=0,lastProviderAt=0,providerQueue=Promise.resolve(),providerQuotaDay=null;const pending=new Map();
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const providerRequest=work=>{const task=providerQueue.catch(()=>{}).then(async()=>{const delay=250-(Date.now()-lastProviderAt);if(delay>0)await wait(delay);lastProviderAt=Date.now();return work();});providerQueue=task;return task;};
  const proof=()=>{
@@ -59,97 +55,19 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
  };
  const transaction=(work,options)=>{if(!store?.durable||typeof store.transaction!=='function')fail('GEOCODE_DURABLE_LEDGER_REQUIRED');return store.transaction((state,commit,revision)=>work(validate(state),commit,revision),options);};
  const keywordProof=()=>env.OPSMAP_KAKAO_KEYWORD_FREE_QUOTA_VERIFIED==='1';
- const permitOpen=batch=>batch?.day===day(now())&&now()<batch.expiresAt;
- const availablePermits=()=>!blocked&&permitOpen(addressPermits)?addressPermits.remaining:0;
- function requireAddressApproval(){
-  if(externalDisabled||env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1')fail('GEOCODING_DISABLED');
-  if(!proof())fail('TARGET_APP_FREE_QUOTA_UNVERIFIED');
-  if(blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
-  if(now()<cooldownUntil)fail('GEOCODE_RETRY_COOLDOWN');
- }
- function fillAddressPermits(assertCurrent,options,warming=false,renewOnly=false){
-  if(permitFill)return permitFill;
-  const expired=addressPermits;
-  const recoverable=expired?.revision&&expired.remaining>0&&expired.day===day(now());
-  const fill=transaction(async(state,commit,revision)=>{
-   requireAddressApproval();
-   if(state.blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
-   if(!state.diagnosticPassed)fail('GEOCODING_DISABLED');
-   await assertCurrent();
-   const stamp=now(),today=day(stamp),charged=state.days[today]??0;
-   const permitDays=state.addressPermitDays??{};
-   const previouslyReserved=permitDays[today]??0;
-   if(!Number.isSafeInteger(charged)||charged<0||
-     typeof permitDays!=='object'||Array.isArray(permitDays)||
-     !Number.isSafeInteger(previouslyReserved)||previouslyReserved<0||previouslyReserved>charged)fail('GEOCODE_LEDGER_INVALID');
-   // The five-minute lease may be renewed only in the same process, on the
-   // same day, after a fresh read proves the exact prepaid ledger is intact.
-   if(recoverable&&expired.day===today&&expired.revision===revision){
-    addressPermits={...expired,expiresAt:stamp+addressPermitLifetimeMs};
-    return;
-   }
-   if(renewOnly){addressPermits=null;return;}
-   const remaining=Math.min(addressPermitCount,dailyLimit-charged);
-   if(warming&&remaining<addressPermitCount)return;
-   if(remaining<=0)fail('GEOCODE_DAILY_LIMIT',429);
-   if(!Number.isSafeInteger(state.used+remaining))fail('GEOCODE_LEDGER_INVALID');
-   // Charge the full batch with the existing durable CAS before making it available.
-   // Restarted processes never restore or refund unused permits from this record.
-   state.used+=remaining;
-   state.days[today]=charged+remaining;
-   state.addressPermitDays={...permitDays,[today]:previouslyReserved+remaining};
-   const savedRevision=await commit(state);
-   addressPermits={day:today,expiresAt:stamp+addressPermitLifetimeMs,remaining,revision:savedRevision};
-  },{reservation:true,...options,forceFresh:Boolean(recoverable)}).finally(()=>{
-   if(permitFill===fill){permitFill=null;permitFillWarming=false;}
-  });
-  permitFillWarming=warming;
-  return permitFill=fill;
- }
- async function warmAddressPermits(assertCurrent){
-  if(!permitsEnabled||availablePermits()||permitFill)return;
-  await assertCurrent();
-  if(availablePermits()||permitFill)return;
-  requireAddressApproval();
-  const today=day(now()), renewOnly=addressPermits?.day===today&&addressPermits.remaining>0;
-  if(!renewOnly&&warmedDay===today)return;
-  warmedDay=today;
-  const started=performance.now(), timings={}, requests={GET:0,PUT:0};
-  try{
-   await fillAddressPermits(assertCurrent,{onTiming:(phase,ms)=>{timings[phase]=Math.round(ms*100)/100;},
-    onRequest:method=>{requests[method]++;}},true,renewOnly);
-  }finally{
-   console.info(JSON.stringify({component:'opsmap-geocode-prewarm',renewOnly,available:availablePermits(),
-    totalMs:Math.round(performance.now()-started),requests,...timings}));
-  }
- }
- async function takeAddressPermit(assertCurrent,options){
-  await assertCurrent();
-  requireAddressApproval();
-  while(!availablePermits()){
-   const joinedWarm=permitFillWarming;
-   try{await fillAddressPermits(assertCurrent,options);}
-   catch(error){
-    if(!joinedWarm||!['STAFF_LOGIN_REQUIRED','GEOCODE_SESSION_EXPIRED','STAGE_ADDRESS_CANCELLED'].includes(error.code||error.message))throw error;
-   }
-   await assertCurrent();
-   requireAddressApproval();
-   // A background warm can decline near the daily cap or lose its own session.
-   if(joinedWarm&&!availablePermits())continue;
-   if(!permitOpen(addressPermits))fail('GEOCODE_RETRY_COOLDOWN');
-  }
-  // Claim exactly once without yielding between the availability check and debit.
-  addressPermits.remaining--;
-  return addressPermits;
- }
  const status=async()=>{
   const independentEnabled=Boolean(independentAddressLookup());
   if(externalDisabled)return {enabled:false,independentEnabled,reason:'GEOCODING_DISABLED',retention:'REQUEST_ONLY'};
   if(!proof())return {enabled:false,independentEnabled,reason:'TARGET_APP_FREE_QUOTA_UNVERIFIED',retention:'REQUEST_ONLY'};
+  if(useProviderInteractiveQuota){
+   const enabled=env.OPSMAP_KAKAO_GEOCODING_ENABLED==='1'&&!blocked;
+   return {enabled,independentEnabled,keywordEnabled:enabled&&keywordProof(),providerQuota:true,
+    reason:blocked?'GEOCODE_AUTOMATICALLY_BLOCKED':!enabled?'GEOCODING_DISABLED':
+     providerQuotaDay===day(now())?'GEOCODE_DAILY_LIMIT':'READY',retention:'REQUEST_ONLY'};
+  }
   try{return await transaction(async state=>{
-   if(permitsEnabled&&state.blocked){blocked=true;addressPermits=null;}
    const enabled=env.OPSMAP_KAKAO_GEOCODING_ENABLED==='1'&&state.diagnosticPassed&&!state.blocked&&!blocked;
-   return {enabled,independentEnabled,keywordEnabled:enabled&&keywordProof(),addressPermitsAvailable:enabled?availablePermits():0,
+   return {enabled,independentEnabled,keywordEnabled:enabled&&keywordProof(),
    diagnosticAvailable:env.OPSMAP_KAKAO_DIAGNOSTIC_ENABLED==='1'&&!state.diagnosticUsed&&!state.blocked&&!blocked,
    reason:state.blocked||blocked?'GEOCODE_AUTOMATICALLY_BLOCKED':enabled?'READY':state.diagnosticPassed?'GEOCODING_DISABLED':'DIAGNOSTIC_REQUIRED',
    dailyLimit,dailyUsed:Number(state.days[day(now())]||0),epoch:state.epoch,retention:'REQUEST_ONLY',lastAttempt:state.lastAttempt||null};},{status:true});}
@@ -158,7 +76,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
  // An address evidence miss may prepare the private CAS read while the
  // browser is receiving the evidence. This step does not reserve a slot.
  const prepareReservation=async onRequest=>{
-  if(externalDisabled||!proof()||blocked||now()<cooldownUntil||env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1'||availablePermits()||permitFill)return;
+  if(useProviderInteractiveQuota||externalDisabled||!proof()||blocked||now()<cooldownUntil||env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1')return;
   await transaction(()=>{}, {reservation:true,onRequest});
  };
  const lookup=async(query,{diagnostic=false,mode='exact',assertCurrent=async()=>{}}={})=>{
@@ -184,6 +102,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
   if(externalDisabled)fail('GEOCODING_DISABLED');
   const place=mode==='place'||mode==='interactive-place';
   const region=mode==='region';
+  const providerQuota=useProviderInteractiveQuota&&!diagnostic;
   const safe=place||region?null:externalCoordinateAddress(query.normalize('NFKC').replace(/ +/g,' ').trim().replace(/(동|읍|면|리|대로|로|길)(\d+(?:-\d+)?)$/,'$1 $2'));
   const address=region?verifiedRegionQuery(query):place?safePlaceQuery(query):safe?prepareRecoveryCoordinateAddress(safe).query:null;
   if(!address)fail('GEOCODE_QUERY_INVALID',400);
@@ -191,6 +110,10 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
   if(place&&!keywordProof())fail('TARGET_APP_KEYWORD_FREE_QUOTA_UNVERIFIED');
   if(blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
   if(now()<cooldownUntil)fail('GEOCODE_RETRY_COOLDOWN',503);
+  if(providerQuota){
+   if(env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1')fail('GEOCODING_DISABLED');
+   if(providerQuotaDay===day(now()))fail('GEOCODE_DAILY_LIMIT',429);
+  }
   if(diagnostic&&address!==KAKAO_DIAGNOSTIC_ADDRESS)fail('DIAGNOSTIC_ADDRESS_REJECTED',400);
   const queryHash=coordinateAddressHash(address),key=(diagnostic?'diagnostic':mode)+':'+queryHash;
   const shared=pending.get(key);
@@ -202,13 +125,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    const githubRequests={reads:0,writes:0},serverTimings={};
    const budgetOptions={reservation:!diagnostic,onRequest:method=>githubRequests[method==='GET'?'reads':'writes']++,
     onTiming:(phase,ms)=>{serverTimings[phase]=ms;}};
-   let permit;
-   if(permitsEnabled&&!diagnostic&&(mode==='address'||place||region)){
-    const ready=availablePermits()>0;
-    permit=await takeAddressPermit(assertCurrent,budgetOptions);
-    serverTimings.geocodePermitReady=Number(ready);
-    console.info(JSON.stringify({component:'opsmap-geocode-permit',date:permit.day,mode,ready}));
-   }else await transaction(async(state,commit)=>{
+   if(!providerQuota)await transaction(async(state,commit)=>{
     if(state.blocked||blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
     if(diagnostic){if(env.OPSMAP_KAKAO_DIAGNOSTIC_ENABLED!=='1'||state.diagnosticUsed)fail('DIAGNOSTIC_ALREADY_USED',429);}
     else if(env.OPSMAP_KAKAO_GEOCODING_ENABLED!=='1'||!state.diagnosticPassed)fail('GEOCODING_DISABLED');
@@ -221,7 +138,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
     if(diagnostic)state.diagnosticUsed=true;
     await commit(state);
    },budgetOptions);
-   const ledgerReservationMs=performance.now()-reservationStarted-reservationAuthMs;
+   const ledgerReservationMs=providerQuota?0:performance.now()-reservationStarted-reservationAuthMs;
    const providerQueued=performance.now();
    // Keep the queue until response validation and its block/cooldown decision complete.
    return providerRequest(async()=>{
@@ -230,11 +147,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      await assertCurrent();
      if(blocked)fail('GEOCODE_AUTOMATICALLY_BLOCKED');
      if(now()<cooldownUntil)fail('GEOCODE_RETRY_COOLDOWN');
-     if(permit){
-      requireAddressApproval();
-      if(place&&!keywordProof())fail('TARGET_APP_KEYWORD_FREE_QUOTA_UNVERIFIED');
-      if(!permitOpen(permit))fail('GEOCODE_RETRY_COOLDOWN');
-     }
+     if(providerQuota&&providerQuotaDay===day(now()))fail('GEOCODE_DAILY_LIMIT',429);
      const url=new URL(place?'https://dapi.kakao.com/v2/local/search/keyword.json':'https://dapi.kakao.com/v2/local/search/address.json');
      url.searchParams.set('query',address);
      if(!place)url.searchParams.set('analyze_type',mode==='address'?'similar':'exact');
@@ -245,6 +158,12 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      const received=performance.now();
      serverTimings.geocodeProviderHeaders=received-providerStarted;
      providerHttp=response.status;stage='PROVIDER_HEADERS';
+     if(providerQuota&&!response.ok&&(providerHttp===429||providerHttp===400&&
+        (await response.json().catch(()=>null))?.code===-10)){
+      providerQuotaDay=day(now());
+      throw Object.assign(Error('GEOCODE_DAILY_LIMIT'),{code:'GEOCODE_DAILY_LIMIT',status:429,
+       providerHttp,providerDurationMs:Math.round(received-providerStarted)});
+     }
      if(!response.ok)fail('KAKAO_HTTP_REJECTED',502);
      const appHeader=['x-kakao-app-id','x-kakao-appid'].map(name=>response.headers?.get?.(name)).find(value=>value!=null);
      if(appHeader!==undefined&&appHeader!==KAKAO_EXPECTED_APP_ID)fail('KAKAO_RESPONSE_APP_MISMATCH',502);
@@ -267,7 +186,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      return {ok:true,providerDurationMs,ledgerReservationMs,githubRequests,serverTimings,data:{documents,status:documents.length||region?'OK':'ZERO_RESULT',exact:!!point,
       diagnostic,providerHttp:200,responseAppId:appHeader||null,resolution:results,retention:'REQUEST_ONLY',coordinatePersistence:false}};
     }catch(error){
-     if(['GEOCODE_SESSION_EXPIRED','GEOCODE_RETRY_COOLDOWN','GEOCODE_AUTOMATICALLY_BLOCKED',
+     if(['GEOCODE_SESSION_EXPIRED','GEOCODE_RETRY_COOLDOWN','GEOCODE_AUTOMATICALLY_BLOCKED','GEOCODE_DAILY_LIMIT',
        'STAGE_BATCH_GENERATION_CHANGED','STAGE_ADDRESS_CANCELLED'].includes(error?.code))throw error;
      if(providerDurationMs===null&&providerStarted!==null)providerDurationMs=Math.round(performance.now()-providerStarted);
      const transportCode=['UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_SOCKET','ENOTFOUND','EAI_AGAIN','ETIMEDOUT','ECONNREFUSED','ECONNRESET','CERT_HAS_EXPIRED','UNABLE_TO_VERIFY_LEAF_SIGNATURE'].includes(error?.cause?.code)?error.cause.code:null;
@@ -276,8 +195,8 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
      // Authentication/quota/unsafe contracts stop shared calls. A transport outage
      // only backs off: one network error must not disable the rest of the day.
      const transient=['KAKAO_TIMEOUT','KAKAO_NETWORK_FAILED'].includes(code)||Number.isInteger(providerHttp)&&providerHttp>=500;
-     if(transient)cooldownUntil=now()+30000;else {blocked=true;addressPermits=null;}
-     try{await transaction(async(state,commit)=>{if(!transient)state.blocked=true;state.lastAttempt=lastAttempt;await commit(state);});}catch{blocked=true;}
+     if(transient)cooldownUntil=now()+30000;else blocked=true;
+     if(!providerQuota)try{await transaction(async(state,commit)=>{if(!transient)state.blocked=true;state.lastAttempt=lastAttempt;await commit(state);});}catch{blocked=true;}
      throw Object.assign(Error(code),{code,status:502,providerHttp:lastAttempt.providerHttp,providerDurationMs});
     }
    });
@@ -297,7 +216,7 @@ export function createKakaoCoordinateConnection({env=process.env,store,independe
    evidence:{source:'USER_DEVELOPER_CONSOLE_20261103',appId:KAKAO_EXPECTED_APP_ID,addressDailyUsed:0,addressDailyQuota:100000,mapSdkUsed:14,mapSdkQuota:300000,paidApiEnabled:false},
    missingGateSettings:missing,...await status()};
  };
- return {status,lookup,configuration,prepareReservation,warmAddressPermits};
+ return {status,lookup,configuration,prepareReservation};
 }
 export function mountKakaoCoordinateConnection({app,requireStaff,isSessionCurrent,service,jsonBody,origin}){
  const respond=diagnostic=>async(req,res)=>{

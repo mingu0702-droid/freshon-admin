@@ -123,14 +123,8 @@ export function mountProductionMapApi(app,{
     const sdkOnly = req.query.sdkOnly === '1';
     const lookup = sdkOnly ? null : await addressLookupService.status();
     const allowExternalBatchAddressLookup = externalBatchAddressApproved===true && lookup?.enabled===true &&
-      Number.isSafeInteger(lookup.dailyUsed) && lookup.dailyUsed>=0 &&
-      (lookup.dailyUsed<lookup.dailyLimit || lookup.addressPermitsAvailable>0);
-    if(allowExternalBatchAddressLookup){
-      const sessionKey=res.locals.staffSession?.key;
-      void addressLookupService.warmAddressPermits?.(()=>{
-        if(!mapStaff.isSessionCurrent(req,sessionKey))throw Error('STAFF_LOGIN_REQUIRED');
-      }).catch(()=>{});
-    }
+      (lookup.providerQuota===true || Number.isSafeInteger(lookup.dailyUsed) && lookup.dailyUsed>=0 &&
+       lookup.dailyUsed<lookup.dailyLimit);
     const driverContactEnabled = env.OPSMAP_DRIVER_CONTACT_ENABLED==='1';
     const driverContactCenter = driverContactEnabled && stageOnly ? env.OPSMAP_STAGE_DRIVER_SHEET_CENTER : null;
     const respond=()=>res.set('Cache-Control','private, no-store').json({javascriptKey,...coverage,...(osanCenter?{centers:[osanCenter]}:{}),driverContactEnabled,

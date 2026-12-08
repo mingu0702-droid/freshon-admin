@@ -340,12 +340,10 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     fetchImpl:stageGithub(fetchImpl,{files:[geocodeBudgetFile],branch:pinsBranch,writable:geocodeBudgetFile})}) : null;
   const addressBudget = primary ? primaryServices.geocodeBudget : geocodeBudget;
   const primaryBatchAddressApproved = primary && env.OPSMAP_PRIMARY_KAKAO_ADDRESS_BATCH_APPROVED==='1' &&
-    env.OPSMAP_KAKAO_GEOCODING_ENABLED==='1' &&
-    /^(?:[1-9][0-9]{0,2}|1000)$/.test(env.OPSMAP_KAKAO_GEOCODING_DAILY_LIMIT||'') &&
-    addressBudget?.durable===true && typeof addressBudget.transaction==='function';
+    env.OPSMAP_KAKAO_GEOCODING_ENABLED==='1' && env.OPSMAP_KAKAO_PAID_API_DISABLED==='1';
   const addressEnv=primary?env:stage;
   const addressLookupService = createKakaoCoordinateConnection({env:addressEnv,fetchImpl,
-    store:addressBudget,enableAddressPermits:primaryBatchAddressApproved,
+    store:addressBudget,useProviderInteractiveQuota:primary,
     stageAddressApproved,independentAddressLookup:()=>{
       const bundled=validation.active()?.bundledAddress,index=readOfficialIndex();
       return (bundled||index)?{lookup(query){
@@ -631,13 +629,6 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   // This endpoint checks the durable staff session before and after its read.
   // Mount it ahead of the legacy page gates so those checks are not repeated.
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),
-    prepareAddressPermits:primaryBatchAddressApproved?(req,res)=>{
-      const sessionKey=res.locals.staffSession?.key;
-      if(!sessionKey)return;
-      void addressLookupService.warmAddressPermits(()=>{
-        if(!staffIsCurrent(req,sessionKey))throw Error('STAFF_LOGIN_REQUIRED');
-      }).catch(()=>{});
-    }:undefined,
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
     readSnapshot,readRegistry:()=>coordinateRegistry?.read(),readOperating:readNightOperating,
