@@ -56,6 +56,7 @@ import {createStageGenerationRestore} from './stageGenerationRestore.js';
 import {openOpsmapSyncGenerationStore} from './opsmapSyncGeneration.js';
 import {createStageCoordinateRecoveryStore} from './stageCoordinateRecoveryStore.js';
 import {createSharedCoordinateRegistry,manualPinsInSnapshot} from './opsmapSharedCoordinateRegistry.js';
+import {indexArchivedCoordinates} from './opsmapArchivedCoordinates.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
 import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun.js';
 import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
@@ -240,6 +241,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   const validation = createStageAbValidation({now,retainCoverageFiles:!postalEnabled});
   const generationRestore=createStageGenerationRestore({env:stage,validation,now});
   let baselineConfig, baselineStore, baselineRefresh, baselineRestoreMs, baselineState='NOT_CONFIGURED';
+  let archivedCoordinates;
   if(archiveSite){
     try {
       baselineConfig=stageVerifiedBaselineConfig(stage);
@@ -256,6 +258,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         onRestoreTiming:value=>{timing=value;}
       });
       const candidate=checkStageVerifiedBaseline(await baselineStore.readBaseline(baselineConfig.ref));
+      if(primary)archivedCoordinates=indexArchivedCoordinates(candidate);
       baselineState=validation.followScheduled(candidate,baselineStore.readDay,{baseline:true})?'VERIFIED':'SUPERSEDED';
       baselineRestoreMs=Math.round(performance.now()-started);
       console.info(JSON.stringify({component:'opsmap-stage-baseline',...timing,restoreMs:baselineRestoreMs,
@@ -927,6 +930,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           retainedDatedDates:readDatedDelivery.retainedDates,
           readWmsExport,
           readCurrentRegistry:coordinateRegistry?()=>coordinateRegistry.read():undefined,
+          getArchivedCoordinates:()=>archivedCoordinates,
           officialBuildings:{resolve:query=>wmsOfficialBuildings?.resolve(query)??supplementalOfficialIndex?.resolve(query)??null,
             resolveSha256:hash=>wmsOfficialBuildings?.resolveSha256(hash)??supplementalOfficialIndex?.resolveSha256(hash)??null},
           readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,

@@ -27,7 +27,7 @@ function exactDay(value) {
 }
 
 export function createOpsmapDispatchReferenceReader({getPublication, readAmounts, readPostcodes, readWmsExport, readDated,
-  readRetainedDated, retainedDatedDates, readCurrentRegistry, officialBuildings}) {
+  readRetainedDated, retainedDatedDates, readCurrentRegistry, officialBuildings, getArchivedCoordinates}) {
   const modelCache=new Map();
   async function withPostcodes(rows,publication) {
     const codes=[...new Set(rows.filter(row=>row.addressMatches).map(row=>row.customerCode))];
@@ -104,13 +104,16 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
 
   async function projectWmsDay(date,verifiedExport,publication,includeCompleted,timing) {
     let wms=verifiedExport;
-    const canRecover=Boolean(readCurrentRegistry&&publication?.registry&&wms.source===WMS_OFFICIAL_ROUND_SOURCE&&wms.sourceComplete===true&&
+    const archivedCoordinates=getArchivedCoordinates?.()??null;
+    const missingVerifiedPoint=Boolean(publication?.registry&&wms.source===WMS_OFFICIAL_ROUND_SOURCE&&wms.sourceComplete===true&&
       wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>{
         const stored=publication.registry.get(row.customerCode);
         return stored?.hasPoint!==true||stored.center!==CENTER||stored.addressHash!==row.addressHash;
       })));
+    const canRecover=readCurrentRegistry&&missingVerifiedPoint;
     const supplemental=publication?.registry&&wms.source===WMS_OFFICIAL_ROUND_SOURCE&&readWmsExport.addressEvidence&&
-      (canRecover||wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash)));
+      (missingVerifiedPoint&&(canRecover||archivedCoordinates)||
+        wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash)));
     const [addressEvidence,currentRegistry]=await Promise.all([
       supplemental?measureWms(timing,'wmsAddressEvidence',()=>readWmsExport.addressEvidence(date,timing)).catch(()=>undefined):undefined,
       canRecover?measureWms(timing,'wmsCoordinateRegistry',readCurrentRegistry).catch(()=>null):null
@@ -121,12 +124,12 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       active?.registry===publication?.registry&&active?.protectedCoordinates===publication?.protectedCoordinates;
     const cached=modelCache.get(date);
     if(cacheable&&samePublication(getPublication())&&cached?.export===verifiedExport&&cached.addressEvidence===addressEvidence&&
-        cached.registryVersion===registryVersion&&cached.protectedCoordinates===publication.protectedCoordinates&&
+        cached.registryVersion===registryVersion&&cached.archivedCoordinates===archivedCoordinates&&cached.protectedCoordinates===publication.protectedCoordinates&&
         cached.registry===publication.registry&&cached.generation===publication.generation&&cached.postalGeneration===publication.postalGeneration) {
       const reused=await measureWms(timing,'wmsModelReuse',()=>cached.task);
       if(samePublication(getPublication()))return reused.result;
     }
-    const entry={export:verifiedExport,addressEvidence,registryVersion,registry:publication?.registry,
+    const entry={export:verifiedExport,addressEvidence,registryVersion,archivedCoordinates,registry:publication?.registry,
       protectedCoordinates:publication?.protectedCoordinates,
       generation:publication?.generation,postalGeneration:publication?.postalGeneration};
     entry.task=Promise.resolve().then(async()=>{
@@ -146,7 +149,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       }
       const matching=samePublication(getPublication());
       const projected=await measureWms(timing,'wmsProject',()=>projectOpsmapWmsDispatch(wms,matching?publication?.registry:null,
-        matching?postcodes??undefined:undefined,matching?{currentRegistry,officialBuildings,
+        matching?postcodes??undefined:undefined,matching?{currentRegistry,officialBuildings,archivedCoordinates,
           isManualProtected:code=>publication?.protectedCoordinates?.has(code)}:undefined));
       if(matching&&completion?.completedRows){
         projected.route.completedRows=completion.completedRows;
@@ -214,10 +217,11 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
   function periodDay(date,publication) {
     const key=(publication?.generation??'')+'|'+date;
     const cached=dayJobs.get(key);
-    if (cached&&cached.until>Date.now()) return cached.promise;
+    const archivedCoordinates=getArchivedCoordinates?.()??null;
+    if (cached&&cached.archivedCoordinates===archivedCoordinates&&cached.until>Date.now()) return cached.promise;
     if (dayJobs.size>=180) dayJobs.delete(dayJobs.keys().next().value);
     const promise=read(date,publication,false,true).then(projectDispatchPeriodDay);
-    const entry={until:Date.now()+60_000,promise};
+    const entry={until:Date.now()+60_000,promise,archivedCoordinates};
     dayJobs.set(key,entry);
     const expire=()=>{if (dayJobs.get(key)===entry) dayJobs.delete(key);};
     promise.then(result=>{if(result.state!=='VERIFIED'&&!result.completed) expire();},expire);
