@@ -427,7 +427,7 @@ test('the same approved FreshOn registration source supports bounded exact custo
   assert.equal(calls,4);
 });
 
-test('update-window reads keep the cutoff inclusive and reject an unproven page boundary',async()=>{
+test('update-window reads expand page zero for equal timestamps and reject duplicates within the result',async()=>{
   const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
     FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
       rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
@@ -439,15 +439,16 @@ test('update-window reads keep the cutoff inclusive and reject an unproven page 
   const read=createStageNationalRegistrationSource({env,fetchImpl:async(_url,options)=>{
     const params=new URLSearchParams(options.body);
     assert.equal(params.get('sort'),'update_date,DESC');
-    assert.equal(params.get('size'),'100');
+    assert(['100','400'].includes(params.get('size')));
+    assert.equal(params.get('page'),'0');
     assert.equal(params.get('logCd'),'011');
-    return Response.json({totalCnt:102,data:params.get('page')==='0'?first:tail});
+    return Response.json({totalCnt:102,data:params.get('size')==='100'?first:[...first,...tail]});
   }});
   const result=await read.readUpdatedSince('osan','Y',cutoff);
   assert.equal(result.changes.length,101);
   assert.equal(result.changes.at(-1).sourceUpdatedAt,cutoff);
-  assert.equal(result.scanned,102);
-  assert.equal(result.boundaryTie,true);
+  assert.equal(result.scanned,202);
+  assert.equal(result.boundaryTie,false);
   await assert.rejects(read.readUpdatedSince('osan','Y',cutoff,{maxPages:1}),
     {code:'NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE'});
   tail=[raw(100,'2026-12-08 12:00:01'),tail[1]];
