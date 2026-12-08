@@ -172,8 +172,10 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
     }).catch(error=>{bootstrap=null;throw error;});
     return bootstrap;
   }
-  function checkDate(date){
-    if(!isDay(date)||date>=new Date(now()+9*3_600_000).toISOString().slice(0,10))throw fail('ARCHIVE_SCOPE');
+  const currentKstDay=()=>new Date(now()+9*3_600_000).toISOString().slice(0,10);
+  function checkDate(date,{closed=false}={}){
+    const today=currentKstDay();
+    if(!isDay(date)||date>today||closed&&date===today)throw fail('ARCHIVE_SCOPE');
   }
   async function get(date){
     checkDate(date);
@@ -190,11 +192,11 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
     async readCheckpoint(){
       const {value,sha}=await read.read(checkpointFile);
       const checkpoint=value===null?null:normalizeCheckpoint(value);
-      if(checkpoint)checkDate(checkpoint.through);
+      if(checkpoint)checkDate(checkpoint.through,{closed:true});
       return {checkpoint,sha};
     },
     async saveCheckpoint(through,pending,sha){
-      checkDate(through);
+      checkDate(through,{closed:true});
       const next=normalizeCheckpoint({version:1,through,pending});
       await updater.write(checkpointFile,next,sha);
       const saved=await read.readRaw(checkpointFile,64*1024);
@@ -208,6 +210,11 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
       const byCenter=new Map(previous.map(item=>[item.centerKey,item]));
       for(const item of additions)if(!byCenter.has(item.centerKey))byCenter.set(item.centerKey,normalizeScope(item,date));
       if(byCenter.size===previous.length)return previous;
+      // Today's archive is published atomically only after every center has
+      // positive confirmed assignments. The closed-day checkpoint is separate.
+      if(date===currentKstDay()&&(byCenter.size!==nightDispatchCenters.length||[...byCenter.values()].some(scope=>
+        scope.state!=='VERIFIED'||!scope.rows.some(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정')))))
+        throw fail('ARCHIVE_SCOPE');
       let next=normalizeArchive({version:1,date,scopes:[...byCenter.values()]},date);
       let sealed;
       try { sealed=await encode(next,key,file,maxDayPack); }
