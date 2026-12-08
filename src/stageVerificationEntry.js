@@ -80,7 +80,7 @@ const readActions = new Set([
 ]);
 const officialAddressIndexRoute = '/api/map-phase2b/private/stage-official-address-index';
 const addressDiagnosticRoute = '/api/map-phase2b/private/address-lookup-diagnostic';
-const readPosts = new Set(['/api/map-phase2b/preview/base-vehicles', '/api/map-phase2b/private/address-lookup', STAGE_BUNDLE_ROUTE, STAGE_ADDRESS_BATCH_ROUTE, officialAddressIndexRoute]);
+const readPosts = new Set(['/api/map-phase2b/preview/base-vehicles', '/api/map-phase2b/private/address-lookup', '/api/map-phase2b/private/customer-search/targeted', STAGE_BUNDLE_ROUTE, STAGE_ADDRESS_BATCH_ROUTE, officialAddressIndexRoute]);
 const deliveryReadActions = new Set(['routePlan','routeStops','datedAssignments','periodAssignments']);
 const authPosts = new Set(['/api/map-phase2b/auth/login', '/api/map-phase2b/auth/logout']);
 const normalizeCell = value => typeof value === 'string' ? value.trim() : '';
