@@ -21,7 +21,7 @@ import {claimQueuedOpsmapSchedule,independentStageSync,opsmapScheduleConfig,publ
   verifyOpsmapScheduleReceipt} from '../src/opsmapScheduledRun.js';
 import {verifyStageScheduledTask,stageWmsNightDate} from '../src/stageScheduledJobs.js';
 import {readIndependentStageScopes} from '../src/stageIndependentSyncScope.js';
-import {STAGE_OSAN_SYNC_CENTERS,STAGE_OSAN_SYNC_SOURCE_IDS,SYNC_DELIVERY_SOURCES} from '../src/opsmapSyncPolicy.js';
+import {STAGE_OSAN_SYNC_CENTERS,STAGE_OSAN_SYNC_SOURCE_IDS} from '../src/opsmapSyncPolicy.js';
 import {createStageDailyFixedMasterReader,FIXED_MASTER_SCOPE_INPUT_LIMIT,stageFixedMasterBaseline,stageFixedMasterStorage,stageFixedMasterSyncEnabled} from '../src/stageFixedMasterSync.js';
 import {runStageFixedMaster} from '../src/stageFixedMasterWorker.js';
 import {createStageStaffRegistryAsset} from '../src/stageStaffRegistryAsset.js';
@@ -354,17 +354,17 @@ async function runScheduled(job,settingsFile){
         const splitRecent=job.scheduledKind&&opsmapArchiveSite(env)==='primary';
         const source={ 'recent-delivery':'delivery_admin','recent-orders':'freshon_orders' }[job.scheduledKind];
         const nightly=splitRecent&&job.scheduledKind==='recent';
+        const deliveryCenters=Object.keys(STAGE_OSAN_SYNC_CENTERS);
         const store=createStageRecentOperationsStore({env,write:true});
         const readSeed=createStageRecentOperationsSeed({env,manifest:recentOperationsBaseline});
         if(job.checkpointOnly){
           if(!splitRecent||source!=='delivery_admin')throw Error('RECENT_OPERATIONS_RECEIPT');
-          const result=await syncStageRecentSource({store,receipt,readSeed,source,checkpointOnly:true,release,onPhase:memory});
+          const result=await syncStageRecentSource({store,receipt,readSeed,source,checkpointOnly:true,deliveryCenters,release,onPhase:memory});
           console.log(JSON.stringify({component,runId:receipt.runId,...result}));
           return result;
         }
         const readDelivery=env.OPSMAP_STAGE_RECENT_OPERATIONS_DELIVERY_APPROVED==='1' ?
-          createStageDatedDeliveryReader({env,syncCenters:{osan:SYNC_DELIVERY_SOURCES.osan,
-            yeongnam:SYNC_DELIVERY_SOURCES.yeongnam,honam:SYNC_DELIVERY_SOURCES.honam}}).readRecentOperations : null;
+          createStageDatedDeliveryReader({env,syncCenters:STAGE_OSAN_SYNC_CENTERS}).readRecentOperations : null;
         const login=splitRecent?async()=>{
           const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
           return loginFreshonOverHttp({origin:'https://mis.freshon.co.kr',userId:env.FRESHON_ID,password:env.FRESHON_PASSWORD});
@@ -386,7 +386,7 @@ async function runScheduled(job,settingsFile){
         };
         if(splitRecent&&source){
           if(!(source==='delivery_admin'?readDelivery:readOrders))return {state:'SKIPPED'};
-          const result=await syncStageRecentSource({store,receipt,readSeed,source,readScope:readCenter,release,onPhase:memory});
+          const result=await syncStageRecentSource({store,receipt,readSeed,source,readScope:readCenter,deliveryCenters,release,onPhase:memory});
           console.log(JSON.stringify({component,runId:receipt.runId,...result}));
           return result;
         }
@@ -460,7 +460,7 @@ async function runScheduled(job,settingsFile){
           readLatestDay:splitRecent&&!repairDate?null:readLatestDay,
           readLatestDispatch:!splitRecent||nightly?date=>exportReader?.(date).catch(()=>null):undefined,
           readNightDispatch,onNightDispatch:noteNightDispatch,
-          retryDates,repairDate,readHistoricalScope,recoverySources,recoveryScopeLimit,readSeed});
+          retryDates,repairDate,readHistoricalScope,recoverySources,recoveryScopeLimit,deliveryCenters,readSeed});
         if(result.state==='BUSY')result={...result,state:'FAILED',error:'FIXED_STORE_CONFLICT'};
         else if(retryNight)result={...result,state:'FAILED',error:'RECENT_OPERATIONS_SCOPE_RETRY'};
         console.log(JSON.stringify({component,runId:receipt.runId,...result}));
