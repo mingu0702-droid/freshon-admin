@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createStageNationalRegistrationSource,createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,
-  scopedNationalRegistryMembership,syncStageNationalRegistry,verifiedNationalRegistryMembership}
+  publishVerifiedDispatchRegistryAdditions,readNewConfirmedDispatchRegistrations,scopedNationalRegistryMembership,syncStageNationalRegistry,verifiedNationalRegistryMembership}
   from '../src/stageNationalRegistry.js';
 import {customerRegistryAddressHash} from '../src/customerRegistry.js';
 import {STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
@@ -425,4 +425,48 @@ test('the same approved FreshOn registration source supports bounded exact custo
   await assert.rejects(read.readCustomer(codes.honam),{code:'NATIONAL_REGISTRY_TARGET_NOT_EXACT'});
   await assert.rejects(read.readCustomer('not-a-code'),{code:'NATIONAL_REGISTRY_SOURCE_SCOPE'});
   assert.equal(calls,4);
+});
+
+test('targeted dispatch registration append preserves the signed collection receipt and existing rows',async()=>{
+  const time=Date.parse('2026-11-18T04:00:00Z'), now=()=>time;
+  let head=null, revision=0;
+  const objects=new Map();
+  const etag=()=>revision?revision.toString(16).padStart(40,'0'):null;
+  const store={key:Buffer.alloc(32,9),async readHead(){return {value:structuredClone(head),sha:etag()};},
+    async writeHead(value,before){assert.equal(before,etag());head=structuredClone(value);revision++;},
+    async readObject(version){return objects.get(version);},
+    async writeObject(version,value){objects.set(version,value);}};
+  await syncStageNationalRegistry({store,now,receipt:{runId:'a'.repeat(64),date:'2026-11-18'},
+    readCenter:async center=>({center,rows:[row(center)],total:1,complete:true})});
+  const initial=structuredClone(head), reader=createStageNationalRegistryReader({store,now});
+  const before=(await reader.read()).rows;
+  const newRow=row('osan',{customerCode:'S10004',basicAddress:'경기 합성시 합성로 22'});
+  newRow.verifiedLocation={addressHash:customerRegistryAddressHash(newRow.basicAddress),lat:37.1,lng:127.1,kind:'BUILDING'};
+  const args={store,expectedVersion:head.current.version,additions:[newRow],operatingCodes:new Set(['S10004']),now};
+  await assert.rejects(publishVerifiedDispatchRegistryAdditions({...args,operatingCodes:new Set()}),/TARGETED_SCOPE/);
+  const preview=await publishVerifiedDispatchRegistryAdditions(args);
+  assert.deepEqual(head,initial);
+  const applied=await publishVerifiedDispatchRegistryAdditions({...args,publish:true});
+  assert.deepEqual(applied,preview);
+  assert.deepEqual(head.attempt,initial.attempt);
+  assert.equal(head.lastSuccessAt,initial.lastSuccessAt);
+  assert.deepEqual(head.previous,initial.current);
+  const after=(await createStageNationalRegistryReader({store,now}).read()).rows;
+  assert.deepEqual(after.slice(0,3),before);
+  assert.deepEqual(after.find(r=>r.customerCode==='S10004').verifiedLocation,newRow.verifiedLocation);
+  await assert.rejects(publishVerifiedDispatchRegistryAdditions({...args,publish:true}),/TARGETED_BUSY/);
+});
+test('only missing customers on an unambiguous confirmed route are looked up by code', async()=>{
+  const requested=[];
+  const selected=await readNewConfirmedDispatchRegistrations({
+    scopes:[
+      {state:'VERIFIED',centerKey:'osan',rows:[['S10001',['101']],['S10004',['110']],['S10005',['미배정']],['S10006',['110']]]},
+      {state:'VERIFIED',centerKey:'honam',rows:[['S10006',['401']]]},
+      {state:'ZERO_VERIFIED',centerKey:'yeongnam',rows:[['S10007',['212']]]}
+    ],
+    existingCodes:new Set(['S10001']),
+    async readCustomer(customerCode){requested.push(customerCode); return row('osan',{customerCode});}
+  });
+  assert.deepEqual(requested,['S10004']);
+  assert.equal(selected[0].customerCode,'S10004');
 });

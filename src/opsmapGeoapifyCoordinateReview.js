@@ -9,24 +9,62 @@ const kstDay = time => new Date(time + 9 * 3_600_000).toISOString().slice(0, 10)
 const normalizePostcode = value => String(value ?? '').replace(/^(\d{3})-(\d{2})$/, '$1$2');
 const noPoint = status => ({status, candidate: null});
 
-function coordinateCandidates(results, query, expectedPostcode) {
-  const expected = officialAddressKey(query);
+const provinceAliases = new Map(Object.entries({
+  서울:'서울특별시', 경기:'경기도', 인천:'인천광역시', 부산:'부산광역시', 대구:'대구광역시',
+  대전:'대전광역시', 울산:'울산광역시', 광주:'광주광역시', 세종:'세종특별자치시',
+  강원:'강원특별자치도', 강원도:'강원특별자치도', 충남:'충청남도', 충북:'충청북도',
+  전남:'전라남도', 전북:'전북특별자치도', 전라북도:'전북특별자치도', 경남:'경상남도', 경북:'경상북도'
+}));
+const tokenize = value => typeof value === 'string'
+  ? value.normalize('NFKC').match(/[가-힣A-Za-z0-9·.-]+/gu) ?? [] : [];
+const adminToken = part => provinceAliases.get(part) ?? part;
+const roadHouse = /(?:^|\s)([가-힣0-9·.]+(?:대로|로|길))\s+(\d+(?:-\d+)?)$/u;
+const numberFirst = /^(\d+(?:-\d+)?)\s+([가-힣0-9·.]+(?:대로|로|길))$/u;
+
+function normalizeRoadAddress(query) {
+  const address = query.trim().replace(/(대로|로)\s+(\d+(?:번)?길)/gu,'$1$2');
+  const found = roadHouse.exec(address);
+  if (!found) return null;
+  const admin = tokenize(address.slice(0,found.index)).filter(part=>/(?:도|시|군|구|읍|면)$/u.test(part) ||
+    provinceAliases.has(part)).map(adminToken);
+  return admin.length ? {street:found[1], house:found[2], admin} : null;
+}
+
+function sameReturnedAddress(result, query) {
+  const expected = normalizeRoadAddress(query);
+  if (!expected || typeof result.formatted !== 'string') return false;
+  const reversed = numberFirst.exec(result.formatted.split(',')[0].trim());
+  const forward = normalizeRoadAddress(result.formatted.split(',')[0]);
+  const street = result.street || reversed?.[2] || forward?.street;
+  const house = String(result.housenumber || reversed?.[1] || forward?.house || '');
+  const returnedAdmin = new Set([result.formatted,result.state,result.county,result.city,result.district]
+    .flatMap(tokenize).map(adminToken));
+  return street === expected.street && house === expected.house &&
+    expected.admin.every(part => returnedAdmin.has(part));
+}
+
+export function selectGeoapifyBuilding(results, query, expectedPostcode, {protectedPoint} = {}) {
+  if (!Array.isArray(results) || results.length > 64 || !/^\d{5}$/.test(expectedPostcode))
+    return noPoint('INVALID_RESPONSE');
   const matches = new Map();
   for (const result of results) {
-    const {lat, lon, datasource, rank, housenumber} = result ?? {};
+    const {lat, lon, datasource, rank} = result ?? {};
     if (result?.country_code !== 'kr' || result.result_type !== 'building' ||
-        !buildingMatches.has(rank?.match_type) || !housenumber ||
+        !buildingMatches.has(rank?.match_type) || !(rank.confidence >= 0.95) ||
+        rank.confidence_building_level != null && !(rank.confidence_building_level >= 0.9) ||
         normalizePostcode(result.postcode) !== expectedPostcode ||
         !sourceNames.has(datasource?.sourcename) || !datasource.attribution || !datasource.license ||
-        !Number.isFinite(lat) || !Number.isFinite(lon) || lat < 33 || lat > 39.5 || lon < 124 || lon > 132) continue;
-    const address = officialAddressKey(String(result.formatted ?? '').replaceAll(',', ' '));
-    if (address !== expected) continue;
+        !Number.isFinite(lat) || !Number.isFinite(lon) || lat < 33 || lat > 39.5 || lon < 124 || lon > 132 ||
+        !sameReturnedAddress(result, query)) continue;
     matches.set(lat + ':' + lon, {lat, lng:lon, attribution:datasource.attribution,
-      license:datasource.license, source:datasource.sourcename});
+      license:datasource.license, source:datasource.sourcename, sourceUrl:datasource.url || null});
   }
   if (matches.size !== 1) return noPoint(matches.size ? 'MULTIPLE_BUILDINGS' : 'BUILDING_UNVERIFIED');
-  return {status:'REVIEW_ONLY', candidate:{...matches.values().next().value,
-    providerAttribution:'Geoapify', providerUrl:'https://www.geoapify.com/'}};
+  const candidate = matches.values().next().value;
+  if (protectedPoint && (protectedPoint.lat !== candidate.lat || protectedPoint.lng !== candidate.lng))
+    return noPoint('EXISTING_POINT_CONFLICT');
+  return {status:'REVIEW_ONLY', candidate:{...candidate, providerAttribution:'Geoapify',
+    providerUrl:'https://www.geoapify.com/'}};
 }
 
 // A future collector call site must supply its durable reservation before enabling this
@@ -52,7 +90,7 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
         const interval = Math.max(0, 1000 - (now() - lastRequest));
         if (interval) await sleep(interval, undefined, {signal});
         if (signal?.aborted || kstDay(now()) !== day) return noPoint('REQUEST_BLOCKED');
-        const reservation = await quota.reserve({provider:'geoapify', day, dailyLimit:limit, credits:1});
+        const reservation = await quota.reserve({provider:'geoapify', day, dailyLimit:limit, credits:1, addressHash:prepared.queryHash});
         if (reservation !== true) return noPoint('QUOTA_UNAVAILABLE');
         const url = new URL('https://api.geoapify.com/v1/geocode/search');
         url.search = new URLSearchParams({text:prepared.query, format:'json', lang:'ko',
@@ -74,7 +112,7 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
         }
         const {results} = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         if (!Array.isArray(results) || results.length > 5) return noPoint('INVALID_RESPONSE');
-        return coordinateCandidates(results, prepared.query, postal);
+        return selectGeoapifyBuilding(results, prepared.query, postal);
       } catch {
         return noPoint('PROVIDER_UNAVAILABLE');
       }
@@ -82,4 +120,52 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
     queue = task.catch(() => {});
     return task;
   };
+}
+
+// The collector's existing coordinate checkpoint owns the account reservation.
+// Persist the charge and address hash before sending any provider request.
+export const geoapifyAddressRetryMs = 72 * 3_600_000;
+
+export function createGeoapifyCheckpointQuota(store, {now = Date.now} = {}) {
+  if (!store?.read || !store?.commit) return null;
+  return {durable:true, async reserve({provider, day, dailyLimit, credits, addressHash}) {
+    const at = now();
+    if (provider !== 'geoapify' || day !== kstDay(at) || credits !== 1 ||
+        !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 3000 ||
+        !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return false;
+    const state = await store.read();
+    if (!state?.checkpoint || !state.version || !state.ledger) return false;
+    const old = state.checkpoint.geoapify;
+    if (old && (!Array.isArray(old.charges) || !Object.values(old.lastAttempts ?? {}).every(Number.isFinite) ||
+        !old.charges.every(Number.isFinite))) return false;
+    const lastAttempts = Object.fromEntries(Object.entries(old?.lastAttempts ?? {}).filter(([,stamp])=>at-stamp < geoapifyAddressRetryMs));
+    if (Object.hasOwn(lastAttempts,addressHash) || Object.keys(lastAttempts).length >= 9000 ||
+        Object.values(lastAttempts).some(stamp=>stamp > at)) return false;
+    const charges = (old?.charges ?? []).filter(stamp=>at-stamp < 24 * 3_600_000);
+    if (charges.length >= dailyLimit || charges.some(stamp=>stamp > at)) return false;
+    lastAttempts[addressHash] = at;
+    try {
+      await store.commit({version:state.version,ledger:state.ledger,
+        checkpoint:{...state.checkpoint,geoapify:{...old,charges:[...charges,at],lastAttempts}}});
+      return true;
+    } catch {
+      // The request is skipped if a concurrent job won the checkpoint or
+      // the write outcome cannot be confirmed.
+      return false;
+    }
+  }};
+}
+export async function storeGeoapifyReviewCandidate(store, customer, result) {
+  if (result?.status !== 'REVIEW_ONLY' || !result.candidate) return result;
+  const state = await store.read();
+  if (!state?.checkpoint?.geoapify || state.checkpoint.bindings?.[customer.customerCode] !== customer.addressHash)
+    return noPoint('ADDRESS_CHANGED_BEFORE_REVIEW_SAVE');
+  const {geoapify} = state.checkpoint;
+  const candidates = {...geoapify.candidates};
+  if (!candidates[customer.customerCode] && Object.keys(candidates).length >= 1000)
+    return noPoint('REVIEW_LIMIT');
+  candidates[customer.customerCode] = {addressHash:customer.addressHash, ...result.candidate};
+  await store.commit({version:state.version,ledger:state.ledger,
+    checkpoint:{...state.checkpoint,geoapify:{...geoapify,candidates}}});
+  return {status:'REVIEW_SAVED'};
 }

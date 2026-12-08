@@ -29,7 +29,7 @@ import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport
 import {createStageNationalRegistryStorage,createStageNationalRegistrationSource,stageNationalRegistryEnabled,
   createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,readApprovedOsanRegistryRecoveryManifest,
   readStageNationalRegistryRows,scopedNationalRegistryMembership,
-  syncStageNationalRegistry,verifiedNationalRegistryMembership} from '../src/stageNationalRegistry.js';
+  syncStageNationalRegistry,verifiedNationalRegistryMembership,readNewConfirmedDispatchRegistrations} from '../src/stageNationalRegistry.js';
 import {createStageRecentOperationsSeed,createStageRecentOperationsStore,historicalRecoveryOutcome,stageRecentOperationsSyncEnabled,
   recentOperationsCenters,syncStageRecentOperations,syncStageRecentSource} from '../src/stageRecentOperations.js';
 import {recentOperationsBaseline} from '../src/stageRecentOperationsManifest.js';
@@ -295,7 +295,24 @@ async function runScheduled(job,settingsFile){
               orderCustomersByCenter:orderScope.byCenter});
             selection.skipRefresh=await refreshExclusions(orderScope,[...selection.membership.keys()]);
             const readCenter=createStageNationalRegistrationSource({env,...selection,onScan});
-            return {...selection,async readCenter(center){
+            return {...selection,async readDispatchAdditions(existingCodes) {
+              const {createStageNightDispatchArchive}=await import('../src/stageNightDispatchArchive.js');
+              const archive=createStageNightDispatchArchive({env});
+              if (!archive) return [];
+              const scopes=[];
+              for (const offset of [1,2]) {
+                const date=new Date(Date.parse(receipt.date)-offset*86_400_000).toISOString().slice(0,10);
+                const day=await archive.readDay(date).catch(()=>[]);
+                scopes.push(...day);
+              }
+              try {
+                return await readNewConfirmedDispatchRegistrations({scopes,existingCodes,readCustomer:readCenter.readCustomer});
+              } catch {
+                console.info(JSON.stringify({component:'opsmap-national-registry-dispatch-admission',
+                  runId:receipt.runId,state:'NEEDS_RETRY'}));
+                return [];
+              }
+            },async readCenter(center){
               release();
               memory('REGISTRY_'+center.toUpperCase()+'_START');
               const result=await readCenter(center);

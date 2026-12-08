@@ -2,12 +2,14 @@ import {fileURLToPath} from 'node:url';
 import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
 import {openApprovedCoordinateCatalog,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
 import {opsmapPrimaryCollector} from '../src/stageScope.js';
-import {createStageNationalRegistryReader,createStageNationalRegistryStorage} from '../src/stageNationalRegistry.js';
+import {createStageNationalRegistryReader,createStageNationalRegistryStorage,createStageNationalRegistrationSource} from '../src/stageNationalRegistry.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
 import {syncDigest,syncHash} from '../src/opsmapSyncGeneration.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,
   stageVerifiedBaselineConfig} from '../src/opsmapDurableGeneration.js';
+
+import {createGeoapifyCheckpointQuota,createGeoapifyCoordinateReview,storeGeoapifyReviewCandidate} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const env=process.env;
 const appRoot=fileURLToPath(new URL('../',import.meta.url));
@@ -36,7 +38,16 @@ async function main(){
   };
   if(Object.values(config).some(value=>!value))throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
   const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
-  const result=await runPublishedCoordinateRecovery({...config,catalog,evidenceVersion:syncDigest(source),
+  const review=createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state)});
+  const readCustomer=review&&createStageNationalRegistrationSource({env}).readCustomer;
+  const reviewMissingAddress=review&&readCustomer ? async target=>{
+    const customer=await readCustomer(target.row.customerCode);
+    if (customer?.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup||
+        customer.addressHash!==target.addressHash||!customer.postalCode) return {status:'ADDRESS_UNVERIFIED'};
+    const result=await review({address:customer.basicAddress,postcode:customer.postalCode,newOrChanged:true});
+    return storeGeoapifyReviewCandidate(config.state,customer,result);
+  } : null;
+  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result}));
 }

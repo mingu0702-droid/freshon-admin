@@ -75,13 +75,23 @@ export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(
 }
 
 export async function runPublishedCoordinateRecovery({
-  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50
+  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress
 }){
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
   const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
   const bootstrapBatchSize=typeof catalog.canResolve==='function'?750:batchSize;
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,async readInputs(old,ledger){
+  const providerReview={};
+  const onPendingAddress=reviewMissingAddress && (async target=>{
+    try {
+      const reviewed=await reviewMissingAddress(target);
+      const status=reviewed?.status ?? 'PROVIDER_UNAVAILABLE';
+      providerReview[status]=(providerReview[status]??0)+1;
+    } catch {
+      providerReview.PROVIDER_UNAVAILABLE=(providerReview.PROVIDER_UNAVAILABLE??0)+1;
+    }
+  });
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));
@@ -178,5 +188,5 @@ export async function runPublishedCoordinateRecovery({
       archiveCheckpoint:{historyVersion,scopes:[...scopes].sort(),activity:Object.fromEntries(active),
         allBindings,wms:Object.fromEntries(observed),...(baseline&&{baseline})}};
   }});
-  return {result,archives,elapsedMs:Math.max(0,now()-started),peakRss:process.resourceUsage().maxRSS*1024,providerCalls:0};
+  return {result,archives,elapsedMs:Math.max(0,now()-started),peakRss:process.resourceUsage().maxRSS*1024,...(reviewMissingAddress?{providerReview}:{providerCalls:0})};
 }

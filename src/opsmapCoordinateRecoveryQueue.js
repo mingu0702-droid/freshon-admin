@@ -1,4 +1,6 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
+import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
@@ -115,7 +117,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
 export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
-  bootstrapBatchSize = batchSize}) {
+  bootstrapBatchSize = batchSize, onPendingAddress}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
       bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
@@ -190,6 +192,15 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       }
     }
   }
+  if(onPendingAddress && old.archive?.allBindings){
+    for(const [code,target] of plan.targets){
+      const job=jobs[code];
+      if(target.row&&job?.status==='PENDING_OFFICIAL_COVERAGE'&&!manualCodes.has(code)&&
+         ['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(target.reason)&&
+         (old.archive.allBindings[code]!==target.addressHash||old.jobs?.[code]?.geoapifyPending===true))
+        job.geoapifyPending=true;
+    }
+  }
   const todayRecovered = (old.date === date ? old.todayRecovered ?? 0 : 0) + recovered;
   const reasons = {};
   for (const job of Object.values(jobs)) reasons[job.status] = (reasons[job.status] ?? 0) + 1;
@@ -199,8 +210,17 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     todayRecovered, lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
   const checkpoint = {date, todayRecovered, lastRecoveryAt:metrics.lastRecoveryAt, bindings:plan.bindings, jobs, metrics,
     registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion,
-    ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint})};
+    ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint}),...(old.geoapify&&{geoapify:old.geoapify})};
   if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
     await store.commit({version:snapshot.version, ledger, checkpoint});
+  if (onPendingAddress && old.archive?.allBindings) {
+    const open=[...plan.targets].filter(([code,target])=>{
+      if(jobs[code]?.geoapifyPending!==true)return false;
+      const queryHash=prepareRecoveryCoordinateAddress(addressOf(target.row)).queryHash;
+      const last=old.geoapify?.lastAttempts?.[queryHash];
+      return old.geoapify?.candidates?.[code]?.addressHash!==target.addressHash && (!Number.isFinite(last)||at-last>=geoapifyAddressRetryMs);
+    });
+    for (const [,target] of open.slice(0,5)) await onPendingAddress(target);
+  }
   return metrics;
 }

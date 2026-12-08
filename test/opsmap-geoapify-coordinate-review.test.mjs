@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGeoapifyCoordinateReview} from '../src/opsmapGeoapifyCoordinateReview.js';
+import {createGeoapifyCoordinateReview,selectGeoapifyBuilding,createGeoapifyCheckpointQuota,storeGeoapifyReviewCandidate} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const config={OPSMAP_GEOAPIFY_RECOVERY_ENABLED:'1',OPSMAP_GEOAPIFY_FREE_PLAN_CONFIRMED:'1',
   OPSMAP_GEOAPIFY_API_KEY:'test-only',OPSMAP_GEOAPIFY_DAILY_LIMIT:'10'};
 const input={address:'경기도 오산시 경기대로 1',postcode:'18101',newOrChanged:true};
 const building={country_code:'kr',result_type:'building',housenumber:'1',postcode:'18101',
   formatted:'경기도 오산시 경기대로 1, 대한민국',lat:37.1,lon:127.1,
-  rank:{match_type:'full_match'},datasource:{sourcename:'openstreetmap',
+  rank:{match_type:'full_match',confidence:1},datasource:{sourcename:'openstreetmap',
     attribution:'OpenStreetMap contributors',license:'ODbL'}};
 
 test('Geoapify stays disabled unless a free plan and durable quota are configured',()=>{
@@ -28,7 +28,10 @@ test('requires a budget reservation and returns an attributed review candidate',
     fetchImpl(url){assert.equal(url.origin,'https://api.geoapify.com');assert.equal(url.searchParams.get('filter'),'countrycode:kr');
       assert.equal(url.searchParams.get('text'),input.address);return Response.json({results:[building]});}});
   const result=await review(input);
-  assert.deepEqual(seen,[{provider:'geoapify',day:'2026-12-09',dailyLimit:10,credits:1}]);
+  assert.equal(seen.length,1);
+  const {addressHash,...request}=seen[0];
+  assert.match(addressHash,/^[a-f0-9]{64}$/);
+  assert.deepEqual(request,{provider:'geoapify',day:'2026-12-09',dailyLimit:10,credits:1});
   assert.equal(result.status,'REVIEW_ONLY');
   assert.equal(result.candidate.providerAttribution,'Geoapify');
   assert.equal(result.candidate.license,'ODbL');
@@ -44,4 +47,36 @@ test('holds differing buildings and stops subsequent requests after 429',async()
   assert.equal((await blocked(input)).status,'REQUEST_BLOCKED');
   assert.equal((await blocked(input)).status,'REQUEST_BLOCKED');
   assert.equal(calls,1);
+});
+
+test('accepts the Korean number-first form and rejects administrative or verified-point conflicts',()=>{
+  const reversed={...building,formatted:'1 경기대로, 오산시, 경기도, 18101, 대한민국'};
+  assert.equal(selectGeoapifyBuilding([reversed],input.address,input.postcode).status,'REVIEW_ONLY');
+  assert.equal(selectGeoapifyBuilding([{...reversed,formatted:reversed.formatted.replace('오산시','화성시')}],
+    input.address,input.postcode).status,'BUILDING_UNVERIFIED');
+  assert.equal(selectGeoapifyBuilding([reversed],input.address,input.postcode,{protectedPoint:{lat:37.2,lng:127.1}}).status,
+    'EXISTING_POINT_CONFLICT');
+});
+
+test('durable reservations prevent repeated spend across KST midnight and retain attribution',async()=>{
+  let at=Date.parse('2026-12-08T14:59:30Z');
+  const addressHash='a'.repeat(64);
+  let state={version:'v1',ledger:{unchanged:true},checkpoint:{bindings:{S100:addressHash}}};
+  const store={async read(){return structuredClone(state);},async commit(value){
+    assert.equal(value.version,state.version);
+    assert.deepEqual(value.ledger,{unchanged:true});
+    state={...value,version:value.version+'x'};
+  }};
+  const request={provider:'geoapify',day:'2026-12-08',dailyLimit:1,credits:1,addressHash};
+  const quota=createGeoapifyCheckpointQuota(store,{now:()=>at});
+  assert.equal(await quota.reserve(request),true);
+  at+=60_000;
+  assert.equal(await quota.reserve({...request,day:'2026-12-09',addressHash:'b'.repeat(64)}),false);
+  assert.equal(await quota.reserve({...request,day:'2026-12-09',dailyLimit:5}),false);
+  const candidate=selectGeoapifyBuilding([building],input.address,input.postcode);
+  assert.equal((await storeGeoapifyReviewCandidate(store,{customerCode:'S100',addressHash},candidate)).status,'REVIEW_SAVED');
+  assert.equal(state.checkpoint.geoapify.candidates.S100.license,'ODbL');
+  assert.equal(state.checkpoint.geoapify.candidates.S100.providerAttribution,'Geoapify');
+  assert.equal((await storeGeoapifyReviewCandidate(store,{customerCode:'S100',addressHash:'b'.repeat(64)},candidate)).status,
+    'ADDRESS_CHANGED_BEFORE_REVIEW_SAVE');
 });

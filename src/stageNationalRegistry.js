@@ -559,6 +559,48 @@ async function readHead(store) {
   return {head:value,etag};
 }
 
+// Add verified dispatch customers to the existing registration snapshot without
+// changing the scheduling receipt or any row already present in that snapshot.
+export async function publishVerifiedDispatchRegistryAdditions({
+  store, additions, operatingCodes, expectedVersion, publish = false, now = Date.now
+}) {
+  if (!store?.readHead || !hash(expectedVersion) || !(operatingCodes instanceof Set) ||
+      !Array.isArray(additions) || !additions.length || additions.length > 100 ||
+      publish && (!store.writeObject || !store.writeHead))
+    throw failure('NATIONAL_REGISTRY_TARGETED_SCOPE');
+
+  const {head, etag} = await readHead(store);
+  if (head.current?.version !== expectedVersion || head.attempt?.state === 'RUNNING')
+    throw failure('NATIONAL_REGISTRY_TARGETED_BUSY');
+  const previous = await decode(store, head.current);
+  const existing = new Set(previous.map(row => row.customerCode));
+  const incoming = normalizeRows(additions, true);
+  if (incoming.some(row => existing.has(row.customerCode) || !operatingCodes.has(row.customerCode) ||
+      row.lifecycle !== 'ACTIVE' || !row.basicAddress.trim() || !row.verifiedLocation))
+    throw failure('NATIONAL_REGISTRY_TARGETED_SCOPE');
+  const rows = [...previous, ...incoming].sort(byCustomerCode);
+  assertStageNationalRegistryDelta(previous, rows);
+
+  const bytes = Buffer.from(JSON.stringify(rows));
+  const current = {version:sha(bytes), count:rows.length, checkedAt:new Date(now()).toISOString()};
+  if (publish) {
+    try { await store.writeObject(current.version, await encode(bytes, store.key, current.version)); }
+    catch (error) { if (error.code !== 'FIXED_STORE_CONFLICT') throw error; }
+    await decode(store, current);
+    const latest = await readHead(store);
+    if (latest.etag !== etag || latest.head.attempt?.state === 'RUNNING')
+      throw failure('NATIONAL_REGISTRY_TARGETED_BUSY');
+    await store.writeHead({...head, current, previous:head.current}, etag);
+    const confirmed = await readHead(store);
+    if (confirmed.head.current?.version !== current.version ||
+        confirmed.head.lastSuccessAt !== head.lastSuccessAt ||
+        JSON.stringify(confirmed.head.attempt) !== JSON.stringify(head.attempt))
+      throw failure('NATIONAL_REGISTRY_STORAGE_READBACK');
+    await decode(store, confirmed.head.current);
+  }
+  return {version:current.version, previousVersion:expectedVersion, added:incoming.length, count:current.count};
+}
+
 export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}}={}) {
   if (!store) return null;
   let saved,pending,checkAt=0;
@@ -604,6 +646,27 @@ export async function readStageNationalRegistryCompletion(store,receipt) {
     checkedAt:head.lastSuccessAt,version:head.current.version};
 }
 
+export async function readNewConfirmedDispatchRegistrations({
+  scopes, existingCodes, readCustomer, limit = 30
+}) {
+  const pending = new Map();
+  for (const scope of scopes) {
+    if (scope.state !== 'VERIFIED' || !SYNC_CENTERS.includes(scope.centerKey)) continue;
+    for (const [code, vehicles] of scope.rows) {
+      if (existingCodes.has(code) || !vehicles.some(vehicle=>vehicle!=='미배정')) continue;
+      if (!pending.has(code)) pending.set(code, scope.centerKey);
+      else if (pending.get(code) !== scope.centerKey) pending.set(code, null);
+    }
+  }
+  const accepted = [];
+  for (const [code, center] of [...pending].filter(([,center])=>center).slice(0,limit)) {
+    const row = await readCustomer(code);
+    if (row?.customerCode === code && row.lifecycle === 'ACTIVE' && row.centerGroup === center &&
+        row.basicAddress.trim() && row.customerName.trim()) accepted.push(row);
+  }
+  return accepted;
+}
+
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
   nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
@@ -641,6 +704,10 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       withheld=new Set(centerMoves.filter(row=>verifiedCenters?.get(row.customerCode)!==row.centerGroup).map(row=>row.customerCode));
       review.verifiedCenterMoves=new Set(centerMoves.map(row=>row.customerCode).filter(code=>!withheld.has(code)));
       accepted=accepted.filter(row=>!withheld.has(row.customerCode));
+    }
+    if (source.readDispatchAdditions) {
+      const known=new Set([...previous,...observed.rows].map(row=>row.customerCode));
+      accepted=[...accepted,...await source.readDispatchAdditions(known)];
     }
     const rows=mergeStageNationalRegistry(previous,accepted,official,review);
     if(head.current)assertStageNationalRegistryDelta(previous,rows);
