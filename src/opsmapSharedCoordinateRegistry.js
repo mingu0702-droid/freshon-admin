@@ -95,6 +95,7 @@ export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPu
 
   return {
     refresh,
+    historicalReader:()=>resolver?.getHistorical,
     lastVerified:() => project(baseReader.lastVerified?.()),
     async read() {
       void refresh();

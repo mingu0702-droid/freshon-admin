@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {createStageFreshonNightDispatchReader} from '../src/stageFreshonNightDispatch.js';
 
 const date='2026-11-25';
@@ -165,4 +166,22 @@ test('batch deadline and finite request budget prevent follow-up source calls',a
   const capped=create(async()=>response([]));
   for (let index=0;index<6;index++) assert.equal(await capped(date,'osan'),null);
   await assert.rejects(capped(date,'osan'),{code:'FRESHON_NIGHT_DISPATCH_REQUEST_BUDGET'});
+});
+
+
+test('night dispatch retains source addresses only for unambiguous assigned routes without extra calls',async()=>{
+  const address='경기도 오산시 경기대로 1';
+  let calls=0;
+  const source=[
+    {...row({total:4}),address},
+    {...row({total:4,customer:'S2'}),address},
+    {...row({total:4,customer:'S2'}),address:'경기도 오산시 경기대로 2'},
+    subtotal(33,3),
+    {...row({total:4,customer:'S3',vehicle:''}),address},subtotal(11)
+  ];
+  const result=await create(async()=>{calls++;return response(source);})(date,'osan');
+  assert.equal(calls,1);
+  assert.equal(result.rows[0].addressEvidence[0].addressHash,coordinateAddressHash(address));
+  assert.equal(result.rows[1].addressEvidence,undefined);
+  assert.equal(result.rows[2].addressEvidence,undefined);
 });

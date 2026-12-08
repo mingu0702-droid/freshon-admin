@@ -4,6 +4,8 @@ import {promisify} from 'node:util';
 import {gzip,gunzip} from 'node:zlib';
 import {createPrivateGithubJsonStore} from './fixedVehicleStore.js';
 import {datesFor,isDay} from './shadowCoverage/coverageFiles.js';
+import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {officialAddressSha256} from './opsmapOfficialAddressLookup.js';
 import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 
 export const nightDispatchCenters=Object.freeze(['osan','yeongnam','honam']);
@@ -21,6 +23,7 @@ const archiveFile=date=>'recent-operations-v1/night-dispatch-'+date+'.json';
 const context=Buffer.from('opsmap-night-dispatch-v1');
 const maxPack=4*1024*1024;
 const maxDayPack=256*1024;
+const maxExpandedDay=4*1024*1024;
 const minRoute=/^[0-9A-Za-z가-힣 _().·/-]{1,24}$/u;
 const scopeKey=({date,centerKey})=>date+':'+centerKey;
 const untracked={through:nightDispatchBaselineEnd,pending:[]};
@@ -51,8 +54,22 @@ export function nightDispatchRow({customerCode,vehicles}={}) {
   return [customerCode,vehicles];
 }
 
+function normalizeAddressEvidence(addressEvidence,vehicles){
+  if (!Array.isArray(addressEvidence)||!addressEvidence.length||addressEvidence.length>vehicles.length)throw fail();
+  let prior='';
+  const evidence=addressEvidence.map(({vehicle,address,addressHash,officialAddressKey}={})=>{
+    if (vehicle==='미배정'||!vehicles.includes(vehicle)||vehicle<=prior||
+        typeof address!=='string'||address.length>300||address!==address.trim()||/[\r\n]/.test(address)||
+        !hash.test(addressHash??'')||coordinateAddressHash(address)!==addressHash||
+        officialAddressKey!==undefined&&(!hash.test(officialAddressKey)||officialAddressSha256(address)!==officialAddressKey))throw fail();
+    prior=vehicle;
+    return {vehicle,address,addressHash,...(officialAddressKey&&{officialAddressKey})};
+  });
+  return evidence;
+}
+
 function normalizeScope(scope,date,baseline=false){
-  const {date:observedDate,centerKey,state,observedAt,sourceSha256,detail,rows}=scope??{};
+  const {date:observedDate,centerKey,state,observedAt,sourceSha256,detail,rows,addresses}=scope??{};
   if(observedDate!==date||!nightDispatchCenters.includes(centerKey)||!hash.test(sourceSha256??'')||
       !['VERIFIED','ZERO_VERIFIED'].includes(state)||
       observedAt===null&&!baseline||observedAt!==null&&(!stamp.test(observedAt??'')||!Number.isFinite(Date.parse(observedAt)))||
@@ -66,7 +83,17 @@ function normalizeScope(scope,date,baseline=false){
     prior=checked[0];
     return checked;
   });
-  return {date,centerKey,state,observedAt,sourceSha256,detail,rows:canonical};
+  if (addresses!==undefined&&(!Array.isArray(addresses)||addresses.length>canonical.length))throw fail();
+  const evidenceByCode=new Map(addresses??[]);
+  if(addresses&&evidenceByCode.size!==addresses.length)throw fail();
+  const evidence=canonical.flatMap(([code,vehicles],i)=>{
+    const evidence=rows[i]?.addressEvidence??evidenceByCode.get(code);
+    evidenceByCode.delete(code);
+    if(evidence===undefined)return [];
+    return [[code,normalizeAddressEvidence(evidence,vehicles)]];
+  });
+  if(evidenceByCode.size)throw fail();
+  return {date,centerKey,state,observedAt,sourceSha256,detail,rows:canonical,...(evidence.length&&{addresses:evidence})};
 }
 
 function normalizeArchive(value,date){
@@ -106,7 +133,7 @@ async function decode(value,key,file,date,limit){
     decipher.setAAD(Buffer.from(file));
     decipher.setAuthTag(packed.subarray(-16));
     const bytes=await unzip(Buffer.concat([decipher.update(packed.subarray(12,-16)),decipher.final()]),
-      {maxOutputLength:date===nightDispatchBaselineEnd?24*1024*1024:1024*1024});
+      {maxOutputLength:date===nightDispatchBaselineEnd?24*1024*1024:maxExpandedDay});
     if(digest(bytes)!==value.sha256)throw fail();
     return normalizeArchive(JSON.parse(bytes),date);
   }catch{throw fail();}
@@ -181,8 +208,17 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
       const byCenter=new Map(previous.map(item=>[item.centerKey,item]));
       for(const item of additions)if(!byCenter.has(item.centerKey))byCenter.set(item.centerKey,normalizeScope(item,date));
       if(byCenter.size===previous.length)return previous;
-      const next=normalizeArchive({version:1,date,scopes:[...byCenter.values()]},date);
-      await updater.write(file,await encode(next,key,file,maxDayPack),sha);
+      let next=normalizeArchive({version:1,date,scopes:[...byCenter.values()]},date);
+      let sealed;
+      try { sealed=await encode(next,key,file,maxDayPack); }
+      catch (error) {
+        if(error.code!=='NIGHT_DISPATCH_ARCHIVE_SIZE')throw error;
+        const previousCenters=new Set(previous.map(scope=>scope.centerKey));
+        next={...next,scopes:next.scopes.map(({addresses,...scope})=>
+          previousCenters.has(scope.centerKey)&&addresses?{...scope,addresses}:scope)};
+        sealed=await encode(next,key,file,maxDayPack);
+      }
+      await updater.write(file,sealed,sha);
       const saved=await get(date);
       if(JSON.stringify(saved)!==JSON.stringify(next.scopes))throw fail('ARCHIVE_READBACK');
       return saved;

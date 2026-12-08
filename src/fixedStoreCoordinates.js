@@ -159,7 +159,8 @@ function rowAddressHash(row) {
 
 export function createFixedCoordinateResolver(ledger, {manualRows = []} = {}) {
   const fixed = new Map(), manual = new Map();
-  if (ledger) for (const [code, history] of Object.entries(validateFixedCoordinateLedger(ledger).records)) {
+  const records = ledger ? validateFixedCoordinateLedger(ledger).records : {};
+  for (const [code, history] of Object.entries(records)) {
     const point = history.at(-1).point;
     if (point?.verifiedAt) fixed.set(code, Object.freeze({...point}));
   }
@@ -206,5 +207,33 @@ export function createFixedCoordinateResolver(ledger, {manualRows = []} = {}) {
     });
   }
 
-  return {get, join};
+  function getHistorical(code,addressHash,date) {
+    if (code === 'S191541' || manual.has(code) || !HASH.test(addressHash ?? '') ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') || !validTime(date) ||
+        new Date(date).toISOString().slice(0,10)!==date) return null;
+    const cutoff=Date.parse(date+'T23:59:59.999+09:00');
+    const points=[];
+    const revoked=new Set();
+    const history=records[code]??[];
+    for(const event of history){
+      if(event.rollbackOf!==null){
+        for(const prior of history){
+          if(prior.revision>=event.revision)break;
+          if(prior.revision>event.rollbackOf)revoked.add(prior.revision);
+        }
+      }
+      const point=event.point;
+      if(!point?.verifiedAt||point.addressHash!==addressHash||Date.parse(point.observedAt)>cutoff||
+          !['OFFICIAL_ADDRESS_DATA','OFFICIAL_PARCEL_DATA'].includes(point.evidenceSource)||
+          !['BUILDING_VERIFIED','CORRECTED_ADDRESS_VERIFIED','ADDRESS_REPRESENTATIVE','PARCEL_REPRESENTATIVE']
+            .includes(point.coordinateSource))continue;
+      points.push(event);
+    }
+    const valid=points.filter(event=>!revoked.has(event.revision));
+    const point=valid.at(-1)?.point;
+    if(!point||valid.some(({point:other})=>other.lat!==point.lat||other.lng!==point.lng))return null;
+    return {lat:point.lat,lng:point.lng,coordinateSource:'VERIFIED_HISTORICAL_ADDRESS'};
+  }
+
+  return {get, getHistorical, join};
 }

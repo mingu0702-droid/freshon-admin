@@ -39,12 +39,13 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
   async function projectRecords(records,publication,includeCompleted) {
     const scoped=[...records.values()];
     const postcodes=await withPostcodes(scoped,publication);
-    const rows=scoped.map(({store,addressMatches,delivered,...row})=>{
+    const rows=scoped.map(({store,addressMatches,delivered,historical,deliveryAddressHash,...row})=>{
       const located=addressMatches&&store.hasPoint===true&&Number.isFinite(store.lat)&&Number.isFinite(store.lng);
       return {...row,postalCode:addressMatches?postcodes?.get(row.customerCode)??null:null,
         ...(located&&typeof store.address==='string'&&store.address.trim()?{address:store.address}:{}),
-        ...(!located&&{coordinateReason:addressMatches?'REGISTRY_COORDINATE_UNVERIFIED':!store?'REGISTRY_CUSTOMER_NOT_FOUND':'DELIVERY_ADDRESS_UNVERIFIED'}),
-        lat:located?store.lat:null,lng:located?store.lng:null,coordinateVerified:Boolean(located)};
+        ...(!located&&!historical&&{coordinateReason:addressMatches?'REGISTRY_COORDINATE_UNVERIFIED':!store?'REGISTRY_CUSTOMER_NOT_FOUND':'DELIVERY_ADDRESS_UNVERIFIED'}),
+        lat:located?store.lat:null,lng:located?store.lng:null,coordinateVerified:Boolean(located||historical),
+        ...(!located&&historical)};
     });
     return {rows,...(includeCompleted?{completedRows:rows.filter((_,index)=>scoped[index].delivered)}:{})};
   }
@@ -85,6 +86,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       center===CENTER&&(!archiveSourceIds||archiveSourceIds.get(deliveryId)===SYNC_DELIVERY_SOURCES[CENTER])
         ?[{deliveryId,customerCode,vehicle,state:'COMPLETED'}]:[]);
     if (!complete&&!observed.length) return unavailableRoute();
+    const archivedCoordinates=complete?getArchivedCoordinates?.():null;
     const records=new Map();
     for (const row of observed) {
       if (row.state==='CANCELLED'||!row.vehicle||!/^[A-Z]\d{1,20}$/.test(row.customerCode)) continue;
@@ -92,9 +94,14 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       const store=publication.registry?.get(row.customerCode);
       const knownHash=complete||archive.tasks?store?.addressHash:store?.matchHash;
       const prior=records.get(key);
-      const addressMatches=Boolean(knownHash&&addresses.get(row.deliveryId)===knownHash&&(prior?.addressMatches??true));
+      const addressHash=addresses.get(row.deliveryId);
+      const addressMatches=Boolean(knownHash&&addressHash===knownHash&&(prior?.addressMatches??true));
+      const deliveryAddressHash=prior&&prior.deliveryAddressHash!==addressHash?null:addressHash;
+      const historical=deliveryAddressHash&&row.customerCode!=='S191541'&&!publication.protectedCoordinates?.has(row.customerCode)&&
+        store?.coordinateSource!=='MANUAL_PIN'&&store?.proof?.coordinateSource!=='MANUAL_PIN'
+        ? archivedCoordinates?.get(row.customerCode,deliveryAddressHash,date) : null;
       records.set(key,{vehicle:row.vehicle,customerCode:row.customerCode,customerName:store?.name??row.customerCode,store,addressMatches,
-        delivered:row.state==='COMPLETED'||prior?.delivered===true});
+        deliveryAddressHash,historical,delivered:row.state==='COMPLETED'||prior?.delivered===true});
     }
     return {state:complete?'VERIFIED':'PARTIAL',observedAt:publication.observedAt?.(date)??null,publishedAt:publication.publishedAt??null,
       source:complete?'PUBLISHED_DELIVERY_ARCHIVE':'PUBLISHED_COMPLETED_OBSERVATIONS',unassigned:complete?evidence.source.unassigned:null,
