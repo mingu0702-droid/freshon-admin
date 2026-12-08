@@ -671,6 +671,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
           readAddressMaster:()=>coordinateRegistry?.read(),readReadyAddressMaster:primary?()=>coordinateRegistry?.lastVerified():undefined,
+          useCurrentAddressRegistry:primary,
           readBaseVehicles:codes=>base.get(codes),
           externalAddressLookup:stageAddressApproved||primaryBatchAddressApproved ? addressLookupService : null});
         if (dailyMaster) router.get('/api/map-phase2b/private/fixed-master-observation',requireStaff,async(req,res)=>{

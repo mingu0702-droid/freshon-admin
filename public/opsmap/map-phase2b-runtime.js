@@ -4380,7 +4380,7 @@
     let generation=snapshotMeta?.sourceGeneration??null;
     if(stageLookup){
       const readyFlight=generation===initialGeneration?evidenceFlight:null;
-      const external=generation&&combinedExternal&&!readyFlight?'resolve':undefined;
+      const external=combinedExternal&&!readyFlight?'resolve':undefined;
       let {reply,error}=await (readyFlight||resolveEvidence(generation,external));
       // Stored evidence requests cannot reserve a provider call. Refresh/retry
       // only those requests and keep external authorization failures terminal.
@@ -4396,10 +4396,16 @@
       }
       evidenceError=error;
       if(!active())return;
-      const evidence=(snapshotMeta?.sourceGeneration??null)===generation ? reply : null;
+      const evidence=(generation===null&&external==='resolve'||(snapshotMeta?.sourceGeneration??null)===generation) ? reply : null;
       const evidenceCodes=evidence?.customerCodes||[];
       const codes=evidenceCodes.filter(code=>!customerRegistry?.isRetired?.(code));
       let stored=currentStageSearchCustomers(codes);
+      if(generation===null&&external==='resolve'&&evidence?.registeredMatch?.complete===true&&
+          (!customerRegistry?.currentVersion()||customerRegistry.currentVersion()===evidence.registeredMatch.version)&&
+          Array.isArray(evidence.registeredMatch.rows)){
+        const known=new Map([...stored,...evidence.registeredMatch.rows.map(targetedSearchRow)].map(row=>[row.customerCode,row]));
+        stored=codes.flatMap(code=>known.has(code)?[known.get(code)]:[]);
+      }
       if(codes.length&&customerRegistry?.operatingOnly()&&stored.length!==codes.length){
         try {
           const targets=await lookupTargetedCustomers(codes.map(code=>[code]),signal);
@@ -4543,12 +4549,15 @@
     }
     const keys=restoreTemporary?[]:providerAddressKeys(point);
     let targeted=[];
-    const scoped=keys.length&&primaryStartup&&customerRegistry?.operatingOnly();
-    const scopeVersion=customerRegistry?.currentVersion();
+    const currentVersion=customerRegistry?.currentVersion();
+    const suppliedMatch=/^[a-f0-9]{64}$/.test(registeredMatch?.version||'')&&Array.isArray(registeredMatch?.rows)&&
+      (!currentVersion||registeredMatch.version===currentVersion);
+    const scoped=keys.length&&primaryStartup&&(customerRegistry?.operatingOnly()||suppliedMatch);
+    const scopeVersion=currentVersion||(suppliedMatch?registeredMatch.version:null);
     let matchedVersion;
     if(scoped){
       try {
-        const group=scopeVersion&&registeredMatch?.version===scopeVersion&&Array.isArray(registeredMatch.rows)
+        const group=suppliedMatch
           ?{complete:registeredMatch.complete===true,rows:registeredMatch.rows.map(targetedSearchRow)}
           :(await lookupTargetedCustomers([[point.roadAddress,point.jibunAddress].filter(Boolean)],unifiedSearchController?.signal))[0];
         if(!active())return;
@@ -4565,7 +4574,8 @@
     const matches=scoped?targeted:proof?registeredProviderStores(keys,proof):[];
     const select=row=>{
       if(!active())return;
-      if(scoped?customerRegistry?.currentVersion()!==scopeVersion:verifiedSearchRegistry()!==proof||generalRegistryRows!==registration)
+      if(scoped?customerRegistry?.currentVersion()&&customerRegistry.currentVersion()!==scopeVersion:
+          verifiedSearchRegistry()!==proof||generalRegistryRows!==registration)
         return finishAddress(point,{owner,customerMatchState,trace});
       if(temporaryPins.size)clearTemporaryPins();
       selectUnifiedSearchStore(row,{owner,trace});

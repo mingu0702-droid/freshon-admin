@@ -143,7 +143,7 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   ]};
   let dayReads=0;
   let prepared={generation,readNearbyDay:async date=>{assert.equal(date,'2026-11-11');dayReads++;return null;}};
-  let prechecks=0, providerCalls=0, invalidateProvider=false, alternate=false, currentMaster=master;
+  let prechecks=0, providerCalls=0, invalidateProvider=false, alternate=false, currentMaster=master, cold=false;
   const requireStaff=(req,res,next)=>{
     if(req.get('X-Test-Staff')!=='ok')return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
     res.locals.staffSession={key:'local-test-only'};
@@ -151,7 +151,8 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   };
   mountStageAbValidation(app,{requireStaff,isSessionCurrent:(_req,key)=>key==='local-test-only',
     validation:{active:()=>prepared,addressGenerationError:(value,current)=>value===current?.generation?null:'STAGE_BATCH_GENERATION_CHANGED'},
-    readReadySnapshot:()=>snapshot,readSnapshot:async()=>snapshot,
+    useCurrentAddressRegistry:true,
+    readReadySnapshot:()=>cold?null:snapshot,readSnapshot:async()=>{assert(!cold);return snapshot;},
     readAddressMaster:async()=>master,readReadyAddressMaster:()=>currentMaster,
     readOfficialIndex:()=>({lookup:q=>q===address?point:null}),
     externalAddressLookup:{
@@ -179,9 +180,9 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   assert.deepEqual(await nearbyDay.json(),{contract:'opsmap-nearby-dispatch-day-v1',generation,date:'2026-11-11',state:'UNAVAILABLE',
     centers:{osan:'UNKNOWN',yeongnam:'UNKNOWN',honam:'UNKNOWN'},rows:[]});
   assert.equal(dayReads,1);
-  const request=(rows,external,headers={})=>fetch(endpoint,{method:'POST',
+  const request=(rows,external,headers={},requestGeneration=generation)=>fetch(endpoint,{method:'POST',
     headers:{origin:STAGE_ORIGIN,'content-type':'application/json','x-test-staff':'ok',...headers},
-    body:JSON.stringify({generation,rows,includeCustomers:true,external})});
+    body:JSON.stringify({generation:requestGeneration,rows,includeCustomers:true,external})});
   const denied=await request([[address+'-2']],'resolve',{'x-test-staff':''});
   assert.equal(denied.status,401);
   assert.equal((await request([[address+'-2']],'resolve',{origin:'https://example.test'})).status,403);
@@ -213,6 +214,14 @@ test('single Stage evidence resolves only an approved unmatched address and leav
   currentMaster={...master,ref:{version:'d'.repeat(64)}};
   const changed=(await (await request([[address+'-2']],'resolve')).json()).data[0];
   assert.equal(changed.registeredMatch,undefined);
+  currentMaster=master;
+  cold=true;
+  const initial=await request([[address+'-2']],'resolve',{},null);
+  assert.equal(initial.status,200);
+  const initialPayload=await initial.json();
+  assert.equal(initialPayload.generation,null);
+  assert.deepEqual(initialPayload.data[0].registeredMatch.rows.map(row=>row.customerCode),['S12345']);
+  cold=false;
   invalidateProvider=true;
   const expired=await request([[address+'-2']],'resolve');
   assert.equal(expired.status,409);

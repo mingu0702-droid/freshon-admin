@@ -396,7 +396,7 @@ export function stageNearbyDispatchDay(prepared,date,day) {
     state:verified===dailyCenters.length?'VERIFIED':verified?'PARTIAL':'UNAVAILABLE',centers,rows:[...rows.values()]};
 }
 
-export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, validation, readBaseVehicles, readSnapshot, readReadySnapshot, readOfficialIndex, readAddressMaster, readReadyAddressMaster, externalAddressLookup,origin=STAGE_ORIGIN}) {
+export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, validation, readBaseVehicles, readSnapshot, readReadySnapshot, readOfficialIndex, readAddressMaster, readReadyAddressMaster, externalAddressLookup, useCurrentAddressRegistry=false, origin=STAGE_ORIGIN}) {
   const noStore = (_req, res, next) => {res.set('Cache-Control','private, no-store').vary('Cookie'); next();};
   const readVehicleDays=createLegacyNearbyVehicleReader();
   router.get(STAGE_BUNDLE_ROUTE, requireStaff, noStore, (_req, res) => res.json(publicStatus(validation.active())));
@@ -464,12 +464,13 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
     return next();
   },express.json({limit:'96kb'}),async(req,res)=>{
     const {generation,queries,rows,includeCustomers,external}=req.body||{};
+    const currentLookup=useCurrentAddressRegistry&&generation===null&&external==='resolve';
     const queryOk=query=>typeof query==='string'&&query.length>=2&&query.length<=200&&!/[\x00-\x1f]/.test(query);
     if(rows!==undefined){
       if(queries!==undefined||!(generation===null||typeof generation==='string'&&/^[a-f0-9]{64}$/.test(generation))||
         !Array.isArray(rows)||rows.length<1||rows.length>120||rows.some(row=>!Array.isArray(row)||row.length>2||!row.every(queryOk))||
         includeCustomers!==undefined&&(includeCustomers!==true||rows.length!==1)||
-        external!==undefined&&(!['prepare','resolve'].includes(external)||includeCustomers!==true||!generation||
+        external!==undefined&&(!['prepare','resolve'].includes(external)||includeCustomers!==true||!generation&&!currentLookup||
           !officialAddressKey(rows[0][0])||!externalCoordinateAddress(rows[0][0])||
           rows[0].some(query=>officialAddressKey(query)!==officialAddressKey(rows[0][0])))) {
         return res.status(400).json({error:'STAGE_BATCH_QUERY_INVALID'});
@@ -480,10 +481,10 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         status:res.statusCode,failureCode,durationMs:Math.round(performance.now()-started),outcomes,
         states:stateRows?.reduce((counts,{state})=>({...counts,[state]:(counts[state]||0)+1}),{})??null})));
       const prepared=validation.active();
-      const generationError=validation.addressGenerationError(generation,prepared);
+      const generationError=currentLookup?null:validation.addressGenerationError(generation,prepared);
       if(generationError){failureCode=generationError;return res.status(409).json({error:generationError});}
       try{
-        const loaded=generation!==null ? prepared?.scheduled?.snapshot||readReadySnapshot?.() : null;
+        const loaded=generation!==null||currentLookup ? prepared?.scheduled?.snapshot||readReadySnapshot?.() : null;
         const immediate=loaded?.sourceGeneration===generation&&Array.isArray(loaded?.rows);
         const prepareIndexes=!includeCustomers&&rows.some(row=>row.some(query=>!/^[A-Z]\d{1,20}$/i.test(query)));
         // The in-memory snapshot index can be ready while the current
@@ -496,10 +497,10 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const readyMasterIndex=readyMaster?prepareStageAddressMasterIndex(readyMaster):null;
         void readyMasterIndex?.catch(()=>{});
         const [saved,master]=await Promise.all([
-          immediate?loaded:readSnapshot(),Promise.resolve().then(()=>readAddressMaster?.()).catch(()=>null)
+          immediate||currentLookup?loaded:readSnapshot(),Promise.resolve().then(()=>readAddressMaster?.()).catch(()=>null)
         ]);
         const changed=validation.addressGenerationError(generation,validation.active());
-        if(changed||validation.active()!==prepared||generation!==null&&saved?.sourceGeneration!==generation){
+        if(!currentLookup&&(changed||validation.active()!==prepared||generation!==null&&saved?.sourceGeneration!==generation)){
           failureCode=changed||'STAGE_BATCH_GENERATION_CHANGED';
           return res.status(409).json({error:failureCode});
         }
@@ -510,6 +511,8 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           return independent?.lookup(query)??primary;
         }}:null;
         const snapshotReady=Array.isArray(saved?.rows);
+        const currentRows=snapshotReady?saved:{rows:[]};
+        const masterReady=!!(master?.ref?.version&&master.lastSuccessAt&&Array.isArray(master.rows));
         if(!snapshotReady&&!official&&!master){failureCode='STAGE_BATCH_UNAVAILABLE';return res.status(503).json({error:failureCode,state:'LOOKUP_FAILED'});}
         const preparing=performance.now();
         if(prepareIndexes)await Promise.all([
@@ -519,9 +522,9 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         if(res.destroyed||res.writableEnded)return;
         const matching=performance.now();
         const lookupTimings=includeCustomers?{}:null;
-        const data=resolvePreservedAddressBatch(rows,snapshotReady?saved:{rows:[]},official,{includeCustomers,timings:lookupTimings,master,
+        const data=resolvePreservedAddressBatch(rows,currentRows,official,{includeCustomers,timings:lookupTimings,master,
           includeExternalEligibility:!!external}).map(row=>
-          !snapshotReady&&['CUSTOMER_CODE_NOT_FOUND','ADDRESS_NOT_MATCHED'].includes(row.status)
+          !snapshotReady&&!masterReady&&['CUSTOMER_CODE_NOT_FOUND','ADDRESS_NOT_MATCHED'].includes(row.status)
             ?{status:'STORED_REGISTRY_UNAVAILABLE',state:'LOOKUP_FAILED'}:{...row,state:addressState(row.status)});
         stateRows=data;
         const matched=performance.now();
@@ -533,7 +536,14 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         };
         const eligibleForExternal=externalAddressMisses.has(data[0].status)||data[0].externalEligible===true;
         delete data[0].externalEligible;
-        const canLookup=external&&externalAddressLookup&&immediate&&eligibleForExternal;
+        if(currentLookup&&masterReady&&data[0].customerCodes?.length){
+          const targets=targetedRegisteredCustomers({groups:data[0].customerCodes.map(code=>[code])},
+            master,currentRows,master.ref.version,{singleLookup:true});
+          if(targets)data[0].registeredMatch={version:targets.version,
+            complete:targets.groups.every(group=>group.complete&&group.rows.length===1),
+            rows:targets.groups.flatMap(group=>group.rows)};
+        }
+        const canLookup=external&&externalAddressLookup&&(immediate||currentLookup&&masterReady)&&eligibleForExternal;
         if(external==='resolve'&&!canLookup&&eligibleForExternal)data[0].state='LOOKUP_BLOCKED';
         let externalResult;
         if(canLookup){
@@ -541,7 +551,8 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           const assertCurrent=()=>{
             if(res.destroyed||res.writableEnded)throw Object.assign(Error('STAGE_ADDRESS_CANCELLED'),{code:'STAGE_ADDRESS_CANCELLED',status:499});
             if(!isSessionCurrent(req,sessionKey))throw Object.assign(Error('GEOCODE_SESSION_EXPIRED'),{code:'GEOCODE_SESSION_EXPIRED',status:401});
-            if(validation.active()!==prepared)throw Object.assign(Error('STAGE_BATCH_GENERATION_CHANGED'),{code:'STAGE_BATCH_GENERATION_CHANGED',status:409});
+            if(currentLookup?readReadyAddressMaster?.()?.ref?.version!==master?.ref?.version:validation.active()!==prepared)
+              throw Object.assign(Error('STAGE_BATCH_GENERATION_CHANGED'),{code:'STAGE_BATCH_GENERATION_CHANGED',status:409});
           };
           assertCurrent();
           if(external==='prepare'){
@@ -562,7 +573,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
               const aliases=[...new Set([document.road_address?.address_name,document.address?.address_name||document.address_name].filter(Boolean))];
               const aliasStarted=performance.now();
               if(aliases.length&&aliases.every(address=>queryOk(address)&&officialAddressKey(address))){
-                const result=targetedRegisteredCustomers({groups:[aliases]},master,saved,masterVersion,{singleLookup:true});
+                const result=targetedRegisteredCustomers({groups:[aliases]},master,currentRows,masterVersion,{singleLookup:true});
                 if(result)data[0].registeredMatch={version:result.version,...result.groups[0]};
               }
               baseTiming['opsmap-address-alias']=performance.now()-aliasStarted;
@@ -580,7 +591,10 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const respond=()=>{
           if(res.destroyed||res.writableEnded)return;
           if(!isSessionCurrent(req,res.locals.staffSession?.key)){failureCode='STAFF_LOGIN_REQUIRED';return res.status(401).json({error:failureCode});}
-          if(validation.active()!==prepared){failureCode=validation.addressGenerationError(generation,validation.active())||'STAGE_BATCH_GENERATION_CHANGED';return res.status(409).json({error:failureCode});}
+          if(currentLookup?masterReady&&readReadyAddressMaster?.()?.ref?.version!==master.ref.version:validation.active()!==prepared){
+            failureCode=validation.addressGenerationError(generation,validation.active())||'STAGE_BATCH_GENERATION_CHANGED';
+            return res.status(409).json({error:failureCode});
+          }
           if(immediate&&includeCustomers&&!externalResult)res.locals.stageInlineStaffResponse=true;
           res.set('Server-Timing',Object.entries({...baseTiming,'opsmap-address-recheck':performance.now()-checking})
             .map(([key,duration])=>key+';dur='+duration.toFixed(2)).join(', '));
@@ -588,7 +602,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         };
         // The entry gate still checks the durable session before sending a batch response.
         // A ready snapshot needs no additional route-level durable session read.
-        return immediate&&(includeCustomers||res.locals.staffReadResponseGuard)?respond():requireStaff(req,res,respond);
+        return (immediate||currentLookup)&&(includeCustomers||res.locals.staffReadResponseGuard)?respond():requireStaff(req,res,respond);
       }catch(error){
         if(res.destroyed||res.writableEnded)return;
         const code=external&&/^[A-Z_]+$/.test(error.code||'')?error.code:'STAGE_BATCH_UNAVAILABLE';
