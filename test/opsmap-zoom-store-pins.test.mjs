@@ -9,6 +9,8 @@ import '../public/opsmap/map-period-ui.js';
 import { addressMunicipality } from '../public/opsmap/vehicle-picker-regions.js';
 
 const runtime = readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js', import.meta.url), 'utf8');
+const networkPlusDefinition=runtime.slice(runtime.indexOf('  const isNetworkPlus ='),runtime.indexOf('  function networkPlusRows('));
+const isNetworkPlus=vm.runInNewContext(networkPlusDefinition+'\nisNetworkPlus');
 
 test('a subset of selected base routes uses individual stores at any map level', () => {
   const code = runtime.slice(runtime.indexOf('  function showSelectedVehicleStores('), runtime.indexOf('  function primarySelectedVehicle('));
@@ -127,6 +129,7 @@ test('both maps show every visible store at level six and keep their own route a
   let operatingScope=false, operatingReport=null;
   const scope={
       window:{MapViewPolicy}, MapViewPolicy, MapPeriodUi, performance, state, innerWidth:700, baseVehicleStatus:'VERIFIED',
+      isNetworkPlus,showNetworkPlus:false,
       indexedRows:null,indexedAssignmentMode:null,pointIndex:null,markerSourceVersion:0,markerLayoutVersion:0,
       markerSignatures:null,detachedMarkers:new Map(),searchNeighborhood:null,lastMarkerViewport:null,
       $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>operatingScope,
@@ -168,6 +171,23 @@ test('both maps show every visible store at level six and keep their own route a
   assert.equal(state.fitRequested,true);
   operatingReport={};
   assert.equal(render(rows).fit,true,'verified dispatch stores take the first fit');
+
+  const nPlus=[{...rows[0],customerName:'N+ Alpha'},{...rows[150],customerName:' Ｎ＋ Beta '},
+    {...rows[2],customerName:'N+ Gamma',lat:null,lng:null}];
+  const mixed=[...nPlus,rows[1]];
+  state.fitRequested=false;
+  scope.drilledBaseVehicle='';
+  scope.representativeRows=valid=>({representatives:[],unassigned:valid});
+  level=12;
+  assert.deepEqual(codes(render(mixed).pins),[rows[1].customerCode]);
+  scope.showNetworkPlus=true;
+  const exclusive=render(mixed);
+  assert.deepEqual(codes(exclusive.pins),[rows[0].customerCode,rows[150].customerCode]);
+  assert.deepEqual(exclusive.pins[0].clusterVehicles,['401','551']);
+  level=6;
+  assert.deepEqual(codes(render(mixed).pins),codes(exclusive.pins));
+  scope.showNetworkPlus=false;
+  assert.deepEqual(codes(render(mixed).pins),[rows[1].customerCode]);
 });
 
 test('close-up viewport preserves exact positions and does not retain an extra selection in the index', () => {
@@ -325,7 +345,7 @@ test('loading and unknown pins use readable labels while grouping keeps the stor
   const context = {
     window:{ MapViewPolicy }, document:{ createElement:()=>new Element(), body:{ classList:{ contains:()=>true } } },
     state, periodBasis:'vehicle', searchNeighborhood:null, baseVehicleStatus:'LOADING', vehicleLabel:value=>value+'호', vehicleColor:()=>'',
-    markerIsSelected:()=>false, bindMapMarkerSelection:()=>{}
+    markerIsSelected:()=>false, bindMapMarkerSelection:()=>{}, isNetworkPlus,showNetworkPlus:false
   };
   const makeMarker = vm.runInNewContext(runtime.slice(start,end)+'\nmarkerElement',context);
   const pending = { customerCode:'S10001', customerName:'매장', baseVehicleState:'UNKNOWN' };
@@ -352,6 +372,15 @@ test('loading and unknown pins use readable labels while grouping keeps the stor
   assert.equal(label(makeMarker(searchSelection,null,'store')),'202');
   state.mode='BASE_60D';
   assert.equal(label(makeMarker({...pending,baseVehicle:'156',baseVehicleState:'VERIFIED_MASTER'},null,'store')),'156');
+  const networkStore={...pending,customerName:'N+ 합성매장',baseVehicle:'156',baseVehicleState:'VERIFIED_MASTER'};
+  assert.equal(label(makeMarker(networkStore,null,'store')),'156');
+  context.showNetworkPlus=true;
+  const networkMarker=makeMarker(networkStore,null,'store');
+  assert.equal(label(networkMarker),'N+');
+  assert.equal(networkMarker.dataset.pinAssignment,'network-plus');
+  assert.equal(networkMarker.dataset.vehicle,'156');
+  assert.equal(networkStore.baseVehicle,'156');
+  context.showNetworkPlus=false;
   assert.equal(label(makeMarker({...pending,baseVehicle:'오산신규',baseVehicleState:'VERIFIED_MASTER'},null,'store')),'오산\n신규');
   assert.equal(label(makeMarker({...pending,baseVehicle:'오산보류',baseVehicleState:'VERIFIED_MASTER'},null,'store')),'오산\n보류');
 });

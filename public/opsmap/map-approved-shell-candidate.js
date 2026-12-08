@@ -45,11 +45,13 @@
   const centerButtons=centers.querySelectorAll('button');
   function syncCenterButtons(){
     const center=$('#periodCenter').value||'all';
+    const networkPlus=$('#networkPlusToggle').getAttribute('aria-pressed')==='true';
     for(const button of centerButtons){
-      const active=button.dataset.sourceCenter===center;
+      const active=!networkPlus&&button.dataset.sourceCenter===center;
       button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));
     }
   }
+  window.addEventListener('map-network-plus-changed',syncCenterButtons);
   const pickerShell=document.createElement('div');pickerShell.className='vehiclePickerShell';filters.append(pickerShell);
   const basePicker=document.createElement('details');basePicker.id='baseVehiclePicker';
   basePicker.innerHTML='<summary>호차 선택</summary><p id="baseVehicleCount" role="status">선택 없음 · 전체 지도</p>';

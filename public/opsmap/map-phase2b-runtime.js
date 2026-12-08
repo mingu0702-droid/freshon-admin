@@ -55,6 +55,7 @@
     return hybridUi;
   });
   function purgeStaffData(){
+    showNetworkPlus=false;networkPlusPreviousView=networkPlusCache=null;
     recentOperationsState='loading';recentOperationsSearchCode='';
     recentOperationsReport=recentOperationsFlight=recentOperationsSelection=null;recentOperationsNextRead=0;
     newAreaLocalityLoad?.controller.abort();newAreaLocalityLoad=newAreaLocality=null;
@@ -201,6 +202,7 @@
     }).observe({type:'longtask',buffered:false}); } catch (_) { /* Unsupported metric remains unavailable. */ }
   }
   function switchMode(next, {preservePeriod=false}={}) {
+    if(state.mode!==next)exitNetworkPlusView({restoreCamera:true});
     if(state.mode!==next){resetDriverMaster();if(state.mode==='DATE_ROUTE'){++dateRequestId;dailyRead?.controller.abort();dailyRead=null;dailyView=null;clearActualRoute();}}
     if(state.mode!==next){closeClusterPanel();window.dispatchEvent(new CustomEvent('map-navigation-context-changed',{detail:{mode:next,date:next==='DATE_ROUTE'?state.routeDate:''}}));}
     if(state.mode!==next&&next==='DATE_ROUTE'){dateReady=false;datedSourceDate='';dailyMeta=null;state.currentRows=[];state.routeRows=[];operationStops=[];}
@@ -2433,10 +2435,12 @@
     const assignmentMode = !base || (!searchNeighborhood && periodBasis === 'driver') ? 'DATE_ROUTE' : 'BASE_60D';
     const assignment = window.MapViewPolicy.pinAssignment(row, assignmentMode);
     const group = row.clusterCount;
+    const networkPlusPin = base && showNetworkPlus && kind==='store' &&
+      (isNetworkPlus(row)||Boolean(row.clusterRows?.length&&row.clusterRows.every(isNetworkPlus)));
     const loading=assignment.loading&&baseVehicleStatus==='LOADING';
     const unregisteredStore = assignmentMode === 'BASE_60D' && assignment.label === '미등록';
-    const pinLabel = unregisteredStore ? '매장' : loading ? '조회 중' : assignment.label;
-    const assignmentTitle = assignment.code ? vehicleLabel(assignment.code) :
+    const pinLabel = networkPlusPin ? 'N+' : unregisteredStore ? '매장' : loading ? '조회 중' : assignment.label;
+    const assignmentTitle = networkPlusPin ? 'N+' : assignment.code ? vehicleLabel(assignment.code) :
       assignment.kind === 'unknown' ? '호차 정보 없음' : assignment.kind === 'unverified' ?
         (loading?'기준호차 조회 중':assignment.label==='미등록'?(row.baseVehicleStale?'이전 고정배차표에 없음':'고정배차표에 없음'):
           assignment.label==='충돌'?'기준호차 충돌':base?'기준호차 확인 필요':'호차 확인 필요') : '';
@@ -2447,7 +2451,7 @@
     button.dataset.coordinateSource=row.coordinateSource||'';
     button.dataset.vehicle = assignment.code;
     if(kind!=='virtual'){
-      button.dataset.pinAssignment = loading?'loading':assignment.kind;
+      button.dataset.pinAssignment = networkPlusPin?'network-plus':loading?'loading':assignment.kind;
       button.dataset.pinLabel = pinLabel;
     }
     button.title = [kind === 'virtual' ? '' : assignmentTitle,row.customerName || row.address].filter(Boolean).join(' · ');
@@ -2462,7 +2466,7 @@
     button.setAttribute("aria-label", base ? button.title : `${button.title} · ${completed ? "완료" : pending ? "미완료" : "상태 미확인"}`);
     if(markerIsSelected(row))button.classList.add('selected');
     const mixedColor = row.clusterKind === 'location' ? '#6d28d9' : window.MapViewPolicy.regionColors[row.clusterColorKey] || '#315888';
-    const pinColor = row.overviewRoutes ? '#315888' : kind === 'virtual' ? vehicleColor(row.vehicle) :
+    const pinColor = networkPlusPin ? '#168245' : row.overviewRoutes ? '#315888' : kind === 'virtual' ? vehicleColor(row.vehicle) :
       assignment.kind === 'mixed' ? mixedColor : assignment.kind === 'unverified' ? '#4b5563' : vehicleColor(assignment.code);
     button.style.setProperty('--pin-color',pinColor);
     if (kind === "store" && base) button.classList.add("store");
@@ -2473,8 +2477,9 @@
       const assignments=row.clusterVehicles||[];
       const summary=assignments.map(vehicleLabel).join(' · ');
       const heading = row.clusterKind === 'location' ? '같은 위치' : '';
-      button.title=[heading,summary||assignmentTitle,assignments.length&&row.clusterUnassigned?'호차 정보 없음 포함':'',
-        assignments.length&&row.clusterUnverified?'기준호차 확인 필요 포함':'',group+'개 매장'].filter(Boolean).join(' · ');
+      button.title=(networkPlusPin?[heading,'N+',group+'개 매장']:
+        [heading,summary||assignmentTitle,assignments.length&&row.clusterUnassigned?'호차 정보 없음 포함':'',
+          assignments.length&&row.clusterUnverified?'기준호차 확인 필요 포함':'',group+'개 매장']).filter(Boolean).join(' · ');
       button.setAttribute('aria-label',button.title+(row.clusterKind==='location'||state.map?.getLevel()<=1?' · 매장 선택':' · 이 지역 확대'));
     }
     if(kind!=='virtual'&&document.body.classList.contains('approvedShellCandidate')){
@@ -2482,7 +2487,9 @@
       pin.style.setProperty('--pin',pinColor);
       const label=document.createElement('span');
       const status = assignment.kind === 'new' || assignment.kind === 'held';
-      if(row.overviewRoutes){
+      if(networkPlusPin){
+        label.textContent='N+';
+      }else if(row.overviewRoutes){
         label.className='pinOverviewCount';
         label.textContent=row.overviewRoutes.length+'\n호차';
       }else if(group&&assignment.kind==='mixed'){
@@ -2502,7 +2509,7 @@
       if(index&&!group)pin.title=`${assignmentTitle||'호차 정보 없음'} · 착순 ${index}`;
       button.classList.add('approvedMarker');button.append(pin);
     }else{
-      const label=row.overviewRoutes?row.overviewRoutes.length+'호차':kind==='virtual'?'임시':
+      const label=networkPlusPin?'N+':row.overviewRoutes?row.overviewRoutes.length+'호차':kind==='virtual'?'임시':
         !assignment.code?pinLabel:group||index||pinLabel;
       button.innerHTML=`<svg class="pinShape" viewBox="0 0 28 34" aria-hidden="true"><path d="M14 1C6.8 1 1 6.8 1 14C1 23 14 34 14 34S27 23 27 14C27 6.8 21.2 1 14 1Z"/></svg><span class="pinNumber">${esc(label)}</span><span class="markerLabel">${esc(button.title)}</span>`;
     }
@@ -2673,7 +2680,7 @@
   }
 
   let showNetworkPlus = false;
-  let networkPlusCache;
+  let networkPlusCache, networkPlusPreviousView;
   const isNetworkPlus = row => /^N\+/i.test(String(row?.customerName || '').normalize('NFKC').trim());
 
   function networkPlusRows() {
@@ -2685,8 +2692,30 @@
     return networkPlusCache.rows;
   }
 
-  function buildMapPinIndex(rows, assignmentMode) {
-    if(state.mode === 'BASE_60D' && !showNetworkPlus) rows = rows.filter(row=>!isNetworkPlus(row));
+  function showTemporaryMapOverlays(map) {
+    searchTemporaryRadius?.setMap(map);
+    for(const {overlay,boundaries} of temporaryPins.values()){
+      overlay.setMap(map);
+      for(const boundary of boundaries||[])boundary.setMap(map);
+    }
+  }
+
+  function exitNetworkPlusView({restoreCamera=false}={}) {
+    if(!showNetworkPlus)return false;
+    showNetworkPlus=false;
+    const previous=networkPlusPreviousView;
+    networkPlusPreviousView=null;
+    showTemporaryMapOverlays(state.map);
+    if(restoreCamera&&previous?.center&&state.map){
+      moveMapForDrill(()=>state.map.jump(previous.center,previous.level,{animate:false}));
+      state.userMovedMap=previous.userMovedMap;
+    }
+    return true;
+  }
+
+  function buildMapPinIndex(rows, assignmentMode, networkPlus=false) {
+    if(networkPlus)
+      return MapPeriodUi.spatialIndex(rows.filter(usesNightDispatchOperating()?hasVerifiedStageStorePoint:hasMapCoordinates));
     if (assignmentMode !== 'BASE_60D') return MapPeriodUi.spatialIndex(rows);
     if(usesNightDispatchOperating()&&usesRecentOperations())return MapPeriodUi.spatialIndex(rows.filter(hasVerifiedStageStorePoint));
     const verifiedStage = hasVerifiedStageLocations();
@@ -2721,17 +2750,20 @@
   function renderStops(rows, options = {}) {
     const started = performance.now();
     const base = state.mode === 'BASE_60D';
+    const networkPlus = base && showNetworkPlus;
     const assignmentMode = base && (searchNeighborhood||periodBasis !== 'driver') ? 'BASE_60D' : 'DATE_ROUTE';
-    const dataChanged = indexedRows !== rows || indexedAssignmentMode !== assignmentMode;
+    const indexMode=networkPlus?'NETWORK_PLUS':assignmentMode;
+    const dataChanged = indexedRows !== rows || indexedAssignmentMode !== indexMode;
     state.currentRows = rows;
     if (!state.map) return;
     if (dataChanged || !pointIndex) {
-      markerSourceVersion++;indexedRows=rows;indexedAssignmentMode=assignmentMode;
-      pointIndex=buildMapPinIndex(rows,assignmentMode);markerSignatures=new WeakMap();
+      markerSourceVersion++;indexedRows=rows;indexedAssignmentMode=indexMode;
+      const visibleRows=base?rows.filter(row=>isNetworkPlus(row)===networkPlus):rows;
+      pointIndex=buildMapPinIndex(visibleRows,assignmentMode,networkPlus);markerSignatures=new WeakMap();
       detachedMarkers.clear();
     }
     if (!options.viewportOnly) { state.lines.forEach(line => line.setMap(null)); state.lines = []; }
-    const areaIndex=base&&searchNeighborhood&&!usesNightDispatchOperating()?registeredAreaIndex():null;
+    const areaIndex=base&&!networkPlus&&searchNeighborhood&&!usesNightDispatchOperating()?registeredAreaIndex():null;
     const activeIndex=areaIndex||pointIndex;
     const {valid,byCode}=activeIndex;
     if(areaIndex)state.fitRequested=false;
@@ -2740,15 +2772,15 @@
     const mapNode=$('#map');
     const mapViewport={width:mapNode.clientWidth,height:mapNode.clientHeight};
     const viewport=fit?null:mapViewport;
-    const selectedVehicleStores=!areaIndex&&showSelectedVehicleStores();
+    const selectedVehicleStores=!networkPlus&&!areaIndex&&showSelectedVehicleStores();
     const closeUp=level<=window.MapViewPolicy.storePinLevel;
     const detailedStores=selectedVehicleStores||closeUp;
-    const neighborhood=base&&detailedStores&&searchNeighborhood;
+    const neighborhood=base&&!networkPlus&&detailedStores&&searchNeighborhood;
     if(neighborhood&&neighborhood.index!==activeIndex){
       neighborhood.stores=nearbyVerifiedStores(neighborhood.point,activeIndex);
       neighborhood.index=activeIndex;
     }
-    const vehicleOverview=base&&!selectedVehicleStores&&level>=10&&periodBasis==='vehicle'&&
+    const vehicleOverview=base&&!networkPlus&&!selectedVehicleStores&&level>=10&&periodBasis==='vehicle'&&
       (!drilledBaseVehicle||Boolean(state.virtual?.searchTemporary));
     const focusedStops=!base&&(state.selectedVehicles.length===1||periodBasis==='driver');
     const navCodes=window.MapNavigationEditor?.values?.().filter(Boolean)||[];
@@ -2756,17 +2788,18 @@
     const protectedCodes=[selectedCode,...navCodes];
     const awaitingMaster=base&&periodBasis==='vehicle'&&baseVehicleStatus==='LOADING';
     // A verified position can be drawn before its vehicle assignment is known.
-    const hideUnverified=awaitingMaster&&!hasVerifiedStageLocations();
+    const hideUnverified=!networkPlus&&awaitingMaster&&!hasVerifiedStageLocations();
     const center=state.map.getCenter?.();
     const viewportKey=JSON.stringify([markerSourceVersion,markerLayoutVersion,state.mode,level,center?.getLat?.(),center?.getLng?.(),
       mapViewport.width,mapViewport.height,fit,assignmentMode,vehicleOverview,selectedVehicleStores,focusedStops,baseVehicleStatus,Boolean(options.numbered),
-      selectedCode,state.selected?.lat,state.selected?.lng,state.virtual?.temporaryKey,searchNeighborhood?.point?.temporaryKey,
+      selectedCode,state.selected?.lat,state.selected?.lng,state.virtual?.temporaryKey,searchNeighborhood?.point?.temporaryKey,networkPlus,
       searchNeighborhood?.center??state.centerFilter,navCodes]);
     if(options.fromIdle&&!fit&&lastMarkerViewport===viewportKey)return false;
     mapNode.classList.toggle('mapZoomFar',level>=9);
     const shouldShow=row=>row.virtual||row.nearbyVehicle||protectedCodes.some(code=>markerHasStore(row,code))||
       MapViewPolicy.pinAssignment(row).kind!=='unverified';
-    const allowSelectedExtra = !usesRecentOperations() || recentOperationsSearchCode === selectedCode;
+    const allowSelectedExtra = (!usesRecentOperations() || recentOperationsSearchCode === selectedCode) &&
+      (!networkPlus||isNetworkPlus(state.selected));
     const selectedExtra=base&&selectedCode&&allowSelectedExtra&&!byCode.has(selectedCode)&&Number.isFinite(state.selected.lat)&&Number.isFinite(state.selected.lng)?state.selected:null;
     const projection=state.map.getProjection();
     const projectedPins=new Map();
@@ -2777,7 +2810,7 @@
     const margin=base?44:80;
     const clusterOptions={mode:assignmentMode,maxMarkers:innerWidth<=760?120:180,margin,
       viewportBounds:innerWidth<=760&&!detailedStores&&(viewport||vehicleOverview)?markerViewportBounds(projection,mapViewport,margin):undefined,
-      grouping:focusedStops?'individual':'territory',protectedCodes:navCodes,sourceVersion:markerSourceVersion,
+      grouping:networkPlus?'locations':focusedStops?'individual':'territory',protectedCodes:navCodes,sourceVersion:markerSourceVersion,
       nearbyVehicleOnly:!base||assignmentMode==='BASE_60D'};
     let pins,readyOverview=false;
     if(detailedStores){
@@ -2813,7 +2846,7 @@
       let fingerprint=base&&!masterStatus?markerSignatures.get(row):null;
       if(!fingerprint){
         fingerprint=JSON.stringify([row.lat,row.lng,row.clusterBounds,row.clusterMemberKey,row.vehicle,row.baseVehicle,row.baseVehicleState,row.baseVehicleEmptyVerified,row.customerName,row.address,row.status,row.order,row.clusterCount,row.lastDeliveryDate,row.visitCount,row.driverKey,row.clusterLabel,row.clusterColorKey,row.coordinateSource,row.baseVehicleStale,row.baseVehicleCheckedAt,Boolean(options.numbered),Boolean(row.virtual),row.representative||row.clusterCount||row.overviewRoutes?markerSourceVersion:null,Boolean(row.nearbyVehicle),assignmentMode,state.rangeStart,state.rangeEnd,
-          masterStatus]);
+          masterStatus,networkPlus]);
         if(base&&!masterStatus)markerSignatures.set(row,fingerprint);
       }
       return {row,selected,assigned,fingerprint,zIndex:markerLayer(row,selected,assigned),
@@ -2861,7 +2894,8 @@
       const view=searchPinView();
       if(neighborhood.paintedView!==view)watchNearbyPinPaint(neighborhood,entries,view);
     }
-    const osanCenter=fit&&!selectedVehicleStores&&window.MapNavigationLookup?.registeredCenters?.().find(row=>row.id==='osan');
+    const osanCenter=fit&&!networkPlus&&!selectedVehicleStores&&window.MapNavigationLookup?.registeredCenters?.().find(row=>row.id==='osan');
+    if(networkPlus&&fit&&!valid.length)state.fitRequested=false;
     if((valid.length||osanCenter)&&fit&&!state.userMovedMap){
       const bounds=new kakao.maps.LatLngBounds(),mobileRoute=innerWidth<=760&&options.numbered;
       if(osanCenter)bounds.extend(markerPosition(osanCenter));
@@ -3181,6 +3215,7 @@
   }
 
   function selectStore(row, element, focus, skipEnrich = false, trace) {
+    if(!isNetworkPlus(row)&&exitNetworkPlusView())void loadBaseMap({viewportOnly:true});
     if (!unifiedSelectionActive && recentOperationsSearchCode !== row.customerCode) recentOperationsSearchCode = '';
     clearSearchSelectedOverlay();
     if(!row.virtual){if(!unifiedSelectionActive)invalidateUnifiedSearch();cancelAddressLookup();closeUnifiedSearchResults();}
@@ -4158,6 +4193,32 @@
     const owner=invalidateUnifiedSearch();
     clearTemporaryPins();closeUnifiedSearchResults();setSearchState('검색 중',true);
     const controller=unifiedSearchController=new AbortController(),signal=controller.signal;
+    const ownsSearch=()=>owner===state.searchRequestId&&state.mode==='BASE_60D';
+    let timer;
+    try{
+      await Promise.race([executePeriodSearch(text,trace,owner,controller),new Promise((_,reject)=>{
+        timer=setTimeout(()=>{
+          controller.abort('timeout');
+          reject(Object.assign(Error('REQUEST_TIMEOUT'),{code:'REQUEST_TIMEOUT'}));
+        },22000);
+      })]);
+    }catch(error){
+      if(ownsSearch()){
+        setSearchState(error?.code==='REQUEST_TIMEOUT'?'검색 연결이 지연되었습니다 · 다시 검색해 주세요.':
+          [401,403,429].includes(error?.status)?NewAreaRequests.message(error):searchFailureMessage([error||{}]));
+        trace?.finish('error');
+      }
+    }finally{
+      clearTimeout(timer);
+      if(ownsSearch()&&$('#searchState .spinner')){
+        setSearchState('검색을 마치지 못했습니다 · 다시 검색해 주세요.');
+        trace?.finish('error');
+      }
+    }
+  }
+
+  async function executePeriodSearch(text,trace,owner,controller) {
+    const {signal}=controller;
     const code=/^[A-Z]\d{3,}$/i.test(text)?text.toUpperCase():null;
     const address=unifiedAddressQuery(text)||/^\d{19}$/.test(text);
     const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
@@ -4263,6 +4324,16 @@
     if(local===undefined)local=await findStoredSearchRows(text,{signal,address});
     if(!active())return;
     trace.mark('matching');
+    if(code&&!local.length&&customerRegistry?.operatingOnly()&&customerRegistry.currentVersion()){
+      try {
+        const [group]=await lookupTargetedCustomers([[code]],signal);
+        if(!active())return;
+        if(group.complete&&showMatches(group.rows.filter(row=>row.customerCode===code)))return;
+      }catch(error){
+        if(!active())return;
+        if([401,403,429].includes(error.status)){setSearchState(NewAreaRequests.message(error));trace.finish('error');return;}
+      }
+    }
     const nameQuery=normalizeSearchText(text).replace(/\s/g,'');
     const isExactName=row=>normalizeSearchText(row.customerName).replace(/\s/g,'')===nameQuery;
     if(!code&&!address&&!local.some(isExactName)&&!keywordCandidatesAllowed()){
@@ -4350,8 +4421,22 @@
         }
         if(evidence.external)return searchExternalAddress(text,{owner,signal,trace,stageAddressStatus,externalEvidence:evidence.external});
       }
-      if([401,403,409,429,503].includes(evidenceError?.status)){
+      if([401,403,429].includes(evidenceError?.status)){
         setSearchState(NewAreaRequests.message(evidenceError));trace.finish('error');return;
+      }
+      if(evidenceError&&customerRegistry?.operatingOnly()&&completeAddressRegion(lookupText)){
+        // A registry version change can invalidate the combined lookup while the
+        // staff session and the independent exact lookup remain valid.
+        try{
+          const [group]=await lookupTargetedCustomers([[lookupText]],signal);
+          if(!active())return;
+          if(group.complete&&showMatches(group.rows))return;
+        }catch(error){
+          if(!active())return;
+          if([401,403,429].includes(error.status)){setSearchState(NewAreaRequests.message(error));trace.finish('error');return;}
+        }
+        const lookupAllowed=!external||NewAreaRequests.storedAddressConflict(evidenceError);
+        return searchExternalAddress(text,{owner,signal,trace,lookupAllowed,lookupError:evidenceError});
       }
     }
     const temporary=address&&NewAreaRequests.temporaryPoint(text);
@@ -4365,7 +4450,7 @@
     trace.mark('remoteStart');
     try{
       const result=await fetchJson('/api/map-phase2b/private/customer-search',{
-        channel:'unified-customer-search',ttl:0,timeout:30000,headers:{'x-map-customer-query':encodeURIComponent(lookupText)}
+        channel:'unified-customer-search',ttl:0,timeout:12000,signal,headers:{'x-map-customer-query':encodeURIComponent(lookupText)}
       });
       if(!Array.isArray(result.data))throw new Error('CUSTOMER_SEARCH_CONTRACT');
       remote=result.data;meta=result.meta;
@@ -4663,7 +4748,7 @@
               path:rings.map(ring=>ring.map(([lng,lat])=>new kakao.maps.LatLng(lat,lng))),
               strokeWeight:3,strokeColor:'#2563eb',strokeOpacity:.95,fillOpacity:0
             }));
-            for(const boundary of entry.boundaries)boundary.setMap(state.map);
+            for(const boundary of entry.boundaries)boundary.setMap(showNetworkPlus?null:state.map);
           }).catch(()=>{});
       }
     }else{
@@ -4688,6 +4773,7 @@
   }
 
   function openTemporaryPin(row,{focus=false,keepViewport=false,trace}={}) {
+    if(exitNetworkPlusView())void loadBaseMap({viewportOnly:true});
     clearSelection({preserveSearch:true,fast:!!trace});
     if(state.virtual!==row){
       clearTemporaryContext();state.virtual=row;
@@ -4972,9 +5058,9 @@
   async function loadBaseMap({viewportOnly=false}={}) {
     if (!dateReady || state.mode==='DATE_ROUTE'&&!isDailyDataReady()) return;
     const selected = selectedVehicles();
-    const daily=state.mode==='DATE_ROUTE';
+    const daily=state.mode==='DATE_ROUTE', networkPlus=!daily&&showNetworkPlus;
     if(daily) filterVehicleList();
-    else void refreshDriverMaster();
+    else if(!networkPlus)void refreshDriverMaster();
     let stores;
     if(daily){
       const key=queryFilterIdentity();
@@ -4995,32 +5081,42 @@
       updateOperationMetrics({totalStops:known?operationStops.length:null,completedStops:known&&!projection.unknown?projection.completed:null,remainingStops:known&&!projection.unknown?projection.pending:null});
       $('#map').dataset.dailyStops=String(stores.length);
       $('#map').dataset.dailyLocated=String(state.routeRows.length);
+    }else if(networkPlus){
+      stores=networkPlusRows();
     }else {
       const enabled=new Set(selected.map(baseVehicleKey));
       const candidates=recentOperationsRows(filteredPeriodStores());
       const nearby=usesNightDispatchOperating()&&searchNeighborhood&&periodVehicleScope==='all'
         ?nearbyVerifiedStores(searchNeighborhood.point,newAreaLocations().locationIndex):[];
       const matchingNew=new Set(nearby.filter(row=>optionalNewVehicle(row.baseVehicle||row.vehicle)).map(row=>row.customerCode));
-      const plus = showNetworkPlus ? networkPlusRows() : null;
       const center = searchNeighborhood?.center ?? state.centerFilter;
       const projectionKey=[...enabled].join(',')+'|'+[...matchingNew].sort().join(',')+'|'+center;
-      if(usesNightDispatchOperating()&&operatingMapProjection?.source===candidates&&operatingMapProjection.plus===plus&&operatingMapProjection.key===projectionKey)
+      if(usesNightDispatchOperating()&&operatingMapProjection?.source===candidates&&operatingMapProjection.key===projectionKey)
         stores=operatingMapProjection.rows;
       else {
-        stores=candidates.filter(row=>!isNetworkPlus(row)&&(mapShowsNewVehicle(row,enabled)||matchingNew.has(row.customerCode)));
-        const verifiedStage = hasVerifiedStageLocations();
-        if(plus) stores.push(...plus.filter(row=>!center||registrationCenter(row,verifiedStage)===center));
-        stores=stores.map(row=>({...row,color:vehicleColor(row.vehicle)}));
-        if(usesNightDispatchOperating())operatingMapProjection={source:candidates,plus,key:projectionKey,rows:stores};
+        stores=candidates.filter(row=>!isNetworkPlus(row)&&(mapShowsNewVehicle(row,enabled)||matchingNew.has(row.customerCode)))
+          .map(row=>({...row,color:vehicleColor(row.vehicle)}));
+        if(usesNightDispatchOperating())operatingMapProjection={source:candidates,key:projectionKey,rows:stores};
       }
     }
     const networkControl = $('#networkPlusToggle');
     networkControl.hidden = daily;
     networkControl.disabled = !recentOperationsReport;
-    networkControl.textContent = !daily && recentOperationsReport ? 'N+ (' + networkPlusRows().length + ')' : 'N+';
-    networkControl.setAttribute('aria-pressed', String(showNetworkPlus));
+    const plusRows=!daily&&recentOperationsReport?networkPlusRows():null;
+    networkControl.textContent = plusRows ? 'N+ (' + plusRows.length + ')' : 'N+';
+    networkControl.setAttribute('aria-pressed', String(networkPlus));
+    window.dispatchEvent(new Event('map-network-plus-changed'));
     stores.forEach(row=>{if(!daily||!archivedDatedAssignments(dailyMeta)){window.MapManualPins?.apply(row);liveAddressLocations?.apply(row);}});
     renderStops(stores,{numbered:daily,vehicles:selected,viewportOnly});
+    if(plusRows){
+      const located=(networkPlus&&state.map?pointIndex?.valid.length:
+        plusRows.filter(usesNightDispatchOperating()?hasVerifiedStageStorePoint:hasMapCoordinates).length)??0;
+      networkControl.dataset.located=String(located);
+      networkControl.title='N+ '+plusRows.length+'곳 · 위치 확인 '+located+'곳';
+    }else {
+      delete networkControl.dataset.located;
+      networkControl.removeAttribute('title');
+    }
     if(daily){drawRoute();void loadDailyCompletionEvidence();}
     deferMapAddressWork();
 
@@ -5028,7 +5124,7 @@
     const partialPeriodEmpty=period&&!stores.length&&periodMeta?.segmented===true&&periodMeta.aggregateComplete!==true;
     if (period) {
       setPeriodViewState(generalAllStores && snapshotReadState === 'error' ? 'error' : stores.length ? "ready" : "empty");
-      const subject = periodBasis === "driver" ? ($("#periodDriver").selectedOptions[0]?.textContent || "전체 기사") : periodVehicleScope === "all" ? "전체 호차" : selected.length === 1 ? vehicleLabel(selected[0]) : selected.length ? selected.length + "개 호차" : "호차 선택 없음";
+      const subject = networkPlus?'N+':periodBasis === "driver" ? ($("#periodDriver").selectedOptions[0]?.textContent || "전체 기사") : periodVehicleScope === "all" ? "전체 호차" : selected.length === 1 ? vehicleLabel(selected[0]) : selected.length ? selected.length + "개 호차" : "호차 선택 없음";
       const range = !OpsmapDaily.day(state.rangeEnd)||!OpsmapDaily.day(state.rangeStart)?'조회 기간 미확인':
         state.rangeStart === daysBefore(state.rangeEnd, 89) ? "최근 90일" : state.rangeStart.slice(5) + " ~ " + state.rangeEnd.slice(5);
       $("#periodIdentity").textContent = `${subject} · ${generalAllStores && periodBasis === 'vehicle' ? '저장된 전체 매장' : range} · ${stores.length}개 매장`;
@@ -5164,6 +5260,7 @@
   }
 
   function resetMapOverview() {
+    exitNetworkPlusView();
     endAreaViewport();
     cancelManualRoadRoute();
     setSelectedVehicles([]);
@@ -5183,9 +5280,13 @@
   }
 
   function selectCenter(group) {
+    const leavingNetworkPlus=exitNetworkPlusView();
     const center=group==='all'?'':group;
     if(searchNeighborhood){
-      if(center===searchNeighborhood.center)return;
+      if(center===searchNeighborhood.center){
+        if(leavingNetworkPlus)void loadBaseMap();
+        return;
+      }
       searchNeighborhood.center=center;
       $('#periodCenter').value=$('#mobileCenter').value=group;
       clearTemporaryDistance();
@@ -7219,10 +7320,19 @@
   networkPlusToggle.disabled = true;
   networkPlusToggle.setAttribute('aria-pressed','false');
   networkPlusToggle.onclick = () => {
-    showNetworkPlus = !showNetworkPlus;
-    if(!showNetworkPlus && isNetworkPlus(state.selected) &&
-       state.selected.customerCode !== recentOperationsSearchCode) clearSelection({preserveSearch:true});
-    state.fitRequested = false;
+    if(!dateReady||state.mode!=='BASE_60D')return;
+    if(showNetworkPlus){
+      if(isNetworkPlus(state.selected)&&state.selected.customerCode!==recentOperationsSearchCode)
+        clearSelection({preserveSearch:true});
+      exitNetworkPlusView({restoreCamera:true});
+    }else{
+      networkPlusPreviousView={center:state.map?.getCenter(),level:state.map?.getLevel(),userMovedMap:state.userMovedMap};
+      if(!isNetworkPlus(state.selected))clearSelection({preserveSearch:true});
+      showNetworkPlus=true;
+      showTemporaryMapOverlays(null);
+      mapCamera?.releaseFocus();
+      state.fitRequested=true;state.userMovedMap=false;
+    }
     void loadBaseMap({viewportOnly:true});
   };
   $('#mapReset').before(networkPlusToggle);

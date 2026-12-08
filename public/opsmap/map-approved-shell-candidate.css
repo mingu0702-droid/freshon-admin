@@ -308,4 +308,4 @@
 .newAreaTemporaryPanel [hidden] { display: none !important; }
 
 #networkPlusToggle{white-space:nowrap}
-#networkPlusToggle[aria-pressed=true]{background:#eaf1ff;color:#1d4ed8;border-color:#2563eb}
+#networkPlusToggle[aria-pressed=true]{background:#eaf8ef;color:#126b38;border-color:#168245}
