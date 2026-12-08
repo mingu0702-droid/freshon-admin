@@ -327,14 +327,14 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   }
 
   async function read(knownVersion){
-    const latestClosed=localDay(dayMs+6*3_600_000);
+    const latestClosed=localDay(6*3_600_000);
     if(now()>=nextRead){
       flight??=refresh(latestClosed).finally(()=>{flight=null;});
       await flight;
     }
     if(!saved)throw fail('OPERATING_UNAVAILABLE');
     // The existing morning collection has through 07:00 KST to finish.
-    const due=localDay(dayMs+7*3_600_000);
+    const due=localDay(7*3_600_000);
     const expectedEndDate=saved.endDate>due?saved.endDate:due;
     return knownVersion===saved.version
       ?{ok:true,notModified:true,version:saved.version,expectedEndDate}

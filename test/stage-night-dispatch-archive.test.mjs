@@ -252,7 +252,7 @@ test('an older scope merges with previously confirmed evidence before acknowledg
 
 
 test('the 90-day map uses the archived official scopes and retains the full window until all centers arrive',async()=>{
-  let clock=Date.parse('2026-11-26T20:59:00Z'), ready=false, baselineReads=0;
+  let clock=Date.parse('2026-11-25T20:59:00Z'), ready=false, baselineReads=0;
   const prior='2026-11-25',next='2026-11-26';
   const theDays=datesFor(prior,90);
   const scope=(date,centerKey,rows=[])=>({...result(centerKey,rows,date),rows});
@@ -289,7 +289,7 @@ test('the 90-day map uses the archived official scopes and retains the full wind
   assert.deepEqual(sealed.batches.find(row=>row.date===prior&&row.centerKey==='osan').codes,['S2']);
   assert.deepEqual(sealed.batches.find(row=>row.date===prior&&row.centerKey==='yeongnam').codes,[]);
   assert.deepEqual(readCalls,[]);
-  clock=Date.parse('2026-11-26T22:01:00Z');
+  clock=Date.parse('2026-11-25T22:01:00Z');
   assert.deepEqual(await read(first.version),{ok:true,notModified:true,version:first.version,expectedEndDate:next});
   assert.equal((await read()).endDate,prior);
   ready=true;
@@ -308,7 +308,7 @@ test('the 90-day map uses the archived official scopes and retains the full wind
 
 test('the cold archive reads recent days while the sealed baseline is pending within the read budget',async()=>{
   const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));
-  const now=()=>Date.parse('2026-12-03T00:00:00Z');
+  const now=()=>Date.parse('2026-12-02T00:00:00Z');
   let finishBaseline,finishDays,active=0,peak=0;
   const readyBaseline=new Promise(resolve=>{finishBaseline=resolve;});
   const readyDays=new Promise(resolve=>{finishDays=resolve;});
@@ -342,7 +342,7 @@ test('the cold archive reads recent days while the sealed baseline is pending wi
 });
 
 test('cold fallback retains a verified 90-day window and missing archive is never treated as no dispatch',async()=>{
-  const now=()=>Date.parse('2026-11-26T22:01:00Z');
+  const now=()=>Date.parse('2026-11-25T22:01:00Z');
   const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));
   const read=createNightDispatchOperatingReader({archive:{readOperatingBaseline:async()=>baseline,
     readDay:async()=>{throw Error('TEMPORARILY_UNAVAILABLE');}},now});
