@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {deterministicFreshonSearchAddress} from './freshonLogisticsAddress.js';
 import {hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {OFFICIAL_BUILDING_SOURCE, OFFICIAL_BUSINESS_SOURCE, OFFICIAL_PARCEL_SOURCE, OPEN_BUILDING_SOURCE,
   officialAddressKey} from './opsmapOfficialAddressLookup.js';
@@ -162,7 +163,12 @@ export async function openPublicAddressCatalog({file,sha256,reviewedAddresses,re
         alternatives.set(customerCode,review);
       }
     }
-    const queries = [...new Set([...addresses,...[...alternatives.values()].map(row=>row.correctedAddress)])];
+    const normalized = new Map();
+    for (const address of permitted) {
+      const query=deterministicFreshonSearchAddress(address);
+      if(query&&query!==address)normalized.set(address,query);
+    }
+    const queries = [...new Set([...addresses,...normalized.values(),...[...alternatives.values()].map(row=>row.correctedAddress)])];
     await checkFiles();
     const sources = [OFFICIAL_BUILDING_SOURCE, OFFICIAL_BUSINESS_SOURCE];
     const points = new Map(), statuses = new Map();
@@ -212,12 +218,16 @@ export async function openPublicAddressCatalog({file,sha256,reviewedAddresses,re
           open.customerAddressHash === coordinateAddressHash(address)) return open;
       if (status !== 'ADDRESS_NOT_IDENTIFIED') return null;
       const review = alternatives.get(customerCode);
-      if (!review || coordinateAddressHash(address) !== review.addressHash) return null;
-      const point = points.get(review.correctedAddress);
-      if (!point || point.buildingSha256 !== review.buildingSha256) return null;
-      return {...point,customerAddressHash:review.addressHash,reviewSha256:review.reviewSha256,
-        correctedAddressHash:point.customerAddressHash,measurementKind:'ADDRESS_LOCATION',
-        ...(point.representative?{representative:{...point.representative,kind:'ADDRESS'}}:{})};
+      if (review && coordinateAddressHash(address) === review.addressHash) {
+        const point = points.get(review.correctedAddress);
+        if (!point || point.buildingSha256 !== review.buildingSha256) return null;
+        return {...point,customerAddressHash:review.addressHash,reviewSha256:review.reviewSha256,
+          correctedAddressHash:point.customerAddressHash,measurementKind:'ADDRESS_LOCATION',
+          ...(point.representative?{representative:{...point.representative,kind:'ADDRESS'}}:{})};
+      }
+      const query=normalized.get(address), point=points.get(query);
+      return point&&{...point,customerAddressHash:coordinateAddressHash(address),
+        correctedAddressHash:point.customerAddressHash};
     },status:address => statuses.get(address)};
   }};
 }
