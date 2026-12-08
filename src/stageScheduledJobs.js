@@ -283,11 +283,14 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
         (job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD'||
          date===fixedCustomerIncidentDate&&job.attempts===2&&job.error==='FIXED_MASTER_EXCEL_HTTP'));
+    const scopedRegistryFollowup=!night&&namespace==='primary-jobs'&&date===fixedCustomerIncidentDate&&
+      national?.state==='PUBLISHED'&&national.attempts===1&&record.jobs.every(job=>finished.has(job.state))&&
+      record.jobs.some(job=>job.kind==='fixed'&&job.state==='PUBLISHED'&&job.attempts===3)?national:null;
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
     // Postal publication binds to the exact registration version produced by national.
     const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery))||checkpointRecovery;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup))||checkpointRecovery;
     if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){

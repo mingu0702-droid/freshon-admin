@@ -28,9 +28,9 @@ import {createStageStaffRegistryAsset} from '../src/stageStaffRegistryAsset.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
 import {createStageNationalRegistryStorage,createStageNationalRegistrationSource,stageNationalRegistryEnabled,
   createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,readApprovedOsanRegistryRecoveryManifest,
-  readStageNationalRegistryRows,scopedNationalRegistryMembership,
+  readStageNationalRegistryCompletion,readStageNationalRegistryRows,scopedNationalRegistryMembership,
   syncStageNationalRegistry,verifiedNationalRegistryMembership} from '../src/stageNationalRegistry.js';
-import {prepareStageDispatchRegistry} from '../src/stageDispatchRegistryWorker.js';
+import {prepareStageDispatchRegistry,publishStageDispatchRegistryAfterFixed} from '../src/stageDispatchRegistryWorker.js';
 import {createStageRecentOperationsSeed,createStageRecentOperationsStore,historicalRecoveryOutcome,stageRecentOperationsSyncEnabled,
   recentOperationsCenters,syncStageRecentOperations,syncStageRecentSource} from '../src/stageRecentOperations.js';
 import {recentOperationsBaseline} from '../src/stageRecentOperationsManifest.js';
@@ -276,6 +276,10 @@ async function runScheduled(job,settingsFile){
       const onScan=evidence=>console.log(JSON.stringify({component:'opsmap-national-registry-source',
         runId:receipt.runId,state:'VERIFIED',...evidence}));
       try {
+        if(job.nationalRetry===true&&receipt.date==='2026-12-09'&&opsmapArchiveSite(env)==='primary'&&
+           await readStageNationalRegistryCompletion(createStageNationalRegistryStorage({env}),receipt)){
+          return await publishStageDispatchRegistryAfterFixed({env,receipt});
+        }
         if(opsmapArchiveSite(env)==='primary'&&env.OPSMAP_STAGE_NATIONAL_REGISTRY_INCREMENTAL_APPROVED==='1'){
           const value=await syncStageNationalRegistry({
             store:createStageNationalRegistryStorage({env,write:true}),receipt,nationalRetry:job.nationalRetry===true,

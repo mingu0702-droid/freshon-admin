@@ -799,7 +799,7 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousRows,
     unresolved:[...unresolved],addressUnconfirmed:review.addressUnconfirmed??0};
 }
 
-export function assertStageNationalRegistryDelta(before,after) {
+export function assertStageNationalRegistryDelta(before,after,{dispatchScopedCodes}={}) {
   const previous=new Map(before.map(row=>[row.customerCode,row]));
   const counts=Object.fromEntries(SYNC_CENTERS.map(center=>[center,{size:0,changed:0,locations:0,lost:0}]));
   for(const row of before){
@@ -810,7 +810,8 @@ export function assertStageNationalRegistryDelta(before,after) {
   for(const row of after){
     const original=previous.get(row.customerCode);
     const center=counts[original?.centerGroup??row.centerGroup];
-    if(!original||['customerName','basicAddress','centerGroup','lifecycle'].some(key=>original[key]!==row[key]))
+    const verifiedScopedAdmission=!original&&dispatchScopedCodes?.has(row.customerCode);
+    if(!verifiedScopedAdmission&&(!original||['customerName','basicAddress','centerGroup','lifecycle'].some(key=>original[key]!==row[key])))
       center.changed++;
     if(original?.verifiedLocation&&!row.verifiedLocation)center.lost++;
     previous.delete(row.customerCode);
@@ -947,7 +948,7 @@ export async function publishDispatchScopedRegistryRefresh({store,expectedVersio
       head.attempt?.state!=='VERIFIED'||kstDay(Date.parse(expectedSuccessAt))!==kstDay(now()))
     throw failure('NATIONAL_REGISTRY_TARGETED_BUSY');
   const previous=await decode(store,head.current), rows=normalizeRows(projected.rows,true);
-  assertStageNationalRegistryDelta(previous,rows);
+  assertStageNationalRegistryDelta(previous,rows,{dispatchScopedCodes:projected.operatingCodes});
   const byCode=new Map(previous.map(row=>[row.customerCode,row]));
   let admitted=0,updated=0;
   for(const row of rows){
@@ -1080,7 +1081,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
         }});
       if(next?.state!=='SCOPED_COMPARISON_READY')throw failure('NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
       const rows=normalizeRows(next.rows,true);
-      assertStageNationalRegistryDelta(previous,rows);
+      assertStageNationalRegistryDelta(previous,rows,{dispatchScopedCodes:next.operatingCodes});
       const text=JSON.stringify(rows),version=sha(text),checkedAt=new Date(now()).toISOString();
       const unchanged=head.current.version===version;
       return {current:unchanged?head.current:{version,count:rows.length,checkedAt},checkedAt,unchanged,

@@ -1,5 +1,5 @@
 import test from 'node:test';
-import {planDispatchScopedNationalRegistry,publishDispatchScopedRegistryRefresh} from '../src/stageNationalRegistry.js';
+import {assertStageNationalRegistryDelta,planDispatchScopedNationalRegistry,publishDispatchScopedRegistryRefresh} from '../src/stageNationalRegistry.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createStageNationalRegistrationSource,createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,
@@ -15,6 +15,18 @@ const codes={osan:'S10001',yeongnam:'S10002',honam:'S10003'};
 const centerIds={osan:'011',yeongnam:'012',honam:'013'};
 const row=(center,overrides={})=>({customerCode:codes[center],customerName:'합성 매장',basicAddress:'경기 합성시 합성로 10',
   centerGroup:center,lifecycle:'ACTIVE',...overrides});
+
+test('the bulk-change guard still rejects overwrites and unscoped additions',()=>{
+  const before=Array.from({length:200},(_,i)=>row('osan',{customerCode:'S'+(20000+i)}));
+  const admissions=Array.from({length:103},(_,i)=>row('osan',{customerCode:'S'+(30000+i)}));
+  const dispatchScopedCodes=new Set(admissions.map(row=>row.customerCode));
+  const after=[...before,...admissions];
+  assert.throws(()=>assertStageNationalRegistryDelta(before,after),{code:'NATIONAL_REGISTRY_BULK_CHANGE'});
+  assert.doesNotThrow(()=>assertStageNationalRegistryDelta(before,after,{dispatchScopedCodes}));
+  const overwritten=before.map(r=>({...r,customerName:'변경'}));
+  assert.throws(()=>assertStageNationalRegistryDelta(before,[...overwritten,...admissions],{dispatchScopedCodes}),
+    {code:'NATIONAL_REGISTRY_BULK_CHANGE'});
+});
 
 test('a changed declared total identifies the failed center and page without exposing rows',async()=>{
   const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
