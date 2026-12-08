@@ -427,3 +427,20 @@ test('lack of space can miss the night slot without a daytime catchup',async()=>
   assert.equal(stageWmsNightWindow({...receipt,issuedAt:'2026-11-24T10:00:00+09:00'}),null);
   assert.equal(stageWmsNightWindow({...receipt,date:'2026-11-30',issuedAt:'2026-11-30T21:11:00+09:00'}).date,'2026-12-01');
 });
+
+test('collector recovers an invalid fixed export once without reopening the morning national job',async()=>{
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  const calls=[];
+  const jobs=createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+    now:()=>start,measure:async()=>memory(260),log(){},async execute({receipt:actual,kind,workerRecovery}){
+      assert.deepEqual(actual,receipt);
+      calls.push([kind,workerRecovery]);
+      if(kind==='fixed'&&!workerRecovery)return {state:'FAILED',error:'FIXED_MASTER_EXCEL_FIELD'};
+      return {state:'PUBLISHED'};
+    }});
+  await jobs.accept(receipt,['fixed','national']);
+  for(let i=0;i<3;i++)await jobs.drain();
+  assert.deepEqual(await jobs.drain(),{done:true});
+  assert.deepEqual(calls,[['fixed',false],['national',false],['fixed',true]]);
+  assert.deepEqual(inspect().jobs.map(job=>job.attempts),[2,1]);
+});

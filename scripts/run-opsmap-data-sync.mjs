@@ -29,7 +29,8 @@ import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport
 import {createStageNationalRegistryStorage,createStageNationalRegistrationSource,stageNationalRegistryEnabled,
   createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,readApprovedOsanRegistryRecoveryManifest,
   readStageNationalRegistryRows,scopedNationalRegistryMembership,
-  syncStageNationalRegistry,verifiedNationalRegistryMembership,planDispatchScopedNationalRegistry} from '../src/stageNationalRegistry.js';
+  syncStageNationalRegistry,verifiedNationalRegistryMembership} from '../src/stageNationalRegistry.js';
+import {prepareStageDispatchRegistry} from '../src/stageDispatchRegistryWorker.js';
 import {createStageRecentOperationsSeed,createStageRecentOperationsStore,historicalRecoveryOutcome,stageRecentOperationsSyncEnabled,
   recentOperationsCenters,syncStageRecentOperations,syncStageRecentSource} from '../src/stageRecentOperations.js';
 import {recentOperationsBaseline} from '../src/stageRecentOperationsManifest.js';
@@ -279,39 +280,7 @@ async function runScheduled(job,settingsFile){
           const value=await syncStageNationalRegistry({
             store:createStageNationalRegistryStorage({env,write:true}),receipt,nationalRetry:job.nationalRetry===true,
             workerRecovery:job.workerRecovery===true,includeCodes:false,release,onPhase:memory,
-            async prepareIncremental({previous,ref,lowerBound,checkpoint,saveCheckpoint}){
-              const {createStageNightDispatchArchive,createNightDispatchOperatingReader}=await import('../src/stageNightDispatchArchive.js');
-              const readDispatch=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
-              const dispatch=await readDispatch?.();
-              if(!dispatch?.complete||dispatch.endDate!==receipt.date||dispatch.verifiedScopes!==270)
-                throw Error('NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE');
-              const codes=new Set(dispatch.rows.map(([code])=>code));
-              const fixedStore=stageFixedMasterStorage({env});
-              const reader=createStageDailyFixedMasterReader({store:fixedStore,baseline:stageFixedMasterBaseline({env,store:fixedStore})});
-              const currentFixed=await reader.readObservation(receipt.date,[...codes]);
-              if(currentFixed?.meta.state!=='SCHEDULED_OBSERVATION'||currentFixed.meta.runId!==receipt.runId)
-                throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE');
-              const source=createStageNationalRegistrationSource({env});
-              const upperBound=checkpoint?.upperBound??new Date().toISOString();
-              let progress=checkpoint??{upperBound};
-              const persist=async next=>{await saveCheckpoint(next);progress=next;};
-              const window=await source.readIncrementalWindow({lowerBound,upperBound,baseRegistryVersion:ref.version,
-                dispatchVersion:dispatch.version,operatingCodes:codes,checkpoint:progress.window,
-                async saveCheckpoint(next,expected){
-                  if(Object.keys(progress.window?.completed??{}).length!==expected)return false;
-                  await persist({...progress,window:next});
-                  return true;
-                }});
-              const projected=await planDispatchScopedNationalRegistry({dispatch,previousRows:previous,window,currentFixed,
-                readCustomer:source.readScopedCustomer,targetCheckpoint:progress.targeted,targetCheckpointInterval:25,
-                async saveTargetCheckpoint(next,expected){
-                  if(Object.keys(progress.targeted?.outcomes??{}).length!==expected)return false;
-                  await persist({...progress,targeted:next});
-                  return true;
-                }});
-              return {...projected,scanned:window.scanned,
-                pages:Object.values(window.checkpoint.completed).reduce((n,scope)=>n+scope.pages,0)};
-            }});
+            prepareIncremental:options=>prepareStageDispatchRegistry({env,receipt,...options})});
           console.log(JSON.stringify({component,runId:receipt.runId,mode:'DISPATCH_INCREMENTAL',...value}));
           return value;
         }

@@ -938,6 +938,43 @@ export async function publishVerifiedDispatchRegistryAdditions({
   return {version:current.version, previousVersion:expectedVersion, added:incoming.length, count:current.count};
 }
 
+export async function publishDispatchScopedRegistryRefresh({store,expectedVersion,expectedSuccessAt,projected,now=Date.now}) {
+  if(!store?.writeHead||!hash(expectedVersion)||projected?.state!=='SCOPED_COMPARISON_READY'||
+      !(projected.operatingCodes instanceof Set)||!projected.operatingCodes.size)
+    throw failure('NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
+  const {head,etag}=await readHead(store);
+  if(head.current?.version!==expectedVersion||head.lastSuccessAt!==expectedSuccessAt||
+      head.attempt?.state!=='VERIFIED'||kstDay(Date.parse(expectedSuccessAt))!==kstDay(now()))
+    throw failure('NATIONAL_REGISTRY_TARGETED_BUSY');
+  const previous=await decode(store,head.current), rows=normalizeRows(projected.rows,true);
+  assertStageNationalRegistryDelta(previous,rows);
+  const byCode=new Map(previous.map(row=>[row.customerCode,row]));
+  let admitted=0,updated=0;
+  for(const row of rows){
+    const old=byCode.get(row.customerCode);
+    if(JSON.stringify(old)===JSON.stringify(row))continue;
+    if(!projected.operatingCodes.has(row.customerCode))throw failure('NATIONAL_REGISTRY_TARGETED_SCOPE');
+    if(old)updated++;
+    else admitted++;
+  }
+  const publishedCodes=new Set(rows.map(row=>row.customerCode));
+  if(previous.some(row=>!publishedCodes.has(row.customerCode))||
+      [...projected.operatingCodes].some(code=>!publishedCodes.has(code)))
+    throw failure('NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
+  if(!admitted&&!updated)return {state:'VERIFIED_NOOP',version:expectedVersion,admitted,updated};
+  const bytes=Buffer.from(JSON.stringify(rows));
+  const current={version:sha(bytes),count:rows.length,checkedAt:new Date(now()).toISOString()};
+  try{await store.writeObject(current.version,await encode(bytes,store.key,current.version));}
+  catch(error){if(error.code!=='FIXED_STORE_CONFLICT')throw error;}
+  await decode(store,current);
+  await store.writeHead({...head,current,previous:head.current},etag);
+  const confirmed=(await readHead(store)).head;
+  if(confirmed.current?.version!==current.version||confirmed.lastSuccessAt!==expectedSuccessAt||
+      JSON.stringify(confirmed.attempt)!==JSON.stringify(head.attempt))
+    throw failure('NATIONAL_REGISTRY_STORAGE_READBACK');
+  return {state:'PUBLISHED',version:current.version,admitted,updated};
+}
+
 export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}}={}) {
   if (!store) return null;
   let saved,pending,checkAt=0;

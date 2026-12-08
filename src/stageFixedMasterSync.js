@@ -239,9 +239,12 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   const today=head.lastSuccess?.date===receipt.date ||
     validTime(head.lastSuccess?.at)&&kstDay(Date.parse(head.lastSuccess.at))===receipt.date;
   if (today) return {state:'ALREADY_VERIFIED',runId};
-  // A signed collector retry may take over its own expired queue lease. The
-  // head CAS and startedAt check fence the abandoned process from publishing.
-  const takeover=workerRecovery&&sameDay&&old.runId===runId&&old.state==='RUNNING'&&old.count===1;
+  // A signed collector retry reuses the receipt and the fenced head. The
+  // dispatch-scoped worker can also recheck a failed Excel field once by code.
+  const fieldRecovery=input.dispatchScoped===true&&old?.state==='FAILED'&&
+    head.lastFailure?.runId===runId&&head.lastFailure?.code==='FIXED_MASTER_EXCEL_FIELD';
+  const takeover=workerRecovery&&sameDay&&old.runId===runId&&old.count===1&&
+    (old.state==='RUNNING'||fieldRecovery);
   if (!takeover&&old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
   if (old?.runId===runId&&!takeover || sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
     return {state:'RETRY_HELD',runId};
@@ -318,7 +321,7 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
     const committed=(await readHead(store)).head;
     if (committed.observations?.[observedDay]?.runId!==runId ||
         committed.observations[observedDay].ref.version!==current.version) throw fail('FIXED_STORE_DAILY_READBACK');
-    return {state:unchanged?'VERIFIED_NOOP':'PUBLISHED',runId,version:current.version,checkedAt:at,...coverage};
+    return {state:unchanged?'VERIFIED_NOOP':'PUBLISHED',runId,version:current.version,checkedAt:at,...(fieldRecovery&&{fieldRecovery:true}),...coverage};
   } catch (error) {
     const code=failureCode(error);
     await finish(()=>({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code}})).catch(()=>{});

@@ -380,6 +380,15 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
               log(JSON.stringify({component:value.component,runId:receipt.runId,center:value.center,
                 sourceRows:value.sourceRows}));
             }
+            if(value?.component==='opsmap-national-registry-followup'&&value.runId===receipt.runId&&
+                ['PUBLISHED','VERIFIED_NOOP','FAILED'].includes(value.state)){
+              const counts={};
+              for(const field of ['cohort','rowsRead','pages','customers','details','admitted','updated','elapsedMs','peakRss']){
+                if(Number.isSafeInteger(value[field])&&value[field]>=0)counts[field]=value[field];
+              }
+              log(JSON.stringify({component:value.component,runId:receipt.runId,state:value.state,...counts,
+                ...(/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(value.error||'')&&{error:value.error})}));
+            }
             if(value?.component==='opsmap-fixed-master-targeted'&&value.runId===receipt.runId&&
                ['targetedReads','recovered','unverified'].every(field=>Number.isSafeInteger(value[field])&&value[field]>=0)){
               log(JSON.stringify({component:value.component,runId:receipt.runId,targetedReads:value.targetedReads,

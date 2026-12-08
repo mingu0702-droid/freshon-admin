@@ -1,5 +1,5 @@
 import test from 'node:test';
-import {planDispatchScopedNationalRegistry} from '../src/stageNationalRegistry.js';
+import {planDispatchScopedNationalRegistry,publishDispatchScopedRegistryRefresh} from '../src/stageNationalRegistry.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createStageNationalRegistrationSource,createStageNationalRegistryReader,readApprovedOsanRegistryRecovery,
@@ -660,4 +660,30 @@ test('exact FreshOn logistics detail captures the logistics address and rejects 
     basicAddress:'경기 합성시 합성로 8 (합성동)',postalCode:'01007',sourceUpdatedAt:'',detailAddress:'101호'});
   returned='S10099';
   assert.equal(await read.readCustomerLogistics(code),null);
+});
+
+test('a scoped follow-up preserves the original receipt and cannot alter records outside dispatch scope',async()=>{
+  const clock=Date.parse('2026-11-18T04:00:00Z');
+  let head=null,revision=0;
+  const objects=new Map();
+  const etag=()=>revision?revision.toString(16).padStart(40,'0'):null;
+  const store={key:Buffer.alloc(32,9),async readHead(){return {value:structuredClone(head),sha:etag()};},
+    async writeHead(value,before){assert.equal(before,etag());head=structuredClone(value);revision++;},
+    async readObject(version){return objects.get(version);},async writeObject(version,value){objects.set(version,value);}};
+  await syncStageNationalRegistry({store,now:()=>clock,receipt:{runId:'a'.repeat(64),date:'2026-11-18'},
+    readCenter:async center=>({center,rows:[row(center)],total:1,complete:true})});
+  const before=structuredClone(head), observed=await createStageNationalRegistryReader({store}).read();
+  const added=row('osan',{customerCode:'S10004',postalCode:'12345'});
+  const args={store,expectedVersion:before.current.version,expectedSuccessAt:before.lastSuccessAt,now:()=>clock+1000,
+    projected:{state:'SCOPED_COMPARISON_READY',operatingCodes:new Set(['S10004']),rows:[...observed.rows,added]}};
+  await assert.rejects(publishDispatchScopedRegistryRefresh({...args,projected:{...args.projected,
+    rows:[{...observed.rows[0],customerName:'허용 범위 밖 수정'},...observed.rows.slice(1),added]}}),/TARGETED_SCOPE/);
+  const outcome=await publishDispatchScopedRegistryRefresh(args);
+  assert.equal(outcome.admitted,1);
+  assert.deepEqual(head.attempt,before.attempt);
+  assert.equal(head.lastSuccessAt,before.lastSuccessAt);
+  assert.deepEqual(head.previous,before.current);
+  const saved=await createStageNationalRegistryReader({store}).read();
+  assert.equal(saved.rows.find(r=>r.customerCode==='S10004').postalCode,'12345');
+  await assert.rejects(publishDispatchScopedRegistryRefresh(args),/TARGETED_BUSY/);
 });

@@ -32,6 +32,17 @@ async function run() {
     const receipt=verifyStageScheduledTask(job,opsmapScheduleConfig(env).secret);
     if(job.scheduledKind!=='fixed') throw Error('OPSMAP_JOBS_TASK_AUTH');
     const result=await runStageFixedMaster({env,receipt,scope:job.fixedScope,workerRecovery:job.workerRecovery===true});
+    if(result.fieldRecovery===true){
+      global.gc?.();
+      try{
+        const {publishStageDispatchRegistryAfterFixed}=await import('../src/stageDispatchRegistryWorker.js');
+        await publishStageDispatchRegistryAfterFixed({env,receipt});
+      }catch(error){
+        const code=error.code??error.message;
+        console.info(JSON.stringify({component:'opsmap-national-registry-followup',runId:receipt.runId,state:'FAILED',
+          error:/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(code)?code:'NATIONAL_REGISTRY_SOURCE_FAILED'}));
+      }
+    }
     console.info(JSON.stringify({component:'opsmap-stage-job-result',runId:receipt.runId,job:'fixed',state:result.state}));
     return;
   }

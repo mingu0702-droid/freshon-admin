@@ -278,11 +278,14 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.every(job=>finished.has(job.state));
     const recovery=incidentComplete&&national?.state==='FAILED'&&national.attempts===1&&
       national.error==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'?national:null;
+    const fixedFieldRecovery=!night&&namespace==='primary-jobs'&&recoverInterruptedJobs&&
+      record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&
+        job.state==='FAILED'&&job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD');
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
     // Postal publication binds to the exact registration version produced by national.
     const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind))||checkpointRecovery;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery))||checkpointRecovery;
     if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){
@@ -292,8 +295,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const checkpointOnly=next===checkpointRecovery;
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs,...(checkpointOnly&&{checkpointOnly:true})};
     record.lease=lease;
-    const workerRecovery=recoverInterruptedJobs&&next.attempts===1&&next.error==='OPSMAP_JOBS_WORKER_LOST'&&
-      signedWorkerRecovery.has(next.kind);
+    const workerRecovery=next===fixedFieldRecovery||recoverInterruptedJobs&&next.attempts===1&&
+      next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
     const nationalRetry=next.kind==='national'&&next.attempts===1&&!workerRecovery;
     next.state='RUNNING';
     if(checkpointOnly){
