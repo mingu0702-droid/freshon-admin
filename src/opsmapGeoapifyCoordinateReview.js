@@ -1,6 +1,8 @@
 import {setTimeout as sleep} from 'node:timers/promises';
-import {officialAddressKey} from './opsmapOfficialAddressLookup.js';
+import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
+import {reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
+import {syncDigest} from './opsmapSyncGeneration.js';
 
 const sourceNames = new Set(['openstreetmap', 'openaddresses']);
 const addressTypes = new Set(['ROAD', 'LOT']);
@@ -73,7 +75,7 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
   const key = env.OPSMAP_GEOAPIFY_API_KEY?.trim();
   const limit = Number(env.OPSMAP_GEOAPIFY_DAILY_LIMIT);
   if (env.OPSMAP_GEOAPIFY_RECOVERY_ENABLED !== '1' || env.OPSMAP_GEOAPIFY_FREE_PLAN_CONFIRMED !== '1' ||
-      !key || !Number.isInteger(limit) || limit < 1 || limit > 3000 ||
+      !key || !Number.isInteger(limit) || limit < 1 || limit > 100 ||
       quota?.durable !== true || typeof quota.reserve !== 'function') return null;
 
   let queue = Promise.resolve(), lastRequest = -Infinity, blockedDay;
@@ -126,27 +128,27 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
 // Persist the charge and address hash before sending any provider request.
 export const geoapifyAddressRetryMs = 72 * 3_600_000;
 
-export function createGeoapifyCheckpointQuota(store, {now = Date.now} = {}) {
-  if (!store?.read || !store?.commit) return null;
-  return {durable:true, async reserve({provider, day, dailyLimit, credits, addressHash}) {
+export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = 'geoapify'} = {}) {
+  if (!store?.read || !store?.commit || !['juso','geoapify'].includes(source)) return null;
+  return {durable:true, async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash}) {
     const at = now();
-    if (provider !== 'geoapify' || day !== kstDay(at) || credits !== 1 ||
-        !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 3000 ||
+    if (provider !== source || day !== kstDay(at) || credits !== (source==='juso'?2:1) ||
+        !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 100 ||
         !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return false;
     const state = await store.read();
     if (!state?.checkpoint || !state.version || !state.ledger) return false;
-    const old = state.checkpoint.geoapify;
+    const old = state.checkpoint[source];
     if (old && (!Array.isArray(old.charges) || !Object.values(old.lastAttempts ?? {}).every(Number.isFinite) ||
         !old.charges.every(Number.isFinite))) return false;
     const lastAttempts = Object.fromEntries(Object.entries(old?.lastAttempts ?? {}).filter(([,stamp])=>at-stamp < geoapifyAddressRetryMs));
     if (Object.hasOwn(lastAttempts,addressHash) || Object.keys(lastAttempts).length >= 9000 ||
         Object.values(lastAttempts).some(stamp=>stamp > at)) return false;
     const charges = (old?.charges ?? []).filter(stamp=>at-stamp < 24 * 3_600_000);
-    if (charges.length >= dailyLimit || charges.some(stamp=>stamp > at)) return false;
+    if (charges.length + credits > dailyLimit || charges.some(stamp=>stamp > at)) return false;
     lastAttempts[addressHash] = at;
     try {
       await store.commit({version:state.version,ledger:state.ledger,
-        checkpoint:{...state.checkpoint,geoapify:{...old,charges:[...charges,at],lastAttempts}}});
+        checkpoint:{...state.checkpoint,[source]:{...old,charges:[...charges,...Array(credits).fill(at)],lastAttempts}}});
       return true;
     } catch {
       // The request is skipped if a concurrent job won the checkpoint or
@@ -155,17 +157,36 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now} = {}) {
     }
   }};
 }
-export async function storeGeoapifyReviewCandidate(store, customer, result) {
-  if (result?.status !== 'REVIEW_ONLY' || !result.candidate) return result;
+export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, now = Date.now} = {}) {
+  if (!result || !Array.isArray(result.checked)) return result;
   const state = await store.read();
-  if (!state?.checkpoint?.geoapify || state.checkpoint.bindings?.[customer.customerCode] !== customer.addressHash)
+  if (state?.checkpoint?.bindings?.[customer.customerCode] !== customer.addressHash)
     return noPoint('ADDRESS_CHANGED_BEFORE_REVIEW_SAVE');
-  const {geoapify} = state.checkpoint;
-  const candidates = {...geoapify.candidates};
+  const review = state.checkpoint.providerReviews ?? {};
+  const candidates = {...review.candidates};
   if (!candidates[customer.customerCode] && Object.keys(candidates).length >= 1000)
     return noPoint('REVIEW_LIMIT');
-  candidates[customer.customerCode] = {addressHash:customer.addressHash, ...result.candidate};
-  await store.commit({version:state.version,ledger:state.ledger,
-    checkpoint:{...state.checkpoint,geoapify:{...geoapify,candidates}}});
-  return {status:'REVIEW_SAVED'};
+  const candidate=result.candidate;
+  let ledger=state.ledger;
+  let status=candidate?'REVIEW_SAVED':'FAILURE_RECORDED';
+  if (publishJuso && candidate?.source==='juso' && candidate.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API &&
+      candidate.measurementKind==='BUILDING_ENTRANCE' && /^\d{25}$/.test(candidate.buildingId||'') &&
+      customer.lifecycle==='ACTIVE' && !ledger.records?.[customer.customerCode] &&
+      [candidate.canonicalRoad,candidate.canonicalLot].some(address=>officialAddressKey(address)&&
+        officialAddressKey(address)===officialAddressKey(customer.basicAddress))) {
+    const observedAt=new Date(now()).toISOString();
+    const proof=syncDigest({addressHash:customer.addressHash,candidate});
+    ledger=reviseFixedCoordinateLedger(ledger,{expectedRevision:ledger.revision,updatedAt:observedAt,rows:[{
+      customerCode:customer.customerCode,addressHash:customer.addressHash,lat:candidate.lat,lng:candidate.lng,
+      coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',evidenceSource:'OFFICIAL_ADDRESS_DATA',
+      evidenceSha256:proof,observedAt,verifiedAt:observedAt,measurementKind:'BUILDING_LOCATION',
+      sourceDataset:OFFICIAL_ADDRESS_COORDINATE_API,sourceDatasetSha256:proof
+    }]});
+    status='AWAITING_STAFF_MAP_VERIFICATION';
+  }
+  candidates[customer.customerCode]={addressHash:customer.addressHash,checked:result.checked,
+    ...(candidate&&{candidate}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
+  await store.commit({version:state.version,ledger,
+    checkpoint:{...state.checkpoint,providerReviews:{...review,candidates}}});
+  return {status};
 }

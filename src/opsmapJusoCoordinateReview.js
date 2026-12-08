@@ -1,0 +1,81 @@
+import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
+import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
+
+const endpoint='https://business.juso.go.kr/addrlink/';
+export const JUSO_COORDINATE_SOURCE=OFFICIAL_ADDRESS_COORDINATE_API;
+const projection='+proj=tmerc +lat_0=38 +lon_0=127.5 +k=0.9996 +x_0=1000000 +y_0=2000000 +ellps=GRS80 +units=m +no_defs';
+const checks={admCd:/^\d{10}$/,rnMgtSn:/^\d{12}$/,udrtYn:/^[01]$/,buldMnnm:/^\d{1,5}$/,buldSlno:/^\d{1,5}$/};
+const attrs=Object.keys(checks);
+const buildingId=/^\d{25}$/;
+const zip=value=>String(value??'').replace(/^(\d{3})-(\d{2})$/,'$1$2');
+
+async function responseRows(response) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    return {status:response.status===429?'QUOTA_BLOCKED':'PROVIDER_UNAVAILABLE',rows:[]};
+  }
+  const chunks=[];
+  let bytes=0;
+  for await (const chunk of response.body??[]) {
+    bytes+=chunk.length;
+    if (bytes>64*1024) return {status:'INVALID_RESPONSE',rows:[]};
+    chunks.push(chunk);
+  }
+  const {results}=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (String(results?.common?.errorCode)!=='0') return {status:'PROVIDER_REJECTED',rows:[]};
+  const count=Number(results.common.totalCount);
+  const rows=Array.isArray(results.juso)?results.juso:[];
+  if (!Number.isSafeInteger(count)||count!==rows.length||count>10) return {status:'NON_UNIQUE_RESULT',rows:[]};
+  return {status:count?'FOUND':'NO_RESULT',rows};
+}
+
+export async function createJusoCoordinateReview({env=process.env,quota,fetchImpl=fetch,transform}={}) {
+  const searchKey=env.OPSMAP_JUSO_ADDRESS_API_KEY?.trim(), coordKey=env.OPSMAP_JUSO_COORDINATE_API_KEY?.trim();
+  const limit=Number(env.OPSMAP_JUSO_DAILY_LIMIT);
+  if (env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED!=='1'||env.OPSMAP_JUSO_RECOVERY_ENABLED!=='1'||
+      env.OPSMAP_JUSO_FREE_QUOTA_CONFIRMED!=='1'||env.OPSMAP_JUSO_COORDINATE_CRS!=='EPSG:5179'||
+      !searchKey||!coordKey||!Number.isSafeInteger(limit)||limit<2||limit>100||
+      quota?.durable!==true||typeof quota.reserve!=='function') return null;
+  const toWgs=transform??await import('proj4').then(({default:proj4})=>(x,y)=>proj4(projection,'EPSG:4326',[x,y]));
+  const request=async (route,form,signal)=>{
+    const timeout=AbortSignal.timeout(5000);
+    return responseRows(await fetchImpl(endpoint+route,{method:'POST',body:new URLSearchParams({...form,resultType:'json'}),
+      redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout}));
+  };
+  return async function review({address,postcode,verifiedLotAddress,signal}) {
+    const prepared=prepareRecoveryCoordinateAddress(address);
+    const expected=officialAddressKey(prepared.query), postal=zip(postcode);
+    if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
+      return {status:'ADDRESS_UNVERIFIED'};
+    try{
+      // Reserve both calls up front. A timeout or rejected lookup never refunds the allowance.
+      if (signal?.aborted||!await quota.reserve({provider:'juso',dailyLimit:limit,credits:2,addressHash:prepared.queryHash}))
+        return {status:'QUOTA_UNAVAILABLE'};
+      const search=await request('addrLinkApi.do',{confmKey:searchKey,keyword:prepared.query,currentPage:1,countPerPage:10},signal);
+      if (search.status!=='FOUND') return {status:search.status};
+      const matched=search.rows.filter(row=>String(row.hstryYn??'0')==='0'&&zip(row.zipNo)===postal&&
+        officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr)===expected&&
+        officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
+        (!verifiedLotAddress||officialAddressKey(row.jibunAddr)===officialAddressKey(verifiedLotAddress))&&
+        buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
+      if (matched.length!==1) return {status:'BUILDING_UNVERIFIED'};
+      const [found]=matched;
+      const fields=Object.fromEntries(attrs.map(key=>[key,String(found[key])]));
+      const lookup=await request('addrCoordApi.do',{...fields,confmKey:coordKey,currentPage:1,countPerPage:10},signal);
+      if (lookup.status!=='FOUND') return {status:lookup.status};
+      const points=lookup.rows.filter(row=>row.bdMgtSn===found.bdMgtSn&&attrs.every(key=>String(row[key])===fields[key]));
+      if (points.length!==1) return {status:'COORDINATE_IDENTITY_UNVERIFIED'};
+      const [{entX,entY}]=points, x=Number(entX),y=Number(entY);
+      if (!entX||!entY||x<500000||x>1500000||y<1300000||y>2400000)
+        return {status:'COORDINATE_FORMAT_INVALID'};
+      const [lng,lat]=toWgs(x,y);
+      if (!Number.isFinite(lat)||!Number.isFinite(lng)||lat<33||lat>39.5||lng<124||lng>132)
+        return {status:'COORDINATE_FORMAT_INVALID'};
+      return {status:'REVIEW_ONLY',candidate:{lat,lng,providerAttribution:'행정안전부 주소정보',
+        source:'juso',sourceUrl:JUSO_COORDINATE_SOURCE,license:'공공데이터 제공 조건',measurementKind:'BUILDING_ENTRANCE',
+        buildingId:found.bdMgtSn,sourceCrs:'EPSG:5179',canonicalRoad:found.roadAddrPart1,canonicalLot:found.jibunAddr}};
+    } catch {
+      return {status:'PROVIDER_UNAVAILABLE'};
+    }
+  };
+}

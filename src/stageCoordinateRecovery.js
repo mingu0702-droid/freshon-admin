@@ -75,7 +75,7 @@ export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(
 }
 
 export async function runPublishedCoordinateRecovery({
-  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress
+  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog
 }){
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
@@ -91,7 +91,7 @@ export async function runPublishedCoordinateRecovery({
       providerReview.PROVIDER_UNAVAILABLE=(providerReview.PROVIDER_UNAVAILABLE??0)+1;
     }
   });
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,async readInputs(old,ledger){
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));
@@ -149,12 +149,22 @@ export async function runPublishedCoordinateRecovery({
       archives.baseline++;
       baseline={version:baselineVersion,points:await readBaselinePoints()};
     }
+    let operating=recent?.operating;
+    if (readOperating && operating?.through!==through) {
+      const report=await readOperating();
+      if (!report?.complete||report.verifiedScopes!==270||report.staleWindow||!syncHash(report.version))
+        throw publishError('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
+      operating={through,version:report.version,rows:report.rows};
+    }
+    const operatingDates=operating&&new Map(operating.rows);
+
     const allBindings={}, stores=[], currentPoints=new Map();
     const recovered=createFixedCoordinateResolver(ledger);
     const dated=[...observed.values()].flatMap(set=>set.stops);
     const datedCodes=new Set(dated.map(row=>row.customerCode));
     for(const row of registry.rows){
-      if(row.lifecycle!=='ACTIVE'||recoveryCustomerCode(row.customerCode)!==row.customerCode||
+      if(row.lifecycle!=='ACTIVE'||operatingDates&&!operatingDates.has(row.customerCode)||
+          recoveryCustomerCode(row.customerCode)!==row.customerCode||
           coordinateAddressHash(row.basicAddress)!==row.addressHash)continue;
       allBindings[row.customerCode]=row.addressHash;
       const previousPoint=baseline?.points[row.customerCode];
@@ -173,20 +183,20 @@ export async function runPublishedCoordinateRecovery({
         (!recent||!previous||previous===row.addressHash));
       stores.push({...row,...(coordinates?{lat:coordinates.lat,lng:coordinates.lng}:{}),
         ...(alreadyProtected&&{manualProtected:true}),...(historicalAddressMismatch&&{historicalAddressMismatch:true}),
-        currentAddressHash:row.addressHash,
+        currentAddressHash:row.addressHash,lastDeliveryDate:operatingDates?.get(row.customerCode),
         ...(previous&&previous!==row.addressHash&&!coordinates&&{addressChanged:true})});
     }
     const missing=({customerCode,center,deliveryAddressHash})=>{
       const point=currentPoints.get(customerCode);
       return point?.center!==center||point.hash!==deliveryAddressHash;
     };
-    const deliveries=dated.filter(missing);
+    const deliveries=dated.filter(stop=>(!operatingDates||operatingDates.has(stop.customerCode))&&missing(stop));
     for(const [date,entry] of observed)observed.set(date,{...entry,stops:entry.stops.filter(missing)});
     return {stores,deliveries,registryVersion:registry.ref.version,
       dispatchVersion:syncDigest([...observed].map(([date,entry])=>[date,entry.version]).sort()),
       complete:true,evidenceVersion,
       archiveCheckpoint:{historyVersion,scopes:[...scopes].sort(),activity:Object.fromEntries(active),
-        allBindings,wms:Object.fromEntries(observed),...(baseline&&{baseline})}};
+        allBindings,wms:Object.fromEntries(observed),...(baseline&&{baseline}),...(operating&&{operating})}};
   }});
   return {result,archives,elapsedMs:Math.max(0,now()-started),peakRss:process.resourceUsage().maxRSS*1024,...(reviewMissingAddress?{providerReview}:{providerCalls:0})};
 }

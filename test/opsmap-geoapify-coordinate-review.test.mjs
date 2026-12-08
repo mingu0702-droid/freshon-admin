@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGeoapifyCoordinateReview,selectGeoapifyBuilding,createGeoapifyCheckpointQuota,storeGeoapifyReviewCandidate} from '../src/opsmapGeoapifyCoordinateReview.js';
+import {createGeoapifyCoordinateReview,selectGeoapifyBuilding,createGeoapifyCheckpointQuota,storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const config={OPSMAP_GEOAPIFY_RECOVERY_ENABLED:'1',OPSMAP_GEOAPIFY_FREE_PLAN_CONFIRMED:'1',
   OPSMAP_GEOAPIFY_API_KEY:'test-only',OPSMAP_GEOAPIFY_DAILY_LIMIT:'10'};
@@ -73,10 +73,10 @@ test('durable reservations prevent repeated spend across KST midnight and retain
   at+=60_000;
   assert.equal(await quota.reserve({...request,day:'2026-12-09',addressHash:'b'.repeat(64)}),false);
   assert.equal(await quota.reserve({...request,day:'2026-12-09',dailyLimit:5}),false);
-  const candidate=selectGeoapifyBuilding([building],input.address,input.postcode);
-  assert.equal((await storeGeoapifyReviewCandidate(store,{customerCode:'S100',addressHash},candidate)).status,'REVIEW_SAVED');
-  assert.equal(state.checkpoint.geoapify.candidates.S100.license,'ODbL');
-  assert.equal(state.checkpoint.geoapify.candidates.S100.providerAttribution,'Geoapify');
-  assert.equal((await storeGeoapifyReviewCandidate(store,{customerCode:'S100',addressHash:'b'.repeat(64)},candidate)).status,
+  const candidate={...selectGeoapifyBuilding([building],input.address,input.postcode),checked:[{provider:'geoapify',status:'REVIEW_ONLY'}]};
+  assert.equal((await storeCoordinateReviewDecision(store,{customerCode:'S100',addressHash},candidate)).status,'REVIEW_SAVED');
+  assert.equal(state.checkpoint.providerReviews.candidates.S100.candidate.license,'ODbL');
+  assert.equal(state.checkpoint.providerReviews.candidates.S100.candidate.providerAttribution,'Geoapify');
+  assert.equal((await storeCoordinateReviewDecision(store,{customerCode:'S100',addressHash:'b'.repeat(64)},candidate)).status,
     'ADDRESS_CHANGED_BEFORE_REVIEW_SAVE');
 });

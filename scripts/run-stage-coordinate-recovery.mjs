@@ -1,15 +1,21 @@
 import {fileURLToPath} from 'node:url';
 import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
 import {openApprovedCoordinateCatalog,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
+import {prepareRecoveryCoordinateAddress} from '../src/coordinateLookupOutcome.js';
+import {createKakaoCoordinateConnection} from '../src/opsmap-abc/kakaoCoordinateConnection.js';
+import {createProductionGeocodeBudgetGithubStore} from '../src/opsmap-abc/manualPinGithubStore.js';
 import {opsmapPrimaryCollector} from '../src/stageScope.js';
 import {createStageNationalRegistryReader,createStageNationalRegistryStorage,createStageNationalRegistrationSource} from '../src/stageNationalRegistry.js';
+import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
+import {createJusoCoordinateReview} from '../src/opsmapJusoCoordinateReview.js';
+import {reviewCoordinateSources} from '../src/opsmapCoordinateProviderChain.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
 import {syncDigest,syncHash} from '../src/opsmapSyncGeneration.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,
   stageVerifiedBaselineConfig} from '../src/opsmapDurableGeneration.js';
 
-import {createGeoapifyCheckpointQuota,createGeoapifyCoordinateReview,storeGeoapifyReviewCandidate} from '../src/opsmapGeoapifyCoordinateReview.js';
+import {createGeoapifyCheckpointQuota,createGeoapifyCoordinateReview,storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const env=process.env;
 const appRoot=fileURLToPath(new URL('../',import.meta.url));
@@ -38,16 +44,47 @@ async function main(){
   };
   if(Object.values(config).some(value=>!value))throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
   const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
-  const review=createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state)});
-  const readCustomer=review&&createStageNationalRegistrationSource({env}).readCustomer;
-  const reviewMissingAddress=review&&readCustomer ? async target=>{
+  const providerApproved=env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED==='1';
+  const geoapify=providerApproved?createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state)}):null;
+  const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'})});
+  const kakaoStore=providerApproved&&env.OPSMAP_KAKAO_COORDINATE_CORROBORATION_APPROVED==='1'&&
+    env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER&&env.OPSMAP_PIN_STORE_REPO&&env.OPSMAP_PIN_STORE_BRANCH
+    ? createProductionGeocodeBudgetGithubStore({repo:env.OPSMAP_PIN_STORE_REPO,
+      token:env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER,branch:env.OPSMAP_PIN_STORE_BRANCH}) : null;
+  const kakao=kakaoStore?createKakaoCoordinateConnection({env,store:kakaoStore}):null;
+  const deliveryDays=new Map();
+  const readDelivery=async input=>{
+    if(input.centerGroup!=='osan'||!input.lastDeliveryDate) return {status:'OUTSIDE_DELIVERY_SCOPE'};
+    const date=input.lastDeliveryDate;
+    if(!deliveryDays.has(date))deliveryDays.set(date,config.history.readCoordinateScope({date,centerKey:'osan',source:'delivery_admin'}));
+    const {evidence}=await deliveryDays.get(date)??{};
+    const confirmed=evidence?.rows?.some(row=>row.customerCode===input.customerCode&&row.evidence==='delivery_completed');
+    return {status:confirmed?'DELIVERY_ACTIVITY_CONFIRMED_NO_COORDINATE':'DELIVERY_EVIDENCE_UNAVAILABLE'};
+  };
+  const kakaoReview=kakao?async ({address})=>{
+    const access=await kakao.status();
+    const input=prepareRecoveryCoordinateAddress(address);
+    if(!access.enabled||!input.query) return {status:'KAKAO_BUDGET_UNAVAILABLE'};
+    const outcome=await kakao.lookup(input.query);
+    return {status:outcome.data?.exact?'KAKAO_REQUEST_ONLY_MATCH':'NO_VERIFIED_BUILDING'};
+  }:null;
+  const providers=[['juso',juso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
+  const readCustomer=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomer;
+  const reviewMissingAddress=readCustomer ? async target=>{
     const customer=await readCustomer(target.row.customerCode);
     if (customer?.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup||
         customer.addressHash!==target.addressHash||!customer.postalCode) return {status:'ADDRESS_UNVERIFIED'};
-    const result=await review({address:customer.basicAddress,postcode:customer.postalCode,newOrChanged:true});
-    return storeGeoapifyReviewCandidate(config.state,customer,result);
+    const result=await reviewCoordinateSources({address:customer.basicAddress,postcode:customer.postalCode,
+      customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
+      newOrChanged:true},providers);
+    return storeCoordinateReviewDecision(config.state,{...customer,lastDeliveryDate:target.row.lastDeliveryDate},result,{
+      publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
+    });
   } : null;
-  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,evidenceVersion:syncDigest(source),
+  const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
+  if (!readOperating) throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
+  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,
+    reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result}));
 }

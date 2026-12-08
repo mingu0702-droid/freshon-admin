@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {createJusoCoordinateReview,JUSO_COORDINATE_SOURCE} from '../src/opsmapJusoCoordinateReview.js';
+import {reviewCoordinateSources} from '../src/opsmapCoordinateProviderChain.js';
+import {storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
+import {createFixedCoordinateResolver} from '../src/fixedStoreCoordinates.js';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
+import {syncDigest} from '../src/opsmapSyncGeneration.js';
+
+const env={OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED:'1',OPSMAP_JUSO_RECOVERY_ENABLED:'1',
+  OPSMAP_JUSO_FREE_QUOTA_CONFIRMED:'1',OPSMAP_JUSO_COORDINATE_CRS:'EPSG:5179',OPSMAP_JUSO_DAILY_LIMIT:'100',
+  OPSMAP_JUSO_ADDRESS_API_KEY:'address-fixture',OPSMAP_JUSO_COORDINATE_API_KEY:'coordinate-fixture'};
+const input={address:'경기도 오산시 경기대로 1',postcode:'18101',verifiedLotAddress:'경기도 오산시 오산동 3'};
+const exact={roadAddrPart1:input.address,jibunAddr:input.verifiedLotAddress,zipNo:'18101',admCd:'1234567890',
+  rnMgtSn:'123456789012',udrtYn:'0',buldMnnm:'1',buldSlno:'0',bdMgtSn:'1234567890123456789012345'};
+function result(rows) {
+  return Response.json({results:{common:{errorCode:'0',totalCount:String(rows.length)},juso:rows}});
+}
+test('pending ministry approval or quota keeps both services off', async()=>{
+  assert.equal(await createJusoCoordinateReview({env:{...env,OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED:'0'},
+    quota:{durable:true,reserve(){assert.fail();}}}),null);
+  const lookup=await createJusoCoordinateReview({env,quota:{durable:true,reserve:()=>false},
+    transform(){assert.fail();},fetchImpl(){assert.fail();}});
+  assert.equal((await lookup(input)).status,'QUOTA_UNAVAILABLE');
+});
+test('ministry adapter verifies postcode, lot, building identity and coordinate axes', async()=>{
+  const requests=[];
+  const lookup=await createJusoCoordinateReview({env,
+    quota:{durable:true,reserve(request){assert.equal(request.credits,2);return true;}},
+    transform(x,y){assert.deepEqual([x,y],[1000000,2000000]);return [127.5,38];},
+    async fetchImpl(url,options){
+      assert(!url.includes('fixture'));
+      requests.push([new URL(url).pathname,options.body.get('admCd')]);
+      return requests.length===1?result([exact]):result([{...exact,entX:'1000000',entY:'2000000'}]);
+    }});
+  const point=await lookup(input);
+  assert.deepEqual(requests,[['/addrlink/addrLinkApi.do',null],['/addrlink/addrCoordApi.do',exact.admCd]]);
+  assert.equal(point.status,'REVIEW_ONLY');
+  assert.equal(point.candidate.buildingId,exact.bdMgtSn);
+  assert.equal(point.candidate.lat,38);
+  assert.equal(point.candidate.lng,127.5);
+});
+test('conflicting lot does not send a coordinate request', async()=>{
+  let calls=0;
+  const lookup=await createJusoCoordinateReview({env,quota:{durable:true,reserve:()=>true},
+    transform(){assert.fail();},fetchImpl(){calls++;return result([exact]);}});
+  assert.equal((await lookup({...input,verifiedLotAddress:'경기도 오산시 오산동 9'})).status,'BUILDING_UNVERIFIED');
+  assert.equal(calls,1);
+});
+test('the chain stops after a verified candidate and keeps read-only corroboration out of points',async()=>{
+  const first=await reviewCoordinateSources(input,[['juso',()=>({status:'REVIEW_ONLY',candidate:{lat:38,lng:127.5}})],
+    ['geoapify',()=>assert.fail('lower-priority provider called')]]);
+  assert.equal(first.checked.length,1);
+  const second=await reviewCoordinateSources(input,[['juso',null],['geoapify',()=>({status:'NO_RESULT'})],
+    ['kakao',()=>({status:'KAKAO_REQUEST_ONLY_MATCH',candidate:{lat:38,lng:127.5}})],
+    ['delivery',()=>({status:'DELIVERY_ACTIVITY_CONFIRMED_NO_COORDINATE'})]]);
+  assert.equal(second.status,'NO_VERIFIED_CANDIDATE');
+  assert.equal(second.checked.length,4);
+  assert.equal(second.candidate,undefined);
+});
+
+test('a confirmed ministry entrance uses the common ledger only after publishing approval',async()=>{
+  const code='S100', hash=coordinateAddressHash(input.address);
+  const empty={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
+  let state={version:'v1',ledger:{...empty,sha256:syncDigest(empty)},checkpoint:{bindings:{[code]:hash}}};
+  const store={async read(){return structuredClone(state);},async commit(value){state={...value,version:'v2'};}};
+  const customer={customerCode:code,addressHash:hash,basicAddress:input.address,lifecycle:'ACTIVE'};
+  const verified={status:'REVIEW_ONLY',checked:[{provider:'juso',status:'REVIEW_ONLY'}],candidate:{
+    source:'juso',sourceUrl:JUSO_COORDINATE_SOURCE,measurementKind:'BUILDING_ENTRANCE',buildingId:exact.bdMgtSn,
+    canonicalRoad:exact.roadAddrPart1,canonicalLot:exact.jibunAddr,lat:38,lng:127.5}};
+  assert.equal((await storeCoordinateReviewDecision(store,customer,verified)).status,'REVIEW_SAVED');
+  assert.equal(state.ledger.revision,0);
+  assert.equal((await storeCoordinateReviewDecision(store,customer,verified,{publishJuso:true})).status,
+    'AWAITING_STAFF_MAP_VERIFICATION');
+  assert.equal(createFixedCoordinateResolver(state.ledger).get(code,hash).sourceDataset,JUSO_COORDINATE_SOURCE);
+  assert.equal((await storeCoordinateReviewDecision(store,customer,{...verified,candidate:{...verified.candidate,lat:37.9}},
+    {publishJuso:true})).status,'REVIEW_SAVED');
+  assert.equal(createFixedCoordinateResolver(state.ledger).get(code,hash).lat,38);
+});
