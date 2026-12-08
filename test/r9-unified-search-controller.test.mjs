@@ -59,7 +59,8 @@ const store=(customerCode,customerName,address,more={})=>({customerCode,customer
 test('primary broad address and building searches use local candidates without calling the remote customer search',async()=>{
  const row=store('S990001','합성 배송점','서울 종로구 중앙로 10');
  const other=store('S990002','중앙빌딩 매장','서울 종로구 중앙로 100');
- const {context,queries}=fixture({rows:[row,other]});
+ const near=store('S990003','도로 지선 매장','경기 이천시 중앙로10번길 10');
+ const {context,queries}=fixture({rows:[row,other,near]});
  const results=[];
  Object.assign(context,{primaryStartup:true,nationalRegistryPublished:()=>true,
    searchExternalAddress:async(text,{findLocalCandidates})=>{
@@ -75,6 +76,9 @@ test('primary broad address and building searches use local candidates without c
   {text:'중앙빌딩',codes:['S990002']}
  ]);
  assert.equal(queries.length,0);
+ context.periodRows=[near];context.latestSnapshotRows=[near];context.allStores=[near];
+ await context.executePeriodSearch('중앙로 10',context.startSearchTrace(),0,new AbortController());
+ assert.deepEqual(results.at(-1),{text:'중앙로 10',codes:[]});
 });
 
 test('a selected provider location matches both address forms in the verified registry',async()=>{

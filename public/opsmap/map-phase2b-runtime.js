@@ -3859,7 +3859,10 @@
     if(!rows.length)return;
     const results=$('#results');results.hidden=false;$('#query').setAttribute('aria-expanded','true');
     results.innerHTML=rows.map((row,index)=>`<button type="button" class="resultItem" data-result="${index}" data-search-code="${esc(row.customerCode)}" aria-pressed="false"><div class="resultName">${esc(row.customerCode)} · ${esc(row.customerName||'-')}</div></button>`).join('');
-    $$('[data-result]').forEach(button=>button.onclick=()=>selectUnifiedSearchStore(rows[Number(button.dataset.result)],{owner,trace}));
+    $$('[data-result]').forEach(button=>button.onclick=()=>{
+      trace?.mark('candidateSelected');
+      selectUnifiedSearchStore(rows[Number(button.dataset.result)],{owner,trace});
+    });
     trace?.finish('matches');
   }
 
@@ -4126,6 +4129,7 @@
       stageAddressStatus==='OFFICIAL_ADDRESS_UNAVAILABLE'?'공식 주소 조회 실패':pnu?'공식 필지 위치 미확인':'';
     const choose=candidate=>{
       if(!active())return;
+      if(findLocalCandidates)trace?.mark('candidateSelected');
       closeUnifiedSearchResults();
       if(candidate.customerCode){
         const row=normalizeApiStore({...candidate,customerName:candidate.customerName||candidate.placeName||candidate.customerCode});
@@ -4247,6 +4251,7 @@
       if(regions.length){
         const choose=async region=>{
           if(!active())return;
+          if(regions.length>1)trace.mark('candidateSelected');
           closeUnifiedSearchResults();
           const mapReady=state.map?Promise.resolve():initMap();
           trace.mark('regionMapStart');
@@ -4300,8 +4305,7 @@
       return searchExternalAddress(text,{owner,signal,trace,findLocalCandidates:async()=>{
         const candidates=await findStoredSearchRows(text,{signal,address});
         if(!active())return [];
-        const rows=candidates.length?candidates:rankSearchRows(text);
-        return rows.filter(row=>!customerRegistry?.isRetired?.(row.customerCode)).slice(0,40);
+        return candidates.filter(row=>!customerRegistry?.isRetired?.(row.customerCode)).slice(0,40);
       }});
     }
     let evidenceError=null,stageAddressStatus='';
