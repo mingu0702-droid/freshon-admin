@@ -426,3 +426,31 @@ test('the same approved FreshOn registration source supports bounded exact custo
   await assert.rejects(read.readCustomer('not-a-code'),{code:'NATIONAL_REGISTRY_SOURCE_SCOPE'});
   assert.equal(calls,4);
 });
+
+test('update-window reads keep the cutoff inclusive and reject an unproven page boundary',async()=>{
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  const cutoff='2026-12-08T12:00:00+09:00';
+  const raw=(i,updateDate)=>({estCd:'S'+(50000+i),estName:'합성 매장',address:'경기 합성시 합성로 10',
+    logCd:'011',useYn:'Y',updateDate,zipCode:'012-34'});
+  const first=Array.from({length:100},(_,i)=>raw(i,'2026-12-08 12:00:00'));
+  let tail=[raw(100,'2026-12-08 12:00:00'),raw(101,'2026-12-08 11:59:59')];
+  const read=createStageNationalRegistrationSource({env,fetchImpl:async(_url,options)=>{
+    const params=new URLSearchParams(options.body);
+    assert.equal(params.get('sort'),'update_date,DESC');
+    assert.equal(params.get('size'),'100');
+    assert.equal(params.get('logCd'),'011');
+    return Response.json({totalCnt:102,data:params.get('page')==='0'?first:tail});
+  }});
+  const result=await read.readUpdatedSince('osan','Y',cutoff);
+  assert.equal(result.changes.length,101);
+  assert.equal(result.changes.at(-1).sourceUpdatedAt,cutoff);
+  assert.equal(result.scanned,102);
+  await assert.rejects(read.readUpdatedSince('osan','Y',cutoff,{maxPages:1}),
+    {code:'NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE'});
+  tail=[raw(100,'2026-12-08 12:00:01'),tail[1]];
+  await assert.rejects(read.readUpdatedSince('osan','Y',cutoff),{code:'NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'});
+  tail=[raw(0,'2026-12-08 12:00:00'),tail[1]];
+  await assert.rejects(read.readUpdatedSince('osan','Y',cutoff),{code:'NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'});
+});

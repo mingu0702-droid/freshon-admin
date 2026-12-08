@@ -214,13 +214,15 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     cookie=result.cookie;
   }
   const readField=(value,key)=>value&&Object.hasOwn(value,key)?value[key]:undefined;
-  async function readPage(center,status,page,expectedTotal,collectedRows,code) {
+  async function readPage(center,status,page,expectedTotal,collectedRows,{code,updated=false}={}) {
     await ensureSession();
-    const params=new URLSearchParams({logCd:code?'':centerCodes[center],useYn:code?'':status,sort:membership&&!code?'est_cd,ASC':'ASC',page:String(page),
-      size:code?'5':contract.mode==='PAGED'?'1000':'100',isPaging:code||contract.mode==='PAGED'?'true':'false',isCount:'true'});
+    const pageSize=code?5:updated||contract.mode==='FULL'?100:1000;
+    const sort=updated?'update_date,DESC':membership&&!code?'est_cd,ASC':'ASC';
+    const params=new URLSearchParams({logCd:code?'':centerCodes[center],useYn:code?'':status,sort,page:String(page),
+      size:String(pageSize),isPaging:code||updated||contract.mode==='PAGED'?'true':'false',isCount:'true'});
     if(code)params.set('estCd',code);
-    const responseLimit=code?128*1024:maxClearBytes;
-    const selectedFields=code?new Set([...fields,contract.updatedAtField??'updateDate','zipCode']):fields;
+    const responseLimit=code?128*1024:updated?1024*1024:maxClearBytes;
+    const selectedFields=code||updated?new Set([...fields,contract.updatedAtField??'updateDate','zipCode']):fields;
     const url=new URL(registrationPath,freshonOrigin);
     const headers={Cookie:cookie,Accept:'application/json, text/plain, */*','X-Requested-With':'XMLHttpRequest',
       Origin:freshonOrigin,Referer:freshonOrigin+'/bo/main'};
@@ -253,7 +255,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       const slab=new Uint8Array(64*1024);
       let bytes=0,filled=0,firstRowTotal;
       const envelope=nationalRegistryEnvelope(contract.rowsKey,contract.totalField,(row,index)=>{
-        if(code?index>=5:contract.mode==='PAGED'&&index>=1000)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
+        if((code||updated||contract.mode==='PAGED')&&index>=pageSize)throw registryIncomplete(center,status,page+1,'PAGE_LIMIT',{
           expectedTotal,collectedRows,pageRows:index+1});
         if(index===0 && contract.totalLocation==='FIRST_ROW')firstRowTotal=readField(row,contract.totalField);
         const projected=Object.create(null);
@@ -284,8 +286,8 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       }
       const declared=contract.totalLocation==='BODY'?bodyTotal:firstRowTotal;
       const total=typeof declared==='number'||typeof declared==='string'&&/^\d+$/.test(declared)?Number(declared):
-        code&&contract.totalLocation==='FIRST_ROW'&&!rows.length&&declared==null?0:null;
-      if (!Number.isSafeInteger(total) || total<0 || total>(membership?scanLimit:limit))
+        (code||updated)&&contract.totalLocation==='FIRST_ROW'&&!rows.length&&declared==null?0:null;
+      if (!Number.isSafeInteger(total) || total<0 || total>(membership||updated?scanLimit:limit))
         throw failure('NATIONAL_REGISTRY_SOURCE_CONTRACT');
       return {rows,total};
     }
@@ -366,22 +368,56 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       ...(verifiedChanges?{activeCustomers:rows.map(row=>row.customerCode)}:{})};
   }
 
-  async function readCustomer(code) {
-    if(!customerCode(code))throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
-    const {rows,total}=await readPage(null,null,0,null,0,code);
-    if(total===0&&!rows.length)return null;
-    if(total!==1||rows.length!==1||rows[0].estCd!==code)throw failure('NATIONAL_REGISTRY_TARGET_NOT_EXACT');
-    const row=rows[0], active=readField(row,contract.activeField);
+  function selectedRecord(row) {
+    const status=readField(row,contract.activeField);
     const centers=contract.centerField==='logCdName'?centerNames:centerCodes;
     const centerGroup=SYNC_CENTERS.find(center=>centers[center]===readField(row,contract.centerField));
-    if(!['Y','N'].includes(active))throw failure('NATIONAL_REGISTRY_SOURCE_CONTRACT');
-    const sourceUpdatedAt=readField(row,contract.updatedAtField??'updateDate')??'';
+    if(!['Y','N'].includes(status))throw failure('NATIONAL_REGISTRY_SOURCE_CONTRACT');
+    const updated=readField(row,contract.updatedAtField??'updateDate')??'';
+    const sourceUpdatedAt=/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(updated)
+      ? updated.replace(' ','T')+'+09:00' : updated;
     const zip=String(row.zipCode??'').trim().replace(/(?<=^\d{3})-(?=\d{2}$)/,'');
-    return {...rowOf({customerCode:code,customerName:row.estName??'',basicAddress:readField(row,contract.addressField)??'',
-      centerGroup,lifecycle:active==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
+    return {...rowOf({customerCode:row.estCd,customerName:row.estName??'',basicAddress:readField(row,contract.addressField)??'',
+      centerGroup,lifecycle:status==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
   }
 
-  return Object.assign(readCenter,{readCustomer});
+  async function readCustomer(code) {
+    if(!customerCode(code))throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
+    const {rows,total}=await readPage(null,null,0,null,0,{code});
+    if(total===0&&!rows.length)return null;
+    if(total!==1||rows.length!==1||rows[0].estCd!==code)throw failure('NATIONAL_REGISTRY_TARGET_NOT_EXACT');
+    return selectedRecord(rows[0]);
+  }
+
+  async function readUpdatedSince(center,status,since,{maxPages=4}={}) {
+    if(!Object.hasOwn(centerCodes,center)||!['Y','N'].includes(status)||!time(since)||
+        !/(?:Z|[+-]\d{2}:\d{2})$/.test(since)||!Number.isSafeInteger(maxPages)||maxPages<1||maxPages>12)
+      throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
+    const cutoff=Date.parse(since), changes=[], seen=new Set();
+    let previous=Infinity,expectedTotal,scanned=0;
+    for(let page=0;page<maxPages;page++){
+      const {rows,total}=await readPage(center,status,page,expectedTotal,scanned,{updated:true});
+      expectedTotal??=total;
+      if(total!==expectedTotal||rows.length!==Math.min(100,total-scanned))
+        throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
+      let passedCutoff=false;
+      for(const raw of rows){
+        const row=selectedRecord(raw), timestamp=Date.parse(row.sourceUpdatedAt);
+        if(row.centerGroup!==center||readField(raw,contract.activeField)!==status||
+            !Number.isFinite(timestamp)||timestamp>previous||seen.has(row.customerCode))
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED');
+        seen.add(row.customerCode);
+        previous=timestamp;
+        if(timestamp<cutoff)passedCutoff=true;
+        else changes.push(row);
+      }
+      scanned+=rows.length;
+      if(passedCutoff||scanned===total)return {changes,scanned,pages:page+1};
+    }
+    throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
+  }
+
+  return Object.assign(readCenter,{readCustomer,readUpdatedSince});
 }
 
 const normalizeAddress=value=>value.normalize('NFKC').trim().replace(/\s+/g,' ');
