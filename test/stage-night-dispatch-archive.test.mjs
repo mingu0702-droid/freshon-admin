@@ -49,11 +49,14 @@ function primaryEnv(){
 }
 
 test('daily private archive encrypts assignments, keeps previous center scopes and independently re-reads',async()=>{
-  let saved,blobSha,writes=0;
+  const files=new Map();
+  let writes=0;
   const archive=createStageNightDispatchArchive({env:primaryEnv(),now,write:true,fetchImpl:async(input,opts)=>{
     const url=new URL(input);
     if(url.pathname==='/repos/mingu0702-droid/freshon-cache')return Response.json({private:true});
-    assert.match(url.pathname,/\/recent-operations-v1\/night-dispatch-2026-11-26\.json$/);
+    assert.match(url.pathname,/\/recent-operations-v1\/night-dispatch-2026-11-(?:26|27)\.json$/);
+    const day=url.pathname.slice(-15,-5);
+    const {saved,blobSha}=files.get(day)??{};
     if(opts.method==='PUT'){
       assert.equal(opts.headers.Authorization,'Bearer write-archive');
       const put=JSON.parse(opts.body);
@@ -61,8 +64,7 @@ test('daily private archive encrypts assignments, keeps previous center scopes a
       assert.equal(put.sha,blobSha);
       const envelope=Buffer.from(put.content,'base64').toString('utf8');
       assert.doesNotMatch(envelope,/S100|S200|osan|미배정/);
-      saved=JSON.parse(envelope);
-      blobSha=createHash('sha1').update(envelope).digest('hex');
+      files.set(day,{saved:JSON.parse(envelope),blobSha:createHash('sha1').update(envelope).digest('hex')});
       writes++;
       return Response.json({ok:true});
     }
@@ -82,7 +84,14 @@ test('daily private archive encrypts assignments, keeps previous center scopes a
   assert.deepEqual(await archive.saveDay(date,[centerResult]),combined);
   assert.equal(writes,2);
   await assert.rejects(()=>archive.saveDay('2026-11-25',[centerResult]),/ARCHIVE_SCOPE/);
-  await assert.rejects(()=>archive.readDay('2026-11-27'),/ARCHIVE_SCOPE/);
+  const today='2026-11-27';
+  assert.deepEqual(await archive.readDay(today),[]);
+  await assert.rejects(()=>archive.readDay('2026-11-28'),/ARCHIVE_SCOPE/);
+  await assert.rejects(()=>archive.saveDay(today,[result('osan',[row('S100',['101'])],today)]),/ARCHIVE_SCOPE/);
+  const confirmed=nightDispatchCenters.map(center=>result(center,[row('S100',['101'])],today));
+  assert.equal((await archive.saveDay(today,confirmed)).length,3);
+  assert.equal((await archive.readDay(today)).length,3);
+  const {saved}=files.get(date);
   saved.packed=saved.packed.slice(3);
   await assert.rejects(()=>archive.readDay(date),/ARCHIVE_INVALID/);
   assert.equal(createStageNightDispatchArchive({env:{...primaryEnv(),OPSMAP_PRIMARY_SYNC_OWNER:'0'},write:true,now}),null);
