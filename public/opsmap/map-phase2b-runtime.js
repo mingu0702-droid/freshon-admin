@@ -3673,7 +3673,7 @@
 
   function afterSearchPaint(work) { requestAnimationFrame(()=>setTimeout(work,0)); }
 
-  function startSearchTrace(event, text) {
+  function startSearchTrace(event, text, {updateQuery=true}={}) {
     const id=++searchSequence, started=performance.now(), stages={input:Math.round(started-(searchInputAt??started))};
     const eventAt=event?.timeStamp;
     const fromEvent=Number.isFinite(eventAt)&&eventAt>0&&eventAt<=started;
@@ -3690,12 +3690,12 @@
       if(point&&id===searchSequence){
         if(result==='store'){
           const label=point.customerName||point.customerCode;
-          $('#query').value=label;
+          if(updateQuery)$('#query').value=label;
           recentSearches?.record(text,{type:'store',customerCode:point.customerCode,lat:point.lat,lng:point.lng},label);
         }
         if(result==='temporary'){
           const label=temporarySearchLabel(point);
-          $('#query').value=label;
+          if(updateQuery)$('#query').value=label;
           recentSearches?.record(text,{
             type:point.administrativeArea?'region':point.searchPlace?'place':'temporary',
             lat:point.lat,lng:point.lng,address:point.address,
@@ -3929,15 +3929,16 @@
 
   async function restoreRecentSearch(text, selection, label) {
     if(state.mode!=='BASE_60D')return;
-    const input=$('#query');
-    input.value=label;
-    input.dispatchEvent(new Event('input',{bubbles:true}));
-    if(!selection)return search();
+    const trace=startSearchTrace(undefined,text,{updateQuery:false});
+    if(!selection){
+      const query=label.normalize('NFKC').trim();
+      if(temporaryPins.size&&reuseVisibleAddressSearch(query,trace))return;
+      return searchPeriod(query,trace);
+    }
     const owner=invalidateUnifiedSearch();
     clearTemporaryPins();
     closeUnifiedSearchResults();
     clearSelection({preserveSearch:true,fast:true});
-    const trace=startSearchTrace(undefined,text);
     if(!state.map)await initMap();
     if(owner!==state.searchRequestId||state.mode!=='BASE_60D')return;
     if(selection.type==='store'){
@@ -7257,8 +7258,10 @@
   if (innerWidth <= 760) showMobileMap();
   bindEvents();
   const recentSearches=window.OpsmapRecentSearches?.mount($('#recentSearchSection'),(text,selection,label)=>{
-    void restoreRecentSearch(text,selection,label).catch(error=>{
-      if(!isSilentRequestError(error)&&$('#query').value===label)setSearchState('검색 위치를 복원하지 못했습니다 · 다시 검색해 주세요.');
+    const task=restoreRecentSearch(text,selection,label);
+    const owner=state.searchRequestId;
+    void task.catch(error=>{
+      if(!isSilentRequestError(error)&&owner===state.searchRequestId)setSearchState('검색 위치를 복원하지 못했습니다 · 다시 검색해 주세요.');
     });
   });
   // Local design shell uses the same controllers; it cannot authorize API calls.
