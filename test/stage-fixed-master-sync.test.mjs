@@ -281,6 +281,10 @@ test('Excel helper exposes the exact worksheet field and row without raw values'
     assert.deepEqual(error.fixedDiagnostic,{row:3,field:'carSeqMonNm',reason:'MISSING_CELL'});
     return true;
   });
+  const retained=await readFixedMasterExcel(Readable.from([bytes(true)]),{...opts,retainUnconfirmed:true});
+  assert.deepEqual(retained.codes,['S10002','S10001']);
+  assert.deepEqual(retained.selected.map(tuple=>tuple[0]),['S10002']);
+  assert.equal(retained.unconfirmed,1);
 });
 
 test('a store validation error identifies the offending workbook row and preserves all prior tuples',async()=>{

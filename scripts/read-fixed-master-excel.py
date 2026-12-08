@@ -68,7 +68,7 @@ def metadata_hash(cell, shared, row, column, maximum):
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
-def read_sheet(archive, expected, eligible, metadata_codes=None):
+def read_sheet(archive, expected, eligible, metadata_codes=None, retain_unconfirmed=False):
     workbook = xml_part(archive, "xl/workbook.xml", 1024**2)
     sheets = workbook.findall(".//" + NS + "sheet")
     if len(sheets) != 1 or sheets[0].get("name") != "Sheet0":
@@ -88,6 +88,7 @@ def read_sheet(archive, expected, eligible, metadata_codes=None):
     data = None
     number = 0
     observed = []
+    unconfirmed = 0
     capture_metadata = bool(metadata_codes)
     columns = COLUMNS + ("B", "Q") if capture_metadata else COLUMNS
     with archive.open("xl/worksheets/sheet1.xml") as stream:
@@ -131,15 +132,23 @@ def read_sheet(archive, expected, eligible, metadata_codes=None):
                     observed.append([code, metadata_hash(cells.get("B"), shared, number, "B", 200),
                                      metadata_hash(cells.get("Q"), shared, number, "Q", 500)])
                 if first is None or code in eligible:
-                    row = [code, *(cell_text(cells.get(c), shared, number, c) for c in COLUMNS[1:])]
-                    if first is None:
-                        first = row
-                    if code in eligible:
-                        selected.append(row)
+                    try:
+                        row = [code, *(cell_text(cells.get(c), shared, number, c) for c in COLUMNS[1:])]
+                    except SheetError as error:
+                        if not retain_unconfirmed or first is None or error.location[2] not in ("MISSING_CELL", "INVALID_CELL_VALUE"):
+                            raise
+                        unconfirmed += 1
+                    else:
+                        if first is None:
+                            first = row
+                        if code in eligible:
+                            selected.append(row)
             data.remove(node)
     if len(codes) != expected:
         raise SheetError("FIXED_MASTER_EXCEL_ROW_COUNT", max(number, 1), "A", "DECLARED_COUNT_MISMATCH")
     result = dict(codes=ordered, selected=selected, first=first)
+    if retain_unconfirmed:
+        result['unconfirmed'] = unconfirmed
     if capture_metadata:
         result["metadataHints"] = observed
     return result
@@ -167,7 +176,7 @@ def read_export(config, source):
         with ZipFile(spool) as archive:
             if sum(entry.file_size for entry in archive.infolist()) > MAX_EXPANDED:
                 raise ValueError("FIXED_MASTER_EXCEL_EXPANSION_LIMIT")
-            return dict(sha256=checksum, **read_sheet(archive, expected, eligible, metadata_codes))
+            return dict(sha256=checksum, **read_sheet(archive, expected, eligible, metadata_codes, config.get('retainUnconfirmed') is True))
 
 
 if __name__ == "__main__":

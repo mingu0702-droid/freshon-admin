@@ -380,6 +380,19 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
               log(JSON.stringify({component:value.component,runId:receipt.runId,center:value.center,
                 sourceRows:value.sourceRows}));
             }
+            if(value?.component==='opsmap-fixed-master-targeted'&&value.runId===receipt.runId&&
+               ['targetedReads','recovered','unverified'].every(field=>Number.isSafeInteger(value[field])&&value[field]>=0)){
+              log(JSON.stringify({component:value.component,runId:receipt.runId,targetedReads:value.targetedReads,
+                recovered:value.recovered,unverified:value.unverified}));
+            }
+            if(value?.component==='opsmap-fixed-master-failure'&&value.runId===receipt.runId&&
+               /^FIXED_(?:MASTER|STORE)_[A-Z_]+$/.test(value.code||'')){
+              log(JSON.stringify({component:value.component,runId:receipt.runId,code:value.code,
+                ...(/^[A-Z_]{2,30}$/.test(value.phase||'')&&{phase:value.phase}),
+                ...(/^[A-Z_]{2,40}$/.test(value.reason||'')&&{reason:value.reason}),
+                ...(/^(?:011|012|013)$/.test(value.center||'')&&{center:value.center}),
+                ...(/^(?:estCd|logCd|mainCarSeqNm|carSeq(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)Nm|totalCnt)$/.test(value.field||'')&&{field:value.field})}));
+            }
             if(value?.component==='opsmap-fixed-master-sync' && value.runId===receipt.runId &&
                ['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED','BUSY','RETRY_HELD','FAILED'].includes(value.state)) {
               log(JSON.stringify({component:value.component,runId:receipt.runId,state:value.state,

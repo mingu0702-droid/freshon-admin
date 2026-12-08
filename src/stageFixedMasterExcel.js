@@ -23,7 +23,7 @@ const worksheetColumns=Object.fromEntries([...'ACDEFGHIJ'].map((column,index)=>[
 const fail=(code,fixedDiagnostic)=>Object.assign(Error(code),{code,...(fixedDiagnostic?{fixedDiagnostic}:{})});
 const day=now=>new Date(now+9*3600_000).toISOString().slice(0,10);
 
-export async function readFixedMasterExcel(workbook,{codes,metadataCodes,declaredRows,sha256,signal,
+export async function readFixedMasterExcel(workbook,{codes,metadataCodes,retainUnconfirmed,declaredRows,sha256,signal,
   python=process.platform==='win32'?'python':'python3'}={}) {
   const {PATH,Path,SystemRoot,SYSTEMROOT,TMP,TEMP,TMPDIR,USERPROFILE,HOME}=process.env;
   const child=spawn(python,['-X','utf8','-B',helper,String(process.pid)],{
@@ -43,7 +43,7 @@ export async function readFixedMasterExcel(workbook,{codes,metadataCodes,declare
     child.once('close',resolve);
   });
   const input=Readable.from((async function*(){
-    yield Buffer.from(JSON.stringify({codes:[...codes],declaredRows,sha256,...(metadataCodes?.size&&{metadataCodes:[...metadataCodes]})})+'\n');
+    yield Buffer.from(JSON.stringify({codes:[...codes],declaredRows,sha256,...(retainUnconfirmed&&{retainUnconfirmed:true}),...(metadataCodes?.size&&{metadataCodes:[...metadataCodes]})})+'\n');
     yield* workbook;
   })(),{objectMode:false});
   const [status,pipeError]=await Promise.all([closed,pipeline(input,child.stdin,{signal}).then(()=>null,error=>error)]);
@@ -63,9 +63,9 @@ export function fixedMasterExcelRaw([estCd,...values],logCd) {
   return {estCd,logCd,...Object.fromEntries(fields.map((field,i)=>[field,values[i]]))};
 }
 
-export function projectFixedMasterExcel(raw,locations) {
+export function projectFixedMasterExcel(raw,locations,retainUnconfirmed=false) {
   const rows=projectFixedVehicles(raw);
-  for(const row of rows){
+  return rows.filter(row=>{
     let field='mainCarSeqNm', reason;
     if(row.baseVehicleState==='CONFLICT')reason='CONFLICT';
     else if(row.baseVehicleState==='UNASSIGNED' && row.baseVehicleEmptyVerified!==true)reason='UNVERIFIED_EMPTY';
@@ -73,9 +73,9 @@ export function projectFixedMasterExcel(raw,locations) {
       const invalidDay=Object.keys(row.weekdays).find(day=>!row.weekdays[day]);
       if(invalidDay){field='carSeq'+invalidDay+'Nm';reason='INVALID_FORMAT';}
     }
-    if(reason)throw fail('FIXED_MASTER_EXCEL_FIELD',{...locations?.get(row.customerCode),field,reason});
-  }
-  return rows;
+    if(reason&&!retainUnconfirmed)throw fail('FIXED_MASTER_EXCEL_FIELD',{...locations?.get(row.customerCode),field,reason});
+    return !reason;
+  });
 }
 
 export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fetch,
@@ -84,7 +84,7 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
   if(!stageFixedMasterSyncEnabled(env)||env.FRESHON_BASE_URL&&new URL(env.FRESHON_BASE_URL).origin!==origin) {
     throw fail('FIXED_MASTER_STAGE_SOURCE_SCOPE');
   }
-  return async (codes,baseline,{metadataCodes}={})=>{
+  return async (codes,baseline,{metadataCodes,retainUnconfirmed=false}={})=>{
     if(!baseline?.version) throw fail('FIXED_MASTER_EXCEL_BASELINE');
     const timeout=AbortSignal.timeout(15*60_000);
     let cookie=env.FRESHON_COOKIE||'',attemptedLogin=false;
@@ -164,7 +164,7 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
       }
       const observedAt=new Date(now()).toISOString();
       const {sha256,codes:keys,selected,first,metadataHints}=await parseExcel(Readable.fromWeb(response.body),{
-        codes,metadataCodes,declaredRows:before.count,signal
+        codes,metadataCodes,retainUnconfirmed,declaredRows:before.count,signal
       });
       const after=await readCount(center);
       const firstRow=projectFixedVehicles([fixedMasterExcelRaw(first,center)])[0];
@@ -202,8 +202,35 @@ export function createStageFixedMasterExcelSource({env=process.env,fetchImpl=fet
       evidence.push(item);
       onCenter?.(item);
     }
-    const data=projectFixedMasterExcel(raw,locations);
+    const data=projectFixedMasterExcel(raw,locations,retainUnconfirmed);
     return {data,locations,...(metadataCodes?.size&&{metadataHints:metadata}),meta:{source:FIXED_MASTER_EXCEL_SOURCE,baselineVersion:baseline.version,
       sourceRows:seen.size,uniqueCustomers:seen.size,projectedCustomers:data.length,centers:evidence}};
+  };
+}
+
+export function createStageFixedMasterCustomerReader({env=process.env,fetchImpl=fetch,
+  login=()=>loginFreshonOverHttp({origin,userId:env.FRESHON_ID,password:env.FRESHON_PASSWORD})}={}) {
+  if(!stageFixedMasterSyncEnabled(env)||env.FRESHON_BASE_URL&&new URL(env.FRESHON_BASE_URL).origin!==origin)
+    throw fail('FIXED_MASTER_STAGE_SOURCE_SCOPE');
+  let session;
+  return async function readCustomer(center,customerCode){
+    if(!centers.includes(center)||normalizeFixedMasterCustomerKey(customerCode)!==customerCode)
+      throw fail('FIXED_MASTER_EXCEL_CUSTOMER_KEY');
+    session??=env.FRESHON_COOKIE?Promise.resolve({cookie:env.FRESHON_COOKIE}):login();
+    const {cookie}=await session;
+    const body=new URLSearchParams({page:'0',size:'2',isPaging:'true',isCount:'true',sort:'est_cd,ASC',
+      estCd:customerCode,logCd:center,estName:'',estNm:'',estGbn:'',startDate:'',endDate:'',carCd:'',carNm:'',
+      shipGbn:'1',baecha:FRESHON_NIGHT_DISPATCH});
+    const response=await fetchImpl(endpoint,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(15_000),
+      headers:{Cookie:cookie,Origin:origin,Referer:origin+'/bo/main','X-Requested-With':'XMLHttpRequest',Accept:'application/json'}});
+    if(!response.ok)throw fail('FIXED_MASTER_EXCEL_HTTP',{status:response.status});
+    const json=await response.json();
+    if(Number(json?.status)!==200||!Array.isArray(json.data)||json.data.length>1)
+      throw fail('FIXED_MASTER_EXCEL_COUNT');
+    const row=json.data[0];
+    if(!row)return null;
+    if(row.estCd!==customerCode||row.logCd!==center||Number(row.totalCnt)!==1)
+      throw fail('FIXED_MASTER_EXCEL_CUSTOMER_KEY');
+    return projectFixedMasterExcel([row],null,true)[0]??null;
   };
 }

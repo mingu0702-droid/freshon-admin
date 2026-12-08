@@ -1,6 +1,6 @@
 import {createStageFixedMasterSource,stageFixedMasterBaseline,stageFixedMasterStorage,
   syncStageFixedMaster} from './stageFixedMasterSync.js';
-import {createStageFixedMasterExcelSource} from './stageFixedMasterExcel.js';
+import {createStageFixedMasterCustomerReader,createStageFixedMasterExcelSource} from './stageFixedMasterExcel.js';
 
 const centerByGroup={osan:'011',yeongnam:'012',honam:'013'};
 function diagnostic(code,details={}){
@@ -24,12 +24,37 @@ export async function runStageFixedMaster({env=process.env,receipt,scope,skipRef
   const store=stageFixedMasterStorage({env,write:true,retryReads:true,
     onReadRetry:({code,...details})=>emit('opsmap-fixed-master-read-retry',diagnostic(code,{...details,phase:'STORE_READ'}))});
   const baseline=stageFixedMasterBaseline({env,store});
-  const readMaster=env.OPSMAP_STAGE_FIXED_MASTER_SOURCE==='pages' ?
+  const readSource=env.OPSMAP_STAGE_FIXED_MASTER_SOURCE==='pages' ?
     createStageFixedMasterSource({env,onScan:e=>emit('opsmap-fixed-master-pages',e),
       onPage:e=>emit('opsmap-fixed-master-page-progress',e)}) :
     createStageFixedMasterExcelSource({env,onCenter:({center,sourceRows})=>
       emit('opsmap-fixed-master-excel-center',{center,sourceRows}),
       onRetry:({code,...details})=>emit('opsmap-fixed-master-read-retry',diagnostic(code,details))});
+  const readMaster=async (codes,baseline)=>{
+    const result=await readSource(codes,baseline,{retainUnconfirmed:scope.dispatchScoped===true});
+    if(!scope.dispatchScoped||!result.locations)return result;
+    const verified=new Set(result.data.map(row=>row.customerCode));
+    const missing=[...codes].filter(code=>!verified.has(code));
+    if(!missing.length)return result;
+    const readCustomer=createStageFixedMasterCustomerReader({env});
+    let targetedReads=0, recovered=0;
+    for(const code of missing){
+      const knownCenter=result.locations.get(code)?.center;
+      const candidates=[];
+      for(const center of knownCenter?[knownCenter]:Object.values(centerByGroup)){
+        targetedReads++;
+        const row=await readCustomer(center,code);
+        if(row)candidates.push(row);
+      }
+      if(candidates.length===1){
+        result.data.push(candidates[0]);
+        recovered++;
+      }
+    }
+    result.meta.projectedCustomers=result.data.length;
+    emit('opsmap-fixed-master-targeted',{targetedReads,recovered,unverified:missing.length-recovered});
+    return result;
+  };
   try{
     const result=await syncStageFixedMaster({store,receipt,scope,readMaster,loadBaseline:baseline.load,skipRefresh,workerRecovery});
     emit('opsmap-fixed-master-sync',result);
