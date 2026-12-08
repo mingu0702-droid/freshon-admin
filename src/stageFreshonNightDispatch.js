@@ -1,4 +1,6 @@
 import {createHash} from 'node:crypto';
+import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {officialAddressSha256} from './opsmapOfficialAddressLookup.js';
 import {freshonWmsVehicle} from './stageFreshonWmsDispatch.js';
 import {isStageWmsDay} from './stageWmsExportIndex.js';
 
@@ -32,7 +34,7 @@ function readPage(payload,{dates,center}) {
   if (!Array.isArray(payload?.data)||payload.data.length>=pageSize||
       [payload.status,payload.statusCode].some(status=>status!=null&&text(status)!=='200')) fail('PAGE');
   const allowedDates=new Set(dates.map(date=>date.replaceAll('-','')));
-  const customers=new Map(), counts=new Map(), routes=new Set();
+  const customers=new Map(), addresses=new Map(), counts=new Map(), routes=new Set();
   let group, detail=0, declared;
   for (const row of payload.data) {
     if (!row||typeof row!=='object'||Array.isArray(row)||
@@ -68,11 +70,22 @@ function readPage(payload,{dates,center}) {
     counts.set(day,(counts.get(day)||0)+1);
     if (!customers.has(customerCode)) customers.set(customerCode,new Set());
     customers.get(customerCode).add(route);
+    if (route==='미배정') continue;
+    const address=text(row.address);
+    const addressHash=address.length<=300&&!/[\r\n]/.test(address)?coordinateAddressHash(address):null;
+    if (!addresses.has(customerCode)) addresses.set(customerCode,new Map());
+    const evidence=addresses.get(customerCode);
+    if (!addressHash || evidence.has(route)&&evidence.get(route)?.addressHash!==addressHash) {
+      evidence.set(route,null);
+    } else if (!evidence.has(route)) {
+      const officialAddressKey=officialAddressSha256(address);
+      evidence.set(route,{vehicle:route,address,addressHash,...(officialAddressKey&&{officialAddressKey})});
+    }
   }
   const declaredTotals=[payload.totalCnt,payload.totalCount,payload.totalElements,payload.recordsTotal];
   if (group||detail+routes.size!==payload.data.length||(detail>0&&declared!==detail)||
       declaredTotals.some(total=>total!=null&&integer(total)!==detail)) fail('COUNT');
-  return {customers,counts,detail};
+  return {customers,addresses,counts,detail};
 }
 
 async function responseBody(response) {
@@ -170,9 +183,11 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
     try {
       const exact=await request(date,date,center,active);
       if (exact.detail) {
-        const rows=[...exact.customers.keys()].sort().map(customerCode=>({
-          customerCode,vehicles:[...exact.customers.get(customerCode)].sort()
-        }));
+        const rows=[...exact.customers.keys()].sort().map(customerCode=>{
+          const vehicles=[...exact.customers.get(customerCode)].sort();
+          const addressEvidence=vehicles.map(route=>exact.addresses.get(customerCode)?.get(route)).filter(Boolean);
+          return {customerCode,vehicles,...(addressEvidence.length&&{addressEvidence})};
+        });
         return result('VERIFIED',date,centerKey,new Date(now()).toISOString(),exact.digest,exact.detail,rows);
       }
       if (typeof neighbor==='function') neighbor=await abortable(neighbor,active);

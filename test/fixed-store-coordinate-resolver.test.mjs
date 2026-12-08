@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {createFixedCoordinateResolver,readFixedCoordinateLedger} from '../src/fixedStoreCoordinates.js';
+import {createFixedCoordinateResolver,readFixedCoordinateLedger,reviseFixedCoordinateLedger} from '../src/fixedStoreCoordinates.js';
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 
 const address = '서울특별시 가상로 10';
@@ -58,4 +58,22 @@ test('approved manual points override same-address points while holding stale an
   assert.equal(held.get(gps.customerCode,addressHash).coordinateSource,'RAW_GPS');
   const rolledBack = createFixedCoordinateResolver(ledger);
   assert.equal(rolledBack.join([row])[0],row);
+});
+
+
+test('delivery-day lookup uses the observed historical address while the current binding follows replacements',()=>{
+  const original={...gps,coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',
+    evidenceSource:'OFFICIAL_ADDRESS_DATA',measurementKind:'BUILDING_LOCATION'};
+  const newHash=coordinateAddressHash('서울특별시 가상로 20');
+  const replacement={...original,addressHash:newHash,lat:37.51,observedAt:'2026-11-09T00:00:00Z',verifiedAt:'2026-11-09T00:00:00Z'};
+  const added=reviseFixedCoordinateLedger(makeLedger(original),{expectedRevision:1,updatedAt:replacement.verifiedAt,
+    replacements:[{point:replacement,expectedAddressHash:original.addressHash,currentAddressHash:newHash}]});
+  const resolver=createFixedCoordinateResolver(added);
+  assert.equal(resolver.get(original.customerCode,original.addressHash),null);
+  assert.equal(resolver.get(original.customerCode,newHash).lat,37.51);
+  assert.equal(resolver.getHistorical(original.customerCode,original.addressHash,'2026-11-08').lat,37.5);
+  assert.equal(resolver.getHistorical(original.customerCode,newHash,'2026-11-08'),null);
+  const removed=reviseFixedCoordinateLedger(added,{expectedRevision:2,updatedAt:'2026-11-10T00:00:00Z',
+    rollbacks:[{customerCode:original.customerCode,toRevision:0,currentAddressHash:newHash}]});
+  assert.equal(createFixedCoordinateResolver(removed).getHistorical(original.customerCode,newHash,'2026-11-09'),null);
 });

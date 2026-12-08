@@ -914,6 +914,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         } catch {return res.status(503).json({error:'PHASE2B_SNAPSHOT_UNAVAILABLE'});}
       });
       if (archiveSite) {
+        let historicView, historicBaseline, historicLedgerRead;
         const read = createOpsmapDispatchReferenceReader({
           getPublication() {
             const active = validation.active();
@@ -930,7 +931,19 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           retainedDatedDates:readDatedDelivery.retainedDates,
           readWmsExport,
           readCurrentRegistry:coordinateRegistry?()=>coordinateRegistry.read():undefined,
-          getArchivedCoordinates:()=>archivedCoordinates,
+          getArchivedCoordinates(){
+            const ledgerRead=coordinateRegistry?.historicalReader?.();
+            if(historicBaseline===archivedCoordinates&&historicLedgerRead===ledgerRead)return historicView;
+            historicBaseline=archivedCoordinates;
+            historicLedgerRead=ledgerRead;
+            const baseline=historicBaseline;
+            historicView=baseline||ledgerRead?{get(code,hash,date){
+              const archived=baseline?.get(code,hash,date), published=ledgerRead?.(code,hash,date);
+              if(archived&&published&&(archived.lat!==published.lat||archived.lng!==published.lng))return null;
+              return published??archived??null;
+            }}:undefined;
+            return historicView;
+          },
           officialBuildings:{resolve:query=>wmsOfficialBuildings?.resolve(query)??supplementalOfficialIndex?.resolve(query)??null,
             resolveSha256:hash=>wmsOfficialBuildings?.resolveSha256(hash)??supplementalOfficialIndex?.resolveSha256(hash)??null},
           readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,

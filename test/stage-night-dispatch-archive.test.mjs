@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
 import {collectStageNightDispatch,collectStageNightDispatchRun,createStageNightDispatchArchive,
   createNightDispatchOperatingReader,nightDispatchCenters,nightDispatchOperations} from '../src/stageNightDispatchArchive.js';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
 import {readNightDispatchOperations} from '../public/opsmap/recent-operations.mjs';
 import {syncStageRecentOperations,projectRecentOperations} from '../src/stageRecentOperations.js';
@@ -51,11 +52,17 @@ test('daily private archive encrypts assignments, keeps previous center scopes a
     return Response.json({sha:blobSha,content:Buffer.from(JSON.stringify(saved)).toString('base64')});
   }});
   assert.deepEqual(await archive.readDay(date),[]);
-  const first=await archive.saveDay(date,[centerResult]);
+  const address='경기도 오산시 경기대로 1';
+  const addressProof={vehicle:'101',address,addressHash:coordinateAddressHash(address)};
+  await assert.rejects(()=>archive.saveDay(date,[{...centerResult,rows:[{...centerResult.rows[0],
+    addressEvidence:[{...addressProof,addressHash:hash}]}]}]),/ARCHIVE_INVALID/);
+  const first=await archive.saveDay(date,[{...centerResult,rows:[{...centerResult.rows[0],
+    addressEvidence:[addressProof]},centerResult.rows[1]]}]);
   assert.deepEqual(first[0].rows,[['S100',['101','102']],['S200',['미배정']]]);
+  assert.deepEqual(first[0].addresses,[['S100',[addressProof]]]);
   const combined=await archive.saveDay(date,[result('osan',[row('S600',['112'])]),result('yeongnam',[])]);
   assert.equal(writes,2);
-  assert.deepEqual(combined[0].rows,first[0].rows);
+  assert.deepEqual(combined[0],first[0]);
   assert.equal(combined.find(scope=>scope.centerKey==='yeongnam').state,'ZERO_VERIFIED');
   assert.deepEqual(await archive.readDay(date),combined);
   assert.deepEqual(await archive.saveDay(date,[centerResult]),combined);
