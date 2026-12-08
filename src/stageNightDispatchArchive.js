@@ -291,14 +291,14 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   }
 
   async function read(knownVersion){
-    const latestClosed=localDay(dayMs+6*3_600_000);
+    const latestClosed=localDay(6*3_600_000);
     if(now()>=nextRead){
       flight??=refresh(latestClosed).finally(()=>{flight=null;});
       await flight;
     }
     if(!saved)throw fail('OPERATING_UNAVAILABLE');
     // The existing morning collection has through 07:00 KST to finish.
-    const due=localDay(dayMs+7*3_600_000);
+    const due=localDay(7*3_600_000);
     const expectedEndDate=saved.endDate>due?saved.endDate:due;
     return knownVersion===saved.version
       ?{ok:true,notModified:true,version:saved.version,expectedEndDate}
@@ -397,6 +397,35 @@ export async function collectStageNightDispatch({date,archive,read,onCenter=()=>
       kind:state,customers:rows.length,vehicles:vehicleSet.size,detail});
   }
   return current;
+}
+
+// A shipping date that is still open needs positive confirmed evidence from
+// every center. An empty result can mean that publication has not happened yet.
+export async function collectTodayNightDispatch({date,archive,read,onCenter=()=>{}}){
+  if(!isDay(date)||date<=nightDispatchBaselineEnd)throw fail('ARCHIVE_SCOPE');
+  const previous=await archive.readDay(date);
+  const complete=scope=>scope.state==='VERIFIED'&&scope.rows.some(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정'));
+  const seen=new Map(previous.filter(complete).map(scope=>[scope.centerKey,scope]));
+  const additions=[];
+  for(const centerKey of nightDispatchCenters){
+    if(seen.has(centerKey))continue;
+    try {
+      const raw=await read(date,centerKey);
+      if(raw?.centerKey===centerKey&&raw.state==='VERIFIED'){
+        const scope=normalizeScope(raw,date);
+        if(complete(scope)){additions.push(scope);seen.set(centerKey,scope);continue;}
+      }
+      onCenter({date,centerKey,state:'SOURCE_UNCONFIRMED'});
+    }catch(error){logUnavailable(onCenter,date,error,'SOURCE_UNAVAILABLE');}
+  }
+  if(seen.size!==nightDispatchCenters.length||previous.some(scope=>!complete(scope)))return;
+  const saved=additions.length?await archive.saveDay(date,additions):previous;
+  if(saved.length!==nightDispatchCenters.length||!saved.every(complete))throw fail('ARCHIVE_READBACK');
+  for(const {centerKey,rows,detail,state} of saved){
+    const vehicles=new Set(rows.flatMap(([,assigned])=>assigned.filter(vehicle=>vehicle!=='미배정')));
+    onCenter({date,centerKey,state:additions.some(scope=>scope.centerKey===centerKey)?'VERIFIED':'ALREADY_ARCHIVED',
+      kind:state,customers:rows.length,vehicles:vehicles.size,detail});
+  }
 }
 
 export async function collectStageNightDispatchRun({date,archive,read,onCenter=()=>{},durableScopes=false}){

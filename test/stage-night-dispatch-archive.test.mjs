@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
-import {collectStageNightDispatch,collectStageNightDispatchRun,createStageNightDispatchArchive,
+import {collectStageNightDispatch,collectStageNightDispatchRun,collectTodayNightDispatch,createStageNightDispatchArchive,
   createNightDispatchOperatingReader,nightDispatchCenters,nightDispatchOperations} from '../src/stageNightDispatchArchive.js';
 import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
 import {readNightDispatchOperations} from '../public/opsmap/recent-operations.mjs';
@@ -14,6 +14,27 @@ const result=(centerKey,rows,dateOverride=date)=>({date:dateOverride,centerKey,
   observedAt:'2026-11-26T21:05:00.000Z',sourceSha256:hash,state:rows.length?'VERIFIED':'ZERO_VERIFIED',detail:rows.length,rows});
 const row=(customerCode,vehicles)=>({customerCode,vehicles});
 const centerResult=result('osan',[row('S100',['101','102']),row('S200',['미배정'])]);
+
+test('today requires confirmed delivery assignments from all centers before publishing and retries without duplicate writes',async()=>{
+  const today='2026-12-09';
+  let saved=[], writes=0, ready=false, reads=0;
+  const archive={readDay:async()=>saved,saveDay:async(_date,scopes)=>{writes++;return saved=scopes;}};
+  const read=async(day,center,options)=>{
+    assert.equal(day,today);
+    assert.equal(options,undefined);
+    reads++;
+    return result(center,ready||center!=='honam'?[row('S300',['301'])]:[],day);
+  };
+  await collectTodayNightDispatch({date:today,archive,read});
+  assert.equal(writes,0);
+  ready=true;
+  await collectTodayNightDispatch({date:today,archive,read});
+  assert.equal(writes,1);
+  assert.equal(saved.length,3);
+  await collectTodayNightDispatch({date:today,archive,read});
+  assert.equal(writes,1);
+  assert.equal(reads,6);
+});
 
 function primaryEnv(){
   const preservation=JSON.stringify({schema:1,destination:PRIMARY_ORIGIN,operationsArchive:signedSha,wmsArchive:signedSha,
@@ -245,7 +266,7 @@ test('an older scope merges with previously confirmed evidence before acknowledg
 
 
 test('the 90-day map uses the archived official scopes and retains the full window until all centers arrive',async()=>{
-  let clock=Date.parse('2026-11-26T20:59:00Z'), ready=false, baselineReads=0;
+  let clock=Date.parse('2026-11-25T20:59:00Z'), ready=false, baselineReads=0;
   const prior='2026-11-25',next='2026-11-26';
   const theDays=datesFor(prior,90);
   const scope=(date,centerKey,rows=[])=>({...result(centerKey,rows,date),rows});
@@ -282,7 +303,7 @@ test('the 90-day map uses the archived official scopes and retains the full wind
   assert.deepEqual(sealed.batches.find(row=>row.date===prior&&row.centerKey==='osan').codes,['S2']);
   assert.deepEqual(sealed.batches.find(row=>row.date===prior&&row.centerKey==='yeongnam').codes,[]);
   assert.deepEqual(readCalls,[]);
-  clock=Date.parse('2026-11-26T22:01:00Z');
+  clock=Date.parse('2026-11-25T22:01:00Z');
   assert.deepEqual(await read(first.version),{ok:true,notModified:true,version:first.version,expectedEndDate:next});
   assert.equal((await read()).endDate,prior);
   ready=true;
@@ -301,7 +322,7 @@ test('the 90-day map uses the archived official scopes and retains the full wind
 
 test('the cold archive reads recent days while the sealed baseline is pending within the read budget',async()=>{
   const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));
-  const now=()=>Date.parse('2026-12-03T00:00:00Z');
+  const now=()=>Date.parse('2026-12-02T00:00:00Z');
   let finishBaseline,finishDays,active=0,peak=0;
   const readyBaseline=new Promise(resolve=>{finishBaseline=resolve;});
   const readyDays=new Promise(resolve=>{finishDays=resolve;});
@@ -335,7 +356,7 @@ test('the cold archive reads recent days while the sealed baseline is pending wi
 });
 
 test('cold fallback retains a verified 90-day window and missing archive is never treated as no dispatch',async()=>{
-  const now=()=>Date.parse('2026-11-26T22:01:00Z');
+  const now=()=>Date.parse('2026-11-25T22:01:00Z');
   const baseline=datesFor('2026-11-25',90).flatMap(date=>nightDispatchCenters.map(center=>result(center,[],date)));
   const read=createNightDispatchOperatingReader({archive:{readOperatingBaseline:async()=>baseline,
     readDay:async()=>{throw Error('TEMPORARILY_UNAVAILABLE');}},now});

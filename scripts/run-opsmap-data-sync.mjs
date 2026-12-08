@@ -418,7 +418,7 @@ async function runScheduled(job,settingsFile){
         let retryNight=false;
         const readNightDispatch=(!splitRecent||nightly)&&opsmapArchiveSite(env)==='primary'&&opsmapArchiveWriteApproved(env)&&
           env.OPSMAP_STAGE_WMS_FRESHON_VALIDATION_APPROVED==='1'?async date=>{
-            const {createStageNightDispatchArchive,collectStageNightDispatchRun,nightDispatchOperations,nightDispatchBaselineEnd}
+            const {createStageNightDispatchArchive,collectStageNightDispatchRun,collectTodayNightDispatch,nightDispatchOperations,nightDispatchBaselineEnd}
               =await import('../src/stageNightDispatchArchive.js');
             if(date<=nightDispatchBaselineEnd){
               noteNightDispatch({date,state:'ALREADY_ARCHIVED'});
@@ -433,6 +433,13 @@ async function runScheduled(job,settingsFile){
               const read=createStageFreshonNightDispatchReader({login:({signal})=>
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
+              if(nightly&&receipt.date>date){
+                try {await collectTodayNightDispatch({date:receipt.date,archive,read,onCenter:noteNightDispatch});}
+                catch(error) {
+                  noteNightDispatch({date:receipt.date,state:'ARCHIVE_UNAVAILABLE',error:
+                    /^(?:NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(error.code??'')?error.code:'NIGHT_DISPATCH_UNAVAILABLE'});
+                }
+              }
               const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read,durableScopes:Boolean(nightly),
                 onCenter:value=>{
                   noteNightDispatch(value);
