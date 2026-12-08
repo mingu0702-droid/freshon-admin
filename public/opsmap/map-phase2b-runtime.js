@@ -4268,6 +4268,13 @@
       renderResults(rows,{owner,trace});
       return true;
     };
+    const nameQuery=normalizeSearchText(text).replace(/\s/g,'');
+    const normalizeName=row=>normalizeSearchText(row.customerName).replace(/\s/g,'');
+    const isExactName=row=>normalizeName(row)===nameQuery;
+    if(primaryStartup&&!code&&!address&&nameQuery.length>=4&&/\s/.test(text)){
+      const prefix=rankSearchRows(text).filter(row=>normalizeName(row).startsWith(nameQuery));
+      if(showMatches(prefix))return;
+    }
     let evidenceError=null,stageAddressStatus='';
     const canPrepare=stageLookup&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
       completeAddressRegion(lookupText)&&lookupText.length<=200&&
@@ -4334,8 +4341,6 @@
         if([401,403,429].includes(error.status)){setSearchState(NewAreaRequests.message(error));trace.finish('error');return;}
       }
     }
-    const nameQuery=normalizeSearchText(text).replace(/\s/g,'');
-    const isExactName=row=>normalizeSearchText(row.customerName).replace(/\s/g,'')===nameQuery;
     if(!code&&!address&&!local.some(isExactName)&&!keywordCandidatesAllowed()){
       // The first search can arrive while the SDK's separate address approval is still loading.
       if(!state.map&&window.KAKAO_MAP_CONFIG?.addressLookupServerProxy!==true){

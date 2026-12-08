@@ -108,12 +108,15 @@ test('targeted registration preserves exact ambiguity, verifies address version 
   {...active('S16001',same),verifiedLocation:{...point,addressHash:currentHash}},
   {...active('S16002',same),verifiedLocation:{...point,addressHash:'e'.repeat(64)}},
   {...active('S16003',same),lifecycle:'DELETED'},
-  active('S16004','경기 오산시 경기대로 100') ]};
+  active('S16004','경기 오산시 경기대로 100'),
+  active('S16006','경기 오산시 궐동 1633번지'),
+  active('S16007','경기 오산시 궐동 1633-1번지') ]};
  const snapshot={rows:[{customerCode:'S16003',address:same},{customerCode:'S16005',address:'경기 오산시 경기대로 11',password:'DO_NOT_RETURN'}]};
- const request={groups:[[same],['S16002'],['S16003'],['경기 오산시 경기대로 11'],['경기 오산시 경기대로 1']]};
+ const request={groups:[[same],['S16002'],['S16003'],['경기 오산시 경기대로 11'],['경기 오산시 경기대로 1'],
+  ['경기도 오산시 궐동 1633'],['경기 오산시 궐동 1633-1'],['경기 오산시 궐동 163']]};
  const data=targetedRegisteredCustomers(request,registry,snapshot,version);
  assert.deepEqual(data.groups.map(g=>g.rows.map(r=>r.customerCode)),
-  [['S16001','S16002'],['S16002'],[],['S16005'],[]]);
+  [['S16001','S16002'],['S16002'],[],['S16005'],[],['S16006'],['S16007'],[]]);
  assert.equal(data.groups[0].rows[0].lat,point.lat);
  assert.equal(data.groups[0].rows[1].lat,undefined);
  assert(!JSON.stringify(data).includes('DO_NOT_RETURN'));
