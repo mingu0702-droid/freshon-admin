@@ -19,9 +19,11 @@ const out=fs.mkdtempSync(path.join(os.tmpdir(),'opsmap-r11-camera-'));
 const fixture=`
 const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
 const baseVehicleStatus='READY',periodBasis='vehicle';
+const clearTemporaryRadius=()=>{},cancelViewportRender=()=>{},detachedMarkers=new Map(),usesRecentOperations=()=>false,usesNightDispatchOperating=()=>false,scheduleTemporaryRemoveButtons=()=>{};
+let recentOperationsSearchCode='',searchNeighborhood=null,lastMarkerViewport=null,areaViewportIndex=null;
 let clusterPanel=null,drilledBaseVehicle='',activeMapPinKey='',markerEntries=new Map(),indexedRows=null,pointIndex=null;
 let cameraSelection=0,selectedDriverContact=null,temporaryDetailPoint=null,addressFocusRequest=null;
-const selectedMapPins=new Set(),mapMarkerRows=new WeakMap(),requestControllers=new Map();
+const mapMarkerRows=new WeakMap(),requestControllers=new Map();
 const state={mode:'BASE_60D',currentRows:[],selected:null,detailRequestId:0,fitRequested:false,suppressMapEventsUntil:0,overlays:[],lines:[]};
 const invalidateUnifiedSearch=()=>{},closeUnifiedSearchResults=()=>{},cancelAddressLookup=()=>{},renderRunList=()=>{},renderPeriodStoreList=()=>{};
 const moveMapOverlayButton=()=>{},clearSearchSelectedOverlay=()=>{},clearActualRoute=()=>{},scheduleNewAreaDispatchBadges=()=>{},scheduleDetailPosition=()=>{};
@@ -38,6 +40,7 @@ function selectStore(row,element,focus){
  state.selected=row;window.selection={code:row.customerCode,id:row.deliveryId,focus};
  $('#detail').innerHTML='<button id="detailClose" aria-label="닫기">×</button><div class="detailBody">'+row.customerCode+'</div>';
  $('#detailClose').onclick=closeMapDetail;$('#detailSection').classList.add('open');
+ refreshMapPinSelection();
 }
 function selectVehicleStatus(){window.markerAction='dated';}function showNearbyReference(){window.markerAction='virtual';}
 function focusMapPoint(row,{pinOffset}={}){window.lastPinFocus={key:markerPinKey(row),body:Boolean(pinOffset)};}
@@ -105,7 +108,20 @@ window.harness={
   temporary:state.virtual,nav:MapNavigationEditor.values(),filter:vehicleChecks().filter(input=>input.checked).map(input=>input.value),
   mobile:$('#mobileBaseVehicle').value,filterWrites:window.filterWrites,refresh:window.filterRefresh,loads:window.loads,
   source:state.currentRows,drilledBaseVehicle,lastPinFocus:window.lastPinFocus,markerAction:window.markerAction};},
+ centerOn(index){const row=state.currentRows[index];state.map.setCenter(new Coord(row.lat,row.lng));},
  userGesture(){mapCamera.userGesture();window.lastPinFocus=null;},
+ repaint(){
+  const rows=state.overlays.map(overlay=>mapMarkerRows.get(overlay.getContent()));
+  state.overlays.forEach(overlay=>overlay.setMap(null));
+  state.map.level++;
+  state.overlays=rows.map((row,i)=>{
+   const node=markerElement(row,null,'store');
+   node.dataset.fixturePin=i;
+   const overlay=new Overlay(row,node,markerLayer(row,markerIsSelected(row),false));
+   overlay.setMap(state.map);return overlay;
+  });
+ },
+ selectFromSearch(code){selectStore(state.currentRows.find(row=>row.customerCode===code),null,true);},
  clearSelection,clearMap
 };`;
 const rows=[
@@ -199,12 +215,29 @@ try{
   await click();
   await chooser.selectOption('DELIVERY-1');
   assertCase('same customer code on distinct dated visits keeps the delivery ID',(await stats()).selection.id==='DELIVERY-1');
-  await seed([rows[0],{...rows[2],lng:127.7}],'individual',{level:5});
-  await click(0);await click(1);
-  assertCase('two selected pins retain their colors and last pin owns centering',
-   await page.locator('[aria-pressed="true"].marker').count()===2&&(await stats()).lastPinFocus.key==='store:S00002');
-  await click(1);
-  assertCase('a repeat click clears only its own highlight',await page.locator('[aria-pressed="true"].marker').count()===1);
+  const five=Array.from({length:5},(_,i)=>({...rows[0],customerCode:i===0?'S00000':'S0000'+(i+2),
+    lat:37.5-i*.05,lng:127+i*.61,baseVehicle:i<3?'101':'122',vehicle:i<3?'101':'122'}));
+  await seed(five,'individual',{level:5});
+  await page.evaluate(()=>harness.centerOn(2));
+  const markerAt=i=>page.locator('[data-fixture-pin="'+i+'"]');
+  const highlighted=()=>page.locator('[aria-pressed="true"].marker').count();
+  const colorAt=i=>markerAt(i).locator('.pin').evaluate(pin=>getComputedStyle(pin).backgroundColor);
+  const colors=await Promise.all(five.map((_,i)=>colorAt(i)));
+  for(let i=0;i<five.length;i++){
+   await click(i);
+   assert.equal(await highlighted(),1);
+   assert.equal(await markerAt(i).getAttribute('aria-pressed'),'true',width+' pin '+i+' selected '+(await stats()).selection?.code);
+   if(i>0)assert.equal(await colorAt(i-1),colors[i-1]);
+  }
+  assertCase('five sequential pins keep one emphasis and restore all previous colors',true);
+  await page.evaluate(()=>harness.repaint());
+  assertCase('zoom and overlay recreation retain the sole selected pin',
+   await highlighted()===1&&await markerAt(4).getAttribute('aria-pressed')==='true');
+  await page.evaluate(()=>harness.selectFromSearch('S00000'));
+  assertCase('search uses the same pin selection and keeps the navigation assignment',
+   await highlighted()===1&&await markerAt(0).getAttribute('aria-pressed')==='true'&&(await stats()).nav[0]==='S00000');
+  await page.getByRole('button',{name:'닫기',exact:true}).click();
+  assertCase('detail close clears the selection',await highlighted()===0);
   assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);
   await page.close();
  }
