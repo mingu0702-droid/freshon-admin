@@ -1,5 +1,5 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
-import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
+import {createFixedCoordinateResolver, GEOAPIFY_BUILDING_EVIDENCE, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
 
 const centers = new Set(['osan', 'yeongnam', 'honam']);
@@ -71,7 +71,7 @@ export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPu
       const point = resolver.get(customerCode, addressHash);
       const kind = restoredKinds.get(point?.coordinateSource);
       if (!kind || coordinateAddressHash(basicAddress) !== addressHash ||
-          point.evidenceSource !== 'OFFICIAL_ADDRESS_DATA' && point.evidenceSource !== 'OFFICIAL_PARCEL_DATA') return row;
+          !['OFFICIAL_ADDRESS_DATA','OFFICIAL_PARCEL_DATA',GEOAPIFY_BUILDING_EVIDENCE].includes(point.evidenceSource)) return row;
       const verifiedLocation = {addressHash, lat:point.lat, lng:point.lng, kind};
       added.push([customerCode, verifiedLocation]);
       return {...row, verifiedLocation, coordinateRecoverySource:recoveredSource};

@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
 import {createSharedCoordinateRegistry} from '../src/opsmapSharedCoordinateRegistry.js';
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
-import {reviseFixedCoordinateLedger} from '../src/fixedStoreCoordinates.js';
+import {GEOAPIFY_BUILDING_DATASET,GEOAPIFY_BUILDING_EVIDENCE,reviseFixedCoordinateLedger} from '../src/fixedStoreCoordinates.js';
 import {projectOpsmapWmsDispatch} from '../src/opsmapWmsDispatchExport.js';
 import {officialAddressSha256} from '../src/opsmapOfficialAddressLookup.js';
 import {WMS_OFFICIAL_ROUND_SOURCE} from '../src/stageWmsOfficialRound.js';
@@ -58,7 +58,11 @@ test('shared restored location reaches existing map and logistics customer regis
   const row=customer(200);
   const day='2026-12-08';
   const base=published([row]);
-  const ledger=update(empty,[proof(row)]);
+  const ledger=update(empty,[proof(row,{evidenceSource:GEOAPIFY_BUILDING_EVIDENCE,
+    sourceDataset:GEOAPIFY_BUILDING_DATASET,sourceDatasetSha256:'d'.repeat(64)})]);
+  const html=await readFile(new URL('../public/opsmap/map-phase2b-preview.html',import.meta.url),'utf8');
+  assert.match(html,/www\.openstreetmap\.org\/copyright/);
+  assert.match(html,/www\.geoapify\.com\//);
   const reader=createSharedCoordinateRegistry({baseReader:{read:async()=>base},recoveryStore:{read:async()=>({ledger})}});
   await reader.refresh();
   const recovery=await reader.read();

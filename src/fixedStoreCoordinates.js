@@ -7,8 +7,11 @@ export const FIXED_COORDINATE_FILE = 'fixed-store-coordinates-v1.json';
 const SCHEMA = 'opsmap-fixed-store-coordinates-v1';
 const HASH = /^[a-f0-9]{64}$/;
 const CODE = /^[A-Z]\d{1,20}$/;
+export const GEOAPIFY_BUILDING_EVIDENCE = 'GEOAPIFY_OPENSTREETMAP';
+export const GEOAPIFY_BUILDING_DATASET = 'https://www.geoapify.com/geocoding-api/';
+
 const sources = new Set(['CUSTOMER_ORIGINAL','CUSTOMER_GPS_CACHE','CUSTOMER_GPS_BUILD','CUSTOMER_MAP_BUILD',
-  'HUB_ORIGINAL','ARCHIVE_MAP','HISTORICAL_GPS','MANUAL_STORE','SNAPSHOT','OFFICIAL_ADDRESS_DATA','OPEN_ADDRESS_DATA','OFFICIAL_PARCEL_DATA']);
+  'HUB_ORIGINAL','ARCHIVE_MAP','HISTORICAL_GPS','MANUAL_STORE','SNAPSHOT','OFFICIAL_ADDRESS_DATA','OPEN_ADDRESS_DATA','OFFICIAL_PARCEL_DATA',GEOAPIFY_BUILDING_EVIDENCE]);
 const accuracy = {RAW_GPS:'UNVERIFIED', MANUAL_PIN:'MANUAL', DELIVERY_RECORDED:'UNVERIFIED',
   BUILDING_VERIFIED:'BUILDING', CORRECTED_ADDRESS_VERIFIED:'ADDRESS', ADDRESS_REPRESENTATIVE:'ADDRESS_APPROXIMATE',
   PARCEL_REPRESENTATIVE:'PARCEL', CAMPUS_REPRESENTATIVE:'CAMPUS'};
@@ -19,7 +22,7 @@ const measurement = {RAW_GPS:'DELIVERY_COMPLETION_GPS', MANUAL_PIN:'DIRECT_SITE_
 const verifiedSources = {
   DELIVERY_COMPLETION_GPS:new Set(['CUSTOMER_GPS_CACHE','CUSTOMER_GPS_BUILD','HISTORICAL_GPS']),
   DIRECT_SITE_MEASUREMENT:new Set(['MANUAL_STORE']),
-  BUILDING_LOCATION:new Set(['OFFICIAL_ADDRESS_DATA','MANUAL_STORE']),
+  BUILDING_LOCATION:new Set(['OFFICIAL_ADDRESS_DATA','MANUAL_STORE',GEOAPIFY_BUILDING_EVIDENCE]),
   CORRECTED_ADDRESS_CONFIRMED:new Set(['OFFICIAL_ADDRESS_DATA','MANUAL_STORE']),
   ADDRESS_LOCATION:new Set(['OFFICIAL_ADDRESS_DATA','OPEN_ADDRESS_DATA']),
   PARCEL_LOCATION:new Set(['OFFICIAL_PARCEL_DATA']),
@@ -53,7 +56,9 @@ function checkPoint(row, code) {
       row.evidenceSource === 'OPEN_ADDRESS_DATA' && !['ADDRESS_REPRESENTATIVE','CAMPUS_REPRESENTATIVE'].includes(row.coordinateSource) ||
       (row.coordinateSource === 'PARCEL_REPRESENTATIVE' || row.coordinateSource === 'CAMPUS_REPRESENTATIVE') && !hasRepresentative ||
       hasRepresentative && !validRepresentative(row) ||
-      hasDataset && (!approvedFixedAddressSource(row.evidenceSource,row.sourceDataset) ||
+      row.evidenceSource === GEOAPIFY_BUILDING_EVIDENCE &&
+        (!hasDataset || row.coordinateSource !== 'BUILDING_VERIFIED' || row.sourceDataset !== GEOAPIFY_BUILDING_DATASET) ||
+      hasDataset && (row.evidenceSource !== GEOAPIFY_BUILDING_EVIDENCE && !approvedFixedAddressSource(row.evidenceSource,row.sourceDataset) ||
         !HASH.test(row.sourceDatasetSha256)) ||
       !legacy && (!validTime(row.verifiedAt) || Date.parse(row.verifiedAt) < Date.parse(row.observedAt) ||
         row.measurementKind !== measurement[row.coordinateSource] ||
