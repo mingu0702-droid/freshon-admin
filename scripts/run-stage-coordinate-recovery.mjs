@@ -48,7 +48,12 @@ async function main(){
   if(Object.values(config).some(value=>!value))throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
   const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
   const providerApproved=env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED==='1';
-  const geoapify=providerApproved?createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state)}):null;
+  let geoapifyCalls=0;
+  const geoapify=providerApproved?createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state),
+    fetchImpl(...args){
+      geoapifyCalls++;
+      return fetch(...args);
+    }}):null;
   const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'})})
     .catch(()=>null);
   let kakao=null;
@@ -118,7 +123,7 @@ async function main(){
   const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
-  console.log(JSON.stringify({state:'VERIFIED',...result}));
+  console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls}));
 }
 main().catch(error=>{
   const code=error?.code||error?.message;

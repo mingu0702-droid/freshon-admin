@@ -72,6 +72,9 @@ export function createCoordinateRecoveryPriority({
     const common={elapsedMs:Math.max(0,now()-started),cgroupPeakBytes:peak};
     if(exit===0&&result?.state==='VERIFIED'&&!interruption){
       report({state:'VERIFIED',...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
+        ...(typeof result.geoapifyEnabled==='boolean'&&{geoapifyEnabled:result.geoapifyEnabled,
+          geoapifyCalls:count(result.geoapifyCalls),
+          providerCoordinatesSaved:count(result.providerReview?.AWAITING_STAFF_MAP_VERIFICATION??0)}),
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
         archives:Object.fromEntries(archiveKeys.map(key=>[key,count(result.archives?.[key])]))});
     }else report({state:'DEFERRED',...common,reason:interruption||
