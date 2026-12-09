@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {GEOAPIFY_BUILDING_EVIDENCE,createFixedCoordinateResolver} from '../src/fixedStoreCoordinates.js';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
+import {syncDigest} from '../src/opsmapSyncGeneration.js';
 import {createGeoapifyCoordinateReview,selectGeoapifyBuilding,createGeoapifyCheckpointQuota,storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const config={OPSMAP_GEOAPIFY_RECOVERY_ENABLED:'1',OPSMAP_GEOAPIFY_FREE_PLAN_CONFIRMED:'1',
@@ -79,4 +82,31 @@ test('durable reservations prevent repeated spend across KST midnight and retain
   assert.equal(state.checkpoint.providerReviews.candidates.S100.candidate.providerAttribution,'Geoapify');
   assert.equal((await storeCoordinateReviewDecision(store,{customerCode:'S100',addressHash:'b'.repeat(64)},candidate)).status,
     'ADDRESS_CHANGED_BEFORE_REVIEW_SAVE');
+});
+
+test('an approved Geoapify building is stored under its own provenance and exact address',async()=>{
+  const addressHash=coordinateAddressHash(input.address);
+  const seed={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
+  const empty={...seed,sha256:syncDigest(seed)};
+  const customer={customerCode:'S100',lifecycle:'ACTIVE',addressHash,basicAddress:input.address,postcode:input.postcode};
+  let state={version:'v1',ledger:empty,checkpoint:{bindings:{S100:addressHash}}};
+  const store={read:async()=>structuredClone(state),commit:async next=>{
+    assert.equal(next.version,state.version);
+    state={...next,version:state.version+'x'};
+  }};
+  const licensed={...building,datasource:{...building.datasource,license:'Open Database License'}};
+  const result={...selectGeoapifyBuilding([licensed],input.address,input.postcode),
+    checked:[{provider:'geoapify',status:'REVIEW_ONLY'}]};
+  assert.equal((await storeCoordinateReviewDecision(store,customer,result)).status,'REVIEW_SAVED');
+  assert.equal((await storeCoordinateReviewDecision(store,{...customer,postcode:'18102'},result,
+    {publishGeoapify:true})).status,'REVIEW_SAVED');
+  assert.equal(state.ledger.revision,0);
+  assert.equal((await storeCoordinateReviewDecision(store,customer,result,{publishGeoapify:true})).status,
+    'AWAITING_STAFF_MAP_VERIFICATION');
+  assert.equal(createFixedCoordinateResolver(state.ledger).get(customer.customerCode,addressHash).evidenceSource,
+    GEOAPIFY_BUILDING_EVIDENCE);
+  assert.equal((await storeCoordinateReviewDecision(store,customer,{...result,candidate:{...result.candidate,lat:37.4}},
+    {publishGeoapify:true})).status,'REVIEW_SAVED');
+  assert.equal(state.ledger.revision,1);
+  assert.equal(createFixedCoordinateResolver(state.ledger).get(customer.customerCode,addressHash).lat,building.lat);
 });

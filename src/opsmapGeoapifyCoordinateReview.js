@@ -1,7 +1,7 @@
 import {setTimeout as sleep} from 'node:timers/promises';
 import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
-import {reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
+import {GEOAPIFY_BUILDING_DATASET,GEOAPIFY_BUILDING_EVIDENCE,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest} from './opsmapSyncGeneration.js';
 
 const sourceNames = new Set(['openstreetmap', 'openaddresses']);
@@ -66,11 +66,10 @@ export function selectGeoapifyBuilding(results, query, expectedPostcode, {protec
   if (protectedPoint && (protectedPoint.lat !== candidate.lat || protectedPoint.lng !== candidate.lng))
     return noPoint('EXISTING_POINT_CONFLICT');
   return {status:'REVIEW_ONLY', candidate:{...candidate, providerAttribution:'Geoapify',
-    providerUrl:'https://www.geoapify.com/'}};
+    providerUrl:'https://www.geoapify.com/',addressKey:officialAddressKey(query),postcode:expectedPostcode}};
 }
 
-// A future collector call site must supply its durable reservation before enabling this
-// adapter. Review results never become a coordinate ledger record through this adapter.
+// Coordinate lookups require a durable reservation. Publishing is gated separately.
 export function createGeoapifyCoordinateReview({env = process.env, quota, fetchImpl = fetch, now = Date.now} = {}) {
   const key = env.OPSMAP_GEOAPIFY_API_KEY?.trim();
   const limit = Number(env.OPSMAP_GEOAPIFY_DAILY_LIMIT);
@@ -157,7 +156,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
     }
   }};
 }
-export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, now = Date.now} = {}) {
+export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, now = Date.now} = {}) {
   if (!result || !Array.isArray(result.checked)) return result;
   const state = await store.read();
   if (state?.checkpoint?.bindings?.[customer.customerCode] !== customer.addressHash)
@@ -169,18 +168,26 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
   const candidate=result.candidate;
   let ledger=state.ledger;
   let status=candidate?'REVIEW_SAVED':'FAILURE_RECORDED';
-  if (publishJuso && candidate?.source==='juso' && candidate.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API &&
-      candidate.measurementKind==='BUILDING_ENTRANCE' && /^\d{25}$/.test(candidate.buildingId||'') &&
-      customer.lifecycle==='ACTIVE' && !ledger.records?.[customer.customerCode] &&
-      [candidate.canonicalRoad,candidate.canonicalLot].some(address=>officialAddressKey(address)&&
-        officialAddressKey(address)===officialAddressKey(customer.basicAddress))) {
+  const addressKey=officialAddressKey(customer.basicAddress);
+  const verifiedJuso=publishJuso && candidate?.source==='juso' && candidate.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API &&
+    candidate.measurementKind==='BUILDING_ENTRANCE' && /^\d{25}$/.test(candidate.buildingId||'') &&
+    [candidate.canonicalRoad,candidate.canonicalLot].some(address=>officialAddressKey(address)===addressKey);
+  const verifiedGeoapify=publishGeoapify && candidate?.source==='openstreetmap' &&
+    candidate.providerUrl==='https://www.geoapify.com/' && candidate.providerAttribution==='Geoapify' &&
+    /^(?:ODbL|Open Database License)$/i.test(candidate.license??'') && /OpenStreetMap/i.test(candidate.attribution??'') &&
+    candidate.addressKey===addressKey && /^\d{5}$/.test(normalizePostcode(customer.postcode)) &&
+    candidate.postcode===normalizePostcode(customer.postcode) &&
+    result.checked.some(entry=>entry.provider==='geoapify'&&entry.status==='REVIEW_ONLY');
+  if (addressKey && customer.lifecycle==='ACTIVE' && !ledger.records?.[customer.customerCode] &&
+      (verifiedJuso || verifiedGeoapify)) {
     const observedAt=new Date(now()).toISOString();
     const proof=syncDigest({addressHash:customer.addressHash,candidate});
     ledger=reviseFixedCoordinateLedger(ledger,{expectedRevision:ledger.revision,updatedAt:observedAt,rows:[{
       customerCode:customer.customerCode,addressHash:customer.addressHash,lat:candidate.lat,lng:candidate.lng,
-      coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',evidenceSource:'OFFICIAL_ADDRESS_DATA',
+      coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',
+      evidenceSource:verifiedGeoapify?GEOAPIFY_BUILDING_EVIDENCE:'OFFICIAL_ADDRESS_DATA',
       evidenceSha256:proof,observedAt,verifiedAt:observedAt,measurementKind:'BUILDING_LOCATION',
-      sourceDataset:OFFICIAL_ADDRESS_COORDINATE_API,sourceDatasetSha256:proof
+      sourceDataset:verifiedGeoapify?GEOAPIFY_BUILDING_DATASET:OFFICIAL_ADDRESS_COORDINATE_API,sourceDatasetSha256:proof
     }]});
     status='AWAITING_STAFF_MAP_VERIFICATION';
   }

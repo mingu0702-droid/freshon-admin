@@ -106,9 +106,11 @@ async function main(){
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       newOrChanged:target.newOrChanged===true},providers);
     return storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
-      lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],addressHash:target.addressHash,
+      lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
-      publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
+      publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1',
+      publishGeoapify:!!geoapify&&env.OPSMAP_GEOAPIFY_COORDINATE_PUBLISH_APPROVED==='1'&&
+        env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
     });
   } : null;
   const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
