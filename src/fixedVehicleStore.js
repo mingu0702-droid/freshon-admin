@@ -80,10 +80,18 @@ export function validateFixedEnvelope(value,{materialize=true}={}) {
 
 // Reuses existing GITHUB_* credentials. Explicitly refuses public repositories.
 // Contents API SHA CAS gives atomic replace/lease across overlapping processes.
-export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,now=Date.now,diagnoseReads=false}={}) {
+export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,now=Date.now,diagnoseReads=false,logStorageFailure}={}) {
   const repo=env.GITHUB_CACHE_REPO,token=env.GITHUB_TOKEN,branch=env.GITHUB_CACHE_BRANCH||'main';
   const prefix=(env.GITHUB_CACHE_DIR||'freshon-cache').replace(/^\/+|\/+$/g,'');
   const root=`https://api.github.com/repos/${repo}`;
+  const collectionBranch={
+    'stage/opsmap-snapshots':'snapshots',
+    'stage/opsmap-postal-v1':'postal',
+    'stage/opsmap-wms-exports':'wms'
+  }[branch];
+  const reportFailure=logStorageFailure??(repo==='mingu0702-droid/freshon-cache'&&collectionBranch
+    ? event=>console.info(JSON.stringify({component:'opsmap-github-storage',archive:collectionBranch,...event}))
+    : undefined);
   let privateCheckedAt=0;
   async function request(url,options={}){
     let response;
@@ -150,8 +158,29 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
     await guard();
     const bytes=Buffer.from(JSON.stringify(value),'utf8');
     const r=await request(url(name),{method:'PUT',body:JSON.stringify({message:'Update private fixed vehicle projection',branch,content:bytes.toString('base64'),...(sha?{sha}:{})})});
-    if([409,422].includes(r.status))fail('FIXED_STORE_CONFLICT',diagnoseReads?{reason:'CONTENTS_WRITE_CONFLICT',status:r.status}:undefined);
-    if(!r.ok)fail('FIXED_STORE_WRITE');
+    if(!r.ok){
+      const status=r.status;
+      const code=status===409?'FIXED_STORE_CONFLICT':status===422?'FIXED_STORE_UNPROCESSABLE':'FIXED_STORE_WRITE';
+      const observed=await r.json().catch(()=>null);
+      const message=typeof observed?.message==='string'?observed.message:'';
+      const refMismatch=message.match(/\bis at ([0-9a-f]{40}) but expected ([0-9a-f]{40})\b/i);
+      const shaField=Array.isArray(observed?.errors)&&observed.errors.some(item=>item?.field==='sha');
+      const rateLimited=/rate limit|abuse detection/i.test(message)||r.headers.has('retry-after');
+      const reason=refMismatch||/cannot lock ref|reference update failed/i.test(message)?'BRANCH_REF_CONFLICT':
+        /sha (must match|does not match|was not supplied|wasn.t supplied)/i.test(message)||shaField?'FILE_SHA_REJECTED':
+        rateLimited?'RATE_LIMITED':status===422?'VALIDATION_REJECTED':status===409?'CONFLICT_UNCLASSIFIED':'WRITE_HTTP';
+      const requestId=r.headers.get('x-github-request-id');
+      const objectVersion=name.match(/-([a-f0-9]{64})\.json$/)?.[1];
+      const detail={operation:sha?'UPDATE':'CREATE',status,reason,
+        family:name.includes('/')?name.split('/')[0]:'legacy-object',
+        responseKind:observed===null?'UNPARSEABLE':'JSON',
+        ...(objectVersion&&{objectVersion:objectVersion.slice(0,12)}),
+        ...(sha&&/^[a-f0-9]{40}$/.test(sha)&&{expectedBlob:sha.slice(0,12)}),
+        ...(/^[a-f0-9:]{6,80}$/i.test(requestId??'')&&{requestId}),
+        ...(refMismatch&&{currentRef:refMismatch[1].slice(0,12),expectedRef:refMismatch[2].slice(0,12)})};
+      reportFailure?.(detail);
+      fail(code,{reason,status});
+    }
     if(confirmBlob||confirmCommit){
       const expected=crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
       const reply=await r.json().catch(()=>null);
