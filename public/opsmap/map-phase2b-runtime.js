@@ -5804,17 +5804,85 @@
       return saved;
     }catch(error){return {error:error.code||error.message,httpStatus:error.status};}
   }
-  async function judgeStoredBatchAreaRow(row,evidence,batch){
+  function areaProviderInput(row,evidence) {
     const address=row.address.normalize('NFKC').replace(/\s+/g,' ').trim();
-    const addressQueries=NewAreaRequests.addressQueries(address,Phase2bUi.addressVariants,{historicCatalog:true});
-    const keywordInput=row.inputKind==='UNPARSED'&&address.length>=2&&address.length<=200&&/[가-힣a-z]/i.test(address);
-    const notMatched=evidence?.state==='SOURCE_NOT_COVERED'&&evidence.status==='ADDRESS_NOT_MATCHED';
-    if(!batch.lookupAddress||!(notMatched||keywordInput&&evidence?.status==='INVALID_ADDRESS')||
-      (!addressQueries.length&&!keywordInput)||addressQueries.some(query=>query.length>200)){
-      return judgeStageAreaRow(row,evidence,batch);
+    const queries=NewAreaRequests.addressQueries(address,Phase2bUi.addressVariants,{historicCatalog:true});
+    const keyword=row.inputKind==='UNPARSED'&&address.length>=2&&address.length<=200&&/[가-힣a-z]/i.test(address);
+    const missing=evidence?.state==='SOURCE_NOT_COVERED'&&evidence.status==='ADDRESS_NOT_MATCHED';
+    if(!(missing||keyword&&evidence?.status==='INVALID_ADDRESS')||(!queries.length&&!keyword)||
+        queries.some(query=>query.length>200))return null;
+    return {address,queries:queries.length?queries:[address]};
+  }
+
+  function areaProviderPlan({address,queries}) {
+    const usePlace=window.KAKAO_MAP_CONFIG?.allowExternalPlaceLookup===true;
+    const aliases=unifiedAddressQuery(address)?queries:[];
+    return {addresses:aliases.filter(query=>query.length>=8||!usePlace),
+      place:usePlace?(aliases[0]||address):null};
+  }
+
+  function preloadAreaAddresses(inputs,signal,requestId,record) {
+    const plans=new Map();
+    const key=input=>JSON.stringify(areaProviderPlan(input));
+    for(const input of inputs){
+      const plan=areaProviderPlan(input);
+      if(plan.addresses.length||plan.place)plans.set(key(input),plan);
     }
+    const batches=[];
+    let chunk=[];
+    for(const plan of plans.values()){
+      if(chunk.length===12||new TextEncoder().encode(JSON.stringify({areaBatch:[...chunk,plan]})).length>3800){
+        batches.push(chunk);
+        chunk=[];
+      }
+      chunk.push(plan);
+    }
+    if(chunk.length)batches.push(chunk);
+    const replies=new Map();
+    // Resolve only rows that lacked locally verified address evidence. The server
+    // owns provider pacing and retains results for this HTTP request only.
+    const completion=(async()=>{
+      for(const [i,areaBatch] of batches.entries()){
+        const start=performance.now();
+        let result,error;
+        try{
+          result=await fetchJson('/api/map-phase2b/private/address-lookup',{
+            channel:'new-area-provider:'+requestId+':'+i,method:'POST',signal,timeout:25000,
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({areaBatch})
+          });
+          if(result?.ok!==true||!Array.isArray(result.rows)||result.rows.length!==areaBatch.length)
+            throw Object.assign(Error('GEOCODER_FAILED'),{code:'GEOCODER_FAILED'});
+        }catch(cause){error=cause;}
+        record(performance.now()-start,result?.requests??0);
+        areaBatch.forEach((plan,j)=>replies.set(JSON.stringify(plan),error?{error:error.code||'GEOCODER_FAILED',status:error.status}:result.rows[j]));
+        if(error){
+          for(const pending of batches.slice(i+1).flat())replies.set(JSON.stringify(pending),{error:error.code||'GEOCODER_FAILED',status:error.status});
+        }
+        if(signal.aborted||error)break;
+      }
+    })();
+    return async(address,queries)=>{
+      await completion;
+      if(signal.aborted)throw signal.reason;
+      const result=replies.get(key({address,queries}));
+      if(!result)return null;
+      if(result.error)throw Object.assign(Error(result.error),{code:result.error,status:result.status,providerHttp:result.providerHttp});
+      if(result.data?.status==='ZERO_RESULT'){
+        const failures={MULTIPLE_CANDIDATES:'GEOCODER_MULTIPLE_CANDIDATES',TRUNCATED:'GEOCODER_RESULT_TRUNCATED',
+          ADDRESS_OR_COORDINATE_MISMATCH:'GEOCODER_ADDRESS_MISMATCH',INVALID_RESPONSE:'GEOCODER_INVALID_RESPONSE'};
+        const code=failures[result.data.resolution?.kind];
+        if(code)throw Object.assign(Error(code),{code,status:200});
+        return null;
+      }
+      return interactiveProviderPoint({rows:result.data?.documents,resolution:result.data?.resolution},result.mode==='address');
+    };
+  }
+
+  async function judgeStoredBatchAreaRow(row,evidence,batch){
+    const input=batch.lookupAddress&&areaProviderInput(row,evidence);
+    if(!input)return judgeStageAreaRow(row,evidence,batch);
     try {
-      const point=await batch.lookupAddress(address,addressQueries.length?addressQueries:[address]);
+      const point=await batch.lookupAddress(input.address,input.queries);
       if(point?.candidates)return judgeStageAreaRow(row,{status:'OFFICIAL_ADDRESS_AMBIGUOUS',points:point.candidates},batch);
       if(point)return judgeStageAreaRow(row,{status:'OFFICIAL',state:'EXTERNAL_VERIFIED',point},batch);
       return judgeStageAreaRow(row,evidence,batch);
@@ -6777,7 +6845,7 @@
     if (newAreaBusy) return;
     const status = $(statusId), list = $(resultId);
     const started=performance.now();
-    let addressMs=0,prepareMs=0,decisionMs=0,logisticsMs=0,externalAddressMs=0,externalAddressRequests=0,renderMs=0,setupMs=0;
+    let addressMs=0,prepareMs=0,decisionMs=0,logisticsMs=0,externalAddressMs=0,externalAddressRequests=0,externalProviderRequests=0,renderMs=0,setupMs=0;
     const stage=stageAddressBatchEnabled(),workflow=newAreaWorkflow,logistics=workflow==='logistics';
     const addressTiming={requests:0,storedHits:0,server:{}};
     if (state.mode !== 'BASE_60D') { status.textContent = '매장·권역 지도에서 조회해 주세요.'; return; }
@@ -7010,7 +7078,17 @@
           const singleAddress=requested.length===1&&(retry||allowProvider||rows.length===1);
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
-          if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
+          if(current()&&enabled()&&!logistics&&requested.length>1&&window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true){
+            const inputs=results.flatMap((result,i)=>{
+              const input=areaProviderInput(rows[requested[i]],result);
+              return input?[input]:[];
+            });
+            batch.lookupAddress=preloadAreaAddresses(inputs,signal,requestId,(elapsed,calls)=>{
+              externalAddressMs+=elapsed;
+              externalAddressRequests++;
+              externalProviderRequests+=calls;
+            });
+          }else if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
             serial:window.KAKAO_MAP_CONFIG?.supportsPipelinedAddressLookup!==true,
             lookup:async(address,rowSignal,queries,assertExternalCurrent)=>{
               const start=performance.now();
@@ -7061,7 +7139,7 @@
             list.setAttribute('data-batch-timing',JSON.stringify({rows:rows.length,completed:counts.done,located:counts.located,addressMs,
               candidate:counts.candidate,outside:counts.outside,blocked:counts.blocked,failed:counts.failed,assigned:counts.assigned,
               setupMs:Math.round(setupMs),prepareMs:Math.round(prepareMs),decisionMs:Math.round(decisionMs),renderMs:Math.round(renderMs),
-              logisticsMs:Math.round(logisticsMs),externalAddressMs:Math.round(externalAddressMs),externalAddressRequests,
+              logisticsMs:Math.round(logisticsMs),externalAddressMs:Math.round(externalAddressMs),externalAddressRequests,externalProviderRequests,
               ...(batch.evidence&&{registryCenters:batch.evidence.centers}),
               ...(rows.length>1&&{addressRequests:addressTiming.requests,storedAddressHits:addressTiming.storedHits,server:addressTiming.server}),
               totalMs:Math.round(performance.now()-started)}));

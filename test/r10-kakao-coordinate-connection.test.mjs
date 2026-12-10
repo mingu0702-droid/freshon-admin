@@ -251,3 +251,47 @@ test('keyword lookup requires separate proof, rejects sensitive queries, and pro
  assert.equal(f.store.snapshot().used,1);
  assert(!JSON.stringify(f.store.snapshot()).includes('합성'));
 });
+
+test('area address batches preserve exact results and reuse the same provider query only inside one request',async()=>{
+ const miss='서울 종로구 합성로 10',exact='서울 종로구 합성로 20',other='서울 종로구 합성로 30';
+ const f=fixture({enabled:'1',useProviderInteractiveQuota:true,reply:(url)=>{
+  const query=url.searchParams.get('query');
+  return Response.json(query===miss?{documents:[],meta:{is_end:true,total_count:0}}:body(query));
+ }});
+ const app=express();
+ let current=true,guardChecks=0;
+ const requireStaff=(q,r,next)=>{
+  guardChecks++;
+  if(!current||q.get('x-synthetic-staff')!=='1')return r.status(401).json({error:'STAFF'});
+  r.locals.staffSession={key:'TEST'};
+  return next();
+ };
+ const server=await new Promise(resolve=>{const listening=app.listen(0,'127.0.0.1',()=>resolve(listening));});
+ const origin='http://127.0.0.1:'+server.address().port;
+ mountKakaoCoordinateConnection({app,requireStaff,isSessionCurrent:(_req,key)=>current&&key==='TEST',
+  service:f.service,jsonBody:express.json({limit:'4kb'}),origin,allowAreaBatch:true});
+ const url=origin+'/api/map-phase2b/private/address-lookup';
+ const plan={addresses:[miss,exact],place:null};
+ const options={method:'POST',headers:{origin,'Content-Type':'application/json','x-synthetic-staff':'1'},
+  body:JSON.stringify({areaBatch:[plan,plan,{addresses:[other],place:null}]})};
+ try{
+  assert.equal((await fetch(url,{...options,headers:{...options.headers,origin:'https://wrong.invalid'}})).status,403);
+  assert.equal(f.calls.length,0);
+  guardChecks=0;
+  const response=await fetch(url,options);
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'private, no-store');
+  const payload=await response.json();
+  assert.equal(guardChecks,2);
+  assert.equal(payload.requests,3);
+  assert.deepEqual(payload.rows.map(it=>it.data.documents[0].address_name),[exact,exact,other]);
+  assert.deepEqual(f.calls.map(call=>call.url.searchParams.get('query')).sort(),[exact,miss,other].sort());
+  assert.equal(payload.rows[0].data.retention,'REQUEST_ONLY');
+  assert.equal(f.store.snapshot().used,0);
+  await fetch(url,options);
+  assert.equal(f.calls.length,6);
+  current=false;
+  assert.equal((await fetch(url,options)).status,401);
+  assert.equal(f.calls.length,6);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});
