@@ -10,7 +10,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH,FRESHON_NIGHT_DISPATCH_LABEL,SYNC_CENTERS} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
-import {isNationalRegistryLateSourceRetry,nationalRegistryCanRetry} from './stageScheduledJobs.js';
+import {isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry} from './stageScheduledJobs.js';
 
 const repository = 'mingu0702-droid/freshon-cache';
 const branch = 'stage/opsmap-snapshots';
@@ -1112,10 +1112,13 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
   if (!takeover&&head.attempt?.state==='RUNNING' && now()-Date.parse(head.attempt.at)<leaseMs) return {state:'BUSY'};
   const lateSourceRetry=sameRun&&head.attempt.nationalRetry===true&&
     isNationalRegistryLateSourceRetry(receipt.date,now(),head.lastError);
-  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry||
+  const checkpointReplay=nationalRetry&&sameRun&&head.attempt.nationalRetry===true&&hash(head.attempt.progress)&&
+    isPublicationCheckpointRetry(receipt.date,now(),head.lastError)&&head.attempt.checkpointReplay!==true;
+  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry&&!checkpointReplay||
       !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
   if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
-  const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{})};
+  const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{}),
+    ...(checkpointReplay&&{checkpointReplay:true})};
   if(prepareIncremental&&sameRun&&hash(head.attempt?.progress))attempt.progress=head.attempt.progress;
   try {await store.writeHead({...head,attempt},etag);}
   catch(error) {if(error.code==='FIXED_STORE_CONFLICT') return {state:'BUSY'};throw error;}
@@ -1131,7 +1134,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     if(prepareIncremental){
       if(!head.current||!head.lastSuccessAt)throw failure('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
       const checkpoint=attempt.progress?await decodeRegistryObject(store,{version:attempt.progress}):null;
-      const next=await prepareIncremental({previous,official,ref:head.current,lowerBound:head.incrementalThrough??head.lastSuccessAt,checkpoint,
+      const next=await prepareIncremental({previous,official,ref:head.current,lowerBound:head.incrementalThrough??head.lastSuccessAt,checkpoint,checkpointReplay,
         async saveCheckpoint(progress){
           const bytes=Buffer.from(JSON.stringify(progress)),version=sha(bytes);
           if(version===attempt.progress)return;

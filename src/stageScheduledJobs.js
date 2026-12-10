@@ -24,13 +24,15 @@ const fixedStorageFailure='FIXED_STORE_INVALID';
 const fixedStorageDependency='NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE';
 const publicationRecoveryWindow=(date,at)=>date===publicationStorageIncidentDate&&
   at>=Date.parse(date+'T06:00:00+09:00')&&at<Date.parse(date+'T20:00:00+09:00');
+export const isPublicationCheckpointRetry=(date,at,reason)=>publicationRecoveryWindow(date,at)&&
+  reason==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED';
 const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
   'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
   'NATIONAL_REGISTRY_STORAGE_OBJECT','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'||
-  date===publicationStorageIncidentDate&&code===fixedStorageDependency;
+  date===publicationStorageIncidentDate&&(code===fixedStorageDependency||code==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
 const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_JOBS_MEMORY_GUARD',
   'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_UNEXPLAINED_SIGKILL','OPSMAP_WORKER_HEAP_EXHAUSTED',
   'OPSMAP_SCHEDULE_TIMEOUT','RECENT_OPERATIONS_SCOPE_RETRY','RECENT_OPERATIONS_STORAGE_READBACK']);
@@ -282,10 +284,14 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const canRecoverPublication=allowPublicationRecovery&&!night&&namespace==='primary-jobs'&&publicationRecoveryWindow(date,now());
     const needsNationalRecovery=national?.state==='FAILED'&&national.attempts===1&&national.error===fixedStorageDependency;
     let publicationRecovery;
-    if(canRecoverPublication&&needsNationalRecovery&&record.jobs.every(job=>finished.has(job.state))){
-      if(fixed?.state==='FAILED'&&fixed.attempts===1&&fixed.error===fixedStorageFailure)publicationRecovery=fixed;
-      if(fixed?.publicationRecoveryAt&&fixed.attempts===2&&['PUBLISHED','VERIFIED_NOOP'].includes(fixed.state))
-        publicationRecovery=national;
+    if(canRecoverPublication&&record.jobs.every(job=>finished.has(job.state))){
+      if(needsNationalRecovery&&fixed?.state==='FAILED'&&fixed.attempts===1&&fixed.error===fixedStorageFailure)
+        publicationRecovery=fixed;
+      if(fixed?.publicationRecoveryAt&&fixed.attempts===2&&['PUBLISHED','VERIFIED_NOOP'].includes(fixed.state)){
+        const checkpointRetry=national?.state==='FAILED'&&national.attempts===2&&national.publicationRecoveryAt&&
+          isPublicationCheckpointRetry(date,now(),national.error);
+        if(needsNationalRecovery||checkpointRetry)publicationRecovery=national;
+      }
     }
     if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery&&!publicationRecovery&&
         !(oldLease?.publicationRecovery&&canRecoverPublication)){
@@ -344,7 +350,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     record.lease=lease;
     const workerRecovery=next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
       next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
-    const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&next.attempts===1&&!workerRecovery;
+    const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
     next.state='RUNNING';
     if(isPublicationRecovery)next.publicationRecoveryAt=now();
     if(isScopedRegistryFollowup)next.scopedFollowupAt=now();

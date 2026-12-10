@@ -22,8 +22,10 @@ export async function readStageDispatchRegistryWindows({archive,date,lowerBound,
 }
 
 export async function prepareStageDispatchRegistry({
-  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,allowCurrentExactRecovery=false
+  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,allowCurrentExactRecovery=false,checkpointReplay=false
 }) {
+  if(checkpointReplay&&(Object.keys(checkpoint?.window?.completed??{}).length!==6||!checkpoint.targeted?.outcomes))
+    throw Error('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
   const {dispatch,previousDispatch}=await readStageDispatchRegistryWindows({
     archive:createStageNightDispatchArchive({env}),date:receipt.date,lowerBound});
   const codes=new Set(dispatch.rows.map(([code])=>code));
@@ -36,6 +38,7 @@ export async function prepareStageDispatchRegistry({
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH');
   const calls={pages:0,customers:0,details:0};
   const source=createStageNationalRegistrationSource({env,fetchImpl(input,options){
+    if(checkpointReplay)throw Error('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
     const url=new URL(input);
     const params=options?.body?new URLSearchParams(options.body):url.searchParams;
     if(url.pathname.endsWith('/getDetailInfoForSOSTCU001Page'))calls.details++;
@@ -54,7 +57,7 @@ export async function prepareStageDispatchRegistry({
       return true;
     }});
   const projected=await planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows:previous,window,currentFixed,
-    ...(allowCurrentExactRecovery&&{verifiedTargetThrough:new Date().toISOString()}),
+    ...((checkpointReplay||allowCurrentExactRecovery)&&{verifiedTargetThrough:new Date().toISOString()}),
     readCustomer:source.readScopedCustomer,targetCheckpoint:progress.targeted,targetCheckpointInterval:25,
     async saveTargetCheckpoint(next,expected){
       if(Object.keys(progress.targeted?.outcomes??{}).length!==expected)return false;

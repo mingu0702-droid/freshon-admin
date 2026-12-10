@@ -508,6 +508,7 @@ test('December 11 storage recovery preserves the original receipt and only resum
   const proof=createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(body)).digest('hex');
   await store.write(file,{...body,proof},null);
   const calls=[];
+  let nationalAttempts=0;
   const open=allowPublicationRecovery=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',
     allowPublicationRecovery,now:()=>time,measure:async()=>memory(200),log(){},
     async execute({kind,nationalRetry,workerRecovery,receipt}){
@@ -516,14 +517,16 @@ test('December 11 storage recovery preserves the original receipt and only resum
       assert.deepEqual(verifyStageScheduledTask(signed,secret,()=>time),original);
       assert.throws(()=>verifyStageScheduledTask(signed,secret,()=>Date.parse(date+'T21:00:00+09:00')),/TASK_AUTH/);
       calls.push({kind,workerRecovery,nationalRetry});
+      if(kind==='national'&&++nationalAttempts===1)return {state:'FAILED',error:'NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED'};
       return {state:'PUBLISHED'};
     }});
   assert.deepEqual(await open(false).drain(),{done:true});
   await open(true).drain();
   await open(true).drain();
+  await open(true).drain();
   assert.deepEqual(await open(true).drain(),{done:true});
   assert.deepEqual(calls,[{kind:'fixed',workerRecovery:true,nationalRetry:false},
-    {kind:'national',workerRecovery:false,nationalRetry:true}]);
+    {kind:'national',workerRecovery:false,nationalRetry:true},{kind:'national',workerRecovery:false,nationalRetry:true}]);
   assert.deepEqual(inspect().jobs.map(j=>[j.kind,j.state,j.attempts]),
-    [['recent','PUBLISHED',1],['fixed','PUBLISHED',2],['national','PUBLISHED',2],['postal','PUBLISHED',1],['wms','PUBLISHED',1]]);
+    [['recent','PUBLISHED',1],['fixed','PUBLISHED',2],['national','PUBLISHED',3],['postal','PUBLISHED',1],['wms','PUBLISHED',1]]);
 });
