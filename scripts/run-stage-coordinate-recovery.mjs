@@ -32,6 +32,7 @@ async function baselinePoints(approved){
   }finally{await reader.dispose();}
 }
 async function main(){
+  const providerStartDeadline=Date.now()+50_000;
   if(!opsmapPrimaryCollector(env)||env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1')
     throw Error('COORDINATE_WORKER_APPROVAL');
   const raw=env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_CATALOG_JSON;
@@ -97,6 +98,7 @@ async function main(){
   const providers=[['juso',reviewJuso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
+    if(Date.now()>=providerStartDeadline)return false;
     // Scope comes from the active registry and the verified 90-day dispatch population.
     let customer;
     let failure;

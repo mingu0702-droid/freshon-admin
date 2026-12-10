@@ -86,6 +86,7 @@ export async function runPublishedCoordinateRecovery({
   const onPendingAddress=reviewMissingAddress && (async target=>{
     try {
       const reviewed=await reviewMissingAddress(target);
+      if(reviewed===false)return false;
       const status=reviewed?.status ?? 'PROVIDER_UNAVAILABLE';
       providerReview[status]=(providerReview[status]??0)+1;
     } catch {

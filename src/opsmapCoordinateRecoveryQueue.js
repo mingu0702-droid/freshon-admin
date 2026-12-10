@@ -225,7 +225,10 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       return previous?.addressHash!==target.addressHash ||
         !previous.candidate&&at-previous.attemptedAt>=geoapifyAddressRetryMs;
     });
-    for (const [code,target] of open.slice(0,5)) await onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true});
+    open.sort(([a],[b])=>Number(jobs[b].providerNewOrChanged===true)-Number(jobs[a].providerNewOrChanged===true));
+    for (const [code,target] of open.slice(0,5)) {
+      if (await onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true})===false) break;
+    }
   }
   return metrics;
 }
