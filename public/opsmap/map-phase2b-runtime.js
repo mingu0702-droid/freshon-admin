@@ -743,6 +743,24 @@
       signal.addEventListener('abort',cancel,{once:true});
     });
   }
+  function startupStoreRowsReady(){
+    return Boolean(generalRegistryRows.size||allStores.length||latestSnapshotRows.length);
+  }
+  function waitForStartupStoreRows(signal){
+    if(signal.aborted||startupStoreRowsReady())return Promise.resolve();
+    return new Promise(resolve=>{
+      const finish=()=>{
+        clearTimeout(timer);
+        window.removeEventListener('map-stores-replaced',check);
+        signal.removeEventListener('abort',finish);
+        resolve();
+      };
+      const check=()=>{if(startupStoreRowsReady())finish();};
+      const timer=setTimeout(finish,22000);
+      window.addEventListener('map-stores-replaced',check);
+      signal.addEventListener('abort',finish,{once:true});
+    });
+  }
   function snapshotFailureLabel(){
     return [401,403].includes(snapshotFailure?.status)?'직원 인증 또는 조회 권한을 확인해 주세요.':
       snapshotFailure?.code==='REQUEST_TIMEOUT'?'매장 자료 응답 시간이 초과됐습니다.':'저장 매장 자료를 확인할 수 없습니다.';
@@ -4270,16 +4288,19 @@
     const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
     const barePlace=!/\s/.test(text)&&/(?:대로|로|길|빌딩|타워|아파트|오피스텔|플라자|상가|시장|역|정류장|공원|체육관|경기장|구청|시청)$/.test(text);
     const possibleRegion=!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text);
-    if(primaryStartup&&!code&&!address&&normalizeSearchText(text).length>=2){
+    const storeNameSearch=primaryStartup&&!code&&!address&&normalizeSearchText(text).length>=2;
+    const showLocalNames=()=>{
+      if(!storeNameSearch)return false;
       const rows=rankLocalStoreNames(text,{exactOnly:barePlace||possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4)});
-      if(rows.length){
-        trace.mark('matching');
-        trace.count('localStoreNames',rows.length);
-        setSearchState(rows.length===1?"검색 결과 1건 · 매장을 선택해 주세요.":rows.length+"개 매장 · 선택해 주세요.");
-        renderResults(rows,{owner,trace,alwaysList:true});
-        return;
-      }
-    }
+      if(!rows.length)return false;
+      trace.mark('matching');
+      trace.count('localStoreNames',rows.length);
+      setSearchState(rows.length===1?"검색 결과 1건 · 매장을 선택해 주세요.":rows.length+"개 매장 · 선택해 주세요.");
+      renderResults(rows,{owner,trace,alwaysList:true});
+      return true;
+    };
+    if(showLocalNames())return;
+    const waitingForStartup=storeNameSearch&&!barePlace&&!startupStoreRowsReady()&&!dateReady;
     if(possibleRegion){
       trace.mark('regionIndexStart');
       const regions=await window.OpsmapAdministrativeRegions.match(text).catch(()=>[]);
@@ -4340,6 +4361,19 @@
         if(!active())return [];
         return candidates.filter(row=>!customerRegistry?.isRetired?.(row.customerCode)).slice(0,40);
       }});
+    }
+    if(waitingForStartup){
+      setSearchState('매장 목록 준비 중',true);
+      trace.mark('startupStoreWaitStart');
+      await waitForStartupStoreRows(signal);
+      trace.mark('startupStoreWaitEnd');
+      if(!active())return;
+      if(showLocalNames())return;
+      if(!startupStoreRowsReady()){
+        setSearchState('매장 목록을 아직 불러오지 못했습니다. 잠시 후 다시 검색해 주세요.');
+        trace.finish('unresolved');
+        return;
+      }
     }
     let evidenceError=null,stageAddressStatus='';
     const canPrepare=stageLookup&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&

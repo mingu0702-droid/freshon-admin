@@ -23,7 +23,7 @@ function declaration(name){
 }
 // Pick only A-owned declarations: B's interleaved temporary-pin functions remain
 // interface stubs here and are exercised by the independent full-browser QA.
-const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','rankLocalStoreNames','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
+const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','rankLocalStoreNames','startupStoreRowsReady','waitForStartupStoreRows','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
  'closeUnifiedSearchResults','invalidateUnifiedSearch','clearUnifiedSearch','selectUnifiedSearchStore','applyUnifiedSearchCoordinateGuard',
  'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','afterSearchPaint','startSearchTrace','search','searchPeriod'].map(declaration).join('\n');
 function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddress}={}){
@@ -672,4 +672,23 @@ test('local multiword and collapsed store names show selectable rows before prot
  assert.equal(f.selected.length,0);
  assert.equal(f.queries.length,0);
  assert.equal(f.fallback.length,0);
+});
+
+test('first search reuses the installed startup rows instead of calling customer search',async()=>{
+ const f=fixture({remote:async()=>assert.fail('startup lookup must not use customer search')});
+ const c=f.context;
+ const row=store('S991103','Waffle Geomam','Incheon');
+ const events=new EventTarget();
+ Object.assign(c,{primaryStartup:true,dateReady:false,clearTimeout,setTimeout});
+ c.window.addEventListener=events.addEventListener.bind(events);
+ c.window.removeEventListener=events.removeEventListener.bind(events);
+ c.window.OpsmapAdministrativeRegions={possible:()=>false};
+ vm.runInContext(declaration('executePeriodSearch'),c);
+ const pending=c.executePeriodSearch('Waffle Geomam',c.startSearchTrace(),0,new AbortController());
+ assert.equal(f.node('#results').buttons?.length??0,0);
+ c.generalRegistryRows.set(row.customerCode,row);
+ events.dispatchEvent(new Event('map-stores-replaced'));
+ await pending;
+ assert.equal(f.node('#results').buttons.length,1);
+ assert.equal(f.queries.length,0);
 });
