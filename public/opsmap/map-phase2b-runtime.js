@@ -499,11 +499,17 @@
     recentOperationsSelection={source:rows,latest:report.latest,rows:selected};
     return selected;
   }
-  function searchRegistrationState(row) {
-    if(!row?.customerCode||state.mode!=='BASE_60D'||!usesNightDispatchOperating()||
-        recentOperationsReport?.latest.has(row.customerCode))return '';
-    return recentOperationsState==='ready'&&recentOperationsReport?.complete&&!recentOperationsReport.staleWindow
-      ?'NO_DISPATCH':'UNCONFIRMED';
+  function allowsOperatingSearch(code, verifiedIndex=false) {
+    if(!primaryStartup||state.mode!=='BASE_60D')return true;
+    return recentOperationsReport?.latest?.has(code)===true||!recentOperationsReport?.complete&&verifiedIndex;
+  }
+
+  function applyOperatingSearchWindow(){
+    if(!primaryStartup||!recentOperationsReport?.complete)return;
+    recentSearches?.setOperatingStores(recentOperationsReport.latest);
+    searchIndex=pendingSearchIndex=null;
+    closeUnifiedSearchResults();
+    if(state.selected?.customerCode&&!allowsOperatingSearch(state.selected.customerCode))clearSelection({fast:true});
   }
   function currentOperationDetail(row) {
     if(usesNightDispatchOperating())return window.MapRecentOperations.nightDispatchDetail(recentOperationsReport,
@@ -538,17 +544,6 @@
   }
   function refreshRecentOperationDetail() {
     if (!usesRecentOperations() || !state.selected?.customerCode || state.selected.virtual) return;
-    const reference=searchRegistrationState(state.selected);
-    const panel=$('#detailRegistrationReference');
-    if(panel&&panel.dataset.referenceState!==reference){
-      panel.dataset.referenceState=reference;
-      panel.hidden=!reference;
-      panel.textContent=reference==='NO_DISPATCH'?'최근 90일 공식 확정배차 이력 없음 · 등록정보 참고':'최근 90일 공식 확정배차 이력 확인 필요 · 등록정보 참고';
-      $('#detailBaseVehicleLabel').textContent=reference?'등록 기준호차 (참고)':'기준호차';
-      $('#detailDeliveryDaysLabel').textContent=reference?'등록 배송요일 (참고)':'배송요일';
-      $('#detailDriverLabel').hidden=$('#detailDriver').hidden=!!reference;
-      syncStoreDeliveryWeekdays(state.selected);
-    }
     const date = $('#detailRecentOperationDate');
     const evidence = $('#detailRecentOperationEvidence');
     if (!date || !evidence) return;
@@ -603,6 +598,11 @@
         recentOperationsFlight = null;
         syncRecentOperationsUi();
         refreshRecentOperationDetail();
+        if(primaryStartup&&recentOperationsReport?.complete&&recentOperationsReport.version!==previous?.version){
+          applyOperatingSearchWindow();
+          window.dispatchEvent(new Event('map-operating-scope-changed'));
+          if(dateReady)void pollGeneralSnapshot();
+        }
         if(dateReady&&(recentOperationsReport!==previous||recentOperationsState!==previousState)){
           if(usesRecentOperations())void loadBaseMap();
           if(dispatchOnly){
@@ -815,7 +815,7 @@
       const dateWasReady=dateReady;
       try{
         let version;
-        const scopedRequest=primaryStartup&&!full&&(!known||customerRegistry?.operatingOnly());
+        const scopedRequest=primaryStartup;
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
           headers:{...(known&&{'X-Opsmap-Known-Startup':known}),...(scopedRequest&&{'X-Opsmap-Operating-Startup':'1'})},
@@ -830,7 +830,7 @@
         }else{
           const {snapshot,registry,fixed,operating}=reply.data||{};
           const scope=reply.meta?.scope;
-          if(scope!==undefined&&(!scopedRequest||scope!=='OPERATING'))throw Error('OPSMAP_STARTUP_SCOPE');
+          if(scopedRequest?scope!=='OPERATING':scope!==undefined)throw Error('OPSMAP_STARTUP_SCOPE');
           const report=scope==='OPERATING'?window.MapRecentOperations.readNightDispatchOperations(operating):null;
           if(!Array.isArray(snapshot?.rows)||!report&&!snapshot.rows.length||
               !/^[a-f0-9]{64}$/.test(snapshot.meta?.sourceGeneration||'')||
@@ -854,16 +854,22 @@
             ?{scope,dispatchVersion:report?.version,version:registry.version,generation:snapshot.meta.sourceGeneration,codes:new Set(registry.rows.map(row=>row.customerCode))}:null;
           if(report){
             recentOperationsReport=report;
+            applyOperatingSearchWindow();
             recentOperationsState='ready';
             recentOperationsNextRead=Date.now()+60000;
           }else if(primaryStartup&&!recentOperationsReport)refreshRecentOperations();
           latestSnapshotRows=snapshot.rows; snapshotMeta=snapshot.meta;
+          if(scopedRequest){
+            baseVehicleExtraCodes.clear();baseVehicleTransfers.clear();
+            storeDetailMemory.clear();storeDetailFlights.clear();
+            window.dispatchEvent(new Event('map-operating-scope-changed'));
+          }
           coordinateByCode.clear();
           for(const row of snapshot.rows) coordinateByCode.set(row.customerCode,row);
           snapshotRetryAfter=0;snapshotFailure=null;snapshotReadState='ready';
           state.latestDate=snapshotMeta.latestDate||latestDateFromRows(latestSnapshotRows);
           $('#selectedDate').max=localDate();
-          baseVehicles=MapPeriodUi.mergeBaseVehicles(baseVehicleMeta?.version===fixed.meta.version?baseVehicles:new Map(),rows);
+          baseVehicles=MapPeriodUi.mergeBaseVehicles(!scopedRequest&&baseVehicleMeta?.version===fixed.meta.version?baseVehicles:new Map(),rows);
           baseVehicleMeta=fixed.meta;baseVehicleStatus='READY';
           customerRegistrySource=reply.meta.source;
           customerRegistrySourceCheckedAt=customerRegistryCheckedAt=reply.meta.checkedAt;
@@ -1390,7 +1396,8 @@
     if (coordinateByCode.size||rosterCoordinateRequest) return;
     const owner=rosterCoordinateRequest={};
     void hybridUiReady.then(adapter=>adapter?.readGeneral({masterOnly:true})).then(payload=>payload||
-      fetchJson('/api/map-phase2b/preview/snapshot',{channel:'daily-coordinates',timeout:15000})).then(payload=>{
+      fetchJson('/api/map-phase2b/preview/snapshot',{channel:'daily-coordinates',timeout:15000,
+        ...(primaryStartup&&{headers:{'x-map-snapshot-purpose':'dated'}})})).then(payload=>{
       if (owner!==rosterCoordinateRequest||!rosterAuthorized||!Array.isArray(payload.data)||payload.meta?.complete===false) return;
       for (const row of payload.data) if (row.customerCode) coordinateByCode.set(String(row.customerCode),row);
       const saved=dailyRosters.get(state.selectedDate);
@@ -2850,7 +2857,7 @@
     const center=state.map.getCenter?.();
     const viewportKey=JSON.stringify([markerSourceVersion,markerLayoutVersion,state.mode,level,center?.getLat?.(),center?.getLng?.(),
       mapViewport.width,mapViewport.height,fit,assignmentMode,vehicleOverview,selectedVehicleStores,focusedStops,baseVehicleStatus,Boolean(options.numbered),
-      selectedCode,state.selected?.lat,state.selected?.lng,searchRegistrationState(state.selected),state.virtual?.temporaryKey,searchNeighborhood?.point?.temporaryKey,networkPlus,
+      selectedCode,state.selected?.lat,state.selected?.lng,state.virtual?.temporaryKey,searchNeighborhood?.point?.temporaryKey,networkPlus,
       searchNeighborhood?.center??state.centerFilter,navCodes]);
     if(options.fromIdle&&!fit&&lastMarkerViewport===viewportKey)return false;
     mapNode.classList.toggle('mapZoomFar',level>=9);
@@ -2858,7 +2865,7 @@
       MapViewPolicy.pinAssignment(row).kind!=='unverified';
     const allowSelectedExtra = (!usesRecentOperations() || recentOperationsSearchCode === selectedCode) &&
       (!networkPlus||isNetworkPlus(state.selected));
-    const selectedExtra=base&&selectedCode&&allowSelectedExtra&&!searchRegistrationState(state.selected)&&!byCode.has(selectedCode)&&Number.isFinite(state.selected.lat)&&Number.isFinite(state.selected.lng)?state.selected:null;
+    const selectedExtra=base&&selectedCode&&allowSelectedExtra&&allowsOperatingSearch(selectedCode,state.selected?.initialSearchRow===true)&&!byCode.has(selectedCode)&&Number.isFinite(state.selected.lat)&&Number.isFinite(state.selected.lng)?state.selected:null;
     const projection=state.map.getProjection();
     const projectedPins=new Map();
     const projectPin=row=>{
@@ -3270,9 +3277,8 @@
     if(!label||!value)return;
     const schedule=storeDeliveryWeekdays(row);
     const days=MapPeriodUi.formatDeliveryWeekdays(schedule?.days);
-    const reference=searchRegistrationState(row);
-    label.hidden=value.hidden=!days&&!reference;
-    value.textContent=days||(reference?(schedule?.status==='NO_DELIVERY'?'등록 배송요일 없음':'미확인'):'');
+    label.hidden=value.hidden=!days;
+    value.textContent=days;
     value.title=schedule?.stale?'이전 확인 배차표 기준':'';
     value.dataset.weekdayState=schedule?.status||'UNKNOWN';
   }
@@ -3327,7 +3333,7 @@
           return markerRow&&markerShowsDetail(markerRow);
         });
         let overlay;
-        if(!hasVisiblePin&&!searchRegistrationState(row)){
+        if(!hasVisiblePin&&allowsOperatingSearch(row.customerCode,row.initialSearchRow===true)){
           const pin=markerElement(row,null,'store');pin.classList.add('selected');
           overlay=searchSelectedOverlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),
             content:pin,clickable:true,xAnchor:.5,yAnchor:1,zIndex:40});
@@ -3359,9 +3365,9 @@
     if($("#detail").contains($("#staffAuxContent")))$("#detailSection").append($("#staffAuxContent"));
     $("#detail").innerHTML = `<div class="detailHead"><button id="detailClose" class="detailClose" aria-label="닫기">×</button><div class="code">${esc(row.customerCode || "신규 주소")}</div><div class="storeName">${esc(row.customerName || "선택 위치")}</div></div>
       <div class="detailBody">
-        <dl class="dotDetailFacts"><dt>담당 센터</dt><dd>${esc(detailCenter)}</dd><dt hidden>주소 권역</dt><dd id="detailAddressRegion" hidden>${esc(detailAddressRegion)}</dd><dt${routeMode?'':' id="detailBaseVehicleLabel"'}>${routeMode?"확정호차":"기준호차"}</dt><dd${routeMode?'':' id="detailBaseVehicle"'}>${esc(routeMode?vehicleLabel(vehicle)||'선택일 편성 없음':MapPeriodUi.baseVehicleLabel(row))}</dd><dt id="detailDeliveryDaysLabel"${weekdaysHidden}>배송요일</dt><dd id="detailDeliveryDaysValue"${weekdaysHidden} data-weekday-state="${schedule?.status||'UNKNOWN'}" title="${schedule?.stale?'이전 확인 배차표 기준':''}">${esc(deliveryDays)}</dd><dt id="detailDriverLabel">${esc(detailDriver.label)}</dt><dd id="detailDriver" title="${esc(detailDriver.title)}" data-source="${esc(detailDriver.source)}">${esc(detailDriver.text)}</dd><dt>주소</dt><dd><span id="detailBasicAddress" data-state="loading">${esc(row.address||'주소 확인 중…')}</span> <small id="detailAddressStatus"${row.address?'':' hidden'}>최신 주소 확인 중…</small></dd><dt id="detailAddressLabel" hidden>상세주소</dt><dd id="detailAddressValue" hidden></dd></dl>
+        <dl class="dotDetailFacts"><dt>담당 센터</dt><dd>${esc(detailCenter)}</dd><dt hidden>주소 권역</dt><dd id="detailAddressRegion" hidden>${esc(detailAddressRegion)}</dd><dt>${routeMode?"확정호차":"기준호차"}</dt><dd${routeMode?'':' id="detailBaseVehicle"'}>${esc(routeMode?vehicleLabel(vehicle)||'선택일 편성 없음':MapPeriodUi.baseVehicleLabel(row))}</dd><dt id="detailDeliveryDaysLabel"${weekdaysHidden}>배송요일</dt><dd id="detailDeliveryDaysValue"${weekdaysHidden} data-weekday-state="${schedule?.status||'UNKNOWN'}" title="${schedule?.stale?'이전 확인 배차표 기준':''}">${esc(deliveryDays)}</dd><dt id="detailDriverLabel">${esc(detailDriver.label)}</dt><dd id="detailDriver" title="${esc(detailDriver.title)}" data-source="${esc(detailDriver.source)}">${esc(detailDriver.text)}</dd><dt>주소</dt><dd><span id="detailBasicAddress" data-state="loading">${esc(row.address||'주소 확인 중…')}</span> <small id="detailAddressStatus"${row.address?'':' hidden'}>최신 주소 확인 중…</small></dd><dt id="detailAddressLabel" hidden>상세주소</dt><dd id="detailAddressValue" hidden></dd></dl>
 
-        ${usesRecentOperations()&&!row.virtual?'<p id="detailRegistrationReference" class="detailRegistrationReference" hidden></p><dl class="dotDetailFacts"><dt>최근 운영 확인일</dt><dd id="detailRecentOperationDate"></dd><dt>확인 근거</dt><dd id="detailRecentOperationEvidence"></dd></dl>':''}
+        ${usesRecentOperations()&&!row.virtual?'<dl class="dotDetailFacts"><dt>최근 운영 확인일</dt><dd id="detailRecentOperationDate"></dd><dt>확인 근거</dt><dd id="detailRecentOperationEvidence"></dd></dl>':''}
         ${navigationPointActions(row)}
         ${!routeMode&&state.virtual?temporaryDistanceActions():''}
         <div class="staffActions"><button id="staffNotes" aria-expanded="false" aria-controls="staffAuxContent">출입배송정보 ▸</button><button id="staffHistory" aria-expanded="false" aria-controls="staffAuxContent">최근 배송기사이력 ▸</button></div>
@@ -3429,7 +3435,8 @@
     const started=performance.now();
     const params=new URLSearchParams({view:'store',customerCode:row.customerCode,date});
     if(refresh)params.set('refresh','1');
-    const request=fetchJson('/api/map-phase2b/private/customer-detail?'+params,{channel:'store-detail:'+key,timeout:17000})
+    const request=fetchJson('/api/map-phase2b/private/customer-detail?'+params,{channel:'store-detail:'+key,timeout:17000,
+      ...(primaryStartup&&state.mode==='DATE_ROUTE'&&{headers:{'x-map-detail-purpose':'dated'}})})
       .then(payload=>{
         if(document.body.dataset.mapStaffState==='authenticated'&&storeDetailFlights.get(key)===request&&
             Phase2bUi.storeDetailMatches(payload.data,row.customerCode,date)){
@@ -3657,7 +3664,8 @@
   function searchIndexCurrent(index) {
     return index?.period===periodRows&&index.snapshot===latestSnapshotRows&&
       index.registryVersion===customerRegistry?.currentVersion()&&index.generation===snapshotMeta?.sourceGeneration&&
-      index.registration===(stageRegistrationOnly()?generalRegistryRows:null);
+      index.registration===(stageRegistrationOnly()?generalRegistryRows:null)&&
+      index.operating===(primaryStartup?recentOperationsReport?.version:undefined);
   }
 
   function* buildSearchIndex(identity) {
@@ -3673,7 +3681,7 @@
     for(const source of sources)for(const value of source){
       if(++rowsProcessed%64===0)yield;
       const code=String(value.customerCode||value.code||value.id||'').trim();
-      if(!/^[A-Z]\d{3,}$/.test(code))continue;
+      if(!/^[A-Z]\d{3,}$/.test(code)||!allowsOperatingSearch(code))continue;
       const addresses=storeSearchAddresses(value);
       const primaryAddress=addressKey(addresses[0]);
       let entry=records.get(code);
@@ -3696,7 +3704,8 @@
   function searchIndexWork() {
     if(searchIndexCurrent(pendingSearchIndex))return pendingSearchIndex;
     const identity={period:periodRows,snapshot:latestSnapshotRows,registryVersion:customerRegistry?.currentVersion(),
-      generation:snapshotMeta?.sourceGeneration,registration:stageRegistrationOnly()?generalRegistryRows:null};
+      generation:snapshotMeta?.sourceGeneration,registration:stageRegistrationOnly()?generalRegistryRows:null,
+      operating:primaryStartup?recentOperationsReport?.version:undefined};
     return pendingSearchIndex={...identity,iterator:buildSearchIndex(identity),scheduled:false};
   }
 
@@ -3742,7 +3751,7 @@
   }
 
   function currentSearchStore(code,fallback) {
-    if(state.mode==='BASE_60D'&&customerRegistry?.isRetired?.(code))return null;
+    if(!allowsOperatingSearch(code)||state.mode==='BASE_60D'&&customerRegistry?.isRetired?.(code))return null;
     return generalRegistryRows.get(code)||(state.mode==='BASE_60D'?storesByCode.get(code):null)||fallback||coordinateByCode.get(code);
   }
 
@@ -3773,7 +3782,7 @@
     });
     if(data?.version!==version||customerRegistry.currentVersion()!==version||
        !Array.isArray(data.groups)||data.groups.length!==groups.length)throw Error('TARGETED_REGISTRY_UNAVAILABLE');
-    return data.groups.map(group=>({complete:group.complete===true,rows:group.rows.map(targetedSearchRow)}));
+    return data.groups.map(group=>({complete:group.complete===true,rows:group.rows.filter(row=>allowsOperatingSearch(row.customerCode)).map(targetedSearchRow)}));
   }
 
   function clearSearchSelectedOverlay(){
@@ -3783,6 +3792,7 @@
   function rankSearchRows(query) {
     const rank = rankSearchRow(query), matches=[];
     for(const entry of getSearchIndex().records.values()){
+      if(!allowsOperatingSearch(entry.row.customerCode))continue;
       const priority=rank(entry.row,entry);
       if(priority<99)matches.push({row:entry.row,priority});
     }
@@ -3793,7 +3803,7 @@
     const rank=rankSearchRow(text), matches=new Map();
     function consider(row,entry){
       const code=row.customerCode;
-      if(!/^[A-Z]\d{3,}$/.test(code??'')||matches.has(code)||customerRegistry?.isRetired?.(code))return;
+      if(!/^[A-Z]\d{3,}$/.test(code??'')||!allowsOperatingSearch(code,row.initialSearchRow===true)||matches.has(code)||customerRegistry?.isRetired?.(code))return;
       const priority=rank(row,entry??{addresses:[]});
       if(priority<=(exactOnly?1:4))matches.set(code,{row,priority});
     }
@@ -3902,7 +3912,7 @@
 
   function selectUnifiedSearchStore(value,{owner=state.searchRequestId,trace}={}) {
     if(owner!==state.searchRequestId || !/^[A-Z]\d{3,}$/.test(String(value?.customerCode||'')) ||
-      customerRegistry?.isRetired?.(value.customerCode))return false;
+      !allowsOperatingSearch(value.customerCode,value.initialSearchRow===true)||customerRegistry?.isRetired?.(value.customerCode))return false;
     const row=normalizeApiStore(value);
     window.MapManualPins?.apply(row);
     if(value.addressChanged===true || value.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED' || value.coordinateStatus==='CONFLICT'){
@@ -3915,7 +3925,7 @@
     if (usesRecentOperations()) recentOperationsSearchCode = row.customerCode;
     unifiedSelectionActive=true;
     try{selectStore(row,null,true,false,trace);}finally{unifiedSelectionActive=false;}
-    if(trace?.addressLookup&&state.mode==='BASE_60D')showMatchedAddressLocation(row);
+    if(trace?.addressLookup&&state.mode==='BASE_60D')showAddressRadius(row);
     if(row.initialSearchRow&&row.lat===null){
       $('#mapStatusSub').textContent='매장 상세 확인 · 지도 자료를 불러오고 있습니다.';
       setSearchState('매장 선택 · 지도 자료 준비 중');
@@ -3929,7 +3939,7 @@
       &&base.baseVehicleVersion===baseVehicleMeta.version&&base.baseVehicleCheckedAt===baseVehicleMeta.checkedAt)return true;
     afterSearchPaint(()=>{if(selectedOwner!==state.searchRequestId)return;void loadBaseVehicles([row.customerCode]).then(()=>{
       if(selectedOwner===state.searchRequestId && state.selected?.customerCode===row.customerCode){
-        if(trace?.addressLookup)showMatchedAddressLocation(state.selected);
+        if(trace?.addressLookup)showAddressRadius(state.selected);
         refreshSelectedDriverContact();
       }
     });});
@@ -3947,6 +3957,7 @@
   }
 
   function renderResults(rows,{owner=state.searchRequestId,trace,alwaysList=false}={}) {
+    rows=rows.filter(row=>allowsOperatingSearch(row.customerCode,row.initialSearchRow===true));
     if(owner!==state.searchRequestId)return;
     closeUnifiedSearchResults();
     if(rows.length===1&&!alwaysList){selectUnifiedSearchStore(rows[0],{owner,trace});return;}
@@ -4408,6 +4419,7 @@
     const lookupText=address?(NewAreaRequests.addressQuery(text,Phase2bUi.addressVariants)||Phase2bUi.addressLookupText(text)):text;
     const stageLookup=address&&stageAddressBatchEnabled();
     const showMatches=rows=>{
+      rows=rows.filter(row=>allowsOperatingSearch(row.customerCode,row.initialSearchRow===true));
       if(!rows.length)return false;
       setSearchState(rows.length===1?'검색 결과 1건':`${rows.length}개 매장 · 선택해 주세요.`);
       renderResults(rows,{owner,trace});
@@ -4572,7 +4584,7 @@
       if(generation===null&&external==='resolve'&&evidence?.registeredMatch?.complete===true&&
           (!customerRegistry?.currentVersion()||customerRegistry.currentVersion()===evidence.registeredMatch.version)&&
           Array.isArray(evidence.registeredMatch.rows)){
-        const known=new Map([...stored,...evidence.registeredMatch.rows.map(targetedSearchRow)].map(row=>[row.customerCode,row]));
+        const known=new Map([...stored,...evidence.registeredMatch.rows.map(row=>({...targetedSearchRow(row),initialSearchRow:!recentOperationsReport?.complete}))].map(row=>[row.customerCode,row]));
         stored=codes.flatMap(code=>known.has(code)?[known.get(code)]:[]);
       }
       if(codes.length&&customerRegistry?.operatingOnly()&&stored.length!==codes.length){
@@ -4649,7 +4661,7 @@
     // The staff-only server can match a private address without returning it.
     // Do not re-filter that trusted match by the redacted public address field.
     for(const value of remote){
-      if(!/^[A-Z]\d{3,}$/.test(String(value?.customerCode||''))||customerRegistry?.isRetired?.(value.customerCode))continue;
+      if(!/^[A-Z]\d{3,}$/.test(String(value?.customerCode||''))||!allowsOperatingSearch(value.customerCode)||customerRegistry?.isRetired?.(value.customerCode))continue;
       const row=normalizeApiStore({...matched.get(value.customerCode),...value});
       matched.set(row.customerCode,row);
     }
@@ -4727,7 +4739,7 @@
     if(scoped){
       try {
         const group=suppliedMatch
-          ?{complete:registeredMatch.complete===true,rows:registeredMatch.rows.map(targetedSearchRow)}
+          ?{complete:registeredMatch.complete===true,rows:registeredMatch.rows.map(row=>({...targetedSearchRow(row),initialSearchRow:!recentOperationsReport?.complete}))}
           :(await lookupTargetedCustomers([[point.roadAddress,point.jibunAddress].filter(Boolean)],unifiedSearchController?.signal))[0];
         if(!active())return;
         if(!group.complete){setSearchState('같은 주소의 매장 후보가 많습니다 · 상세 주소를 입력해 주세요.');return;}
@@ -4740,7 +4752,7 @@
     }
     const proof=keys.length?verifiedSearchRegistry():null;
     const registration=generalRegistryRows;
-    const matches=scoped?targeted:proof?registeredProviderStores(keys,proof):[];
+    const matches=(scoped?targeted:proof?registeredProviderStores(keys,proof):[]).filter(row=>allowsOperatingSearch(row.customerCode,suppliedMatch));
     const select=row=>{
       if(!active())return;
       if(scoped?customerRegistry?.currentVersion()&&customerRegistry.currentVersion()!==scopeVersion:
@@ -4908,9 +4920,10 @@
     return official;
   }
 
-  function ensureTemporarySearchPin(row) {
+  function showVirtual(row, trace) {
     const lat=numberOrNull(row?.lat),lng=numberOrNull(row?.lng);
-    if(!state.map||lat===null||lng===null||lat<33||lat>39.5||lng<124||lng>132)return null;
+    if(!state.map||lat===null||lng===null||lat<33||lat>39.5||lng<124||lng>132){setSearchState('지도와 위치 좌표를 확인해 주세요.');return;}
+    cancelAddressLookup();closeUnifiedSearchResults();
     const key=JSON.stringify([lat,lng,Phase2bUi.addressLookupText(row.address),...(row.administrativeArea?[row.administrativeArea]:[])]);
     let entry=temporaryPins.get(key);
     if(!entry){
@@ -4961,21 +4974,6 @@
         entry.point.batchComparisonCode=row.batchComparisonCode;
       }
     }
-    return entry;
-  }
-
-  function showMatchedAddressLocation(row) {
-    if(!searchRegistrationState(row)){showAddressRadius(row);return;}
-    const entry=ensureTemporarySearchPin({address:row.address,lat:row.lat,lng:row.lng,coordinateSource:row.coordinateSource});
-    if(!entry)return;
-    showAddressRadius(entry.point);
-    scheduleTemporaryRemoveButtons();
-  }
-
-  function showVirtual(row, trace) {
-    const entry=ensureTemporarySearchPin(row);
-    if(!entry){setSearchState('지도와 위치 좌표를 확인해 주세요.');return;}
-    cancelAddressLookup();closeUnifiedSearchResults();
     trace?.mark('pin');
     openTemporaryPin(entry.point,{focus:true,trace});
   }
@@ -7692,7 +7690,21 @@
     void task.catch(error=>{
       if(!isSilentRequestError(error)&&owner===state.searchRequestId)setSearchState('검색 위치를 복원하지 못했습니다 · 다시 검색해 주세요.');
     });
-  });
+  },{operatingOnly:primaryStartup});
+  if(primaryStartup&&window.indexedDB?.databases){
+    void window.indexedDB.databases().then(databases=>{
+      if(!databases.some(database=>database.name==='freshon-public-days-v2'))return;
+      const request=window.indexedDB.open('freshon-public-days-v2');
+      request.onupgradeneeded=()=>request.transaction.abort();
+      request.onsuccess=()=>{
+        const db=request.result;
+        if(!db.objectStoreNames.contains('state')){db.close();return;}
+        const tx=db.transaction('state','readwrite');
+        tx.objectStore('state').delete('general');
+        tx.oncomplete=tx.onabort=()=>db.close();
+      };
+    }).catch(()=>{});
+  }
   // Local design shell uses the same controllers; it cannot authorize API calls.
   window.MapUiLocalBridge={
     state,

@@ -15,7 +15,7 @@ function startupIdentity(compressed, byteLength) {
   return () => decoding ??= unzip(compressed,{maxOutputLength:byteLength}).finally(()=>{decoding=null;});
 }
 
-export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses, readOperating}) {
+export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses, readOperating, projectOperatingInputs}) {
   const full = {}, operating = {};
   let preparedAddresses, operatingInputs, indexPending, indexSaved;
   function readOperatingInputs() {
@@ -25,7 +25,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   function readSearchIndex() {
     if (!readOperating) return null;
     indexPending ??= (async()=>{
-      const [national,report]=await readOperatingInputs();
+      const [sourceRegistry,report]=await readOperatingInputs();
+      const national=projectOperatingInputs?(await projectOperatingInputs({registry:sourceRegistry},report)).registry:sourceRegistry;
       if (!digest(national?.ref?.version)||!Number.isFinite(Date.parse(national.ref.checkedAt))||
           !national.rows?.length||national.rows.length!==national.ref.count||national.rows.length>maxRows||
           report?.ok!==true||report.complete!==true||report.verifiedScopes!==270||
@@ -53,9 +54,12 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     return indexPending;
   }
   async function build(cache, operatingOnly) {
-    const [snapshot,[national,report]] = await Promise.all([
+    const [sourceSnapshot,[sourceRegistry,report]] = await Promise.all([
       readSnapshot(),operatingOnly ? readOperatingInputs() : Promise.all([readRegistry(),null])
     ]);
+    const {snapshot,registry:national}=operatingOnly&&projectOperatingInputs
+      ?await projectOperatingInputs({snapshot:sourceSnapshot,registry:sourceRegistry},report)
+      :{snapshot:sourceSnapshot,registry:sourceRegistry};
     const saved = cache.saved;
     if (!digest(snapshot?.sourceGeneration) || !snapshot.rows?.length ||
         !digest(national?.ref?.version) || !Number.isFinite(Date.parse(national.ref.checkedAt)) ||
@@ -155,7 +159,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   async function read(operatingOnly = false) {
     if (operatingOnly && readOperating) {
       const scoped = await readScope(operating, true).catch(() => null);
-      return scoped ?? operating.saved ?? null;
+      return scoped ?? (projectOperatingInputs ? null : operating.saved ?? null);
     }
     return readScope(full, false);
   }
@@ -163,7 +167,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   return read;
 }
 
-export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false}) {
+export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false,operatingOnly=false}) {
   if(searchIndex)app.get('/api/map-phase2b/private/store-name-index',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
     if(Object.keys(req.query).length)return res.status(400).end();
@@ -188,7 +192,7 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
     let result, identity;
     try {
       if (!Object.keys(req.query).length) {
-        const operating=req.get('X-Opsmap-Operating-Startup')==='1';
+        const operating=operatingOnly||req.get('X-Opsmap-Operating-Startup')==='1';
         result=await read(operating);
       }
       if (result && !acceptsGzip && known!==result.version) identity=await result.identity();

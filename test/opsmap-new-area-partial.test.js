@@ -128,7 +128,7 @@ test('logistics finds an exact operating address without a verified pin, but hol
   const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true});
   const store={customerCode:'S271884',customerName:'등록 매장',address:'대전 서구 사마7길 5 (도마동)',
     coordinateStatus:'MISSING',raw:{nationalRegistry:true,centerGroup:'osan'},staffRegistrationOnly:true};
-  const operating={latest:new Map([[store.customerCode,'2026-12-03']])};
+  const operating={complete:true,latest:new Map([[store.customerCode,'2026-12-03']])};
   f.setup([store]);f.generation('a'.repeat(64));f.publishNationwide([store],'a'.repeat(64));f.operating(operating);
   const query={address:'대전광역시 서구 사마7길 5'};
   assert.equal(f.logisticsExactMatch(query).customerCode,store.customerCode);
@@ -138,6 +138,8 @@ test('logistics finds an exact operating address without a verified pin, but hol
   assert.equal(f.logisticsExactMatch({address:'대전 동구 사마7길 5'}),null);
   const sameBuilding={...store,customerCode:'S271885'};
   f.publishNationwide([store,sameBuilding],'b'.repeat(64));
+  assert.equal(f.logisticsExactMatch(query).customerCode,store.customerCode);
+  f.operating({...operating,version:'b'.repeat(64),latest:new Map([...operating.latest,[sameBuilding.customerCode,'2026-12-03']])});
   assert.equal(f.logisticsExactMatch(query).conflict,true);
   f.publishNationwide([{...store,addressChanged:true}],'c'.repeat(64));
   assert.equal(f.logisticsExactMatch(query).conflict,true);

@@ -273,7 +273,7 @@ export function targetedRegisteredCustomers(request,registry,snapshot,version,{s
  return {version,groups};
 }
 
-export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry}){
+export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry,operatingOnly=false}){
  const targetedStaff=(req,res,next)=>res.locals.staffReadResponseGuard===true?next():requireStaff(req,res,next);
  if(readKeywordRegistry)app.post('/api/map-phase2b/private/customer-search/targeted',targetedStaff,
   express.json({limit:'128kb'}),async(req,res)=>{
@@ -305,6 +305,22 @@ export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,search
     if(!scope.canRespond())return;
     return await requireStaff(req,res,()=>scope.canRespond()&&(result?
       res.json({ok:true,data:result}):res.status(409).json({error:'KEYWORD_REGISTRY_UNAVAILABLE'})));
+   }
+   if(operatingOnly){
+     const {registry,snapshot}=await readKeywordRegistry();
+     const version=registry?.ref?.version;
+     const direct=targetedRegisteredCustomers({groups:[[query]]},registry,snapshot,version);
+     if(!direct)throw Error('SEARCH_OPERATING_SCOPE_UNAVAILABLE');
+     const group=direct.groups[0];
+     if(!group.rows.length&&!exactAddressKey(query)&&!code(query.toUpperCase())){
+       const keyword=verifiedKeywordCustomerCodes(query,registry,snapshot,version);
+       if(keyword?.customerCodes.length){
+         const hits=targetedRegisteredCustomers({groups:keyword.customerCodes.map(customerCode=>[customerCode])},registry,snapshot,version);
+         if(hits)group.rows=hits.groups.flatMap(match=>match.rows);
+       }
+     }
+     return await requireStaff(req,res,()=>scope.canRespond()&&res.json({ok:true,data:group.rows,
+       meta:{source:'OPERATING_REGISTRY',customerMatchVerified:group.complete,complete:group.complete}}));
    }
    const snapshot=await readSnapshot();
    const fromPreserved=allowPreservedBatch&&req.get('x-map-search-scope')==='new-area'&&snapshot?.source==='STAGE_VERIFIED_REGISTRY'&&Array.isArray(snapshot.rows);

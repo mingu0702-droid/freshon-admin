@@ -6,6 +6,8 @@ import vm from 'node:vm';
 import {gunzipSync} from 'node:zlib';
 import express from 'express';
 import {createMapStartupReader,mountMapStartup} from '../src/opsmapMapStartup.js';
+import {createOperatingMapScope} from '../src/opsmapOperatingMapScope.js';
+import {mountPrivateCustomerSearch,resolvePreservedAddressBatch} from '../src/privateCustomerSearch.js';
 
 const checkedAt='2026-11-25T01:00:00Z';
 const sha=value=>createHash('sha256').update(value).digest('hex');
@@ -60,6 +62,52 @@ test('a full-size startup response is compressed once, reuses source versions an
   assert.notEqual((await read()).version,first.version);
   t.diagnostic(JSON.stringify({firstMs,rawBytes:identity.length,gzipBytes:first.compressed.length,
     maxRssMiB:Math.round(process.resourceUsage().maxRSS/1024)}));
+});
+
+test('operating publications and registration searches share the cohort on expiry and reentry',async()=>{
+  const registry={ref:{version,count:2,checkedAt},lastSuccessAt:checkedAt,rows:[registryRow(0),registryRow(1)]};
+  const snapshot={...base,rows:registry.rows.map(row=>({...row,address:row.basicAddress}))};
+  const fixed=()=>({ok:true,meta:fixedMeta(2),data:[fixedRow(0),fixedRow(1)],transferVersion:sha('fixed')});
+  const reportFor=index=>({ok:true,complete:true,verifiedScopes:270,version:sha('dispatch'+index),
+    startDate:'2026-09-12',endDate:'2026-12-10',rows:[[customerCode(index),'2026-12-10']]});
+  let report=reportFor(0);
+  const readOperating=()=>report,scopeFor=createOperatingMapScope(readOperating);
+  const projectOperatingInputs=async({snapshot,registry},report)=>{
+    const scope=await scopeFor(report);
+    return {snapshot:scope.snapshot(snapshot),registry:scope.registry(registry)};
+  };
+  const read=createMapStartupReader({readSnapshot:()=>snapshot,readRegistry:()=>registry,readFixed:fixed,readOperating,
+    projectSnapshot:value=>value.rows,snapshotMeta:value=>({sourceGeneration:value.sourceGeneration}),projectOperatingInputs});
+  const app=express(),requireStaff=(_req,_res,next)=>next();
+  mountMapStartup(app,{requireStaff,read,operatingOnly:true,searchIndex:true});
+  mountPrivateCustomerSearch({app,requireStaff,operatingOnly:true,readKeywordRegistry:()=>projectOperatingInputs({snapshot,registry},report)});
+  const server=app.listen(0,'127.0.0.1');
+  try{
+    if(!server.listening)await new Promise(resolve=>server.once('listening',resolve));
+    const root='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/';
+    const load=()=>fetch(root+'map-startup').then(r=>r.json());
+    const search=query=>fetch(root+'customer-search',{headers:{'x-map-customer-query':encodeURIComponent(query)}}).then(r=>r.json());
+    const names=()=>fetch(root+'store-name-index').then(r=>r.json());
+    const first=await load();
+    assert.equal(first.meta.scope,'OPERATING');
+    for(const rows of [first.data.snapshot.rows,first.data.registry.rows,first.data.fixed.rows])
+      assert.deepEqual(rows.map(row=>row.customerCode),[customerCode(0)]);
+    assert.deepEqual((await names()).rows.map(row=>row[0]),[customerCode(0)]);
+    assert.deepEqual((await search(customerCode(1))).data,[]);
+    assert.deepEqual((await search(registry.rows[1].basicAddress)).data,[]);
+    const inputs=await projectOperatingInputs({snapshot,registry},report);
+    const result=resolvePreservedAddressBatch([[registry.rows[1].basicAddress]],inputs.snapshot,
+      {lookup:()=>({kind:'EXACT',points:[[37.5,127]]})},{includeCustomers:true,master:inputs.registry});
+    assert.notEqual(result[0].status,'STORED');
+    assert.equal(result[0].customerCodes?.length||0,0);
+    report=reportFor(1);
+    const next=await load();
+    assert.notEqual(next.meta.registryVersion,first.meta.registryVersion);
+    assert.deepEqual(next.data.registry.rows.map(row=>row.customerCode),[customerCode(1)]);
+    assert.deepEqual((await search(customerCode(0))).data,[]);
+    assert.equal((await search(customerCode(1))).data[0]?.customerCode,customerCode(1));
+    assert.equal(snapshot.rows.length,2);assert.equal(registry.rows.length,2);
+  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 
 test('the response is protected before loading, after loading, and when the version matches',async()=>{

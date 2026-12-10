@@ -128,12 +128,12 @@
       const scoped = scope === 'OPERATING';
       const page = await validate(payload, null, true, operatingOnly && !scoped);
       if (!authenticated() || !isCurrent() || owner !== epoch || signal.aborted) throw cancelled();
-      if (page.scope !== scope || scoped && complete || page.mode !== 'FULL' || !page.complete || page.nextCursor || !hash(page.version) ||
+      if (page.scope !== scope || scoped && complete && page.version===version || page.mode !== 'FULL' || !page.complete || page.nextCursor || !hash(page.version) ||
           !page.rows.length || page.rows.length !== page.total || page.rows.some(row=>row.nationalRegistry!==true))
         throw failure('CUSTOMER_REGISTRY_PAGE_INVALID');
       if (scoped || page.version !== version || operatingOnly && !scoped) {
-        if (scoped) records.clear();
-        generationNewCodes = new Set(sourceInitialized && !operatingOnly ? page.rows.filter(row=>row.lifecycle==='ACTIVE'&&!records.has(row.customerCode)).map(row=>row.customerCode) : []);
+        if(scoped){records.clear();locationScopes.clear();liveNewCodes.clear();}
+        generationNewCodes = new Set(!scoped && sourceInitialized && !operatingOnly ? page.rows.filter(row=>row.lifecycle==='ACTIVE'&&!records.has(row.customerCode)).map(row=>row.customerCode) : []);
         for (const customerCode of generationNewCodes) liveNewCodes.add(customerCode);
         for (const row of page.rows) records.set(row.customerCode,row);
       }

@@ -75,11 +75,13 @@
     return terms;
   }
 
-  function mount(section, runSearch) {
+  function mount(section, runSearch, {operatingOnly=false}={}) {
     if (!section) return null;
     const list = section.querySelector('ul');
     const clear = section.querySelector('[data-recent-search-clear]');
-    let storage, terms = [];
+    let storage, terms = [], operatingStores=null;
+    const allowed=entry=>!operatingOnly||entry.selection&&
+      (entry.selection.type!=='store'||operatingStores?.has(entry.selection.customerCode));
     try {
       storage = window.localStorage;
       const stored = storage.getItem(storageKey);
@@ -89,8 +91,9 @@
     }
 
     function render() {
-      section.hidden = !terms.length;
-      const rows = terms.map(({term, label, selection}, index) => {
+      const visible=terms.flatMap((entry,index)=>allowed(entry)?[{...entry,index}]:[]);
+      section.hidden = !visible.length;
+      const rows = visible.map(({term, label, selection, index}) => {
         const row = document.createElement('li');
         const run = document.createElement('button');
         const remove = document.createElement('button');
@@ -132,15 +135,21 @@
       if (!storage || event.storageArea !== storage || (event.key !== storageKey && event.key !== null)) return;
       try { terms = (event.newValue?.length || 0) <= 20000 ? uniqueTerms(JSON.parse(event.newValue || '[]')) : []; }
       catch { terms = []; }
-      render();
+      if(operatingStores&&terms.some(entry=>!allowed(entry)))save(terms.filter(allowed));
+      else render();
     });
     render();
     return {
+      setOperatingStores(codes){
+        operatingStores=codes;
+        if(terms.some(entry=>!allowed(entry)))save(terms.filter(allowed));
+        else render();
+      },
       record(value, point, displayName) {
         const term = searchTerm(value);
         const label = searchTerm(displayName);
         const selected = selection({...point,label});
-        if (!term || !label || !selected) return;
+        if (!term || !label || !selected||!allowed({selection:selected})) return;
         const entry = {term, label, selection: selected};
         if (JSON.stringify(entry) === JSON.stringify(terms[0])) return;
         save(uniqueTerms([entry, ...terms]));
