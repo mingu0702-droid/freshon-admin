@@ -308,7 +308,9 @@
     for(const flight of flights.values())flight.controller.abort();
     flights.clear();
   }
-  root.addEventListener?.('map-staff-signed-out',()=>{resetStageAddress();temporary.clear();});
+  const clearSearchCaches=()=>{resetStageAddress();temporary.clear();};
+  root.addEventListener?.('map-staff-signed-out',clearSearchCaches);
+  root.addEventListener?.('map-operating-scope-changed',clearSearchCaches);
   root.NewAreaRequests = { lookup, message, parseAreaInput, addressQuery, addressQueries, batchAddressQueries, addressFailureHint, stopsExternal, outcome, singleStoredLocation,
     addressProviderUnavailable, storedAddressConflict, storedAddressUnavailable, createBatchAddressLookup, stageAddress, cachedStageAddress, stageStoredAddressCache, rememberTemporary, forgetTemporary, temporaryPoint:query=>temporary.get(addressKey(query)) };
 })(typeof window === 'object' ? window : globalThis);

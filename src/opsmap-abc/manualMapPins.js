@@ -50,8 +50,8 @@ export function createManualMapPins({env=process.env,appRoot,readCustomer,readCu
   return {customerCode:code,customerName:customer.customerName,originalAddress:customer.address,correctedSearchAddress:prepared.query&&prepared.queryHash!==customer.originalAddressHash?prepared.query:null,originalAddressHash:customer.originalAddressHash,sourceVersion:customer.sourceDriveVersion||null,revision:record?.revision||0,
    current:record?.current||null,addressChanged:Boolean(record?.current&&record.current.originalAddressHash!==customer.originalAddressHash),previousCoordinate:previousPoint(code),history:(record?.history||[]).slice(-20).reverse(),canWrite:canWrite(),actorLabel:'공유계정 수정',addressRegion:customer.addressRegion||null};
  });}
- async function projection(){if(!configured||!store)return [];return store.transaction(async state=>{
-  const rows=[];for(const [code,r]of Object.entries(container(state).customers)){verify(r,code);if(!r.current)continue;const customer=await source(code),matched=r.current.originalAddressHash===customer.originalAddressHash;
+ async function projection(isOperatingCode){if(!configured||!store)return [];return store.transaction(async state=>{
+  const rows=[];for(const [code,r]of Object.entries(container(state).customers)){if(isOperatingCode&&!isOperatingCode(code))continue;verify(r,code);if(!r.current)continue;const customer=await source(code),matched=r.current.originalAddressHash===customer.originalAddressHash;
    rows.push({customerCode:code,revision:r.revision,originalAddressHash:r.current.originalAddressHash,currentAddressHash:customer.originalAddressHash,
     coordinateSource:'MANUAL_PIN',coordinateAccuracy:verificationAccuracy[r.current.verificationKind]||'MANUAL',coordinateEvidence:r.current.verificationKind||'MANUAL_CONFIRMATION',
     resolutionStatus:matched?'MANUAL_CONFIRMED':'ADDRESS_CHANGED_REVIEW_REQUIRED',latitude:matched?r.current.latitude:null,longitude:matched?r.current.longitude:null,updatedAt:r.current.updatedAt});}
@@ -94,14 +94,15 @@ export function createManualMapPins({env=process.env,appRoot,readCustomer,readCu
   });
  }
  const csrf=key=>crypto.createHmac('sha256',env.MAP_STAFF_SESSION_SECRET||'').update('manual-map-pin:'+key).digest('hex');
- return {selected,projection,mutate,canWrite,configured,lookupSavedSearch,mount({app,requireStaff,requireStageRead,isSessionCurrent}){
+ return {selected,projection,mutate,canWrite,configured,lookupSavedSearch,mount({app,requireStaff,requireStageRead,isSessionCurrent,readOperatingScope}){
   if(typeof requireStaff!=='function'||typeof isSessionCurrent!=='function')throw Error('EXISTING_STAFF_AUTH_REQUIRED');
   const base='/api/map-phase2b/private/manual-pins';
   const noStore=(_q,r,next)=>{r.set('Cache-Control','private, no-store');next();};
   const wrap=fn=>async(q,r)=>{try{await fn(q,r);}catch(e){r.status(e.status||503).json({ok:false,error:/^MANUAL_PIN_[A-Z_]+$/.test(e.code||'')?e.code:'MANUAL_PIN_STORAGE_UNAVAILABLE'});}};
   app.get(base+'/projection',noStore,(q,r,next)=>(r.locals.staffReadResponseGuard&&requireStageRead||requireStaff)(q,r,next),
    wrap(async(q,r)=>{
-    const data=await projection();
+    const scope=await readOperatingScope?.();
+    const data=await projection(scope?.has);
     const respond=()=>r.json({ok:true,data});
     return r.locals.staffReadResponseGuard?respond():requireStaff(q,r,respond);
    }));
