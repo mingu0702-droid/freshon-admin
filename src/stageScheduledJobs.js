@@ -21,7 +21,7 @@ const fixedCustomerIncidentDate='2026-12-09';
 const registryStorageIncidentDate='2026-12-10';
 const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
   'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
-  'NATIONAL_REGISTRY_STORAGE_OBJECT',
+  'NATIONAL_REGISTRY_STORAGE_OBJECT','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE';
@@ -37,6 +37,8 @@ const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
 const error=code=>Object.assign(Error(code),{code});
 const inRegistryStorageRecoveryWindow=(date,at)=>date===registryStorageIncidentDate&&
   at>=Date.parse(date+'T22:00:00+09:00')&&at<Date.parse(date+'T23:55:00+09:00');
+export const isNationalRegistryLateSourceRetry=(date,at,reason)=>inRegistryStorageRecoveryWindow(date,at)&&
+  reason==='NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED';
 
 // The existing hourly tick may arrive before 21:10. Its signed receipt can
 // queue the due time, but cannot change either the next date or the window.
@@ -263,7 +265,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         (!job.checkpointRecoveryAt&&['INTERRUPTED','FAILED'].includes(job.state)&&checkpointOnlyFailures.has(job.error)||
          job.checkpointRecoveryAt&&!job.checkpointVerificationAt&&job.state==='SOURCE_UNAVAILABLE'&&!job.error));
     const storageRecovery=!night&&namespace==='primary-jobs'&&inRegistryStorageRecoveryWindow(date,now())&&
-      national?.state==='FAILED'&&national.attempts===1&&national.error==='NATIONAL_REGISTRY_STORAGE_OBJECT'&&
+      national?.state==='FAILED'&&
+      (national.attempts===1&&national.error==='NATIONAL_REGISTRY_STORAGE_OBJECT'||
+       national.attempts===2&&isNationalRegistryLateSourceRetry(date,now(),national.error))&&
       record.jobs.every(job=>finished.has(job.state))?national:null;
     if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery){
       const missed=night&&record.jobs[0].state==='PENDING';
@@ -319,7 +323,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     record.lease=lease;
     const workerRecovery=next===fixedFieldRecovery||recoverInterruptedJobs&&next.attempts===1&&
       next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
-    const nationalRetry=isScopedRegistryFollowup||next.kind==='national'&&next.attempts===1&&!workerRecovery;
+    const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&next.attempts===1&&!workerRecovery;
     next.state='RUNNING';
     if(isScopedRegistryFollowup)next.scopedFollowupAt=now();
     if(checkpointOnly){

@@ -548,8 +548,11 @@ test('date-only rows use the scoped customer detail and hold a concurrent source
   assert.equal(first.candidates[0].sourceUpdatedAt,'2026-12-08T12:00:31+09:00');
   assert.equal(first.candidates[0].postalCode,'18100');
   updateDate='2026-12-08 12:01:01';
-  await assert.rejects(read.readIncrementalWindow({...window,saveCheckpoint:async()=>assert.fail('unexpected commit')}),
-    {code:'NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED'});
+  const held=await read.readIncrementalWindow(window);
+  assert.deepEqual(held.candidates,[]);
+  assert.deepEqual(held.checkpoint.completed['osan:Y'].changes,[]);
+  const next=await read.readIncrementalWindow({...window,lowerBound:window.upperBound,upperBound:'2026-12-08T12:02:00+09:00'});
+  assert.equal(next.candidates[0].sourceUpdatedAt,'2026-12-08T12:01:01+09:00');
 });
 
 test('only confirmed-window customers trigger metadata requests and fixed weekdays are compared independently',async()=>{

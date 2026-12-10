@@ -10,7 +10,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH,FRESHON_NIGHT_DISPATCH_LABEL,SYNC_CENTERS} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
-import {nationalRegistryCanRetry} from './stageScheduledJobs.js';
+import {isNationalRegistryLateSourceRetry,nationalRegistryCanRetry} from './stageScheduledJobs.js';
 
 const repository = 'mingu0702-droid/freshon-cache';
 const branch = 'stage/opsmap-snapshots';
@@ -572,6 +572,7 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
           detailReads++;
         }
         const detail=details.get(row.customerCode);
+        if(detail&&offsetTimestamp(detail.sourceUpdatedAt)&&Date.parse(detail.sourceUpdatedAt)>upper)continue;
         if(!detail||!offsetTimestamp(detail.sourceUpdatedAt)||koreanDay(detail.sourceUpdatedAt)!==row.sourceUpdatedAt||
             detail.centerGroup!==center||customerRegistryAddressHash(detail.basicAddress)!==row.addressHash)
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH');
@@ -579,7 +580,10 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
         postalCode=String(detail.postalCode??'').replace(/^([0-9]{3})-([0-9]{2})$/,'$1$2');
       }
       const timestamp=Date.parse(row.sourceUpdatedAt);
-      if(timestamp>upper)throw failure('NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
+      if(timestamp>upper){
+        if(saved)throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+        continue;
+      }
       if(timestamp>=lower)changes.push({...row,postalCode:/^\d{5}$/.test(postalCode??'')?postalCode:null});
     }
     if(!saved){
@@ -719,7 +723,7 @@ export function mergeStageNationalRegistry(previous, incoming, official=[], revi
 }
 
 export async function planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows,window,currentFixed,previousFixed,
-  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint,targetCheckpointInterval=1}) {
+  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint,targetCheckpointInterval=1,verifiedTargetThrough}) {
   if(!dispatch?.complete||dispatch.verifiedScopes!==270||!hash(dispatch.version)||!Array.isArray(dispatch.rows)||
       dispatch.rows.length>limit||typeof readCustomer!=='function'||window?.state!=='WAITING_RECONCILIATION'||
       !Array.isArray(window.candidates)||!Array.isArray(window.conflictedCodes))
@@ -742,8 +746,9 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousDispa
   const lookup=new Set(window.conflictedCodes.filter(code=>scope.has(code)));
   const entrants=new Set([...scope].filter(code=>!priorScope.has(code)||!existing.has(code)));
   const upper=Date.parse(window.upperBound);
-  const verifiesMetadata=(row,old)=>row&&offsetTimestamp(row.sourceUpdatedAt)&&
-    Date.parse(row.sourceUpdatedAt)<=upper&&
+  const exactUpper=verifiedTargetThrough?Date.parse(verifiedTargetThrough):upper;
+  const verifiesMetadata=(row,old,ceiling=upper)=>row&&offsetTimestamp(row.sourceUpdatedAt)&&
+    Date.parse(row.sourceUpdatedAt)<=ceiling&&
     (!old?.sourceUpdatedAt||Date.parse(row.sourceUpdatedAt)>=Date.parse(old.sourceUpdatedAt))&&
     (row.lifecycle==='DELETED'||!!row.customerName?.trim()&&!!row.basicAddress?.trim()&&/^\d{5}$/.test(row.postalCode??''));
   const isFixed=row=>row?.baseVehicleSource==='FIXED_DISPATCH_PRIMARY'&&
@@ -792,8 +797,8 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousDispa
         }
       }
     }
-    if(row?.customerCode===code&&offsetTimestamp(row.sourceUpdatedAt)&&Date.parse(row.sourceUpdatedAt)<=upper&&
-        (!entrants.has(code)||verifiesMetadata(row,existing.get(code))))
+    if(row?.customerCode===code&&offsetTimestamp(row.sourceUpdatedAt)&&Date.parse(row.sourceUpdatedAt)<=exactUpper&&
+        (!entrants.has(code)||verifiesMetadata(row,existing.get(code),exactUpper)))
       changes.set(code,row);
     else unresolved.set(code,'FRESHON_CUSTOMER_UNCONFIRMED');
   }
@@ -933,7 +938,9 @@ async function readHead(store) {
   const goodRef=ref=>hash(ref?.version)&&Number.isSafeInteger(ref.count)&&ref.count>=1&&ref.count<=limit&&time(ref.checkedAt);
   if (value?.schema!==1 || !/^[a-f0-9]{40}$/.test(etag||'') ||
       value.current!==null&&!goodRef(value.current) || value.previous!==null&&!goodRef(value.previous) ||
-      value.lastSuccessAt!==null&&!time(value.lastSuccessAt) || value.attempt!==null&&
+      value.lastSuccessAt!==null&&!time(value.lastSuccessAt) ||
+      value.incrementalThrough!==undefined&&(!offsetTimestamp(value.incrementalThrough)||
+        Date.parse(value.incrementalThrough)>Date.parse(value.lastSuccessAt)) || value.attempt!==null&&
         (!hash(value.attempt?.id) || !time(value.attempt?.at) || !['RUNNING','FAILED','VERIFIED'].includes(value.attempt?.state)||
           value.attempt.nationalRetry!==undefined&&value.attempt.nationalRetry!==true))
     throw failure('NATIONAL_REGISTRY_STORAGE_HEAD');
@@ -1093,7 +1100,9 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
   const sameRun=head.attempt?.id===receipt.runId&&now()-Date.parse(head.attempt.at)<dayMs;
   const takeover=workerRecovery&&!nationalRetry&&sameRun&&head.attempt.state==='RUNNING'&&!head.attempt.nationalRetry;
   if (!takeover&&head.attempt?.state==='RUNNING' && now()-Date.parse(head.attempt.at)<leaseMs) return {state:'BUSY'};
-  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||
+  const lateSourceRetry=sameRun&&head.attempt.nationalRetry===true&&
+    isNationalRegistryLateSourceRetry(receipt.date,now(),head.lastError);
+  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry||
       !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
   if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
   const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{})};
@@ -1112,7 +1121,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     if(prepareIncremental){
       if(!head.current||!head.lastSuccessAt)throw failure('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
       const checkpoint=attempt.progress?await decodeRegistryObject(store,{version:attempt.progress}):null;
-      const next=await prepareIncremental({previous,official,ref:head.current,lowerBound:head.lastSuccessAt,checkpoint,
+      const next=await prepareIncremental({previous,official,ref:head.current,lowerBound:head.incrementalThrough??head.lastSuccessAt,checkpoint,
         async saveCheckpoint(progress){
           const bytes=Buffer.from(JSON.stringify(progress)),version=sha(bytes);
           if(version===attempt.progress)return;
@@ -1126,7 +1135,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       const text=JSON.stringify(rows),version=sha(text),checkedAt=new Date(now()).toISOString();
       const unchanged=head.current.version===version;
       return {current:unchanged?head.current:{version,count:rows.length,checkedAt},checkedAt,unchanged,
-        bytes:unchanged?null:Buffer.from(text),count:rows.length,counts:next.counts,
+        bytes:unchanged?null:Buffer.from(text),count:rows.length,counts:next.counts,incrementalThrough:next.upperBound,
         changes:{sourceUpdates:next.sourceUpdates,targetedReads:next.targetedReads,scanned:next.scanned,pages:next.pages},
         ...(includeCodes&&{activeCodes:rows.filter(row=>row.lifecycle==='ACTIVE').map(row=>row.customerCode),
           retiredCodes:rows.filter(row=>row.lifecycle==='DELETED').map(row=>row.customerCode)})};
@@ -1183,6 +1192,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       release();
     }
     await finish({current,previous:unchanged?head.previous:head.current,
+      ...(next.incrementalThrough&&{incrementalThrough:next.incrementalThrough}),
       attempt:{id:attempt.id,at:attempt.at,state:'VERIFIED',...(attempt.nationalRetry&&{nationalRetry:true})},lastSuccessAt:checkedAt,lastError:null});
     const committed=(await readHead(store)).head;
     if (committed.current?.version!==current.version || committed.attempt?.id!==receipt.runId ||

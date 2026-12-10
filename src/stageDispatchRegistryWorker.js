@@ -22,7 +22,7 @@ export async function readStageDispatchRegistryWindows({archive,date,lowerBound,
 }
 
 export async function prepareStageDispatchRegistry({
-  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint
+  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,allowCurrentExactRecovery=false
 }) {
   const {dispatch,previousDispatch}=await readStageDispatchRegistryWindows({
     archive:createStageNightDispatchArchive({env}),date:receipt.date,lowerBound});
@@ -52,13 +52,14 @@ export async function prepareStageDispatchRegistry({
       return true;
     }});
   const projected=await planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows:previous,window,currentFixed,
+    ...(allowCurrentExactRecovery&&{verifiedTargetThrough:new Date().toISOString()}),
     readCustomer:source.readScopedCustomer,targetCheckpoint:progress.targeted,targetCheckpointInterval:25,
     async saveTargetCheckpoint(next,expected){
       if(Object.keys(progress.targeted?.outcomes??{}).length!==expected)return false;
       await persist({...progress,targeted:next});
       return true;
     }});
-  return {...projected,calls,scanned:window.scanned,
+  return {...projected,calls,upperBound,scanned:window.scanned,
     pages:Object.values(window.checkpoint.completed).reduce((n,scope)=>n+scope.pages,0)};
 }
 

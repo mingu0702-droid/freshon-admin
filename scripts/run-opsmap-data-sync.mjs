@@ -284,7 +284,8 @@ async function runScheduled(job,settingsFile){
           const value=await syncStageNationalRegistry({
             store:createStageNationalRegistryStorage({env,write:true}),receipt,nationalRetry:job.nationalRetry===true,
             workerRecovery:job.workerRecovery===true,includeCodes:false,release,onPhase:memory,
-            prepareIncremental:options=>prepareStageDispatchRegistry({env,receipt,...options})});
+            prepareIncremental:options=>prepareStageDispatchRegistry({env,receipt,...options,
+              allowCurrentExactRecovery:job.nationalRetry===true&&receipt.date==='2026-12-10'})});
           console.log(JSON.stringify({component,runId:receipt.runId,mode:'DISPATCH_INCREMENTAL',...value}));
           return value;
         }
