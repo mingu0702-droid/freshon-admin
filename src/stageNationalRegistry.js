@@ -1,6 +1,7 @@
 import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
+import {setTimeout as delay} from 'node:timers/promises';
 import {gzip, gunzip} from 'node:zlib';
 import {customerRegistryAddressHash} from './customerRegistry.js';
 import {officialAddressKey} from './opsmapOfficialAddressLookup.js';
@@ -889,6 +890,31 @@ async function decodeRegistryObject(store, ref) {
   return JSON.parse(bytes.toString('utf8'));
 }
 
+async function persistRegistryObject(store, version, bytes) {
+  const encoded = await encode(bytes, store.key, version);
+  let written = false;
+  let missing;
+  for (const wait of [0, 250, 750, 1500]) {
+    if (wait) await delay(wait);
+    if (!written) {
+      try {
+        await store.writeObject(version, encoded);
+        written = true;
+      } catch (error) {
+        if (error.code !== 'FIXED_STORE_CONFLICT') throw error;
+      }
+    }
+    try {
+      await decodeRegistryObject(store, {version});
+      return;
+    } catch (error) {
+      if (error.code !== 'NATIONAL_REGISTRY_STORAGE_OBJECT') throw error;
+      missing = error;
+    }
+  }
+  throw missing;
+}
+
 async function decode(store,ref) {
   const rows=normalizeRows(await decodeRegistryObject(store,ref),true);
   if (ref.count!==undefined&&rows.length!==ref.count) throw failure('NATIONAL_REGISTRY_STORAGE_COUNT');
@@ -1090,9 +1116,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
         async saveCheckpoint(progress){
           const bytes=Buffer.from(JSON.stringify(progress)),version=sha(bytes);
           if(version===attempt.progress)return;
-          try{await store.writeObject(version,await encode(bytes,store.key,version));}
-          catch(error){if(error.code!=='FIXED_STORE_CONFLICT')throw error;}
-          await decodeRegistryObject(store,{version});
+          await persistRegistryObject(store,version,bytes);
           await finish({attempt:{...attempt,progress:version}});
           attempt.progress=version;
         }});
@@ -1154,15 +1178,8 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     release();
     onPhase('REGISTRY_BEFORE_COMMIT');
     if (!unchanged) {
-      const writeObject=async()=>{
-        const candidate=await encode(next.bytes,store.key,current.version);
-        next.bytes=null;
-        try {await store.writeObject(current.version,candidate);}
-        catch(error) {if (error.code!=='FIXED_STORE_CONFLICT') throw error;}
-      };
-      await writeObject();
-      release();
-      await decode(store,current);
+      await persistRegistryObject(store,current.version,next.bytes);
+      next.bytes=null;
       release();
     }
     await finish({current,previous:unchanged?head.previous:head.current,

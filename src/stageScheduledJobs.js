@@ -18,8 +18,10 @@ const registryCountDrift='NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT';
 // Recover the already-signed incident once. New jobs retry only an observed count change.
 const registryIncidentDate='2026-12-03';
 const fixedCustomerIncidentDate='2026-12-09';
+const registryStorageIncidentDate='2026-12-10';
 const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
   'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
+  'NATIONAL_REGISTRY_STORAGE_OBJECT',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE';
@@ -33,6 +35,8 @@ const recoverableWorkerLoss=new Set(['fixed','national','postal','wms','wms-nigh
 const signedWorkerRecovery=new Set(['fixed','national']);
 const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
 const error=code=>Object.assign(Error(code),{code});
+const inRegistryStorageRecoveryWindow=(date,at)=>date===registryStorageIncidentDate&&
+  at>=Date.parse(date+'T22:00:00+09:00')&&at<Date.parse(date+'T23:55:00+09:00');
 
 // The existing hourly tick may arrive before 21:10. Its signed receipt can
 // queue the due time, but cannot change either the next date or the window.
@@ -60,9 +64,13 @@ export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpoin
 export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nationalRetry=false,postalRebind=false,
   checkpointOnly=false,workerRecovery=false}={},secret,now=Date.now) {
   const issued=Date.parse(receipt?.issuedAt);
+  const nowAt=now();
+  const lateNationalRetry=nationalRetry===true&&scheduledKind==='national'&&
+    inRegistryStorageRecoveryWindow(receipt?.date,nowAt);
   if(typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
-      !hash.test(receipt?.runId||'')||receipt.date!==kstDay(now())||
-      !Number.isFinite(issued)||issued>now()+10*60_000||now()-issued>(checkpointOnly?24*3600_000:retentionMs+10*60_000)||
+      !hash.test(receipt?.runId||'')||receipt.date!==kstDay(nowAt)||
+      !Number.isFinite(issued)||issued>nowAt+10*60_000||
+      nowAt-issued>(checkpointOnly||lateNationalRetry?24*3600_000:retentionMs+10*60_000)||
       typeof nationalRetry!=='boolean'||nationalRetry&&scheduledKind!=='national'||
       typeof postalRebind!=='boolean'||postalRebind&&(scheduledKind!=='postal'||receipt.date!==registryIncidentDate)||
       typeof checkpointOnly!=='boolean'||checkpointOnly&&scheduledKind!=='recent-delivery'||
@@ -155,7 +163,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         if(saved?.receipt.runId===runId&&saved.lease?.id===lease.id&&saved.lease.kind===lease.kind&&
            saved.lease.until===lease.until&&
            Boolean(saved.lease.checkpointOnly)===Boolean(lease.checkpointOnly)&&
-           (saved.expiresAt>now()||lease.checkpointOnly)&&lease.until>now())return;
+           (saved.expiresAt>now()||lease.checkpointOnly||lease.kind==='national'&&
+             inRegistryStorageRecoveryWindow(date,now()))&&lease.until>now())return;
         if(saved?.lease&&saved.lease.id!==lease.id)throw error('FIXED_STORE_CONFLICT');
         failure=error('OPSMAP_JOBS_RESERVATION_READBACK');
       }catch(problem){
@@ -253,7 +262,10 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='recent-delivery'&&
         (!job.checkpointRecoveryAt&&['INTERRUPTED','FAILED'].includes(job.state)&&checkpointOnlyFailures.has(job.error)||
          job.checkpointRecoveryAt&&!job.checkpointVerificationAt&&job.state==='SOURCE_UNAVAILABLE'&&!job.error));
-    if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly){
+    const storageRecovery=!night&&namespace==='primary-jobs'&&inRegistryStorageRecoveryWindow(date,now())&&
+      national?.state==='FAILED'&&national.attempts===1&&national.error==='NATIONAL_REGISTRY_STORAGE_OBJECT'&&
+      record.jobs.every(job=>finished.has(job.state))?national:null;
+    if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery){
       const missed=night&&record.jobs[0].state==='PENDING';
       if(missed){
         Object.assign(record.jobs[0],{state:'SKIPPED',error:'WMS_NIGHT_WINDOW_MISSED',finishedAt:now()});
@@ -294,7 +306,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
     // Postal publication binds to the exact registration version produced by national.
     const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup))||checkpointRecovery;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup))||checkpointRecovery||storageRecovery;
     if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){

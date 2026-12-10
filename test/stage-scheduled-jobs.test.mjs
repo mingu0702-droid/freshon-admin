@@ -466,3 +466,30 @@ test('a scoped registry follow-up runs once and never substitutes the morning re
   assert.equal(normalCompletionReads,0);
   assert.equal(inspect().jobs.find(j=>j.kind==='national').error,'NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
 });
+test('the expired December 10 receipt resumes only the failed registry', async()=>{
+  const date='2026-12-10';
+  const original={date,runId:receipt.runId,issuedAt:'2026-12-10T06:13:48+09:00'};
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-12-10.json');
+  let clock=Date.parse('2026-12-10T21:59:00+09:00');
+  const calls=[];
+  const body={version:1,receipt:original,expiresAt:Date.parse('2026-12-10T09:13:48+09:00'),lease:null,
+    jobs:['fixed','national','postal','wms'].map(kind=>({kind,attempts:1,retryAt:null,
+      state:kind==='national'?'FAILED':'PUBLISHED',error:kind==='national'?'NATIONAL_REGISTRY_STORAGE_OBJECT':null}))};
+  await store.write('fixed-master-daily-v1/primary-jobs-2026-12-10.json',
+    {...body,proof:createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(body)).digest('hex')},null);
+  const jobs=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>clock,measure:async()=>memory(200),
+    log(){},async execute({kind,nationalRetry,receipt}){
+      calls.push([kind,nationalRetry]);
+      const task={receipt,scheduledKind:kind,nationalRetry,taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry)};
+      assert.deepEqual(verifyStageScheduledTask(task,secret,()=>clock),original);
+      assert.throws(()=>verifyStageScheduledTask({...task,nationalRetry:false},secret,()=>clock),/TASK_AUTH/);
+      return {state:'PUBLISHED'};
+    }});
+  assert.deepEqual(await jobs.drain(),{done:true});
+  clock+=60_000;
+  await jobs.drain();
+  assert.deepEqual(await jobs.drain(),{done:true});
+  assert.deepEqual(calls,[['national',true]]);
+  assert.deepEqual(inspect().jobs.map(j=>[j.kind,j.state,j.attempts]),
+    [['fixed','PUBLISHED',1],['national','PUBLISHED',2],['postal','PUBLISHED',1],['wms','PUBLISHED',1]]);
+});
