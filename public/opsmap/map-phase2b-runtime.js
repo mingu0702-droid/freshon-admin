@@ -2492,14 +2492,13 @@
     const compact = kind === "store" && !index;
     const assignmentMode = !base || (!searchNeighborhood && periodBasis === 'driver') ? 'DATE_ROUTE' : 'BASE_60D';
     const assignment = window.MapViewPolicy.pinAssignment(row, assignmentMode);
-    const registrationPin=kind==='store'&&Boolean(searchRegistrationState(row));
     const group = row.clusterCount;
-    const networkPlusPin = base && showNetworkPlus && kind==='store' && !registrationPin &&
+    const networkPlusPin = base && showNetworkPlus && kind==='store' &&
       (isNetworkPlus(row)||Boolean(row.clusterRows?.length&&row.clusterRows.every(isNetworkPlus)));
     const loading=assignment.loading&&baseVehicleStatus==='LOADING';
     const unregisteredStore = assignmentMode === 'BASE_60D' && assignment.label === '미등록';
-    const pinLabel = registrationPin ? '등록' : networkPlusPin ? 'N+' : unregisteredStore ? '매장' : loading ? '조회 중' : assignment.label;
-    const assignmentTitle = registrationPin ? '검색 위치 · 등록 매장' : networkPlusPin ? 'N+' : assignment.code ? vehicleLabel(assignment.code) :
+    const pinLabel = networkPlusPin ? 'N+' : unregisteredStore ? '매장' : loading ? '조회 중' : assignment.label;
+    const assignmentTitle = networkPlusPin ? 'N+' : assignment.code ? vehicleLabel(assignment.code) :
       assignment.kind === 'unknown' ? '호차 정보 없음' : assignment.kind === 'unverified' ?
         (loading?'기준호차 조회 중':assignment.label==='미등록'?(row.baseVehicleStale?'이전 고정배차표에 없음':'고정배차표에 없음'):
           assignment.label==='충돌'?'기준호차 충돌':base?'기준호차 확인 필요':'호차 확인 필요') : '';
@@ -2508,9 +2507,9 @@
     if(row.deliveryId)button.dataset.deliveryId=row.deliveryId;
     if(row.representative)button.dataset.representativeVehicle=assignment.code;
     button.dataset.coordinateSource=row.coordinateSource||'';
-    button.dataset.vehicle = registrationPin?'':assignment.code;
+    button.dataset.vehicle = assignment.code;
     if(kind!=='virtual'){
-      button.dataset.pinAssignment = registrationPin?'registration-search':networkPlusPin?'network-plus':loading?'loading':assignment.kind;
+      button.dataset.pinAssignment = networkPlusPin?'network-plus':loading?'loading':assignment.kind;
       button.dataset.pinLabel = pinLabel;
     }
     button.title = [kind === 'virtual' ? '' : assignmentTitle,row.customerName || row.address].filter(Boolean).join(' · ');
@@ -2525,11 +2524,10 @@
     button.setAttribute("aria-label", base ? button.title : `${button.title} · ${completed ? "완료" : pending ? "미완료" : "상태 미확인"}`);
     if(markerIsSelected(row))button.classList.add('selected');
     const mixedColor = row.clusterKind === 'location' ? '#6d28d9' : window.MapViewPolicy.regionColors[row.clusterColorKey] || '#315888';
-    const pinColor = registrationPin ? '#586776' : networkPlusPin ? '#168245' : row.overviewRoutes ? '#315888' : kind === 'virtual' ? vehicleColor(row.vehicle) :
+    const pinColor = networkPlusPin ? '#168245' : row.overviewRoutes ? '#315888' : kind === 'virtual' ? vehicleColor(row.vehicle) :
       assignment.kind === 'mixed' ? mixedColor : assignment.kind === 'unverified' ? '#4b5563' : vehicleColor(assignment.code);
     button.style.setProperty('--pin-color',pinColor);
     if (kind === "store" && base) button.classList.add("store");
-    if(registrationPin)button.classList.add('registrationSearchPin');
     if(kind !== 'virtual' && assignment.kind === 'unknown')button.classList.add('pinUnassigned');
     if (group) {
       button.classList.add("periodCluster");
@@ -2546,7 +2544,7 @@
       const pin=document.createElement('div');pin.className='pin';
       pin.style.setProperty('--pin',pinColor);
       const label=document.createElement('span');
-      const status = !registrationPin&&(assignment.kind === 'new' || assignment.kind === 'held');
+      const status = assignment.kind === 'new' || assignment.kind === 'held';
       if(networkPlusPin){
         label.textContent='N+';
       }else if(row.overviewRoutes){
@@ -2569,7 +2567,7 @@
       if(index&&!group)pin.title=`${assignmentTitle||'호차 정보 없음'} · 착순 ${index}`;
       button.classList.add('approvedMarker');button.append(pin);
     }else{
-      const label=registrationPin?'등록':networkPlusPin?'N+':row.overviewRoutes?row.overviewRoutes.length+'호차':kind==='virtual'?(row.administrativeArea?'지역':row.userSelectedLocation||row.coordinateSource==='MAP_CLICK_TEMPORARY'?'임시':row.searchPlace?'장소':'주소'):
+      const label=networkPlusPin?'N+':row.overviewRoutes?row.overviewRoutes.length+'호차':kind==='virtual'?(row.administrativeArea?'지역':row.userSelectedLocation||row.coordinateSource==='MAP_CLICK_TEMPORARY'?'임시':row.searchPlace?'장소':'주소'):
         !assignment.code?pinLabel:group||index||pinLabel;
       button.innerHTML=`<svg class="pinShape" viewBox="0 0 28 34" aria-hidden="true"><path d="M14 1C6.8 1 1 6.8 1 14C1 23 14 34 14 34S27 23 27 14C27 6.8 21.2 1 14 1Z"/></svg><span class="pinNumber">${esc(label)}</span><span class="markerLabel">${esc(button.title)}</span>`;
     }
@@ -2860,7 +2858,7 @@
       MapViewPolicy.pinAssignment(row).kind!=='unverified';
     const allowSelectedExtra = (!usesRecentOperations() || recentOperationsSearchCode === selectedCode) &&
       (!networkPlus||isNetworkPlus(state.selected));
-    const selectedExtra=base&&selectedCode&&allowSelectedExtra&&!byCode.has(selectedCode)&&Number.isFinite(state.selected.lat)&&Number.isFinite(state.selected.lng)?state.selected:null;
+    const selectedExtra=base&&selectedCode&&allowSelectedExtra&&!searchRegistrationState(state.selected)&&!byCode.has(selectedCode)&&Number.isFinite(state.selected.lat)&&Number.isFinite(state.selected.lng)?state.selected:null;
     const projection=state.map.getProjection();
     const projectedPins=new Map();
     const projectPin=row=>{
@@ -2895,7 +2893,7 @@
     if(!detailedStores&&selectedExtra)pins.push(selectedExtra);
     if(hideUnverified&&!vehicleOverview)pins=pins.filter(shouldShow);
     const markerMode=detailedStores?'STORES':readyOverview?'VEHICLES':'GROUPS';
-    const representedStores=pins.reduce((count,row)=>count+(searchRegistrationState(row)?0:(row.overviewRoutes?.reduce((total,route)=>total+route.storeCount,0)??row.clusterRows?.length??(row.customerCode?1:0))),0);
+    const representedStores=pins.reduce((count,row)=>count+(row.overviewRoutes?.reduce((total,route)=>total+route.storeCount,0)??row.clusterRows?.length??(row.customerCode?1:0)),0);
     if(areaIndex)mapNode.dataset.areaViewport=JSON.stringify({mode:{STORES:'pins',VEHICLES:'vehicles',GROUPS:'groups'}[markerMode],
       visible:representedStores,located:valid.length,center:searchNeighborhood.center||'all'});
     else delete mapNode.dataset.areaViewport;
@@ -2910,7 +2908,7 @@
         if(base&&!masterStatus)markerSignatures.set(row,fingerprint);
       }
       return {row,selected,assigned,fingerprint,zIndex:markerLayer(row,selected,assigned),
-        key:row.representative?'vehicle:'+row.vehicle:row.clusterKey||[row.virtual?'virtual':searchRegistrationState(row)?'registration-search':'store',runVisitId(row),row.lat,row.lng].join('|')};
+        key:row.representative?'vehicle:'+row.vehicle:row.clusterKey||[row.virtual?'virtual':'store',runVisitId(row),row.lat,row.lng].join('|')};
     });
     const planMs=performance.now()-started;
     const mobilePins=innerWidth<=760;
@@ -3917,7 +3915,7 @@
     if (usesRecentOperations()) recentOperationsSearchCode = row.customerCode;
     unifiedSelectionActive=true;
     try{selectStore(row,null,true,false,trace);}finally{unifiedSelectionActive=false;}
-    if(trace?.addressLookup&&state.mode==='BASE_60D')showAddressRadius(row);
+    if(trace?.addressLookup&&state.mode==='BASE_60D')showMatchedAddressLocation(row);
     if(row.initialSearchRow&&row.lat===null){
       $('#mapStatusSub').textContent='매장 상세 확인 · 지도 자료를 불러오고 있습니다.';
       setSearchState('매장 선택 · 지도 자료 준비 중');
@@ -3931,7 +3929,7 @@
       &&base.baseVehicleVersion===baseVehicleMeta.version&&base.baseVehicleCheckedAt===baseVehicleMeta.checkedAt)return true;
     afterSearchPaint(()=>{if(selectedOwner!==state.searchRequestId)return;void loadBaseVehicles([row.customerCode]).then(()=>{
       if(selectedOwner===state.searchRequestId && state.selected?.customerCode===row.customerCode){
-        if(trace?.addressLookup)showAddressRadius(state.selected);
+        if(trace?.addressLookup)showMatchedAddressLocation(state.selected);
         refreshSelectedDriverContact();
       }
     });});
@@ -4910,10 +4908,9 @@
     return official;
   }
 
-  function showVirtual(row, trace) {
+  function ensureTemporarySearchPin(row) {
     const lat=numberOrNull(row?.lat),lng=numberOrNull(row?.lng);
-    if(!state.map||lat===null||lng===null||lat<33||lat>39.5||lng<124||lng>132){setSearchState('지도와 위치 좌표를 확인해 주세요.');return;}
-    cancelAddressLookup();closeUnifiedSearchResults();
+    if(!state.map||lat===null||lng===null||lat<33||lat>39.5||lng<124||lng>132)return null;
     const key=JSON.stringify([lat,lng,Phase2bUi.addressLookupText(row.address),...(row.administrativeArea?[row.administrativeArea]:[])]);
     let entry=temporaryPins.get(key);
     if(!entry){
@@ -4964,6 +4961,21 @@
         entry.point.batchComparisonCode=row.batchComparisonCode;
       }
     }
+    return entry;
+  }
+
+  function showMatchedAddressLocation(row) {
+    if(!searchRegistrationState(row)){showAddressRadius(row);return;}
+    const entry=ensureTemporarySearchPin({address:row.address,lat:row.lat,lng:row.lng,coordinateSource:row.coordinateSource});
+    if(!entry)return;
+    showAddressRadius(entry.point);
+    scheduleTemporaryRemoveButtons();
+  }
+
+  function showVirtual(row, trace) {
+    const entry=ensureTemporarySearchPin(row);
+    if(!entry){setSearchState('지도와 위치 좌표를 확인해 주세요.');return;}
+    cancelAddressLookup();closeUnifiedSearchResults();
     trace?.mark('pin');
     openTemporaryPin(entry.point,{focus:true,trace});
   }
