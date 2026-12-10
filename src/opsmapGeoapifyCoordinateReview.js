@@ -161,7 +161,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
     }
   }};
 }
-export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, now = Date.now} = {}) {
+export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, rebindCurrentAddress = false, now = Date.now} = {}) {
   if (!result || !Array.isArray(result.checked)) return result;
   return coordinateMutation(store,state=>{
     if (state?.checkpoint?.bindings?.[customer.customerCode] !== customer.addressHash)
@@ -183,17 +183,22 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       candidate.addressKey===addressKey && /^\d{5}$/.test(normalizePostcode(customer.postcode)) &&
       candidate.postcode===normalizePostcode(customer.postcode) &&
       result.checked.some(entry=>entry.provider==='geoapify'&&entry.status==='REVIEW_ONLY');
-    if (addressKey && customer.lifecycle==='ACTIVE' && !ledger.records?.[customer.customerCode] &&
+    const history=ledger.records?.[customer.customerCode];
+    const previous=history?.at(-1)?.point;
+    const canRebind=rebindCurrentAddress&&previous&&previous.coordinateSource!=='MANUAL_PIN'&&previous.addressHash!==customer.addressHash;
+    if (addressKey && customer.lifecycle==='ACTIVE' && (!history || canRebind) &&
         (verifiedJuso || verifiedGeoapify)) {
       const observedAt=new Date(now()).toISOString();
       const proof=syncDigest({addressHash:customer.addressHash,candidate});
-      ledger=reviseFixedCoordinateLedger(ledger,{expectedRevision:ledger.revision,updatedAt:observedAt,rows:[{
+      const point={
         customerCode:customer.customerCode,addressHash:customer.addressHash,lat:candidate.lat,lng:candidate.lng,
         coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',
         evidenceSource:verifiedGeoapify?GEOAPIFY_BUILDING_EVIDENCE:'OFFICIAL_ADDRESS_DATA',
         evidenceSha256:proof,observedAt,verifiedAt:observedAt,measurementKind:'BUILDING_LOCATION',
         sourceDataset:verifiedGeoapify?GEOAPIFY_BUILDING_DATASET:OFFICIAL_ADDRESS_COORDINATE_API,sourceDatasetSha256:proof
-      }]});
+      };
+      ledger=reviseFixedCoordinateLedger(ledger,{expectedRevision:ledger.revision,updatedAt:observedAt,
+        ...(canRebind?{replacements:[{point,expectedAddressHash:previous.addressHash,currentAddressHash:customer.addressHash}]}:{rows:[point]})});
       status='AWAITING_STAFF_MAP_VERIFICATION';
     }
     candidates[customer.customerCode]={addressHash:customer.addressHash,checked:result.checked,

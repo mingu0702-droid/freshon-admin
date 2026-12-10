@@ -76,7 +76,7 @@ export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(
 }
 
 export async function runPublishedCoordinateRecovery({
-  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog, providerBatchSize, providerConcurrency
+  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog, providerBatchSize, providerConcurrency, flushProviderResults
 }){
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
@@ -88,12 +88,19 @@ export async function runPublishedCoordinateRecovery({
       const reviewed=await reviewMissingAddress(target);
       if(reviewed===false)return false;
       const status=reviewed?.status ?? 'PROVIDER_UNAVAILABLE';
-      providerReview[status]=(providerReview[status]??0)+1;
+      if(status!=='PENDING_BATCH_WRITE')providerReview[status]=(providerReview[status]??0)+1;
     } catch {
       providerReview.PROVIDER_UNAVAILABLE=(providerReview.PROVIDER_UNAVAILABLE??0)+1;
     }
   });
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,providerBatchSize,providerConcurrency,async readInputs(old,ledger){
+  const afterProviderGroup=flushProviderResults&&async function(){
+    const results=await flushProviderResults();
+    for(const result of results){
+      const status=result?.status??'PROVIDER_UNAVAILABLE';
+      providerReview[status]=(providerReview[status]??0)+1;
+    }
+  };
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,providerBatchSize,providerConcurrency,afterProviderGroup,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));

@@ -77,6 +77,16 @@ test('a confirmed ministry entrance uses the common ledger only after publishing
   assert.equal((await storeCoordinateReviewDecision(store,customer,{...verified,candidate:{...verified.candidate,lat:37.9}},
     {publishJuso:true})).status,'REVIEW_SAVED');
   assert.equal(createFixedCoordinateResolver(state.ledger).get(code,hash).lat,38);
+  const moved='경기도 오산시 경기대로 11';
+  const movedHash=coordinateAddressHash(moved);
+  state.checkpoint.bindings[code]=movedHash;
+  const current={...customer,addressHash:movedHash,basicAddress:moved};
+  const movedReview={...verified,candidate:{...verified.candidate,canonicalRoad:moved,lat:37.9}};
+  assert.equal((await storeCoordinateReviewDecision(store,current,movedReview,
+    {publishJuso:true,rebindCurrentAddress:true})).status,'AWAITING_STAFF_MAP_VERIFICATION');
+  assert.equal(createFixedCoordinateResolver(state.ledger).get(code,movedHash).lat,37.9);
+  assert.equal(state.ledger.records[code][0].point.addressHash,hash);
+  assert.equal(state.ledger.records[code][0].point.lat,38);
 });
 
 test('the ministry review distinguishes a wrong building number from a stale postcode',async()=>{

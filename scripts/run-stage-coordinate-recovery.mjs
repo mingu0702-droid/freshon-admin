@@ -80,6 +80,18 @@ async function main(){
   const providerBatchSize=fullRecovery?250:juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
   const providerStartDeadline=started+(providerBatchSize>5?380_000:50_000);
   const providerConcurrency=fullRecovery?4:1;
+  let pendingResults=[];
+  function saveReview(customer,result,approvals){
+    const save=()=>measure('resultStore',()=>storeCoordinateReviewDecision(config.state,customer,result,approvals));
+    if(!fullRecovery)return save();
+    pendingResults.push(save);
+    return {status:'PENDING_BATCH_WRITE'};
+  }
+  async function flushProviderResults(){
+    const pending=pendingResults;
+    pendingResults=[];
+    return Promise.all(pending.map(save=>save().catch(()=>({status:'PROVIDER_UNAVAILABLE'}))));
+  }
   const providerReviewed={first:0,retry:0};
   let setupMs=null, deadlineReached=false;
   const reviewJuso=juso&&(async input=>{
@@ -133,9 +145,9 @@ async function main(){
     } catch {
       failure='SOURCE_UNAVAILABLE';
     }
-    const fail=status=>measure('resultStore',()=>storeCoordinateReviewDecision(config.state,{
+    const fail=status=>saveReview({
       customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate
-    },{checked:[{provider:'freshon',status}]}));
+    },{checked:[{provider:'freshon',status}]});
     if (failure) return fail(failure);
     if (!customer||target.row.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
     const validateStarted=performance.now();
@@ -157,17 +169,18 @@ async function main(){
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       priorJuso:target.priorJuso,
       newOrChanged:target.newOrChanged===true},providers);
-    return measure('resultStore',()=>storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
+    return saveReview({customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
+      rebindCurrentAddress:fullRecovery,
       publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1',
       publishGeoapify:!!geoapify&&env.OPSMAP_GEOAPIFY_COORDINATE_PUBLISH_APPROVED==='1'&&
         env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
-    }));
+    });
   } : null;
   const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
   if (!readOperating) throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
-  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,
+  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,

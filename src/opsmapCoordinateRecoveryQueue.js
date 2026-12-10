@@ -1,4 +1,5 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
@@ -19,7 +20,7 @@ export function recoveryCustomerCode(value) {
 
 // Sources are already verified by the scheduled registry and dispatch readers.
 // Missing/day-mismatched delivery proof never falls back to the current address.
-export function planCoordinateRecovery({stores, deliveries, priorBindings = {}}) {
+export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, allowCurrentAddressRecovery = false}) {
   if (!Array.isArray(stores) || stores.length > 30_000 ||
       !Array.isArray(deliveries) || deliveries.length > 30_000) throw Error('COORDINATE_QUEUE_SCOPE');
   const byCode = new Map(), bindings = {}, targets = new Map(), counts = {};
@@ -45,7 +46,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
     }
     const hash = coordinateAddressHash(addressOf(row));
     if (hash) bindings[code] = hash;
-    if (row.historicalAddressMismatch === true) {
+    if (row.historicalAddressMismatch === true && (!allowCurrentAddressRecovery||row.manualProtected||row.currentAddressHash!==hash)) {
       add(code, 'HISTORICAL_BASELINE_ADDRESS_MISMATCH', [], null, hash || null);
       continue;
     }
@@ -53,7 +54,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
       if (hasFixedCoordinatePoint(row) && !row.addressChanged && !row.reviewAddressChanged) locatedStores++;
       continue;
     }
-    const changed = row.addressChanged === true || row.reviewAddressChanged === true ||
+    const changed = row.historicalAddressMismatch === true || row.addressChanged === true || row.reviewAddressChanged === true ||
       row.coordinateStatus === 'CONFLICT' || row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' ||
       priorBindings[code] && priorBindings[code] !== hash;
     if (hasFixedCoordinatePoint(row) && (!changed || row.recoveryBound === true)) {
@@ -117,7 +118,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
 export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
-  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1}) {
+  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1, afterProviderGroup}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
       bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
@@ -146,7 +147,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       originalAddressHash:hash, coordinateAddressHash:hash, addressHash:hash};
     return {...resolver.join([retired])[0], recoveryBound:true};
   });
-  const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings});
+  const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings,allowCurrentAddressRecovery:providerConcurrency>1});
   const manualCodes = new Set((input.manualRows ?? []).map(row => row.customerCode));
   const jobs = {}, ready = [];
   let newlyMissing = 0;
@@ -238,6 +239,11 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       // A rejected reservation did not send a ministry request. Recheck the
       // next quota window; the durable address cooldown still guards real calls.
       const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
+      if(quotaBlocked&&providerConcurrency>1){
+        const key=prepareRecoveryCoordinateAddress(addressOf(target.row)).queryHash;
+        const reservedAt=old.juso?.lastAttempts?.[key];
+        if(key&&(!Number.isFinite(reservedAt)||at-reservedAt>=geoapifyAddressRetryMs))return true;
+      }
       const retryMs=quotaBlocked?24*3_600_000:geoapifyAddressRetryMs;
       return at-previous.attemptedAt>=retryMs;
     });
@@ -251,6 +257,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
         return onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
           previousReview:previousReview(item),priorJuso:priorGeoFollowup(item)});
       }));
+      await afterProviderGroup?.();
       if(results.includes(false))break;
     }
   }
