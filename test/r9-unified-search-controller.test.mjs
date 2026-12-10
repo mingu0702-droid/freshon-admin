@@ -29,7 +29,7 @@ const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSear
 function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddress}={}){
  const nodes=new Map(),selected=[],fallback=[],queries=[],requests=new Map();let resets=0,tempClears=0;
  const node=key=>{if(!nodes.has(key))nodes.set(key,{dataset:{},value:'',hidden:true,html:'',replaceChildren(){this.html='';this.buttons=[];},setAttribute(k,v){this[k]=v;},dispatchEvent(){},get innerHTML(){return this.html;},set innerHTML(v){this.html=v;this.buttons=[...v.matchAll(/data-result="(\d+)"/g)].map(m=>({dataset:{result:m[1]}}));}});return nodes.get(key);};
- const context={console,AbortController,Event,setTimeout,clearTimeout,Number,Map,Set,performance,requestAnimationFrame:fn=>fn(),primaryStartup:false,primaryMapFlight:null,
+ const context={console,AbortController,Event,setTimeout,clearTimeout,Number,Map,Set,performance,requestAnimationFrame:fn=>fn(),primaryStartup:false,loadInitialNameIndex:async()=>null,
   state:{mode:'BASE_60D',selected:null,searchRequestId:0,selectedDate:'2026-11-02',centerFilter:'osan',selectedVehicles:['101','122'],currentRows:rows},
   periodBasis:'vehicle',periodRows:rows,latestSnapshotRows:rows,allStores:rows,
  coordinateByCode:new Map(rows.map(row=>[row.customerCode,row])),generalRegistryRows:new Map(),storeByVehicleAndCode:new Map(),storesByCode:new Map(rows.map(row=>[row.customerCode,row])),baseVehicles:new Map(),baseVehicleStatus:'LOADING',baseVehicleMeta:null,requestControllers:requests,
@@ -690,5 +690,26 @@ test('first search reuses the installed startup rows instead of calling customer
  events.dispatchEvent(new Event('map-stores-replaced'));
  await pending;
  assert.equal(f.node('#results').buttons.length,1);
+ assert.equal(f.queries.length,0);
+});
+
+test('a compact authenticated result can be selected before the full snapshot arrives',async()=>{
+ const f=fixture({remote:async()=>assert.fail('compact results must not use a second lookup')});
+ const c=f.context;
+ const row=store('S991104','Waffle Geomam','Incheon',{initialSearchRow:true,lat:null,lng:null});
+ const events=new EventTarget();
+ Object.assign(c,{primaryStartup:true,dateReady:false,loadInitialNameIndex:async()=>[row],applyUnifiedSearchCoordinateGuard:()=>{}});
+ c.window.addEventListener=events.addEventListener.bind(events);
+ c.window.removeEventListener=events.removeEventListener.bind(events);
+ c.window.OpsmapAdministrativeRegions={possible:()=>false};
+ vm.runInContext(declaration('executePeriodSearch'),c);
+ const controller=new AbortController();
+ await c.executePeriodSearch('Waffle Geomam',c.startSearchTrace(),0,controller);
+ assert.equal(f.node('#results').buttons.length,1);
+ f.node('#results').buttons[0].onclick();
+ assert.equal(f.selected[0].customerCode,row.customerCode);
+ assert.equal(f.selected[0].lat,null);
+ assert.match(f.lastStatus??c.lastStatus,/\S/);
+ controller.abort();
  assert.equal(f.queries.length,0);
 });

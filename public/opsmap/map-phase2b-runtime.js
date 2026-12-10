@@ -863,8 +863,9 @@
         }
         applySnapshotRange();periodRows=[];replaceStoreSnapshot([],snapshotMeta);ensureDateVehicles();
         const earlySelection=state.selected?.initialSearchRow?state.selected:null;
-        if(state.selected){const refreshed=storesByCode.get(state.selected.customerCode);if(refreshed)state.selected={...state.selected,...refreshed};}
+        if(state.selected){const refreshed=currentSearchStore(state.selected.customerCode);if(refreshed)state.selected={...state.selected,...refreshed};}
         const upgraded=earlySelection&&state.selected!==earlySelection?state.selected:null;
+        const selectionOwner=state.searchRequestId;
         dateReady=true;initialNameIndex=null;
         setPeriodViewState(allStores.length?'ready':'empty');
         window.MapDataSync?.setChecking?.(false);
@@ -874,7 +875,7 @@
           count:customerRegistry.summary().count,checkedAt:customerRegistryCheckedAt,version:customerRegistry.currentVersion()
         }}));
         await loadBaseMap();
-        if(upgraded&&current()&&state.selected===upgraded){
+        if(upgraded&&current()&&state.selected===upgraded&&selectionOwner===state.searchRequestId){
           delete upgraded.initialSearchRow;
           selectStore(upgraded,null,true);
         }
@@ -3319,7 +3320,7 @@
         });
       }else renderStops(state.currentRows,{viewportOnly:true,numbered:state.mode==='DATE_ROUTE'});
     }
-    trace?.mark('pin');
+    if(state.map&&!unlocated)trace?.mark('pin');
     const routeMode = state.mode === "DATE_ROUTE";
     const vehicle = normalizeVehicle(row.vehicle);
     const detailDriver=storeDriverDetail(row);
@@ -3894,7 +3895,10 @@
     if (usesRecentOperations()) recentOperationsSearchCode = row.customerCode;
     unifiedSelectionActive=true;
     try{selectStore(row,null,true,false,trace);}finally{unifiedSelectionActive=false;}
-    setSearchState(row.lat===null?'매장 선택 · 좌표 미확인 · 위치 확인 필요':'매장 선택');
+    if(row.initialSearchRow&&row.lat===null){
+      $('#mapStatusSub').textContent='매장 상세 확인 · 지도 자료를 불러오고 있습니다.';
+      setSearchState('매장 선택 · 지도 자료 준비 중');
+    }else setSearchState(row.lat===null?'매장 선택 · 좌표 미확인 · 위치 확인 필요':'매장 선택');
     trace?.finish('store',row);
     if(row.staffRegistrationOnly||row.initialSearchRow)return true;
     // Fixed-dispatch lookup is optional enrichment, never a barrier to selection.
@@ -4393,7 +4397,7 @@
       setSearchState('매장 목록 준비 중',true);
       trace.mark('startupStoreWaitStart');
       const full=waitForStartupStoreRows(signal);
-      const early=primaryMapFlight?loadInitialNameIndex():Promise.resolve(null);
+      const early=loadInitialNameIndex();
       const names=await Promise.race([full,early]);
       if(!active())return;
       if(names?.length&&!startupStoreRowsReady()&&showLocalNames(names)){
