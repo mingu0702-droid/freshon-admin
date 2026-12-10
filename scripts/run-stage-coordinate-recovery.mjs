@@ -21,6 +21,16 @@ import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDura
 import {createGeoapifyCheckpointQuota,createGeoapifyCoordinateReview,storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const env=process.env;
+const timing={};
+async function measure(phase,work){
+  const began=performance.now();
+  try{return await work();}
+  finally{
+    const stats=timing[phase]??={count:0,ms:0};
+    stats.count++;
+    stats.ms+=Math.round(performance.now()-began);
+  }
+}
 const appRoot=fileURLToPath(new URL('../',import.meta.url));
 async function baselinePoints(approved){
   const seed=stageOpsmapDurableStorage({env,baselineKey:approved.baselineKey});
@@ -41,7 +51,7 @@ async function main(){
   const approved=stageVerifiedBaselineConfig(env);
   if(!approved)throw Error('COORDINATE_BASELINE_UNAVAILABLE');
   const config={
-    state:createStageCoordinateRecoveryStore({env,write:true}),
+    state:createStageCoordinateRecoveryStore({env,write:true,workerSession:true}),
     national:createStageNationalRegistryReader({store:createStageNationalRegistryStorage({env})}),
     history:createStageRecentOperationsStore({env,coordinateHistory:true}),
     wms:createStageWmsDispatchExportReader({env})
@@ -57,14 +67,18 @@ async function main(){
     }}):null;
   const jusoCalls={search:0,coordinates:0};
   const jusoResults={};
-  const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'}),
+  const ministryQuota=createGeoapifyCheckpointQuota(config.state,{source:'juso'});
+  const juso=await createJusoCoordinateReview({env,quota:{...ministryQuota,
+    reserve:request=>measure('quota',()=>ministryQuota.reserve(request))},
     fetchImpl(url,options){
-      jusoCalls[url.endsWith('/addrCoordApi.do')?'coordinates':'search']++;
-      return fetch(url,options);
+      const phase=url.endsWith('/addrCoordApi.do')?'coordinates':'search';
+      jusoCalls[phase]++;
+      return measure(phase,()=>fetch(url,options));
     }}).catch(()=>null);
   const providerBatchSize=juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
   const providerStartDeadline=started+(providerBatchSize===50?380_000:50_000);
   const providerReviewed={first:0,retry:0};
+  let setupMs=null, deadlineReached=false;
   const reviewJuso=juso&&(async input=>{
     const result=await juso(input);
     const status=result?.reason??result?.status??'INVALID_RESPONSE';
@@ -101,26 +115,31 @@ async function main(){
   const providers=[['juso',reviewJuso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
-    if(Date.now()>=providerStartDeadline)return false;
+    if(Date.now()>=providerStartDeadline){deadlineReached=true;return false;}
+    setupMs??=Date.now()-started;
     providerReviewed[target.previousReview?'retry':'first']++;
     // Scope comes from the active registry and the verified 90-day dispatch population.
     let customer;
     let failure;
     try {
-      customer=await readCustomerLogistics(target.row.customerCode);
+      customer=await measure('freshon',()=>readCustomerLogistics(target.row.customerCode));
     } catch {
       failure='SOURCE_UNAVAILABLE';
     }
-    const fail=(status)=>storeCoordinateReviewDecision(config.state,{
+    const fail=status=>measure('resultStore',()=>storeCoordinateReviewDecision(config.state,{
       customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate
-    },{checked:[{provider:'freshon',status}]});
+    },{checked:[{provider:'freshon',status}]}));
     if (failure) return fail(failure);
     if (!customer||target.row.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
+    const validateStarted=performance.now();
     const fresh=prepareFreshonLogisticsAddress(customer.basicAddress,customer.postalCode,customer.detailAddress);
     const registered=prepareFreshonLogisticsAddress(target.row.basicAddress);
     const addressKey=officialAddressKey(fresh.queries[0]);
     const sameRegistration=!registered.requiresBuildingProof&&registered.queries.some(query=>officialAddressKey(query)===addressKey);
     const sameOriginalAddress=coordinateAddressHash(customer.basicAddress)===target.addressHash;
+    const stats=timing.addressValidation??={count:0,ms:0};
+    stats.count++;
+    stats.ms+=Math.round(performance.now()-validateStarted);
     if (fresh.postalConflict||!fresh.postcode||fresh.requiresBuildingProof||fresh.queries.length!==1||!addressKey||
         !(sameRegistration||sameOriginalAddress))
       return fail('ADDRESS_UNVERIFIED');
@@ -130,13 +149,13 @@ async function main(){
     const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       newOrChanged:target.newOrChanged===true},providers);
-    return storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
+    return measure('resultStore',()=>storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
       publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1',
       publishGeoapify:!!geoapify&&env.OPSMAP_GEOAPIFY_COORDINATE_PUBLISH_APPROVED==='1'&&
         env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
-    });
+    }));
   } : null;
   const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
   if (!readOperating) throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
@@ -144,7 +163,7 @@ async function main(){
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
-    jusoEnabled:!!juso,jusoCalls,jusoResults,providerReviewed}));
+    jusoEnabled:!!juso,jusoCalls,jusoResults,providerReviewed,setupMs,deadlineReached,timing}));
 }
 main().catch(error=>{
   const code=error?.code||error?.message;

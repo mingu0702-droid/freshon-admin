@@ -73,6 +73,9 @@ export function createCoordinateRecoveryPriority({
     if(exit===0&&result?.state==='VERIFIED'&&!interruption){
       report({state:'VERIFIED',...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
         ...(result.providerReviewed&&{providerReviewed:{first:count(result.providerReviewed.first),retry:count(result.providerReviewed.retry)}}),
+        ...(result.timing&&{setupMs:count(result.setupMs),deadlineReached:result.deadlineReached===true,
+          timing:Object.fromEntries(['freshon','addressValidation','quota','search','coordinates','resultStore']
+            .filter(key=>result.timing[key]).map(key=>[key,{count:count(result.timing[key].count),ms:count(result.timing[key].ms)}]))}),
         ...(typeof result.geoapifyEnabled==='boolean'&&{geoapifyEnabled:result.geoapifyEnabled,
           geoapifyCalls:count(result.geoapifyCalls),
           providerCoordinatesSaved:count(result.providerReview?.AWAITING_STAFF_MAP_VERIFICATION??0)}),

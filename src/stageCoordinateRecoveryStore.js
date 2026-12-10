@@ -31,7 +31,7 @@ function unpack(value,key){
   return {ledger:validateFixedCoordinateLedger(body.ledger),checkpoint:body.checkpoint,contentVersion:value.version};
 }
 
-export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fetch,now=Date.now,write=false}={}){
+export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fetch,now=Date.now,write=false,workerSession=false}={}){
   if(env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1'||opsmapArchiveSite(env)!=='primary'||
       write&&!opsmapPrimaryCollector(env)) return null;
   const token=write?env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN;
@@ -63,11 +63,13 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
       return pending;
     }};
   }
-  async function read(){
+  let confirmed;
+  async function readRemote(){
     const {value,sha}=await client.read(file);
     if((!value)!==(!sha))throw failure('COORDINATE_STORE_INTEGRITY');
     return {version:sha,...(value?unpack(value,key):{ledger:{...empty,sha256:digest(empty)},checkpoint:null})};
   }
+  const read=workerSession?async()=>confirmed??=await readRemote():readRemote;
   return {read,async commit({version,ledger,checkpoint}){
     validateFixedCoordinateLedger(ledger);
     const body={schema:1,ledger,checkpoint}, nextVersion=digest(body), text=JSON.stringify(body);
@@ -76,8 +78,21 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
     cipher.setAAD(aad);
     const ciphertext=Buffer.concat([cipher.update(gzipSync(text)),cipher.final()]).toString('base64');
     if(ciphertext.length>maxWire)throw failure('COORDINATE_STORE_LIMIT');
-    await client.write(file,{schema:1,version:nextVersion,nonce:nonce.toString('hex'),
-      tag:cipher.getAuthTag().toString('hex'),content:ciphertext},version);
-    if((await read()).contentVersion!==nextVersion)throw failure('COORDINATE_STORE_READBACK');
+    try{
+      const envelope={schema:1,version:nextVersion,nonce:nonce.toString('hex'),
+        tag:cipher.getAuthTag().toString('hex'),content:ciphertext};
+      const sha=await client.write(file,envelope,version,{confirmBlob:workerSession});
+      const onlyCheckpoint=confirmed&&confirmed.version===version&&confirmed.ledger.sha256===ledger.sha256;
+      if(workerSession&&onlyCheckpoint){
+        confirmed={version:sha,contentVersion:nextVersion,ledger,checkpoint};
+      }else{
+        const saved=await readRemote();
+        if(saved.contentVersion!==nextVersion)throw failure('COORDINATE_STORE_READBACK');
+        if(workerSession)confirmed=saved;
+      }
+    }catch(error){
+      confirmed=undefined;
+      throw error;
+    }
   }};
 }

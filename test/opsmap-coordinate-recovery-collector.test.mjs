@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter,once} from 'node:events';
@@ -102,7 +103,7 @@ test('boots all three centers once, protects imported points and manually pinned
 });
 
 test('only the collector can write its encrypted checkpoint, readback uses CAS and primary is read-only',async()=>{
-  let payload=null,sha=null,serial=0;
+  let payload=null,sha=null,reads=0;
   const fetchImpl=async(url,options)=>{
     const u=new URL(url);
     assert.equal(u.hostname,'api.github.com');
@@ -112,11 +113,13 @@ test('only the collector can write its encrypted checkpoint, readback uses CAS a
       assert.equal(options.headers.Authorization,'Bearer fixture-write');
       const data=JSON.parse(options.body);
       if((data.sha??null)!==sha)return new Response(null,{status:409});
-      payload=JSON.parse(Buffer.from(data.content,'base64').toString());
+      const bytes=Buffer.from(data.content,'base64');
+      payload=JSON.parse(bytes.toString());
       assert.equal(JSON.stringify(payload).includes('private product'),false);
-      sha=(++serial).toString(16).padStart(40,'0');
-      return Response.json({ok:true});
+      sha=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+      return Response.json({content:{sha}});
     }
+    reads++;
     if(!payload)return new Response(null,{status:404});
     if(options.headers.Accept==='application/vnd.github.raw+json'){
       assert.equal(options.headers.Authorization,'Bearer fixture-read');
@@ -134,6 +137,17 @@ test('only the collector can write its encrypted checkpoint, readback uses CAS a
   const reader=createStageCoordinateRecoveryStore({env:primary,fetchImpl});
   assert.equal(typeof reader.commit,'undefined');
   assert.equal((await reader.read()).checkpoint.note,checkpoint.note);
+
+  const worker=createStageCoordinateRecoveryStore({env,write:true,workerSession:true,fetchImpl});
+  const first=await worker.read(), before=reads;
+  await worker.commit({version:first.version,ledger:first.ledger,checkpoint:{quota:1}});
+  assert.equal((await worker.read()).checkpoint.quota,1);
+  assert.equal(reads,before);
+  const external=await store.read();
+  await store.commit({version:external.version,ledger:external.ledger,checkpoint:{quota:2}});
+  const stale=await worker.read();
+  await assert.rejects(worker.commit({...stale,checkpoint:{quota:3}}),/FIXED_STORE_CONFLICT/);
+  assert.equal((await worker.read()).checkpoint.quota,2);
 });
 
 test('coordinate worker is preempted for official work and guarded by measured cgroup headroom',async()=>{

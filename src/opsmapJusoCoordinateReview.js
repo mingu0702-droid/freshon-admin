@@ -78,8 +78,11 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       const sameStreet=current.some(row=>withoutNumber(keyFor(row))===withoutNumber(expected));
       const exactPostal=exactAddress.filter(row=>zip(row.zipNo)===postal);
       const exactLot=exactPostal.filter(row=>!lotKey||officialAddressKey(row.jibunAddr)===lotKey);
-      const matched=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
+      const identifiable=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
         buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
+      const matched=[...new Map(identifiable.map(row=>[
+        [row.bdMgtSn,...attrs.map(key=>String(row[key])),officialAddressKey(row.jibunAddr)].join('|'),row
+      ])).values()];
       if (matched.length!==1) {
         const reason=!current.length?'HISTORICAL_ADDRESS_ONLY':!exactAddress.length?(sameStreet?'BUILDING_NUMBER_MISMATCH':'ADDRESS_MISMATCH'):
           !exactPostal.length?'POSTCODE_MISMATCH':!exactLot.length?'PARCEL_MISMATCH':

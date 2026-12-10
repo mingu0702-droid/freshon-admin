@@ -144,9 +144,18 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       return JSON.parse(Buffer.concat(chunks,length).toString('utf8'));
     }catch{fail('FIXED_STORE_INVALID');}
   }
-  async function write(name,value,sha){
-    await guard();const r=await request(url(name),{method:'PUT',body:JSON.stringify({message:'Update private fixed vehicle projection',branch,content:Buffer.from(JSON.stringify(value),'utf8').toString('base64'),...(sha?{sha}:{})})});
-    if([409,422].includes(r.status))fail('FIXED_STORE_CONFLICT');if(!r.ok)fail('FIXED_STORE_WRITE');
+  async function write(name,value,sha,{confirmBlob=false}={}){
+    await guard();
+    const bytes=Buffer.from(JSON.stringify(value),'utf8');
+    const r=await request(url(name),{method:'PUT',body:JSON.stringify({message:'Update private fixed vehicle projection',branch,content:bytes.toString('base64'),...(sha?{sha}:{})})});
+    if([409,422].includes(r.status))fail('FIXED_STORE_CONFLICT');
+    if(!r.ok)fail('FIXED_STORE_WRITE');
+    if(confirmBlob){
+      const expected=crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+      const reply=await r.json().catch(()=>null);
+      if(reply?.content?.sha!==expected)fail('FIXED_STORE_VERIFY');
+      return expected;
+    }
   }
   return {read,write,readRaw};
 }
