@@ -42,7 +42,9 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
     return responseRows(await fetchImpl(endpoint+route,{method:'POST',body:new URLSearchParams({...form,resultType:'json'}),
       redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout}));
   };
+  let blocked=false;
   return async function review({address,postcode,verifiedLotAddress,signal}) {
+    if(blocked)return {status:'QUOTA_BLOCKED'};
     const prepared=prepareRecoveryCoordinateAddress(address);
     const expected=officialAddressKey(prepared.query), postal=zip(postcode);
     if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
@@ -51,16 +53,31 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       // Reserve both calls up front. A timeout or rejected lookup never refunds the allowance.
       if (signal?.aborted||!await quota.reserve({provider:'juso',dailyLimit:limit,credits:2,addressHash:prepared.queryHash}))
         return {status:'QUOTA_UNAVAILABLE'};
-      const search=await request('addrLinkApi.do',{confmKey:searchKey,keyword:prepared.query,currentPage:1,countPerPage:10},signal);
-      if (search.status!=='FOUND') return {status:search.status};
-      const current=search.rows.filter(row=>String(row.hstryYn??'0')==='0');
+      const lookupAddress=async query=>{
+        const response=await request('addrLinkApi.do',{confmKey:searchKey,keyword:query,currentPage:1,countPerPage:10},signal);
+        if(response.status==='QUOTA_BLOCKED')blocked=true;
+        return response;
+      };
+      let search=await lookupAddress(prepared.query);
+      const lotKey=officialAddressKey(verifiedLotAddress);
+      const currentRows=response=>response.rows.filter(row=>String(row.hstryYn??'0')==='0');
       const keyFor=row=>officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr);
+      if(prepared.addressKind==='ROAD'&&lotKey&&lotKey!==expected&&
+          (search.status==='NO_RESULT'||search.status==='FOUND'&&!currentRows(search).some(row=>keyFor(row)===expected))){
+        const lot=prepareRecoveryCoordinateAddress(verifiedLotAddress);
+        if(lot.addressKind==='LOT'&&await quota.reserve({provider:'juso',dailyLimit:limit,credits:1,addressHash:lot.queryHash})){
+          const alternate=await lookupAddress(lot.query);
+          if(alternate.status==='FOUND')search=alternate;
+          else if(alternate.status==='QUOTA_BLOCKED')return {status:alternate.status};
+        }
+      }
+      if (search.status!=='FOUND') return {status:search.status};
+      const current=currentRows(search);
       const exactAddress=current.filter(row=>keyFor(row)===expected);
       const withoutNumber=key=>key?.replace(/\d+(?:-\d+)?$/,'');
       const sameStreet=current.some(row=>withoutNumber(keyFor(row))===withoutNumber(expected));
       const exactPostal=exactAddress.filter(row=>zip(row.zipNo)===postal);
-      const exactLot=exactPostal.filter(row=>!verifiedLotAddress||
-        officialAddressKey(row.jibunAddr)===officialAddressKey(verifiedLotAddress));
+      const exactLot=exactPostal.filter(row=>!lotKey||officialAddressKey(row.jibunAddr)===lotKey);
       const matched=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
         buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
       if (matched.length!==1) {
@@ -72,6 +89,7 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       const [found]=matched;
       const fields=Object.fromEntries(attrs.map(key=>[key,String(found[key])]));
       const lookup=await request('addrCoordApi.do',{...fields,confmKey:coordKey,currentPage:1,countPerPage:10},signal);
+      if(lookup.status==='QUOTA_BLOCKED')blocked=true;
       if (lookup.status!=='FOUND') return {status:lookup.status};
       const points=lookup.rows.filter(row=>row.bdMgtSn===found.bdMgtSn&&attrs.every(key=>String(row[key])===fields[key]));
       if (points.length!==1) return {status:'COORDINATE_IDENTITY_UNVERIFIED'};

@@ -131,7 +131,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
   if (!store?.read || !store?.commit || !['juso','geoapify'].includes(source)) return null;
   return {durable:true, async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash}) {
     const at = now();
-    if (provider !== source || day !== kstDay(at) || credits !== (source==='juso'?2:1) ||
+    if (provider !== source || day !== kstDay(at) || !(source==='juso'?[1,2].includes(credits):credits===1) ||
         !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > (source==='geoapify'?1000:100) ||
         !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return false;
     const state = await store.read();

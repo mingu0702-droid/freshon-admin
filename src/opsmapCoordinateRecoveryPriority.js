@@ -8,7 +8,7 @@ const MiB=1024*1024;
 
 export function createCoordinateRecoveryPriority({
   env=process.env,launch=spawn,measureMemory=stageSyncMemory,log=console.log,now=Date.now,
-  intervalMs=2_000,deadlineMs=90_000
+  intervalMs=2_000,deadlineMs=Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?420_000:90_000
 }={}){
   if(!opsmapPrimaryCollector(env)||env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1')return null;
   let requested=false,running,child,interruption,generation=0;
@@ -72,6 +72,7 @@ export function createCoordinateRecoveryPriority({
     const common={elapsedMs:Math.max(0,now()-started),cgroupPeakBytes:peak};
     if(exit===0&&result?.state==='VERIFIED'&&!interruption){
       report({state:'VERIFIED',...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
+        ...(result.providerReviewed&&{providerReviewed:{first:count(result.providerReviewed.first),retry:count(result.providerReviewed.retry)}}),
         ...(typeof result.geoapifyEnabled==='boolean'&&{geoapifyEnabled:result.geoapifyEnabled,
           geoapifyCalls:count(result.geoapifyCalls),
           providerCoordinatesSaved:count(result.providerReview?.AWAITING_STAFF_MAP_VERIFICATION??0)}),

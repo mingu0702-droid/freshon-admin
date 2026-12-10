@@ -87,3 +87,14 @@ test('the ministry review distinguishes a wrong building number from a stale pos
     assert.deepEqual(await lookup(input),{status:'BUILDING_UNVERIFIED',reason});
   }
 });
+
+test('parcel fallback is charged separately and still proves the original road address',async()=>{
+  const credits=[];
+  const lookup=await createJusoCoordinateReview({env,quota:{durable:true,reserve({credits:n}){credits.push(n);return true;}},
+    transform:()=>[127.5,38],fetchImpl(url,{body}){
+      if(url.endsWith('/addrCoordApi.do'))return result([{...exact,entX:'1000000',entY:'2000000'}]);
+      return result(body.get('keyword')===input.verifiedLotAddress?[exact]:[]);
+    }});
+  assert.equal((await lookup(input)).status,'REVIEW_ONLY');
+  assert.deepEqual(credits,[2,1]);
+});

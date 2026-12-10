@@ -116,10 +116,11 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
 export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
-  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false}) {
+  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
       bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
+      !Number.isInteger(providerBatchSize)||providerBatchSize<1||providerBatchSize>50||
       !store?.read || !store?.commit || typeof readInputs !== 'function') throw Error('COORDINATE_QUEUE_CONFIG');
   const snapshot = await store.read();
   const input = await readInputs(snapshot.checkpoint,snapshot.ledger);
@@ -230,9 +231,13 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       const retryMs=quotaBlocked?24*3_600_000:geoapifyAddressRetryMs;
       return at-previous.attemptedAt>=retryMs;
     });
-    open.sort(([a],[b])=>Number(jobs[b].providerNewOrChanged===true)-Number(jobs[a].providerNewOrChanged===true));
-    for (const [code,target] of open.slice(0,5)) {
-      if (await onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true})===false) break;
+    const previousReview=([code,target])=>old.providerReviews?.candidates?.[code]?.addressHash===target.addressHash;
+    open.sort((a,b)=>Number(previousReview(a))-Number(previousReview(b))||
+      Number(jobs[b[0]].providerNewOrChanged===true)-Number(jobs[a[0]].providerNewOrChanged===true));
+    for (const item of open.slice(0,providerBatchSize)) {
+      const [code,target]=item;
+      if (await onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
+        previousReview:previousReview(item)})===false) break;
     }
   }
   return metrics;

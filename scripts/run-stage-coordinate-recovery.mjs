@@ -32,7 +32,7 @@ async function baselinePoints(approved){
   }finally{await reader.dispose();}
 }
 async function main(){
-  const providerStartDeadline=Date.now()+50_000;
+  const started=Date.now();
   if(!opsmapPrimaryCollector(env)||env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1')
     throw Error('COORDINATE_WORKER_APPROVAL');
   const raw=env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_CATALOG_JSON;
@@ -62,6 +62,9 @@ async function main(){
       jusoCalls[url.endsWith('/addrCoordApi.do')?'coordinates':'search']++;
       return fetch(url,options);
     }}).catch(()=>null);
+  const providerBatchSize=juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
+  const providerStartDeadline=started+(providerBatchSize===50?380_000:50_000);
+  const providerReviewed={first:0,retry:0};
   const reviewJuso=juso&&(async input=>{
     const result=await juso(input);
     const status=result?.reason??result?.status??'INVALID_RESPONSE';
@@ -99,6 +102,7 @@ async function main(){
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
     if(Date.now()>=providerStartDeadline)return false;
+    providerReviewed[target.previousReview?'retry':'first']++;
     // Scope comes from the active registry and the verified 90-day dispatch population.
     let customer;
     let failure;
@@ -120,7 +124,10 @@ async function main(){
     if (fresh.postalConflict||!fresh.postcode||fresh.requiresBuildingProof||fresh.queries.length!==1||!addressKey||
         !(sameRegistration||sameOriginalAddress))
       return fail('ADDRESS_UNVERIFIED');
-    const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,
+    const alternate=prepareFreshonLogisticsAddress(customer.detailAddress);
+    const verifiedLotAddress=fresh.addressKind==='ROAD'&&alternate.addressKind==='LOT'&&
+      !alternate.requiresBuildingProof&&alternate.queries.length===1?alternate.queries[0]:undefined;
+    const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       newOrChanged:target.newOrChanged===true},providers);
     return storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
@@ -133,11 +140,11 @@ async function main(){
   } : null;
   const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
   if (!readOperating) throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
-  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,
+  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
-    jusoEnabled:!!juso,jusoCalls,jusoResults}));
+    jusoEnabled:!!juso,jusoCalls,jusoResults,providerReviewed}));
 }
 main().catch(error=>{
   const code=error?.code||error?.message;
