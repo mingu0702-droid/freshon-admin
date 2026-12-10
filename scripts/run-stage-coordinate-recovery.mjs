@@ -94,7 +94,7 @@ async function main(){
   const fullRecovery=!!juso&&useProviderLimit;
   const providerBatchSize=fullRecovery?250:juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
   const providerStartDeadline=started+(providerBatchSize>5?380_000:50_000);
-  const providerConcurrency=fullRecovery?4:1;
+  const providerConcurrency=fullRecovery?(env.OPSMAP_COORDINATE_WORKER_RETRY==='1'?2:4):1;
   let pendingResults=[];
   function saveReview(customer,result,approvals){
     const save=()=>measure('resultStore',()=>storeCoordinateReviewDecision(config.state,customer,result,approvals));

@@ -11,7 +11,7 @@ export function createCoordinateRecoveryPriority({
   intervalMs=2_000,deadlineMs=env.OPSMAP_JUSO_DAILY_LIMIT==='provider'||Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?420_000:90_000
 }={}){
   if(!opsmapPrimaryCollector(env)||env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1')return null;
-  let requested=false,running,child,interruption,generation=0,continued=false;
+  let requested=false,running,child,interruption,generation=0,continued=false,smallerBatch=false;
   const report=payload=>log(JSON.stringify({component:'opsmap-coordinate-recovery',...payload}));
   const abort=reason=>{
     if(!child)return;
@@ -34,8 +34,11 @@ export function createCoordinateRecoveryPriority({
     const started=now();
     let peak=estimate.bytes, sampling=false, output='', overflow=false;
     const {OPSMAP_CHARTER_REPO_KEY_B64:tariffs,...workerEnv}=env;
+    if(smallerBatch)workerEnv.OPSMAP_COORDINATE_WORKER_RETRY='1';
     const handle=launch(process.execPath,['--max-old-space-size=96','--max-semi-space-size=4',worker],
-      {env:workerEnv,stdio:['ignore','pipe','ignore'],windowsHide:true});
+      {env:workerEnv,stdio:['ignore','pipe','pipe'],windowsHide:true});
+    let heapExhausted=false;
+    handle.stderr?.on('data',chunk=>{if(/heap out of memory|allocation failed/i.test(String(chunk)))heapExhausted=true;});
     child=handle;
     handle.stdout.on('data',chunk=>{
       if(overflow)return;
@@ -43,8 +46,8 @@ export function createCoordinateRecoveryPriority({
       if(output.length>4096){output='';overflow=true;}
     });
     const completion=new Promise(resolve=>{
-      handle.once('close',code=>resolve(code));
-      handle.once('error',()=>resolve(null));
+      handle.once('close',(code,signal)=>resolve({code,signal}));
+      handle.once('error',()=>resolve({code:null,signal:null}));
     });
     const timer=setTimeout(()=>abort('TIME_BUDGET'),deadlineMs);
     const monitor=setInterval(async()=>{
@@ -60,7 +63,7 @@ export function createCoordinateRecoveryPriority({
     },intervalMs);
     timer.unref();
     monitor.unref();
-    const exit=await completion;
+    const {code:exit,signal}=await completion;
     clearTimeout(timer);
     clearInterval(monitor);
     child=null;
@@ -90,9 +93,19 @@ export function createCoordinateRecoveryPriority({
             /^[A-Z_]{2,64}$/.test(status)&&count(n)!==null))}),
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
         archives:Object.fromEntries(archiveKeys.map(key=>[key,count(result.archives?.[key])]))});
-    }else report({state:'DEFERRED',...common,reason:interruption||
-      (/^(?:COORDINATE|FIXED|WMS_EXPORT|RECENT_OPERATIONS|PUBLIC_ADDRESS)_[A-Z_]{1,60}$/.test(result?.code||'')?
-        result.code:'WORKER_EXIT')});
+    }else{
+      const reason=interruption||(heapExhausted?'HEAP_BUDGET':
+        /^(?:COORDINATE|FIXED|WMS_EXPORT|RECENT_OPERATIONS|PUBLIC_ADDRESS)_[A-Z_]{1,60}$/.test(result?.code||'')?
+          result.code:'WORKER_EXIT');
+      report({state:'DEFERRED',...common,reason,exitCode:count(exit),
+        signal:/^SIG[A-Z]{2,8}$/.test(signal??'')?signal:null});
+      if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&generation===version&&
+          ['WORKER_EXIT','HEAP_BUDGET'].includes(reason)){
+        continued=true;
+        smallerBatch=true;
+        requested=true;
+      }
+    }
   }
   function start(){
     if(running)return;
@@ -103,5 +116,5 @@ export function createCoordinateRecoveryPriority({
         if(requested)start();
       });
   }
-  return {request(){if(!running)continued=false;requested=true;start();},pause(){generation++;requested=false;continued=false;abort('OFFICIAL_WORK');}};
+  return {request(){if(!running){continued=false;smallerBatch=false;}requested=true;start();},pause(){generation++;requested=false;continued=false;smallerBatch=false;abort('OFFICIAL_WORK');}};
 }
