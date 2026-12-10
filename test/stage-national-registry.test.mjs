@@ -810,3 +810,33 @@ test('operating overlay keeps the archive pointer frozen and removes exited chan
   assert.equal(active.length,3);
   assert.ok(!active.some(row=>row.customerCode===code));
 });
+
+test('an exact timestamp without a postal code reads current scoped logistics detail once',async()=>{
+  const address='경기도 오산시 경기대로 123';
+  const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+    FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+      rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+  let detailReads=0, detailAddress=address;
+  const source=createStageNationalRegistrationSource({env,fetchImpl:async(url,options)=>{
+    const p=new URLSearchParams(options.body);
+    if(new URL(url).pathname.endsWith('/getDetailInfoForSOSTCU001Page')){
+      detailReads++;
+      assert.equal(p.get('reqEstCd'),'S50502');
+      return Response.json({data:{estCd:'S50502',logCd:'011',address:detailAddress,zipCode:'181-00',updateDate:'2026-12-08 12:00:31'}});
+    }
+    const data=p.get('estCd')==='S50502'||p.get('logCd')==='011'&&p.get('useYn')==='Y'?
+      [{estCd:'S50502',estName:'합성 매장',logCd:'011',useYn:'Y',address,updateDate:'2026-12-08T12:00:31+09:00'}]:[];
+    return Response.json({totalCnt:data.length,data});
+  }});
+  assert.equal((await source.readScopedCustomer('S50502')).postalCode,'18100');
+  assert.equal(detailReads,1);
+  const window={lowerBound:'2026-12-08T12:00:00+09:00',upperBound:'2026-12-08T12:01:00+09:00',
+    baseRegistryVersion:'f'.repeat(64),dispatchVersion:'a'.repeat(64),operatingCodes:new Set(['S50502']),saveCheckpoint:async()=>true};
+  const result=await source.readIncrementalWindow(window);
+  assert.equal(result.candidates[0].postalCode,'18100');
+  assert.equal(detailReads,2);
+  await source.readIncrementalWindow({...window,checkpoint:result.checkpoint});
+  assert.equal(detailReads,2);
+  detailAddress='경기도 오산시 경기대로 125';
+  await assert.rejects(source.readIncrementalWindow(window),{code:'NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH'});
+});

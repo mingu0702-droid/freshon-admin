@@ -437,9 +437,14 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
 
   async function readScopedCustomer(code) {
     const row=await readCustomer(code);
-    if(!row||offsetTimestamp(row.sourceUpdatedAt))return row;
+    if(!row)return row;
+    const timestampVerified=offsetTimestamp(row.sourceUpdatedAt);
+    if(timestampVerified&&(row.lifecycle!=='ACTIVE'||row.postalCode))return row;
     const detail=await readCustomerLogistics(code);
-    if(!detail||!offsetTimestamp(detail.sourceUpdatedAt)||koreanDay(detail.sourceUpdatedAt)!==row.sourceUpdatedAt||
+    const sameUpdate=offsetTimestamp(detail?.sourceUpdatedAt)&&(timestampVerified
+      ? Date.parse(detail?.sourceUpdatedAt)===Date.parse(row.sourceUpdatedAt)
+      : koreanDay(detail.sourceUpdatedAt)===row.sourceUpdatedAt);
+    if(!detail||!offsetTimestamp(detail.sourceUpdatedAt)||!sameUpdate||
         detail.centerGroup!==row.centerGroup||customerRegistryAddressHash(detail.basicAddress)!==row.addressHash)
       throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH');
     const zip=String(detail.postalCode??'').replace(/^([0-9]{3})-([0-9]{2})$/,'$1$2');
@@ -570,8 +575,10 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
         throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
       if(!operatingCodes.has(row.customerCode))continue;
       let postalCode=value.postalCode;
-      if(!offsetTimestamp(row.sourceUpdatedAt)){
-        if(saved||!/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt)||!readCustomerLogistics)
+      const timestampVerified=offsetTimestamp(row.sourceUpdatedAt);
+      const needsPostal=!saved&&row.lifecycle==='ACTIVE'&&!/^\d{5}$/.test(postalCode??'')&&readCustomerLogistics;
+      if(!timestampVerified||needsPostal){
+        if(saved||!readCustomerLogistics||!timestampVerified&&!/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt))
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIMESTAMP_UNVERIFIED');
         if(!details.has(row.customerCode)){
           if(detailReads>=limit)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
@@ -580,11 +587,16 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
         }
         const detail=details.get(row.customerCode);
         if(detail&&offsetTimestamp(detail.sourceUpdatedAt)&&Date.parse(detail.sourceUpdatedAt)>upper)continue;
-        if(!detail||!offsetTimestamp(detail.sourceUpdatedAt)||koreanDay(detail.sourceUpdatedAt)!==row.sourceUpdatedAt||
+        const sameUpdate=offsetTimestamp(detail?.sourceUpdatedAt)&&(timestampVerified
+          ? Date.parse(detail?.sourceUpdatedAt)===Date.parse(row.sourceUpdatedAt)
+          : koreanDay(detail.sourceUpdatedAt)===row.sourceUpdatedAt);
+        if(!detail||!offsetTimestamp(detail.sourceUpdatedAt)||!sameUpdate||
             detail.centerGroup!==center||customerRegistryAddressHash(detail.basicAddress)!==row.addressHash)
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH');
         row.sourceUpdatedAt=detail.sourceUpdatedAt;
         postalCode=String(detail.postalCode??'').replace(/^([0-9]{3})-([0-9]{2})$/,'$1$2');
+        if(needsPostal&&!/^\d{5}$/.test(postalCode))
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_POSTAL_UNVERIFIED');
       }
       const timestamp=Date.parse(row.sourceUpdatedAt);
       if(timestamp>upper){
