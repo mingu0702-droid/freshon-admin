@@ -7,7 +7,7 @@ import {createSharedCoordinateRegistry} from '../src/opsmapSharedCoordinateRegis
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {GEOAPIFY_BUILDING_DATASET,GEOAPIFY_BUILDING_EVIDENCE,reviseFixedCoordinateLedger} from '../src/fixedStoreCoordinates.js';
 import {projectOpsmapWmsDispatch} from '../src/opsmapWmsDispatchExport.js';
-import {officialAddressSha256} from '../src/opsmapOfficialAddressLookup.js';
+import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressSha256} from '../src/opsmapOfficialAddressLookup.js';
 import {WMS_OFFICIAL_ROUND_SOURCE} from '../src/stageWmsOfficialRound.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -58,6 +58,11 @@ test('shared restored location reaches existing map and logistics customer regis
   const row=customer(200);
   const day='2026-12-08';
   const base=published([row]);
+  const publicPoint=update(empty,[proof(row,{sourceDataset:OFFICIAL_ADDRESS_COORDINATE_API,
+    sourceDatasetSha256:'e'.repeat(64)})]);
+  const publicReader=createSharedCoordinateRegistry({baseReader:{read:async()=>base},recoveryStore:{read:async()=>({ledger:publicPoint})}});
+  await publicReader.refresh();
+  assert.equal((await publicReader.read()).rows[0].verifiedLocation.lat,37.03);
   const ledger=update(empty,[proof(row,{evidenceSource:GEOAPIFY_BUILDING_EVIDENCE,
     sourceDataset:GEOAPIFY_BUILDING_DATASET,sourceDatasetSha256:'d'.repeat(64)})]);
   const html=await readFile(new URL('../public/opsmap/map-phase2b-preview.html',import.meta.url),'utf8');
