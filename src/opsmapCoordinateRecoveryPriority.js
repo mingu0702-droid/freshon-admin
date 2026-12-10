@@ -75,6 +75,10 @@ export function createCoordinateRecoveryPriority({
         ...(typeof result.geoapifyEnabled==='boolean'&&{geoapifyEnabled:result.geoapifyEnabled,
           geoapifyCalls:count(result.geoapifyCalls),
           providerCoordinatesSaved:count(result.providerReview?.AWAITING_STAFF_MAP_VERIFICATION??0)}),
+        ...(typeof result.jusoEnabled==='boolean'&&{jusoEnabled:result.jusoEnabled,
+          jusoCalls:{search:count(result.jusoCalls?.search),coordinates:count(result.jusoCalls?.coordinates)},
+          jusoResults:Object.fromEntries(Object.entries(result.jusoResults??{}).filter(([status,n])=>
+            /^[A-Z_]{2,64}$/.test(status)&&count(n)!==null))}),
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
         archives:Object.fromEntries(archiveKeys.map(key=>[key,count(result.archives?.[key])]))});
     }else report({state:'DEFERRED',...common,reason:interruption||

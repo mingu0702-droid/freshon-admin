@@ -54,8 +54,19 @@ async function main(){
       geoapifyCalls++;
       return fetch(...args);
     }}):null;
-  const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'})})
-    .catch(()=>null);
+  const jusoCalls={search:0,coordinates:0};
+  const jusoResults={};
+  const juso=await createJusoCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{source:'juso'}),
+    fetchImpl(url,options){
+      jusoCalls[url.endsWith('/addrCoordApi.do')?'coordinates':'search']++;
+      return fetch(url,options);
+    }}).catch(()=>null);
+  const reviewJuso=juso&&async input=>{
+    const result=await juso(input);
+    const status=result?.status??'INVALID_RESPONSE';
+    jusoResults[status]=(jusoResults[status]??0)+1;
+    return result;
+  };
   let kakao=null;
   if(providerApproved&&env.OPSMAP_KAKAO_COORDINATE_CORROBORATION_APPROVED==='1'&&
      env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER&&env.OPSMAP_PIN_STORE_REPO&&env.OPSMAP_PIN_STORE_BRANCH) {
@@ -83,7 +94,7 @@ async function main(){
     const outcome=await kakao.lookup(input.query);
     return {status:outcome.data?.exact?'KAKAO_REQUEST_ONLY_MATCH':'NO_VERIFIED_BUILDING'};
   }:null;
-  const providers=[['juso',juso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
+  const providers=[['juso',reviewJuso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
     // Scope comes from the active registry and the verified 90-day dispatch population.
@@ -123,7 +134,8 @@ async function main(){
   const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
-  console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls}));
+  console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
+    jusoEnabled:!!juso,jusoCalls,jusoResults}));
 }
 main().catch(error=>{
   const code=error?.code||error?.message;
