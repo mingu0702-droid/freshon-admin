@@ -170,6 +170,10 @@
   mask-image: repeating-conic-gradient(from -18deg, #000 0 35deg, transparent 36deg 89deg, #000 90deg);
   pointer-events: none;
 }
+.approvedShellCandidate .registrationSearchPin .pin span{font-size:11px}
+.approvedShellCandidate #map .marker.approvedMarker.registrationSearchPin.selected>.pin{background-color:#586776;outline:2px solid #aac0d7}
+.approvedShellCandidate #map .marker.approvedMarker.store.registrationSearchPin.selected>.pin::before{display:none}
+.detailRegistrationReference{margin:8px 0;color:#344659;font-size:12px;font-weight:650}
 .approvedShellCandidate #packageReadState{font-size:12px;overflow-wrap:anywhere}
 .approvedShellCandidate #sourceRoutePicker{padding:8px;border:1px solid var(--line);margin-top:8px}
 .approvedShellCandidate .manualCoordinates,.approvedShellCandidate .manualActions{display:grid;grid-template-columns:1fr 1fr;gap:6px}
