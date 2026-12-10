@@ -61,12 +61,12 @@ async function main(){
       jusoCalls[url.endsWith('/addrCoordApi.do')?'coordinates':'search']++;
       return fetch(url,options);
     }}).catch(()=>null);
-  const reviewJuso=juso&&async input=>{
+  const reviewJuso=juso&&(async input=>{
     const result=await juso(input);
     const status=result?.status??'INVALID_RESPONSE';
     jusoResults[status]=(jusoResults[status]??0)+1;
     return result;
-  };
+  });
   let kakao=null;
   if(providerApproved&&env.OPSMAP_KAKAO_COORDINATE_CORROBORATION_APPROVED==='1'&&
      env.OPSMAP_COORDINATE_KAKAO_BUDGET_WRITER&&env.OPSMAP_PIN_STORE_REPO&&env.OPSMAP_PIN_STORE_BRANCH) {
