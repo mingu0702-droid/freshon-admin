@@ -103,7 +103,7 @@ test('boots all three centers once, protects imported points and manually pinned
 });
 
 test('only the collector can write its encrypted checkpoint, readback uses CAS and primary is read-only',async()=>{
-  let payload=null,sha=null,reads=0;
+  let payload=null,sha=null,reads=0,writes=0;
   const fetchImpl=async(url,options)=>{
     const u=new URL(url);
     assert.equal(u.hostname,'api.github.com');
@@ -113,6 +113,7 @@ test('only the collector can write its encrypted checkpoint, readback uses CAS a
       assert.equal(options.headers.Authorization,'Bearer fixture-write');
       const data=JSON.parse(options.body);
       if((data.sha??null)!==sha)return new Response(null,{status:409});
+      writes++;
       const bytes=Buffer.from(data.content,'base64');
       payload=JSON.parse(bytes.toString());
       assert.equal(JSON.stringify(payload).includes('private product'),false);
@@ -148,6 +149,14 @@ test('only the collector can write its encrypted checkpoint, readback uses CAS a
   const stale=await worker.read();
   await assert.rejects(worker.commit({...stale,checkpoint:{quota:3}}),/FIXED_STORE_CONFLICT/);
   assert.equal((await worker.read()).checkpoint.quota,2);
+  const writesBefore=writes;
+  const results=await Promise.all([0,1,2,3].map(()=>worker.mutate(state=>{
+    const quota=state.checkpoint.quota+1;
+    return {next:{checkpoint:{quota}},result:quota};
+  })));
+  assert.deepEqual(results,[3,4,5,6]);
+  assert.equal(writes,writesBefore+1);
+  assert.equal((await store.read()).checkpoint.quota,6);
 });
 
 test('coordinate worker is preempted for official work and guarded by measured cgroup headroom',async()=>{

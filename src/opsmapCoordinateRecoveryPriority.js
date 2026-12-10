@@ -8,10 +8,10 @@ const MiB=1024*1024;
 
 export function createCoordinateRecoveryPriority({
   env=process.env,launch=spawn,measureMemory=stageSyncMemory,log=console.log,now=Date.now,
-  intervalMs=2_000,deadlineMs=Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?420_000:90_000
+  intervalMs=2_000,deadlineMs=env.OPSMAP_JUSO_DAILY_LIMIT==='provider'||Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?420_000:90_000
 }={}){
   if(!opsmapPrimaryCollector(env)||env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1')return null;
-  let requested=false,running,child,interruption,generation=0;
+  let requested=false,running,child,interruption,generation=0,continued=false;
   const report=payload=>log(JSON.stringify({component:'opsmap-coordinate-recovery',...payload}));
   const abort=reason=>{
     if(!child)return;
@@ -71,6 +71,11 @@ export function createCoordinateRecoveryPriority({
     const archiveKeys=['history','operationsDay','operationsScope','wmsIndex','wmsRelease','registry','baseline'];
     const common={elapsedMs:Math.max(0,now()-started),cgroupPeakBytes:peak};
     if(exit===0&&result?.state==='VERIFIED'&&!interruption){
+      if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&result.deadlineReached===true&&generation===version&&
+          !result.jusoResults?.QUOTA_BLOCKED&&result.providerReviewed?.first>0){
+        continued=true;
+        requested=true;
+      }
       report({state:'VERIFIED',...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
         ...(result.providerReviewed&&{providerReviewed:{first:count(result.providerReviewed.first),retry:count(result.providerReviewed.retry)}}),
         ...(result.timing&&{setupMs:count(result.setupMs),deadlineReached:result.deadlineReached===true,
@@ -98,5 +103,5 @@ export function createCoordinateRecoveryPriority({
         if(requested)start();
       });
   }
-  return {request(){requested=true;start();},pause(){generation++;requested=false;abort('OFFICIAL_WORK');}};
+  return {request(){if(!running)continued=false;requested=true;start();},pause(){generation++;requested=false;continued=false;abort('OFFICIAL_WORK');}};
 }

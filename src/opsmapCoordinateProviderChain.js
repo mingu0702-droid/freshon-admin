@@ -7,7 +7,7 @@ export async function reviewCoordinateSources(input, providers) {
     }
     let result;
     try {
-      result=await lookup(input);
+      result=await lookup(input,{checked});
     } catch {
       result={status:'PROVIDER_UNAVAILABLE'};
     }

@@ -70,7 +70,7 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
     return {version:sha,...(value?unpack(value,key):{ledger:{...empty,sha256:digest(empty)},checkpoint:null})};
   }
   const read=workerSession?async()=>confirmed??=await readRemote():readRemote;
-  return {read,async commit({version,ledger,checkpoint}){
+  async function commit({version,ledger,checkpoint}){
     validateFixedCoordinateLedger(ledger);
     const body={schema:1,ledger,checkpoint}, nextVersion=digest(body), text=JSON.stringify(body);
     if(Buffer.byteLength(text)>maxClear)throw failure('COORDINATE_STORE_LIMIT');
@@ -94,5 +94,36 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
       confirmed=undefined;
       throw error;
     }
+  }
+  if(!workerSession)return {read,commit};
+  let queue=[],timer,tail=Promise.resolve();
+  function flush(){
+    timer=null;
+    const batch=queue;
+    queue=[];
+    tail=tail.then(async()=>{
+      let original,state;
+      const results=[];
+      try{
+        original=state=await read();
+        for(const item of batch){
+          try{
+            const value=item.compute(state);
+            if(value.next)state={...state,...value.next};
+            results.push([item,value.result]);
+          }catch(error){item.reject(error);}
+        }
+        if(state!==original)await commit(state);
+        for(const [item,value] of results)item.resolve(value);
+      }catch(error){
+        for(const item of batch)item.reject(error);
+      }
+    });
+  }
+  return {read,commit,mutate(compute){
+    return new Promise((resolve,reject)=>{
+      queue.push({compute,resolve,reject});
+      timer??=setTimeout(flush,125);
+    });
   }};
 }

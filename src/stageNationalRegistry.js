@@ -200,9 +200,10 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
   const orderEvidence=verifiedChanges?SYNC_CENTERS.map(center=>orderCustomersByCenter.get(center)):[];
   const fields=new Set(['estCd','estName',contract.centerField,contract.activeField,contract.addressField,
     ...(contract.updatedAtField?[contract.updatedAtField]:[]),...(verifiedChanges?['baecha','baechaName']:[])]);
-  let cookie=String(env.FRESHON_COOKIE||''), loginAttempted=false;
+  let cookie=String(env.FRESHON_COOKIE||''), loginAttempted=false, loginFlight;
   const budget=AbortSignal.timeout(membership?NATIONAL_REGISTRY_WORKER_LIMIT-3*60_000:10*60_000);
   async function ensureSession(force=false) {
+    if(loginFlight)return loginFlight;
     if (!force && cookie) return;
     if (loginAttempted || !env.FRESHON_ID || !env.FRESHON_PASSWORD) throw failure('NATIONAL_REGISTRY_AUTH_REQUIRED');
     loginAttempted=true;
@@ -211,9 +212,12 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       if(new URL(config.freshonBaseUrl).origin!==freshonOrigin)throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
       return (await import('./scraper/freshonDailyRoute.js')).loginFreshonSession();
     });
-    const result=await authenticate();
-    if (!result?.cookie || result.cookie===cookie) throw failure('NATIONAL_REGISTRY_AUTH_REQUIRED');
-    cookie=result.cookie;
+    loginFlight=(async()=>{
+      const result=await authenticate();
+      if (!result?.cookie || result.cookie===cookie) throw failure('NATIONAL_REGISTRY_AUTH_REQUIRED');
+      cookie=result.cookie;
+    })().finally(()=>{loginFlight=null;});
+    return loginFlight;
   }
   const readField=(value,key)=>value&&Object.hasOwn(value,key)?value[key]:undefined;
   async function readPage(center,status,page,expectedTotal,collectedRows,{code,updated=false,ordered=false,updateSize=100}={}) {
@@ -403,10 +407,11 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     });
     const needsSession=response=>response.status===401||response.status>=300&&response.status<400||
       response.headers.get('content-type')?.includes('text/html');
+    const initialCookie=cookie;
     let response=await request();
-    if(needsSession(response)&&!loginAttempted) {
+    if(needsSession(response)&&(cookie!==initialCookie||loginFlight||!loginAttempted)) {
       await response.body?.cancel();
-      await ensureSession(true);
+      if(cookie===initialCookie)await ensureSession(true);
       response=await request();
     }
     if(!response.ok||needsSession(response)) {

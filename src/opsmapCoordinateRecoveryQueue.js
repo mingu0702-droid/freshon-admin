@@ -4,6 +4,7 @@ import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.j
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
 
+export const definitiveJusoReview=status=>['NO_RESULT','NON_UNIQUE_RESULT','BUILDING_UNVERIFIED','COORDINATE_IDENTITY_UNVERIFIED'].includes(status);
 const maxAttempts = 3;
 const retryMs = 24 * 60 * 60_000;
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -116,11 +117,12 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}})
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
 export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
-  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5}) {
+  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
       bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
-      !Number.isInteger(providerBatchSize)||providerBatchSize<1||providerBatchSize>50||
+      !Number.isInteger(providerBatchSize)||providerBatchSize<1||providerBatchSize>250||
+      !Number.isInteger(providerConcurrency)||providerConcurrency<1||providerConcurrency>4||
       !store?.read || !store?.commit || typeof readInputs !== 'function') throw Error('COORDINATE_QUEUE_CONFIG');
   const snapshot = await store.read();
   const input = await readInputs(snapshot.checkpoint,snapshot.ledger);
@@ -220,11 +222,19 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
     await store.commit({version:snapshot.version, ledger, checkpoint});
   if (onPendingAddress && old.archive?.allBindings) {
+    const priorGeoFollowup=([code,target])=>{
+      const review=old.providerReviews?.candidates?.[code];
+      if(providerConcurrency===1||review?.addressHash!==target.addressHash||review.candidate)return null;
+      const rows=review.checked??[];
+      if(rows.some(entry=>entry.provider==='geoapify'&&!['NOT_ELIGIBLE','NOT_CONFIGURED'].includes(entry.status)))return null;
+      return rows.find(entry=>entry.provider==='juso'&&definitiveJusoReview(entry.status))??null;
+    };
     const open=[...plan.targets].filter(([code,target])=>{
       if(jobs[code]?.geoapifyPending!==true)return false;
       const previous=old.providerReviews?.candidates?.[code];
       if(previous?.addressHash!==target.addressHash)return true;
       if(previous.candidate)return false;
+      if(priorGeoFollowup([code,target]))return true;
       // A rejected reservation did not send a ministry request. Recheck the
       // next quota window; the durable address cooldown still guards real calls.
       const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
@@ -234,10 +244,14 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const previousReview=([code,target])=>old.providerReviews?.candidates?.[code]?.addressHash===target.addressHash;
     open.sort((a,b)=>Number(previousReview(a))-Number(previousReview(b))||
       Number(jobs[b[0]].providerNewOrChanged===true)-Number(jobs[a[0]].providerNewOrChanged===true));
-    for (const item of open.slice(0,providerBatchSize)) {
-      const [code,target]=item;
-      if (await onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
-        previousReview:previousReview(item)})===false) break;
+    const batch=open.slice(0,providerBatchSize);
+    for(let start=0; start<batch.length; start+=providerConcurrency){
+      const results=await Promise.all(batch.slice(start,start+providerConcurrency).map(item=>{
+        const [code,target]=item;
+        return onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
+          previousReview:previousReview(item),priorJuso:priorGeoFollowup(item)});
+      }));
+      if(results.includes(false))break;
     }
   }
   return metrics;

@@ -11,6 +11,7 @@ import {opsmapPrimaryCollector} from '../src/stageScope.js';
 import {createStageNationalRegistryReader,createStageNationalRegistryStorage,createStageNationalRegistrationSource} from '../src/stageNationalRegistry.js';
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
 import {createJusoCoordinateReview} from '../src/opsmapJusoCoordinateReview.js';
+import {definitiveJusoReview} from '../src/opsmapCoordinateRecoveryQueue.js';
 import {reviewCoordinateSources} from '../src/opsmapCoordinateProviderChain.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
@@ -75,11 +76,14 @@ async function main(){
       jusoCalls[phase]++;
       return measure(phase,()=>fetch(url,options));
     }}).catch(()=>null);
-  const providerBatchSize=juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
-  const providerStartDeadline=started+(providerBatchSize===50?380_000:50_000);
+  const fullRecovery=!!juso&&env.OPSMAP_JUSO_DAILY_LIMIT==='provider';
+  const providerBatchSize=fullRecovery?250:juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
+  const providerStartDeadline=started+(providerBatchSize>5?380_000:50_000);
+  const providerConcurrency=fullRecovery?4:1;
   const providerReviewed={first:0,retry:0};
   let setupMs=null, deadlineReached=false;
   const reviewJuso=juso&&(async input=>{
+    if(input.priorJuso)return input.priorJuso;
     const result=await juso(input);
     const status=result?.reason??result?.status??'INVALID_RESPONSE';
     jusoResults[status]=(jusoResults[status]??0)+1;
@@ -112,7 +116,10 @@ async function main(){
     const outcome=await kakao.lookup(input.query);
     return {status:outcome.data?.exact?'KAKAO_REQUEST_ONLY_MATCH':'NO_VERIFIED_BUILDING'};
   }:null;
-  const providers=[['juso',reviewJuso],['geoapify',geoapify],['kakao',kakaoReview],['delivery',readDelivery]];
+  const reviewGeoapify=geoapify&&((input,{checked})=>geoapify({...input,reviewedBacklog:fullRecovery&&
+    env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1'&&checked.some(entry=>entry.provider==='juso'&&
+      definitiveJusoReview(entry.status))}));
+  const providers=[['juso',reviewJuso],['geoapify',reviewGeoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
     if(Date.now()>=providerStartDeadline){deadlineReached=true;return false;}
@@ -148,6 +155,7 @@ async function main(){
       !alternate.requiresBuildingProof&&alternate.queries.length===1?alternate.queries[0]:undefined;
     const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
+      priorJuso:target.priorJuso,
       newOrChanged:target.newOrChanged===true},providers);
     return measure('resultStore',()=>storeCoordinateReviewDecision(config.state,{customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
@@ -159,7 +167,7 @@ async function main(){
   } : null;
   const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
   if (!readOperating) throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
-  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,
+  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,

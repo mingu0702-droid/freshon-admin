@@ -31,10 +31,10 @@ async function responseRows(response) {
 
 export async function createJusoCoordinateReview({env=process.env,quota,fetchImpl=fetch,transform}={}) {
   const searchKey=env.OPSMAP_JUSO_ADDRESS_API_KEY?.trim(), coordKey=env.OPSMAP_JUSO_COORDINATE_API_KEY?.trim();
-  const limit=Number(env.OPSMAP_JUSO_DAILY_LIMIT);
+  const limit=env.OPSMAP_JUSO_DAILY_LIMIT==='provider'?Number.MAX_SAFE_INTEGER:Number(env.OPSMAP_JUSO_DAILY_LIMIT);
   if (env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED!=='1'||env.OPSMAP_JUSO_RECOVERY_ENABLED!=='1'||
       env.OPSMAP_JUSO_FREE_QUOTA_CONFIRMED!=='1'||env.OPSMAP_JUSO_COORDINATE_CRS!=='EPSG:5179'||
-      !searchKey||!coordKey||!Number.isSafeInteger(limit)||limit<2||limit>100||
+      !searchKey||!coordKey||!Number.isSafeInteger(limit)||limit<2||
       quota?.durable!==true||typeof quota.reserve!=='function') return null;
   const toWgs=transform??await import('proj4').then(({default:proj4})=>(x,y)=>proj4(projection,'EPSG:4326',[x,y]));
   const request=async (route,form,signal)=>{
