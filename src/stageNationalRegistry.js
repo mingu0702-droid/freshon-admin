@@ -1,3 +1,4 @@
+import {currentRegistryPublication,currentRegistrySuccessAt,materializeOperatingRegistryOverlay,operatingRegistryOverlaySchema} from './operatingRegistrationOverlay.js';
 import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
@@ -503,18 +504,65 @@ async function encode(bytes,key,version) {
   return {version,packed};
 }
 
-async function decode(store, ref) {
-  const saved=await store.readObject(ref.version);
-  if (saved?.version!==ref.version || typeof saved.packed!=='string' || saved.packed.length>maxSealedBytes)
-    throw failure('NATIONAL_REGISTRY_STORAGE_OBJECT');
+async function decodeRegistryObject(store, ref, commit) {
+  const saved=await store.readObject(ref.version,commit);
+  if(saved==null)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
+    {registryDiagnostic:{reason:commit?'COMMITTED_OBJECT_MISSING':'OBJECT_NOT_FOUND'}});
+  if(saved.version!==ref.version)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
+    {registryDiagnostic:{reason:'OBJECT_VERSION_MISMATCH'}});
+  if(typeof saved.packed!=='string'||saved.packed.length>maxSealedBytes)
+    throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),{registryDiagnostic:{reason:'OBJECT_FORMAT_INVALID'}});
   const packed=Buffer.from(saved.packed,'base64');
-  if (packed.length<29) throw failure('NATIONAL_REGISTRY_STORAGE_OBJECT');
+  if(packed.length<29)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
+    {registryDiagnostic:{reason:'OBJECT_FORMAT_INVALID'}});
   const decipher=createDecipheriv('aes-256-gcm',store.key,packed.subarray(0,12));
   decipher.setAAD(binding);
   decipher.setAuthTag(packed.subarray(-16));
   const bytes=await unzip(Buffer.concat([decipher.update(packed.subarray(12,-16)),decipher.final()]),{maxOutputLength:maxClearBytes});
   if (sha(bytes)!==ref.version) throw failure('NATIONAL_REGISTRY_STORAGE_INTEGRITY');
-  const rows=normalizeRows(JSON.parse(bytes.toString('utf8')),true);
+  return JSON.parse(bytes.toString('utf8'));
+}
+
+async function persistRegistryObject(store, version, bytes) {
+  const encoded = await encode(bytes, store.key, version);
+  let written = false;
+  let commit, missing;
+  for (const wait of [0, 250, 750, 1500]) {
+    if (wait) await delay(wait);
+    if (!written) {
+      try {
+        commit=await store.writeObject(version, encoded);
+        written = true;
+      } catch (error) {
+        if (error.code !== 'FIXED_STORE_CONFLICT') throw error;
+      }
+    }
+    try {
+      await decodeRegistryObject(store, {version}, commit);
+      return;
+    } catch (error) {
+      if (!['COMMITTED_OBJECT_MISSING','OBJECT_NOT_FOUND'].includes(error.registryDiagnostic?.reason)) throw error;
+      missing = error;
+    }
+  }
+  throw missing;
+}
+
+async function readArchivedRegistry(store,version) {
+  const archive=await decodeRegistryObject(store,{version});
+  return normalizeRows(archive,true);
+}
+
+async function decode(store,ref,loadArchive=version=>readArchivedRegistry(store,version)) {
+  const stored=await decodeRegistryObject(store,ref);
+  let rows;
+  if(stored?.schema===operatingRegistryOverlaySchema) {
+    if(!hash(stored.baseVersion)||stored.baseVersion===ref.version)throw failure('NATIONAL_REGISTRY_OPERATING_OVERLAY_INVALID');
+    rows=normalizeRows(materializeOperatingRegistryOverlay(stored,await loadArchive(stored.baseVersion),ref),true);
+  }else{
+    if(ref.baseVersion)throw failure('NATIONAL_REGISTRY_OPERATING_OVERLAY_INVALID');
+    rows=normalizeRows(stored,true);
+  }
   if (ref.count!==undefined&&rows.length!==ref.count) throw failure('NATIONAL_REGISTRY_STORAGE_COUNT');
   return rows;
 }
@@ -529,9 +577,16 @@ async function readHead(store) {
   const {value,sha:etag}=await store.readHead();
   if (!value&&!etag) return {head:{schema:1,current:null,previous:null,attempt:null,lastSuccessAt:null,lastError:null},etag:null};
   const goodRef=ref=>hash(ref?.version)&&Number.isSafeInteger(ref.count)&&ref.count>=1&&ref.count<=limit&&time(ref.checkedAt);
+  const goodOperating=ref=>goodRef(ref)&&hash(ref.dispatchVersion)&&hash(ref.baseVersion)&&ref.baseVersion===value.current?.version&&
+    time(ref.publishedAt)&&time(ref.incrementalThrough)&&
+    Date.parse(ref.incrementalThrough)<=Date.parse(ref.publishedAt);
   if (value?.schema!==1 || !/^[a-f0-9]{40}$/.test(etag||'') ||
       value.current!==null&&!goodRef(value.current) || value.previous!==null&&!goodRef(value.previous) ||
-      value.lastSuccessAt!==null&&!time(value.lastSuccessAt) || value.attempt!==null&&
+      value.operating!==undefined&&!goodOperating(value.operating) ||
+      value.previousOperating!==undefined&&(!value.operating||!goodOperating(value.previousOperating)) ||
+      value.lastSuccessAt!==null&&!time(value.lastSuccessAt) ||
+      value.incrementalThrough!==undefined&&(!time(value.incrementalThrough)||
+        Date.parse(value.incrementalThrough)>Date.parse(value.lastSuccessAt)) || value.attempt!==null&&
         (!hash(value.attempt?.id) || !time(value.attempt?.at) || !['RUNNING','FAILED','VERIFIED'].includes(value.attempt?.state)||
           value.attempt.nationalRetry!==undefined&&value.attempt.nationalRetry!==true))
     throw failure('NATIONAL_REGISTRY_STORAGE_HEAD');
@@ -540,28 +595,38 @@ async function readHead(store) {
 
 export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}}={}) {
   if (!store) return null;
-  let saved,pending,checkAt=0;
+  let saved,pending,checkAt=0,cachedArchive,verifiedHead;
+  async function loadArchive(version) {
+    if(cachedArchive?.version===version)return cachedArchive.rows;
+    const rows=await readArchivedRegistry(store,version);
+    cachedArchive={version,rows};
+    return rows;
+  }
   const reportReadFailure=error=>log({state:'READ_FAILED',error:/^(?:NATIONAL_REGISTRY|FIXED_STORE)_[A-Z_]+$/.test(error?.code||'')?
     error.code:'NATIONAL_REGISTRY_STORAGE_READ_FAILED',usingPrevious:!!saved});
-  return {lastVerified:()=>saved,read() {
+  const reader={lastVerified:()=>saved,read() {
     if (now()<checkAt) return Promise.resolve(saved);
     pending ??= (async()=>{
       try {
         const {head}=await readHead(store);
-        if (!head.current) return saved;
+        const ref=currentRegistryPublication(head);
+        const lastSuccessAt=currentRegistrySuccessAt(head);
+        verifiedHead=head;
+        if (!ref) return saved;
         // The version hashes the sealed object's clear bytes. A refreshed
         // receipt for those same bytes must keep the verified row identity.
-        if (saved?.ref.version===head.current.version && saved.rows.length===head.current.count) {
-          if (saved.ref.checkedAt!==head.current.checkedAt || saved.lastSuccessAt!==head.lastSuccessAt)
-            saved={...saved,ref:head.current,lastSuccessAt:head.lastSuccessAt};
+        if (saved?.ref.version===ref.version && saved.rows.length===ref.count) {
+          if (saved.ref.checkedAt!==ref.checkedAt || saved.lastSuccessAt!==lastSuccessAt)
+            saved={...saved,ref,lastSuccessAt};
           return saved;
         }
         try {
-          saved={ref:head.current,rows:await decode(store,head.current),lastSuccessAt:head.lastSuccessAt};
+          saved={ref,rows:await decode(store,ref,loadArchive),lastSuccessAt};
           log({state:'VERIFIED',version:saved.ref.version,count:saved.rows.length,checkedAt:saved.ref.checkedAt});
         }
         catch(error) {
-          if (!saved&&head.previous) saved={ref:head.previous,rows:await decode(store,head.previous),lastSuccessAt:null};
+          const previous=head.previousOperating??(head.operating?head.current:head.previous);
+          if (!saved&&previous) saved={ref:previous,rows:await decode(store,previous,loadArchive),lastSuccessAt:null};
           reportReadFailure(error);
         }
         return saved;
@@ -570,17 +635,26 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
     })().finally(()=>{pending=null;});
     return pending;
   }};
+  reader.readArchive=async()=>{
+    const result=await reader.read();
+    if(!verifiedHead?.operating)return result;
+    const ref=verifiedHead.current;
+    return {ref,rows:await loadArchive(ref.version),lastSuccessAt:verifiedHead.lastSuccessAt};
+  };
+  return reader;
 }
 
 export async function readStageNationalRegistryCompletion(store,receipt) {
   if(!store)return null;
   const {head}=await readHead(store);
-  const at=Date.parse(head.lastSuccessAt);
+  const ref=currentRegistryPublication(head);
+  const lastSuccessAt=currentRegistrySuccessAt(head);
+  const at=Date.parse(lastSuccessAt);
   if(head.attempt?.id!==receipt.runId||head.attempt.state!=='VERIFIED'||!head.current||
       head.lastError!==null||!Number.isFinite(at)||at<Date.parse(head.attempt.at)||
       kstDay(at)!==receipt.date)return null;
-  return {state:head.current.checkedAt===head.lastSuccessAt?'PUBLISHED':'VERIFIED_NOOP',
-    checkedAt:head.lastSuccessAt,version:head.current.version};
+  return {state:ref.checkedAt===lastSuccessAt?'PUBLISHED':'VERIFIED_NOOP',
+    checkedAt:lastSuccessAt,version:ref.version};
 }
 
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,

@@ -798,7 +798,7 @@
       const dateWasReady=dateReady;
       try{
         let version;
-        const scopedRequest=primaryStartup&&!full&&(!known||customerRegistry?.operatingOnly());
+        const scopedRequest=primaryStartup;
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
           headers:{...(known&&{'X-Opsmap-Known-Startup':known}),...(scopedRequest&&{'X-Opsmap-Operating-Startup':'1'})},

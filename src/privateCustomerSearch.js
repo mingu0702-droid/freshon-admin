@@ -273,7 +273,7 @@ export function targetedRegisteredCustomers(request,registry,snapshot,version,{s
  return {version,groups};
 }
 
-export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry}){
+export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,searchMaster,allowPreservedBatch=false,readKeywordRegistry,operatingOnly=false}){
  const targetedStaff=(req,res,next)=>res.locals.staffReadResponseGuard===true?next():requireStaff(req,res,next);
  if(readKeywordRegistry)app.post('/api/map-phase2b/private/customer-search/targeted',targetedStaff,
   express.json({limit:'128kb'}),async(req,res)=>{
@@ -305,6 +305,24 @@ export function mountPrivateCustomerSearch({app,requireStaff,readSnapshot,search
     if(!scope.canRespond())return;
     return await requireStaff(req,res,()=>scope.canRespond()&&(result?
       res.json({ok:true,data:result}):res.status(409).json({error:'KEYWORD_REGISTRY_UNAVAILABLE'})));
+   }
+   if(operatingOnly){
+    const {registry,snapshot}=await readKeywordRegistry();
+    const version=registry?.ref?.version;
+    const keyword=version&&verifiedKeywordCustomerCodes(query,registry,snapshot,version);
+    const direct=version&&targetedRegisteredCustomers({groups:[[query]]},registry,snapshot,version);
+    if(!direct)return res.status(503).json({ok:false,error:'CUSTOMER_SEARCH_UNAVAILABLE'});
+    const exactOnly=req.get('x-map-search-scope')==='new-area';
+    const groups=!exactOnly&&keyword?.customerCodes.length
+      ?targetedRegisteredCustomers({groups:keyword.customerCodes.map(code=>[code])},registry,snapshot,version)?.groups:direct.groups;
+    const matchedBy=code(query.toUpperCase())?'CODE':exactAddressKey(query)?'ADDRESS':'NAME';
+    const data=[...new Map((groups??[]).flatMap(group=>group.rows).map(row=>[row.customerCode,row])).values()]
+      .slice(0,50).map(row=>({...row,matchedBy}));
+    if(!scope.canRespond())return;
+    return await requireStaff(req,res,()=>scope.canRespond()&&res.json({ok:true,data,
+      meta:{source:'STAGE_VERIFIED_REGISTRY',currentness:'VERIFIED_OPERATING_SCOPE',
+        customerMatchVerified:true,complete:!!keyword&&direct.groups.every(group=>group.complete),
+        truncated:!keyword}}));
    }
    const snapshot=await readSnapshot();
    const fromPreserved=allowPreservedBatch&&req.get('x-map-search-scope')==='new-area'&&snapshot?.source==='STAGE_VERIFIED_REGISTRY'&&Array.isArray(snapshot.rows);

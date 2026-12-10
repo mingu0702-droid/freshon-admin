@@ -15,7 +15,7 @@ function startupIdentity(compressed, byteLength) {
   return () => decoding ??= unzip(compressed,{maxOutputLength:byteLength}).finally(()=>{decoding=null;});
 }
 
-export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses, readOperating}) {
+export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses, readOperating, operatingOnly:requireOperating=false}) {
   const full = {}, operating = {};
   let preparedAddresses, operatingInputs, indexPending, indexSaved;
   function readOperatingInputs() {
@@ -30,6 +30,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
           !national.rows?.length||national.rows.length!==national.ref.count||national.rows.length>maxRows||
           report?.ok!==true||report.complete!==true||report.verifiedScopes!==270||
           !digest(report.version)||!Array.isArray(report.rows)||!report.rows.length||report.rows.length>maxRows) return null;
+      if(national.dispatchVersion&&national.dispatchVersion!==report.version)return null;
       const version=transferVersion([national.ref.version,national.ref.checkedAt,report.version]);
       if(indexSaved?.version===version&&indexSaved.rows===national.rows)return indexSaved;
       const allowed=new Set(report.rows.map(row=>row[0]));
@@ -67,6 +68,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
       if (report?.ok !== true || report.complete !== true || report.verifiedScopes !== 270 ||
           !digest(report.version) || !Array.isArray(report.rows) ||
           !report.rows.length || report.rows.length > maxRows) return null;
+      if(national.dispatchVersion&&national.dispatchVersion!==report.version)return null;
       operatingCodes = new Set(report.rows.map(row => row[0]));
       if (operatingCodes.size !== report.rows.length || [...operatingCodes].some(value => !code(value))) return null;
     }
@@ -153,7 +155,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     return cache.pending;
   }
   async function read(operatingOnly = false) {
-    if (operatingOnly && readOperating) {
+    if(requireOperating&&!readOperating)return null;
+    if ((requireOperating||operatingOnly) && readOperating) {
       const scoped = await readScope(operating, true).catch(() => null);
       return scoped ?? operating.saved ?? null;
     }

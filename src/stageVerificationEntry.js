@@ -10,6 +10,7 @@ import {callHub as hubRead} from './opsmap-abc/phase2bHubReadClient.js';
 import {createFixedVehicleCache} from './opsmap-abc/fixedVehicleCache.js';
 import {createSnapshotTransfer,sendSnapshotTransfer} from './opsmapTransferVersion.js';
 import {createMapStartupReader,mountMapStartup} from './opsmapMapStartup.js';
+import {createOperatingRegistrationView} from './opsmapOperatingRegistrationView.js';
 import {opsmapArchiveSite,PRIMARY_ORIGIN} from './stageScope.js';
 import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
 import {canonicalFixedMasterVehicle} from './fixedMasterVehicle.js';
@@ -230,11 +231,15 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     getPublication:()=>validation.active(), getSnapshot:()=>selectSnapshot(snapshot),now});
   const readCurrentPostalRegistration = postalEnabled && nationalRegistry ? stageCurrentPostalRegistrationReader({env:stage,fetchImpl,
     approvedRelease:currentPostalRegistrationFallback,
-    readRegistry:()=>nationalRegistry.read(),
+    readRegistry:()=>nationalRegistry.readArchive(),
     readRegistryVersion:async()=> (await syncStorage.nationalRegistry.readHead()).value?.current?.version}) : null;
   const readNightOperating=createNightDispatchOperatingReader({
     archive:primary?createStageNightDispatchArchive({env:stage,fetchImpl,now}):exactStageService?stageNightArchive:null,now
   });
+  const operatingRegistry=primary&&readNightOperating&&coordinateRegistry?createOperatingRegistrationView({
+    readRegistry:()=>coordinateRegistry.read(),readDispatch:readNightOperating
+  }):null;
+  const readStaffRegistry=async()=>primary?(await operatingRegistry?.read())?.registry:coordinateRegistry?.read();
   const readRecentOperations = createRecentOperationsReader({now,
     readSeed:createStageRecentOperationsSeed({env:stage,fetchImpl,manifest:recentOperationsBaseline,
       log:value=>console.info(JSON.stringify({component:'stage-recent-operations-baseline',...value}))}),
@@ -639,10 +644,10 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
-    readSnapshot,readRegistry:()=>coordinateRegistry?.read(),readOperating:readNightOperating,
+    readSnapshot,readRegistry:readStaffRegistry,readOperating:readNightOperating,operatingOnly:primary,
     readFixed:knownVersion=>fixed.get(null,{knownVersion}),projectSnapshot,
     prepareAddresses:primary?async(saved,registry)=>{
-      await Promise.all([preparePreservedAddressIndex(saved),prepareStageAddressMasterIndex(registry)]);
+      await Promise.all([preparePreservedAddressIndex(operatingRegistry?.filterSnapshot(saved)),prepareStageAddressMasterIndex(registry)]);
     }:undefined,
     snapshotMeta:saved=>({...phase2bSnapshotMeta(saved),sourceGeneration:saved.sourceGeneration,
       sourceRunId:saved.sourceRunId||null,osanDeliveryThrough:saved.osanDeliveryThrough,recovery:'READY'})
@@ -672,14 +677,17 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         if(stageCharter.active())return charterRates();
         return {snapshot:null,stale:false,error:'CHARTER_RATES_STAGE_VALIDATION_EXPIRED'};
       }:charterRates});
-      mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry:coordinateRegistry,
+      mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry:{read:readStaffRegistry},operatingOnly:primary,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {
         mountRecentOperations(router,{requireStaff,read:readRecentOperations,readOperating:readNightOperating,now});
         driverContacts.mount(binding,{readBaseVehicles:codes=>base.get(codes),
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
-          readAddressMaster:()=>coordinateRegistry?.read(),readReadyAddressMaster:primary?()=>coordinateRegistry?.lastVerified():undefined,
+          readAddressMaster:readStaffRegistry,
+          scopeAddressSnapshot:primary?(saved,master)=>master?.dispatchVersion&&
+            master.dispatchVersion===operatingRegistry?.lastVerified()?.dispatchVersion?
+              operatingRegistry.filterSnapshot(saved):null:undefined,
           useCurrentAddressRegistry:primary,
           readBaseVehicles:codes=>base.get(codes),
           externalAddressLookup:stageAddressApproved||primaryBatchAddressApproved ? addressLookupService : null});
@@ -895,18 +903,19 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         readPreservedMap:()=>{const saved=selectSnapshot(snapshot);return saved && {count:saved.rows.length,asOf:saved.latestDate};}});
       manual.mount(binding);
       photos.mount(binding);
-      mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,
+      mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,operatingOnly:primary,
         readKeywordRegistry:primary?async()=>{
-          const ready=coordinateRegistry?.lastVerified();
-          const registry=ready?.lastSuccessAt?ready:await coordinateRegistry?.read();
-          return {registry,snapshot:selectSnapshot(snapshot)};
+          const scope=await operatingRegistry?.read();
+          return {registry:scope?.registry,snapshot:scope&&operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope)};
         }:undefined,
         searchMaster:(q,options)=>callHub('customerSearch',{q,limit:50},{...options,useCache:false,privateRead:true,maxResponseBytes:65536})});
       const snapshotTransfer=createSnapshotTransfer();
       router.get('/api/map-phase2b/preview/snapshot',requireStageRead,async(req,res)=>{
         try {
           const immediate=validation.active()?.scheduled?.snapshot;
-          const saved=immediate||await readSnapshot();
+          const source=immediate||await readSnapshot();
+          const scope=primary?await operatingRegistry?.read():null;
+          const saved=primary?scope&&operatingRegistry.filterSnapshot(source,scope):source;
           res.set('Cache-Control','private, no-store').vary('Cookie');
           if(baselineRestoreMs!==undefined)res.set('X-Opsmap-Restore-Ms',String(baselineRestoreMs));
           if (!saved) {

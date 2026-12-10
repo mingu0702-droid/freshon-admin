@@ -231,7 +231,7 @@ export function createStageStaffRegistryAsset({
   }};
 }
 
-export function mountStageStaffRegistry({app,requireStaff,asset,nationalRegistry,getVerifiedRegistry,now = Date.now}) {
+export function mountStageStaffRegistry({app,requireStaff,asset,nationalRegistry,getVerifiedRegistry,now = Date.now,operatingOnly=false}) {
   const compatible = new WeakMap();
   let nationalProjection;
   function verifiedRegistry() {
@@ -268,6 +268,7 @@ export function mountStageStaffRegistry({app,requireStaff,asset,nationalRegistry
           maxLimit:1000,secret:asset.cursorKey});
         return send(200,{ok:true,data,meta:nationalProjection.meta});
       }
+      if(operatingOnly)throw unavailable(now()+5000);
       const {snapshot,meta} = await asset.read();
       const current = verifiedRegistry();
       if (!compatible.has(current)) {

@@ -397,7 +397,7 @@ export function stageNearbyDispatchDay(prepared,date,day) {
     state:verified===dailyCenters.length?'VERIFIED':verified?'PARTIAL':'UNAVAILABLE',centers,rows:[...rows.values()]};
 }
 
-export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, validation, readBaseVehicles, readSnapshot, readReadySnapshot, readOfficialIndex, readAddressMaster, readReadyAddressMaster, externalAddressLookup, useCurrentAddressRegistry=false, origin=STAGE_ORIGIN}) {
+export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, validation, readBaseVehicles, readSnapshot, readReadySnapshot, readOfficialIndex, readAddressMaster, readReadyAddressMaster, scopeAddressSnapshot, externalAddressLookup, useCurrentAddressRegistry=false, origin=STAGE_ORIGIN}) {
   const noStore = (_req, res, next) => {res.set('Cache-Control','private, no-store').vary('Cookie'); next();};
   const readVehicleDays=createLegacyNearbyVehicleReader();
   router.get(STAGE_BUNDLE_ROUTE, requireStaff, noStore, (_req, res) => res.json(publicStatus(validation.active())));
@@ -488,7 +488,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const loaded=generation!==null||currentLookup ? prepared?.scheduled?.snapshot||readReadySnapshot?.() : null;
         const immediate=loaded?.sourceGeneration===generation&&Array.isArray(loaded?.rows);
         const prepareIndexes=!includeCustomers&&rows.some(row=>row.some(query=>!/^[A-Z]\d{1,20}$/i.test(query)));
-        const savedIndex=immediate&&prepareIndexes?preparePreservedAddressIndex(loaded):null;
+        const savedIndex=!scopeAddressSnapshot&&immediate&&prepareIndexes?preparePreservedAddressIndex(loaded):null;
         void savedIndex?.catch(()=>{}); // The request handles this after the current generation check.
         // Use the verified registry for this request. Its refresh runs outside search.
         const readyMaster=readReadyAddressMaster?.();
@@ -507,13 +507,14 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           if(primary&&(!primary.kind||primary.kind==='EXACT'||primary.kind==='CHOOSE'))return primary;
           return independent?.lookup(query)??primary;
         }}:null;
-        const snapshotReady=Array.isArray(saved?.rows);
-        const currentRows=snapshotReady?saved:{rows:[]};
+        const retained=scopeAddressSnapshot?scopeAddressSnapshot(saved,master):saved;
+        const snapshotReady=Array.isArray(retained?.rows);
+        const currentRows=snapshotReady?retained:{rows:[]};
         const masterReady=!!(master?.ref?.version&&master.lastSuccessAt&&Array.isArray(master.rows));
         if(!snapshotReady&&!official&&!master){failureCode='STAGE_BATCH_UNAVAILABLE';return res.status(503).json({error:failureCode,state:'LOOKUP_FAILED'});}
         const preparing=performance.now();
         if(prepareIndexes)await Promise.all([
-          savedIndex??preparePreservedAddressIndex(saved),
+          savedIndex??preparePreservedAddressIndex(retained),
           prepareStageAddressMasterIndex(master)
         ]);
         if(res.destroyed||res.writableEnded)return;
