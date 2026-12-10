@@ -67,3 +67,12 @@ test('FreshOn recovery keeps the building search separate from postal and detail
   assert.deepEqual(prepareFreshonLogisticsAddress('충북 합성시 합성로 1861층').queries,['충북 합성시 합성로 186']);
   assert.equal(prepareFreshonLogisticsAddress('08125서울 합성구 합성로 22','08126').postalConflict,true);
 });
+
+test('numbered branches of roads ending in 길 keep their building number',()=>{
+  const a=prepareFreshonLogisticsAddress('경기도 합성시 합성구 가상길123번길 81 (합성동)','18100','3층');
+  assert.deepEqual(a.queries,['경기도 합성시 합성구 가상길123번길 81']);
+  assert.equal(a.addressKind,'ROAD');
+  assert.deepEqual(
+    prepareFreshonLogisticsAddress('경기도 합성시 합성구 가상길24번길 31-3 (합성동)','18100').queries,
+    ['경기도 합성시 합성구 가상길24번길 31-3']);
+});

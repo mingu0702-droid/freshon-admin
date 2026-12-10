@@ -79,11 +79,14 @@ async function main(){
   }
   const jusoReviewMemo=new Map();
   const attemptsByCode=new Map();
-  const juso=await createJusoCoordinateReview({env,allowRequest({addressHash}){
+  const juso=await createJusoCoordinateReview({env,async allowRequest(request){
+    const {addressHash}=request;
     const at=Date.now();
     if(at-(lastJuso.get(addressHash)??-Infinity)<geoapifyAddressRetryMs)return false;
-    lastJuso.set(addressHash,at);
-    return true;
+    // The address reservation survives a shutdown between the provider call and the result save.
+    const allowed=await measure('quota',()=>ministryQuota.reserve(request));
+    if(allowed)lastJuso.set(addressHash,at);
+    return allowed;
   },quota:{...ministryQuota,
     reserve:request=>measure('quota',()=>ministryQuota.reserve(request))},
     fetchImpl(url,options){
@@ -198,7 +201,8 @@ async function main(){
     return saveReview({customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
-      jusoAttempts:attemptsByCode.get(customer.customerCode),rebindCurrentAddress:fullRecovery,
+      jusoAttempts:attemptsByCode.get(customer.customerCode),jusoAttemptsReserved:fullRecovery,
+      rebindCurrentAddress:fullRecovery,
       publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1',
       publishGeoapify:!!geoapify&&env.OPSMAP_GEOAPIFY_COORDINATE_PUBLISH_APPROVED==='1'&&
         env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'

@@ -2,7 +2,7 @@ import {externalCoordinateAddress} from './opsmap-abc/opsmapAutoCoordinates.js';
 
 const provinces = '서울(?:특별시|시)?|부산(?:광역시)?|대구(?:광역시)?|인천(?:광역시)?|광주(?:광역시)?|대전(?:광역시)?|울산(?:광역시)?|세종(?:특별자치시)?|경기(?:도)?|강원(?:특별자치도|도)?|충청[남북]도|충[남북]|전(?:라[남북]도|북특별자치도|[남북])|경상[남북]도|경[남북]|제주(?:특별자치도|도)?';
 const postalPrefix = new RegExp('^\\(?([0-9]{3}-?[0-9]{2})\\)?\\s*(?=(?:'+provinces+')\\s)');
-const building = /^([가-힣0-9·. ]+?(?:(?:대로|로)\d+(?:번|[가-하])?길|대로|로|길))\s*(지하\s*)?(\d+(?:-\d+)?)(.*)$/;
+const building = /^([가-힣0-9·. ]+?(?:(?:대로|로)\d+(?:번|[가-하])?길|길\d+번길|대로|로|길))\s*(지하\s*)?(\d+(?:-\d+)?)(.*)$/;
 const parcel = /^([가-힣0-9·. ]+?(?:동\d+가|동|리|가|읍|면))\s*(산\s*)?(\d+(?:-\d+)?)(.*)$/;
 
 export function prepareFreshonLogisticsAddress(address, postalCode, detailAddress) {

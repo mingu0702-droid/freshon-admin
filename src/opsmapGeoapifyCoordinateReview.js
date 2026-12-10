@@ -161,7 +161,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
     }
   }};
 }
-export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, rebindCurrentAddress = false, jusoAttempts, now = Date.now} = {}) {
+export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, rebindCurrentAddress = false, jusoAttempts, jusoAttemptsReserved = false, now = Date.now} = {}) {
   if (!result || !Array.isArray(result.checked)) return result;
   return coordinateMutation(store,state=>{
     if (state?.checkpoint?.bindings?.[customer.customerCode] !== customer.addressHash)
@@ -204,7 +204,7 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
     candidates[customer.customerCode]={addressHash:customer.addressHash,checked:result.checked,
       ...(candidate&&{candidate}),...(jusoAttempts?.length&&{jusoAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
     const checkpoint={...state.checkpoint,providerReviews:{...review,candidates}};
-    if(jusoAttempts?.length){
+    if(jusoAttempts?.length&&!jusoAttemptsReserved){
       const previous=checkpoint.juso;
       const limitAt=now();
       const lastAttempts=Object.fromEntries(Object.entries(previous?.lastAttempts??{}).filter(([,stamp])=>limitAt-stamp<geoapifyAddressRetryMs));
