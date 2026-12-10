@@ -22,7 +22,7 @@ export async function readStageDispatchRegistryWindows({archive,date,lowerBound,
 }
 
 export async function prepareStageDispatchRegistry({
-  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,allowCurrentExactRecovery=false,checkpointReplay=false
+  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,allowCurrentExactRecovery=false,checkpointReplay=false,allowFullScopeScan=true
 }) {
   if(checkpointReplay&&(Object.keys(checkpoint?.window?.completed??{}).length!==6||!checkpoint.targeted?.outcomes))
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
@@ -37,7 +37,7 @@ export async function prepareStageDispatchRegistry({
   if(currentFixed.meta.registryGeneration!==dispatch.version||currentFixed.meta.registryCount!==codes.size)
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH');
   const calls={pages:0,customers:0,details:0};
-  const source=createStageNationalRegistrationSource({env,fetchImpl(input,options){
+  const source=createStageNationalRegistrationSource({env,allowFullScopeScan,fetchImpl(input,options){
     if(checkpointReplay)throw Error('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
     const url=new URL(input);
     const params=options?.body?new URLSearchParams(options.body):url.searchParams;
@@ -64,7 +64,7 @@ export async function prepareStageDispatchRegistry({
       await persist({...progress,targeted:next});
       return true;
     }});
-  return {...projected,calls,upperBound,scanned:window.scanned,
+  return {...projected,dispatchVersion:dispatch.version,calls,upperBound,scanned:window.scanned,
     pages:Object.values(window.checkpoint.completed).reduce((n,scope)=>n+scope.pages,0)};
 }
 

@@ -775,3 +775,38 @@ test('a scoped follow-up preserves the original receipt and cannot alter records
   assert.equal(saved.rows.find(r=>r.customerCode==='S10004').postalCode,'12345');
   await assert.rejects(publishDispatchScopedRegistryRefresh(args),/TARGETED_BUSY/);
 });
+
+test('operating overlay keeps the archive pointer frozen and removes exited changes from the next projection',async()=>{
+  let tick=Date.parse('2026-11-19T02:00:00Z'), head=null, etag=null, revision=0;
+  const objects=new Map();
+  const store={key:Buffer.alloc(32,9),async readHead(){return {value:structuredClone(head),sha:etag};},
+    async writeHead(value,expected){assert.equal(expected,etag);head=structuredClone(value);etag=(++revision).toString(16).padStart(40,'0');},
+    async readObject(id){return objects.get(id);},async writeObject(id,value){objects.set(id,value);}};
+  const receipt=id=>({date:new Date(tick).toISOString().slice(0,10),runId:id.repeat(64)});
+  const baseline=await syncStageNationalRegistry({store,receipt:receipt('a'),now:()=>tick,
+    readCenter:async center=>({center,complete:true,rows:[row(center)],total:1})});
+  const frozen=structuredClone(head.current), frozenSuccess=head.lastSuccessAt;
+  tick+=day;
+  const code='S10004';
+  const write=(id,scope,prepare)=>syncStageNationalRegistry({store,receipt:receipt(id),now:()=>tick,operatingOverlay:true,
+    prepareIncremental:async({previous,lowerBound})=>({state:'SCOPED_COMPARISON_READY',rows:prepare(previous),
+      operatingCodes:new Set(scope),dispatchVersion:id.repeat(64),upperBound:new Date(tick-1000).toISOString(),
+      sourceUpdates:1,scanned:1,pages:1,targetedReads:0})});
+  const added=await write('b',[codes.osan,code],previous=>[...previous,row('osan',{customerCode:code})]);
+  assert.equal(added.overlay.rows,1);
+  assert.deepEqual(head.current,frozen);
+  assert.equal(head.lastSuccessAt,frozenSuccess);
+  const firstRef=structuredClone(head.operating);
+  assert.equal(head.operating.baseVersion,baseline.version);
+  assert.equal(head.operating.count,4);
+  assert.equal((await createStageNationalRegistryReader({store,now:()=>tick}).read()).rows.length,4);
+  tick+=day;
+  const exited=await write('c',[codes.osan],previous=>previous);
+  assert.equal(exited.overlay.rows,0);
+  assert.deepEqual(head.current,frozen);
+  assert.deepEqual(head.previousOperating,firstRef);
+  assert.ok(objects.has(firstRef.version));
+  const active=(await createStageNationalRegistryReader({store,now:()=>tick}).read()).rows;
+  assert.equal(active.length,3);
+  assert.ok(!active.some(row=>row.customerCode===code));
+});

@@ -284,6 +284,7 @@ async function runScheduled(job,settingsFile){
           const value=await syncStageNationalRegistry({
             store:createStageNationalRegistryStorage({env,write:true}),receipt,nationalRetry:job.nationalRetry===true,
             workerRecovery:job.workerRecovery===true,includeCodes:false,release,onPhase:memory,
+            operatingOverlay:env.OPSMAP_OPERATING_REGISTRY_OVERLAY_APPROVED==='1',
             prepareIncremental:options=>prepareStageDispatchRegistry({env,receipt,...options,
               allowCurrentExactRecovery:job.nationalRetry===true&&receipt.date==='2026-12-10'})});
           console.log(JSON.stringify({component,runId:receipt.runId,mode:'DISPATCH_INCREMENTAL',...value}));
@@ -518,7 +519,7 @@ async function runScheduled(job,settingsFile){
       const store=createStageCurrentPostalRefreshStore({env,write:true});
       const nationalStorage=createStageNationalRegistryStorage({env});
       if(!store||!nationalStorage)return {state:'SKIPPED'};
-      const nationalReader=createStageNationalRegistryReader({store:nationalStorage});
+      const nationalReader=createStageNationalRegistryReader({store:nationalStorage,preferArchive:true});
       let rebind;
       if(job.postalRebind){
         const head=(await nationalStorage.readHead()).value;
