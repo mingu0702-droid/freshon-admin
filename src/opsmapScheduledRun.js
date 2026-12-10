@@ -1,3 +1,4 @@
+import {githubArchiveStorageDiagnostic} from './githubArchiveWriteLease.js';
 import {createHmac,randomUUID,timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import path from 'node:path';
@@ -199,6 +200,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:()=>measureMemory(child?.pid),
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
       readNationalCompletion:nationalJob?readNationalCompletion:undefined,
+      allowPublicationRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_20261211_PUBLICATION_RECOVERY_APPROVED==='1'&&
+        env.OPSMAP_GITHUB_WRITE_COORDINATION_REF==='stage/opsmap-write-coordination',
       allowDeliveryCheckpointRecovery:splitRecent.includes('recent-delivery'),recoverInterruptedJobs:Boolean(requiredDailyJobs),
       async execute({receipt,kind,signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery}) {
         const scope=kind==='fixed'?await readFixedScope():null;
@@ -348,6 +351,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
           if (c!=='\n') {if (!discarded) {line+=c;if(line.length>1024)discarded=true;} continue;}
           try {
             const value=!discarded&&JSON.parse(line);
+            const storage=githubArchiveStorageDiagnostic(value);
+            if(storage)log(JSON.stringify({...storage,runId:receipt.runId,job:input.scheduledKind}));
             if(value?.component==='opsmap-stage-job-result'&&value.runId===receipt.runId&&value.job===input.scheduledKind){
               jobResult={state:value.state,error:value.error};
             }

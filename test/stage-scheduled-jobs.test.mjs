@@ -493,3 +493,37 @@ test('the expired December 10 receipt resumes only the failed registry', async()
   assert.deepEqual(inspect().jobs.map(j=>[j.kind,j.state,j.attempts]),
     [['fixed','PUBLISHED',1],['national','PUBLISHED',2],['postal','PUBLISHED',1],['wms','PUBLISHED',1]]);
 });
+
+test('December 11 storage recovery preserves the original receipt and only resumes fixed then national',async()=>{
+  const date='2026-12-11';
+  const time=Date.parse(date+'T10:10:00+09:00');
+  const original={date,runId:receipt.runId,origin:'APPS_SCRIPT_TIME_TRIGGER',issuedAt:date+'T06:13:48+09:00'};
+  const file='fixed-master-daily-v1/primary-jobs-'+date+'.json';
+  const {store,inspect}=fixture(file);
+  const body={version:1,receipt:original,expiresAt:Date.parse(date+'T09:13:48+09:00'),lease:null,
+    jobs:['recent','fixed','national','postal','wms'].map(kind=>{
+      const error={fixed:'FIXED_STORE_INVALID',national:'NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE'}[kind]??null;
+      return {kind,state:error?'FAILED':'PUBLISHED',attempts:1,retryAt:null,error};
+    })};
+  const proof=createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(body)).digest('hex');
+  await store.write(file,{...body,proof},null);
+  const calls=[];
+  const open=allowPublicationRecovery=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',
+    allowPublicationRecovery,now:()=>time,measure:async()=>memory(200),log(){},
+    async execute({kind,nationalRetry,workerRecovery,receipt}){
+      const signed={receipt,scheduledKind:kind,nationalRetry,workerRecovery,
+        taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry,false,workerRecovery)};
+      assert.deepEqual(verifyStageScheduledTask(signed,secret,()=>time),original);
+      assert.throws(()=>verifyStageScheduledTask(signed,secret,()=>Date.parse(date+'T21:00:00+09:00')),/TASK_AUTH/);
+      calls.push({kind,workerRecovery,nationalRetry});
+      return {state:'PUBLISHED'};
+    }});
+  assert.deepEqual(await open(false).drain(),{done:true});
+  await open(true).drain();
+  await open(true).drain();
+  assert.deepEqual(await open(true).drain(),{done:true});
+  assert.deepEqual(calls,[{kind:'fixed',workerRecovery:true,nationalRetry:false},
+    {kind:'national',workerRecovery:false,nationalRetry:true}]);
+  assert.deepEqual(inspect().jobs.map(j=>[j.kind,j.state,j.attempts]),
+    [['recent','PUBLISHED',1],['fixed','PUBLISHED',2],['national','PUBLISHED',2],['postal','PUBLISHED',1],['wms','PUBLISHED',1]]);
+});

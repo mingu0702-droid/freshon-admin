@@ -4,6 +4,7 @@ import {createPrivateGithubJsonStore, fixedEnvelope, fixedTupleData, validateFix
 import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
 import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH} from './opsmapSyncPolicy.js';
+import {publicationStorageIncidentDate} from './stageScheduledJobs.js';
 
 const MIS = 'https://mis.freshon.co.kr', fixedPath = '/bo/wm/standard/fixedAlctnList';
 const repo = 'mingu0702-droid/freshon-cache', branch = 'stage/opsmap-snapshots';
@@ -252,8 +253,10 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   const customerRecovery=failedScopedRun&&receipt.date==='2026-12-09'&&old.count===2&&
     old.customerRecovery!==true&&head.lastFailure.code==='FIXED_MASTER_EXCEL_HTTP';
   const fieldRecovery=failedScopedRun&&(customerRecovery||old.count===1&&head.lastFailure.code==='FIXED_MASTER_EXCEL_FIELD');
+  const storageRecovery=failedScopedRun&&receipt.date===publicationStorageIncidentDate&&old.count===1&&
+    head.lastFailure.code==='FIXED_STORE_INVALID';
   const takeover=workerRecovery&&sameDay&&old.runId===runId&&
-    (fieldRecovery||old.count===1&&old.state==='RUNNING');
+    (fieldRecovery||storageRecovery||old.count===1&&old.state==='RUNNING');
   if (!takeover&&old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
   if (old?.runId===runId&&!takeover || !takeover&&sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
     return {state:'RETRY_HELD',runId};

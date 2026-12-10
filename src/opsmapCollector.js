@@ -8,6 +8,7 @@ import {stageDispatchFixedMasterScope,stageFixedMasterStorage} from './stageFixe
 import {createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
 import {createNightDispatchOperatingReader,createStageNightDispatchArchive} from './stageNightDispatchArchive.js';
 import {createCoordinateRecoveryPriority} from './opsmapCoordinateRecoveryPriority.js';
+import {createGithubArchiveWriteLease} from './githubArchiveWriteLease.js';
 
 const requiredApprovals=[
   'OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED',
@@ -21,6 +22,14 @@ const requiredApprovals=[
 ];
 
 const dailyJobs=['fixed','national','recent','recent-delivery','recent-orders','recent-repair','wms','postal'];
+
+export async function verifyOpsmapCollectorStorage(env=process.env){
+  if(!opsmapPrimaryCollector(env)||env.OPSMAP_GITHUB_WRITE_COORDINATION_REF!=='stage/opsmap-write-coordination')
+    throw Error('OPSMAP_COLLECTOR_WRITE_COORDINATION_REQUIRED');
+  await Promise.all(['stage/opsmap-snapshots','stage/opsmap-postal-v1','stage/opsmap-wms-exports'].map(branch=>
+    createGithubArchiveWriteLease({repo:'mingu0702-droid/freshon-cache',branch,
+      controlRef:env.OPSMAP_GITHUB_WRITE_COORDINATION_REF,token:env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN}).verify()));
+}
 
 function collectorRegistry({env,fetchImpl}) {
   const baseline=stageVerifiedBaselineConfig(env);
@@ -49,6 +58,8 @@ export function createOpsmapCollectorApp({
   readRegistry=collectorRegistry
 }={}) {
   if(!opsmapPrimaryCollector(env))throw Error('OPSMAP_COLLECTOR_IDENTITY_REQUIRED');
+  if(env===process.env && env.OPSMAP_GITHUB_WRITE_COORDINATION_REF!=='stage/opsmap-write-coordination')
+    throw Error('OPSMAP_COLLECTOR_WRITE_COORDINATION_REQUIRED');
   const archive={...env,...primaryScheduledArchiveEnv(env,true)};
   const clock=opsmapScheduleConfig(archive);
   if(typeof clock.secret!=='string'||clock.secret.length<32||clock.secret.length>512||

@@ -1,5 +1,6 @@
 // Dedicated, private fixed-master projection. Never stores source payloads.
 import crypto from 'node:crypto';
+import {createGithubArchiveWriteLease} from './githubArchiveWriteLease.js';
 import {isFixedMasterCustomerKey} from './fixedMasterCustomerKey.js';
 import {canonicalFixedMasterVehicle, isProjectedFixedMasterVehicle} from './fixedMasterVehicle.js';
 import {isStoredFixedWeekdayValue} from '../public/opsmap/fixed-delivery-weekdays.mjs';
@@ -80,7 +81,7 @@ export function validateFixedEnvelope(value,{materialize=true}={}) {
 
 // Reuses existing GITHUB_* credentials. Explicitly refuses public repositories.
 // Contents API SHA CAS gives atomic replace/lease across overlapping processes.
-export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,now=Date.now,diagnoseReads=false,logStorageFailure}={}) {
+export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,now=Date.now,diagnoseReads=false,logStorageFailure,writeLease}={}) {
   const repo=env.GITHUB_CACHE_REPO,token=env.GITHUB_TOKEN,branch=env.GITHUB_CACHE_BRANCH||'main';
   const prefix=(env.GITHUB_CACHE_DIR||'freshon-cache').replace(/^\/+|\/+$/g,'');
   const root=`https://api.github.com/repos/${repo}`;
@@ -92,10 +93,11 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
   const reportFailure=logStorageFailure??(repo==='mingu0702-droid/freshon-cache'&&collectionBranch
     ? event=>console.info(JSON.stringify({component:'opsmap-github-storage',archive:collectionBranch,...event}))
     : undefined);
-  let privateCheckedAt=0;
-  async function request(url,options={}){
+  const coordinatedRef=process.env.OPSMAP_GITHUB_WRITE_COORDINATION_REF;
+  let coordinatedWrite=writeLease, privateCheckedAt=0;
+  async function request(url,options={},timeoutMs=20_000){
     let response;
-    try{response=await fetchImpl(url,{...options,signal:AbortSignal.timeout(20000),headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'freshon-fixed-projection',...options.headers}});}catch{fail('FIXED_STORE_NETWORK');}
+    try{response=await fetchImpl(url,{...options,signal:AbortSignal.timeout(timeoutMs),headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json','Content-Type':'application/json','User-Agent':'freshon-fixed-projection',...options.headers}});}catch{fail('FIXED_STORE_NETWORK');}
     return response;
   }
   async function guard(){
@@ -154,10 +156,15 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       return JSON.parse(Buffer.concat(chunks,length).toString('utf8'));
     }catch{fail('FIXED_STORE_INVALID');}
   }
-  async function write(name,value,sha,{confirmBlob=false,confirmCommit=false}={}){
+  async function write(name,value,sha,{confirmBlob=false,confirmCommit=false,notAfter=Infinity,priority=false}={}){
     await guard();
     const bytes=Buffer.from(JSON.stringify(value),'utf8');
-    const r=await request(url(name),{method:'PUT',body:JSON.stringify({message:'Update private fixed vehicle projection',branch,content:bytes.toString('base64'),...(sha?{sha}:{})})});
+    const submit=timeout=>request(url(name),{method:'PUT',body:JSON.stringify({
+      message:'Update private fixed vehicle projection',branch,content:bytes.toString('base64'),...(sha?{sha}:{})
+    })},timeout);
+    if(repo==='mingu0702-droid/freshon-cache'&&collectionBranch&&coordinatedRef)
+      coordinatedWrite??=createGithubArchiveWriteLease({repo,branch,controlRef:coordinatedRef,token});
+    const r=coordinatedWrite?await coordinatedWrite(submit,{notAfter,priority}):await submit();
     if(!r.ok){
       const status=r.status;
       const code=status===409?'FIXED_STORE_CONFLICT':status===422?'FIXED_STORE_UNPROCESSABLE':'FIXED_STORE_WRITE';

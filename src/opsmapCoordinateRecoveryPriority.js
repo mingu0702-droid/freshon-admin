@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {opsmapPrimaryCollector} from './stageScope.js';
 import {stageSyncHeadroom,stageSyncMemory} from './stageScheduledJobs.js';
+import {githubArchiveStorageDiagnostic} from './githubArchiveWriteLease.js';
 
 const worker=fileURLToPath(new URL('../scripts/run-stage-coordinate-recovery.mjs',import.meta.url));
 const MiB=1024*1024;
@@ -68,7 +69,14 @@ export function createCoordinateRecoveryPriority({
     clearInterval(monitor);
     child=null;
     let result;
-    if(!overflow)try{result=JSON.parse(output);}catch{}
+    if(!overflow)for(const line of output.split('\n')){
+      try{
+        const value=JSON.parse(line);
+        const storage=githubArchiveStorageDiagnostic(value);
+        if(storage)log(JSON.stringify({...storage,job:'coordinate'}));
+        else if(value?.state)result=value;
+      }catch{/* Worker output other than recognised summaries is private. */}
+    }
     const count=n=>Number.isSafeInteger(n)&&n>=0?n:null;
     const safeMetrics=['registered','located','missing','unresolved','todayNew','todayRecovered'];
     const archiveKeys=['history','operationsDay','operationsScope','wmsIndex','wmsRelease','registry','baseline'];
