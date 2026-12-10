@@ -528,6 +528,16 @@ test('confirmed manual pin projection is reused without pin writes',async()=>{
   const f=fixture();f.setup([{...near,lat:null,lng:null}]);f.window.MapManualPins={apply(row){row.lat=near.lat;row.lng=near.lng;row.coordinateStatus='CONFIRMED';row.coordinateSource='MANUAL_PIN';}};
   assert.equal((await f.judgeNewAreaRow({address:near.customerCode})).nearestStoreCode,near.customerCode);assert.equal(f.externalCalls(),0);
 });
+test('approval clipboard retains an empty row between duplicate decisions with the original column count',()=>{
+  const rows=[{address:'부산 동래구 검증로 29',decision:'O',nearestStore:'근거 매장',nearestDistance:0.186},
+    {address:'',blankInput:true,originalCustomer:'상세주소만 입력'},
+    {address:'부산 동래구 검증로 29',decision:'O',nearestStore:'근거 매장',nearestDistance:0.186}];
+  const ui=globalThis.MapPeriodUi;
+  assert.equal(ui.areaTsv(rows,'2026-12-11','matching'),'근거 매장\t0.186\r\n\t\r\n근거 매장\t0.186');
+  assert.equal(ui.areaTsv(rows,'2026-12-11','decision'),'O\t\t12-11\t영남권\r\n\t\t\t\r\nO\t\t12-11\t영남권');
+  assert.equal(ui.areaExportRows(rows,'2026-12-11')[1][1],'상세주소만 입력');
+});
+
 test('TSV multiline preserves X/Y order and separates invalid addresses and row errors',async()=>{
   const f=fixture();f.setup([near]);f.node('#newAreaBatchInput').value=`${near.customerCode}\t"합성 고객\n상세주소"\n서울특별시 영등포구 합성로 2\t합성 고객2\n잘못된 입력\t오류\t추가열`;
   await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');

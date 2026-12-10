@@ -28,14 +28,10 @@ const workbookTypes = {
 const baseStyle = { fontFamily: '맑은 고딕', fontSize: 10, verticalAlignment: 'center' };
 const headerStyle = { ...baseStyle, bold: true, fill: 'FF17365D', fontColor: 'FFFFFFFF',
   horizontalAlignment: 'center', wrapText: true };
-const tableBorder = { style: 'thin', color: 'FFDCE4EF' };
+const tableBorder = { style: 'thin', color: 'FFD5D5D5' };
 const logisticsBorder = { style: 'thin', color: 'FF000000' };
 const logisticsHeader = { ...headerStyle, fill: 'FFFFFF00', fontColor: 'FF000000', border: logisticsBorder };
-const statuses = {
-  O: { fill: 'FFE8F5EC', fontColor: 'FF166534', bold: true },
-  X: { fill: 'FFFDEBEC', fontColor: 'FFB42318', bold: true },
-  '검토필요': { fill: 'FFFFF1DC', fontColor: 'FF9A4C08', bold: true }
-};
+const statuses = { O: { bold: true }, X: { bold: true }, '검토필요': { bold: true } };
 const excelType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 let vendorLoad;
@@ -87,15 +83,15 @@ function writeSheet(sheet, options) {
   const lastRow = headerRow + rows.length;
   sheet.gridLinesVisible(false);
   sheet.range(1, 1, 1, columns).merged(true)
-    .style({ ...baseStyle, bold: true, fontSize: 16, fontColor: 'FF17365D', fill: 'FFFFFFFF' });
+    .style({ ...baseStyle, bold: true, fontSize: logistics ? 16 : 12, fontColor: logistics ? 'FF17365D' : 'FF000000', fill: 'FFFFFFFF' });
   sheet.cell(1, 1).value(title);
   sheet.row(1).height(29);
   sheet.range(2, 1, 2, columns).merged(true)
-    .style({ ...baseStyle, fill: logistics ? 'FFFFFFFF' : 'FFF2F6FC', fontColor: 'FF384A62' });
+    .style({ ...baseStyle, fill: 'FFFFFFFF', fontColor: logistics ? 'FF384A62' : 'FF000000' });
   sheet.cell(2, 1).value(date);
   sheet.row(2).height(21);
   sheet.row(3).height(7);
-  sheet.range(headerRow, 1, headerRow, columns).value([headings]).style(logistics ? logisticsHeader : headerStyle);
+  sheet.range(headerRow, 1, headerRow, columns).value([headings]).style(logistics ? logisticsHeader : { ...headerStyle, fill: 'FFFFFFFF', fontColor: 'FF000000', border: tableBorder });
   sheet.row(headerRow).height(29);
   widths.forEach((width, index) => sheet.column(index + 1).width(width));
   if (rows.length) {
@@ -104,9 +100,9 @@ function writeSheet(sheet, options) {
     rows.forEach((row, index) => {
       const rowNumber = firstRow + index;
       sheet.range(rowNumber, 1, rowNumber, columns).style({
-        ...baseStyle, fontColor: logistics ? 'FF000000' : 'FF1F2937', wrapText: true,
+        ...baseStyle, fontColor: 'FF000000', wrapText: true,
         border: logistics ? logisticsBorder : tableBorder,
-        fill: !logistics && index % 2 ? 'FFF5F8FC' : 'FFFFFFFF', horizontalAlignment: 'left'
+        fill: 'FFFFFFFF', horizontalAlignment: 'left'
       });
       sheet.row(rowNumber).height(rowHeight(row, widths));
       const status = row[statusColumn - 1];
@@ -132,7 +128,7 @@ function writeSheet(sheet, options) {
 }
 
 export async function buildOpsmapResultsXlsx({
-  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows
+  workflow, lookupDate, applyDate, decisionBasisLabel, areaEvidence, detailHeadings, detailRows
 }, xlsxPopulate) {
   if (!Object.hasOwn(workbookTypes, workflow)) throw new Error('EXCEL_EXPORT_INVALID_WORKFLOW');
   const type = workbookTypes[workflow];
@@ -143,15 +139,25 @@ export async function buildOpsmapResultsXlsx({
   const library = xlsxPopulate ?? await workbookLibrary();
   const workbook = await library.fromBlankAsync();
   const applied = dateLabel(applyDate);
-  const date = (workflow === 'logistics' && decisionBasisLabel ? decisionBasisLabel :
-    '조회 기준일 ' + (dateLabel(lookupDate) || '미확인')) + (applied ? '   적용일 ' + applied : '');
+  const logistics = workflow === 'logistics';
+  const date = logistics ? decisionBasisLabel || '조회 기준일 ' + (dateLabel(lookupDate) || '미확인') :
+    applied ? '적용일 ' + applied : '';
+  const period = dateLabel(areaEvidence?.start) && dateLabel(areaEvidence?.end)
+    ? areaEvidence.start + ' ~ ' + areaEvidence.end : '미확인';
+  const coordinateVersion = /^[a-f0-9]{64}$/.test(areaEvidence?.coordinateVersion || '')
+    ? areaEvidence.coordinateVersion.slice(0,12) : '미확인';
+  const fixedTime = Date.parse(areaEvidence?.fixedCheckedAt);
+  const fixed = Number.isFinite(fixedTime) ? new Date(fixedTime + 9 * 3_600_000).toISOString().slice(0,10) : '';
+  const detailsDate = logistics ? date : '확정배차 기간 ' + period + (areaEvidence?.stale?' (갱신 확인 필요)':'') +
+    ' · 좌표 게시 버전 ' + coordinateVersion + ' · 기준호차 확인 ' + (fixed || '미확인') +
+    (fixed && areaEvidence?.fixedStale?' (이전 확인값)':'') + (date?' · '+date:'');
   writeSheet(workbook.sheet(0).name('결과'), {
     title: type.title, date, workflow, headings: type.headings,
     rows: detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,
     statusColumn: type.summaryStatus
   });
   writeSheet(workbook.addSheet('상세 근거'), {
-    title: type.title + ' 상세 근거', date, workflow, headings: detailHeadings,
+    title: type.title + ' 상세 근거', date: detailsDate, workflow, headings: detailHeadings,
     rows: detailRows, widths: type.detailWidths, centers: type.detailCenterColumns,
     statusColumn: type.detailStatus, detail: true
   });

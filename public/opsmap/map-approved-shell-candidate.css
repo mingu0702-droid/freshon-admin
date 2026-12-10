@@ -127,6 +127,12 @@
 #areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):last-child{text-align:right}
 .areaBatchTable tbody tr:last-child td{border-bottom:0}
 .areaBatchTable tr:nth-child(even){background:#fbfcff}
+#areaBatchWorkspace[data-workflow="area"] .areaBatchTable :is(th,td,tr),
+#areaBatchWorkspace[data-workflow="area"] :is(.areaBatchFilters button,.areaBatchExports button){background:#fff;color:#111}
+#areaBatchWorkspace[data-workflow="area"] .areaBatchFilters button[aria-pressed=true]{border-color:#565656;font-weight:700}
+#areaBatchWorkspace[data-workflow="area"] .judgeBadge{padding:0;background:transparent;color:#111}
+#areaBatchWorkspace[data-workflow="area"] .judgeBadge.review{color:#794600}
+#areaBatchWorkspace[data-workflow="area"] .areaBatchTable :is(.judgeCard,[data-area-store],.areaInquiryHint,.areaAddressDetails){color:#222}
 .areaBatchTable .judgeCard{padding:4px 6px;color:var(--blue);font-size:12px;min-height:28px;margin:0}
 .areaBatchTable [data-area-store]{padding:0;border:0;background:none;color:var(--blue);font:inherit;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
 .areaBatchTable .judgeBadge{white-space:nowrap;display:inline-block}
