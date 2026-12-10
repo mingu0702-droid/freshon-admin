@@ -73,11 +73,21 @@ test('Stage can read all three sync stores when its archive token is excluded fr
 
 test('a signed daily candidate preserves missing rows, updates new or revised rows and requires an explicit inactive record',async()=>{
   let tick=Date.parse('2026-11-18T02:00:00Z'), head=null, etag=null, serial=0;
+  const commit='a'.repeat(40);
+  let commitReads=0;
   const objects=new Map();
   const store={key:Buffer.alloc(32,9),async readHead(){return {value:structuredClone(head),sha:etag};},
     async writeHead(value,expected){assert.equal(expected,etag);head=structuredClone(value);etag=(++serial).toString(16).padStart(40,'0');},
-    async readObject(id){return objects.get(id);},
-    async writeObject(id,value){assert(!objects.has(id));objects.set(id,value);}};
+    async readObject(id,ref){
+      if(ref!==undefined){
+        assert.equal(ref,commit);
+        commitReads++;
+      }else if(head?.attempt?.state==='RUNNING'&&id!==head.current?.version){
+        return null;
+      }
+      return objects.get(id);
+    },
+    async writeObject(id,value){assert(!objects.has(id));objects.set(id,value);return commit;}};
   const original=row('yeongnam');
   const location={addressHash:customerRegistryAddressHash(original.basicAddress),lat:35.5,lng:128,kind:'BUILDING'};
   const known={...original,verifiedLocation:location};
@@ -92,6 +102,7 @@ test('a signed daily candidate preserves missing rows, updates new or revised ro
     readCenter,readOfficial:async()=>[known],nationalRetry,now:()=>tick});
   const first=await publish('a');
   assert.equal(first.state,'PUBLISHED');
+  assert.equal(commitReads,1);
   assert.equal((await publish('b')).state,'ALREADY_VERIFIED');
   const initial=await createStageNationalRegistryReader({store,now:()=>tick}).read();
   assert.equal(initial.rows.find(r=>r.customerCode===codes.yeongnam).verifiedLocation.lat,location.lat);

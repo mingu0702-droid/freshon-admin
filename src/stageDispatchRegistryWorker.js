@@ -32,6 +32,8 @@ export async function prepareStageDispatchRegistry({
   const currentFixed=await reader.readObservation(receipt.date,[...codes]);
   if(currentFixed?.meta.state!=='SCHEDULED_OBSERVATION'||currentFixed.meta.runId!==receipt.runId)
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE');
+  if(currentFixed.meta.registryGeneration!==dispatch.version||currentFixed.meta.registryCount!==codes.size)
+    throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH');
   const calls={pages:0,customers:0,details:0};
   const source=createStageNationalRegistrationSource({env,fetchImpl(input,options){
     const url=new URL(input);

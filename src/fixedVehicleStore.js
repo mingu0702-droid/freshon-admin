@@ -50,7 +50,9 @@ export function fixedTupleData(r){return {customerCode:r[0],baseVehicle:canonica
   ...(r[5]===true?{baseVehicleEmptyVerified:true}:{}),
   ...(r[4]?{weekdays:Object.fromEntries(DAYS.map((d,i)=>[d,r[4][i]]))}:{}),baseVehicleSource:'FIXED_DISPATCH_PRIMARY'};}
 export function validateFixedEnvelope(value,{materialize=true}={}) {
-  if(value?.schema!==FIXED_SCHEMA || !Array.isArray(value.rows) || !value.rows.length) invalid('rows','INVALID_ENVELOPE');
+  if(value?.schema!==FIXED_SCHEMA) invalid('schema','SCHEMA_MISMATCH');
+  if(!Array.isArray(value.rows)) invalid('rows','ROWS_NOT_ARRAY');
+  if(!value.rows.length) invalid('rows','EMPTY_ROWS');
   if(!Number.isFinite(Date.parse(value.checkedAt)) || new Date(value.checkedAt).toISOString()!==value.checkedAt ||
       Date.parse(value.checkedAt)>Date.now()+300000) invalid('checkedAt','INVALID_TIME');
   let previous='';
@@ -98,9 +100,9 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
   const transientReadStatus=new Set([408,429,500,502,503,504]);
   const readFail=(code,reason,{status,retryable=false}={})=>fail(code,diagnoseReads?
     {reason,...(status===undefined?{}:{status}),retryable}:undefined);
-  async function read(name){
+  async function read(name,{ref=branch}={}){
     await guard();
-    const r=await request(url(name)+'?ref='+encodeURIComponent(branch));
+    const r=await request(url(name)+'?ref='+encodeURIComponent(ref));
     if(r.status===404)return {sha:null,value:null};
     if(!r.ok)readFail('FIXED_STORE_READ','CONTENTS_HTTP',{status:r.status,retryable:transientReadStatus.has(r.status)});
     let meta;
@@ -124,9 +126,9 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       readFail('FIXED_STORE_INVALID','STORED_JSON_INVALID');
     }
   }
-  async function readRaw(name,maxBytes){
+  async function readRaw(name,maxBytes,{ref=branch}={}){
     await guard();
-    const r=await request(url(name)+'?ref='+encodeURIComponent(branch),{headers:{Accept:'application/vnd.github.raw+json'}});
+    const r=await request(url(name)+'?ref='+encodeURIComponent(ref),{headers:{Accept:'application/vnd.github.raw+json'}});
     if(r.status===404)return null;
     if(!r.ok)fail('FIXED_STORE_READ');
     if(!r.body||Number(r.headers.get('content-length'))>maxBytes){
@@ -144,17 +146,19 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       return JSON.parse(Buffer.concat(chunks,length).toString('utf8'));
     }catch{fail('FIXED_STORE_INVALID');}
   }
-  async function write(name,value,sha,{confirmBlob=false}={}){
+  async function write(name,value,sha,{confirmBlob=false,confirmCommit=false}={}){
     await guard();
     const bytes=Buffer.from(JSON.stringify(value),'utf8');
     const r=await request(url(name),{method:'PUT',body:JSON.stringify({message:'Update private fixed vehicle projection',branch,content:bytes.toString('base64'),...(sha?{sha}:{})})});
-    if([409,422].includes(r.status))fail('FIXED_STORE_CONFLICT');
+    if([409,422].includes(r.status))fail('FIXED_STORE_CONFLICT',diagnoseReads?{reason:'CONTENTS_WRITE_CONFLICT',status:r.status}:undefined);
     if(!r.ok)fail('FIXED_STORE_WRITE');
-    if(confirmBlob){
+    if(confirmBlob||confirmCommit){
       const expected=crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
       const reply=await r.json().catch(()=>null);
       if(reply?.content?.sha!==expected)fail('FIXED_STORE_VERIFY');
-      return expected;
+      if(!confirmCommit)return expected;
+      if(!/^[a-f0-9]{40}$/.test(reply.commit?.sha||''))fail('FIXED_STORE_VERIFY');
+      return reply.commit.sha;
     }
   }
   return {read,write,readRaw};

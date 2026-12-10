@@ -867,14 +867,18 @@ export function createStageNationalRegistryStorage({env=process.env, fetchImpl=f
       const endpoint=url.origin+url.pathname, base=root+'/contents/opsmap-stage/';
       const name=endpoint.startsWith(base)?endpoint.slice(base.length):'';
       const allowedName=name===headName || /^stage-national-registry-v1\/registry-[a-f0-9]{64}\.json$/.test(name);
-      const read=method==='GET'&&(allowedName&&url.searchParams.size===1&&url.searchParams.get('ref')===branch || endpoint===root&&!url.search);
+      const ref=url.searchParams.get('ref');
+      const exactObject=write && name!==headName && /^[a-f0-9]{40}$/.test(ref||'');
+      const read=method==='GET'&&(allowedName&&url.searchParams.size===1&&(ref===branch||exactObject) || endpoint===root&&!url.search);
       const update=write&&method==='PUT'&&allowedName&&!url.search&&JSON.parse(options.body||'{}').branch===branch;
       if ((!read&&!update) || url.username || url.password || url.hash) throw failure('NATIONAL_REGISTRY_STORAGE_SCOPE');
       return fetchImpl(input,{...options,redirect:'error'});
     }});
   const key=Buffer.from(hkdfSync('sha256',Buffer.from(encoded,'base64'),binding,Buffer.from('asset-encryption'),32));
-  return {key,readHead:()=>store.read(headName),readObject:version=>store.readRaw(dataName(version),maxSealedBytes),
-    ...(write?{writeHead:(next,etag)=>store.write(headName,next,etag),writeObject:(version,value)=>store.write(dataName(version),value,null)}:{})};
+  return {key,readHead:()=>store.read(headName),
+    readObject:(version,commit)=>store.readRaw(dataName(version),maxSealedBytes,{ref:commit}),
+    ...(write?{writeHead:(next,etag)=>store.write(headName,next,etag),
+      writeObject:(version,value)=>store.write(dataName(version),value,null,{confirmCommit:true})}:{})};
 }
 
 async function encode(bytes,key,version) {
@@ -886,12 +890,17 @@ async function encode(bytes,key,version) {
   return {version,packed};
 }
 
-async function decodeRegistryObject(store, ref) {
-  const saved=await store.readObject(ref.version);
-  if (saved?.version!==ref.version || typeof saved.packed!=='string' || saved.packed.length>maxSealedBytes)
-    throw failure('NATIONAL_REGISTRY_STORAGE_OBJECT');
+async function decodeRegistryObject(store, ref, commit) {
+  const saved=await store.readObject(ref.version,commit);
+  if(saved==null)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
+    {registryDiagnostic:{reason:commit?'COMMITTED_OBJECT_MISSING':'OBJECT_NOT_FOUND'}});
+  if(saved.version!==ref.version)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
+    {registryDiagnostic:{reason:'OBJECT_VERSION_MISMATCH'}});
+  if(typeof saved.packed!=='string'||saved.packed.length>maxSealedBytes)
+    throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),{registryDiagnostic:{reason:'OBJECT_FORMAT_INVALID'}});
   const packed=Buffer.from(saved.packed,'base64');
-  if (packed.length<29) throw failure('NATIONAL_REGISTRY_STORAGE_OBJECT');
+  if(packed.length<29)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
+    {registryDiagnostic:{reason:'OBJECT_FORMAT_INVALID'}});
   const decipher=createDecipheriv('aes-256-gcm',store.key,packed.subarray(0,12));
   decipher.setAAD(binding);
   decipher.setAuthTag(packed.subarray(-16));
@@ -903,22 +912,22 @@ async function decodeRegistryObject(store, ref) {
 async function persistRegistryObject(store, version, bytes) {
   const encoded = await encode(bytes, store.key, version);
   let written = false;
-  let missing;
+  let commit, missing;
   for (const wait of [0, 250, 750, 1500]) {
     if (wait) await delay(wait);
     if (!written) {
       try {
-        await store.writeObject(version, encoded);
+        commit=await store.writeObject(version, encoded);
         written = true;
       } catch (error) {
         if (error.code !== 'FIXED_STORE_CONFLICT') throw error;
       }
     }
     try {
-      await decodeRegistryObject(store, {version});
+      await decodeRegistryObject(store, {version}, commit);
       return;
     } catch (error) {
-      if (error.code !== 'NATIONAL_REGISTRY_STORAGE_OBJECT') throw error;
+      if (!['COMMITTED_OBJECT_MISSING','OBJECT_NOT_FOUND'].includes(error.registryDiagnostic?.reason)) throw error;
       missing = error;
     }
   }
@@ -977,9 +986,7 @@ export async function publishVerifiedDispatchRegistryAdditions({
   const bytes = Buffer.from(JSON.stringify(rows));
   const current = {version:sha(bytes), count:rows.length, checkedAt:new Date(now()).toISOString()};
   if (publish) {
-    try { await store.writeObject(current.version, await encode(bytes, store.key, current.version)); }
-    catch (error) { if (error.code !== 'FIXED_STORE_CONFLICT') throw error; }
-    await decode(store, current);
+    await persistRegistryObject(store,current.version,bytes);
     const latest = await readHead(store);
     if (latest.etag !== etag || latest.head.attempt?.state === 'RUNNING')
       throw failure('NATIONAL_REGISTRY_TARGETED_BUSY');
@@ -1020,9 +1027,7 @@ export async function publishDispatchScopedRegistryRefresh({store,expectedVersio
   if(!admitted&&!updated)return {state:'VERIFIED_NOOP',version:expectedVersion,admitted,updated};
   const bytes=Buffer.from(JSON.stringify(rows));
   const current={version:sha(bytes),count:rows.length,checkedAt:new Date(now()).toISOString()};
-  try{await store.writeObject(current.version,await encode(bytes,store.key,current.version));}
-  catch(error){if(error.code!=='FIXED_STORE_CONFLICT')throw error;}
-  await decode(store,current);
+  await persistRegistryObject(store,current.version,bytes);
   await store.writeHead({...head,current,previous:head.current},etag);
   const confirmed=(await readHead(store)).head;
   if(confirmed.current?.version!==current.version||confirmed.lastSuccessAt!==expectedSuccessAt||

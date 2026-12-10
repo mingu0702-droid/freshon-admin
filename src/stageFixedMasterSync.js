@@ -111,8 +111,11 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
       ? /^fixed-master-daily-v1\/primary-jobs(?:-wms-night)?-\d{4}-\d{2}-\d{2}\.json$/.test(file)
       : /^fixed-master-daily-v1\/(?:dispatch|jobs(?:-wms-night)?)-\d{4}-\d{2}-\d{2}\.json$/.test(file);
     const dailyFile = file===headFile || checkpoint || /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file);
+    const ref=url.searchParams.get('ref');
+    const exactProjection=write && /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file) &&
+      /^[a-f0-9]{40}$/.test(ref||'');
     const read = method==='GET' && ((dailyFile || file===baselineFile) && url.searchParams.size===1 &&
-      url.searchParams.get('ref')===branch || !url.search && (endpoint===root ||
+      (ref===branch || exactProjection) || !url.search && (endpoint===root ||
       endpoint.startsWith(root+'/git/blobs/') && /^[a-f0-9]{40}$/.test(endpoint.split('/').at(-1))));
     const put = method==='PUT' && write && dailyFile && !url.search && JSON.parse(options.body).branch===branch;
     if ((!read && !put) || url.username || url.password || url.hash) throw fail('FIXED_STORE_STAGE_SCOPE');
@@ -120,12 +123,12 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
   }
   const api=createPrivateGithubJsonStore({env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_BRANCH:branch,
     GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:token},fetchImpl:scopedFetch,diagnoseReads:retryReads});
-  const read=retryReads ? async name=>{
-    try{return await api.read(name);}
+  const read=retryReads ? async (name,options)=>{
+    try{return await api.read(name,options);}
     catch(error){
       if(error?.code!=='FIXED_STORE_NETWORK'&&error?.fixedDiagnostic?.retryable!==true)throw error;
       onReadRetry?.({code:error.code,reason:error.fixedDiagnostic?.reason??'REQUEST_INTERRUPTED'});
-      return api.read(name);
+      return api.read(name,options);
     }
   } : api.read;
   return {read,...(write?{write:api.write}:{}),async loadBaseline(){return (await read(baselineFile)).value;}};
@@ -160,8 +163,12 @@ async function readHead(store) {
   return {head:value,sha};
 }
 
-async function verifiedObject(store, ref) {
-  const {value}=await store.read(objectFile(ref));
+async function verifiedObject(store, ref, {writeConflict,commit}={}) {
+  const {value,sha}=await store.read(objectFile(ref),{ref:commit});
+  if (value===null && sha===null) {
+    if(writeConflict)throw writeConflict;
+    throw Object.assign(fail('FIXED_STORE_DAILY_OBJECT'),{fixedDiagnostic:{reason:commit?'COMMITTED_OBJECT_MISSING':'OBJECT_NOT_FOUND'}});
+  }
   const envelope=validateFixedEnvelope(value,{materialize:false}).envelope;
   if (envelope.version!==ref.version || envelope.checkedAt!==ref.checkedAt || envelope.count!==ref.count ||
       digest(envelope.rows)!==ref.rowsHash) throw fail('FIXED_STORE_DAILY_OBJECT');
@@ -293,15 +300,24 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
     const current=unchanged ? {...head.current,ledgerSha256:scope.ledgerSha256} : {version:envelope.version,
       checkedAt:envelope.checkedAt,rowsHash,ledgerSha256:scope.ledgerSha256,count:envelope.count};
     if (!unchanged) {
-      phase='CANDIDATE_READ';
-      const file=objectFile(current), present=await store.read(file);
-      phase='CANDIDATE_WRITE';
-      if (!present.value) {
-        try {await store.write(file,envelope,null);}
-        catch (e) {if (e.code!=='FIXED_STORE_CONFLICT') throw e;}
+      const file=objectFile(current);
+      let writeConflict, commit;
+      for (let i=0;i<headWriteAttempts;i++) {
+        phase='CANDIDATE_READ';
+        const present=await store.read(file);
+        if (present.value!==null || present.sha!==null) break;
+        phase='CANDIDATE_WRITE';
+        try {
+          commit=await store.write(file,envelope,null,{confirmCommit:true});
+          writeConflict=undefined;
+          break;
+        } catch (error) {
+          if (error.code!=='FIXED_STORE_CONFLICT') throw error;
+          writeConflict=error;
+        }
       }
       phase='CANDIDATE_READBACK';
-      await verifiedObject(store,current);
+      await verifiedObject(store,current,{writeConflict,commit});
     }
     const at=nowISO(now());
     const observedDay=observedDate(sourceObservedAt);

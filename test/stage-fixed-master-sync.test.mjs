@@ -105,6 +105,53 @@ test('fixed master rereads the head on publish conflict and preserves the prior 
   assert.equal((await createStageDailyFixedMasterReader({store}).readObservation(receipt(tick).date,codes)).meta.version,result.version);
 });
 
+test('fixed projection verifies a conflicting create before publishing and never rereads the source',async()=>{
+  for(const scenario of ['branch-conflict','already-created','persistent-conflict']){
+    const store=memory();
+    let tick=start,sourceReads=0,creates=0;
+    const publish=route=>syncStageFixedMaster({store,receipt:receipt(tick),now:()=>tick,scope,
+      readMaster:async()=>{sourceReads++;return source(route);},loadBaseline:reader(base()).load});
+    const before=await publish('122');
+    tick+=24*hour;
+    const write=store.write, read=store.read;
+    const commit='a'.repeat(40);
+    let commitReads=0;
+    store.read=async(name,options)=>{
+      if(options?.ref){
+        assert.equal(options.ref,commit);
+        assert.match(name,/projection-[a-f0-9]{64}\.json$/);
+        commitReads++;
+      }
+      return read(name);
+    };
+    store.write=async(name,value,expected,options)=>{
+      if(!name.includes('/projection-')) return write(name,value,expected);
+      assert.equal(options.confirmCommit,true);
+      creates++;
+      if(scenario==='branch-conflict'&&creates>1){
+        await write(name,value,expected);
+        return commit;
+      }
+      if(scenario==='already-created'&&creates===1) await write(name,value,expected);
+      throw Object.assign(Error(),{code:'FIXED_STORE_CONFLICT'});
+    };
+    const observation=()=>createStageDailyFixedMasterReader({store,baseline:reader(base())}).readObservation(receipt(tick).date,codes);
+    if(scenario==='persistent-conflict'){
+      await assert.rejects(publish('205'),/FIXED_STORE_CONFLICT/);
+      assert.equal(creates,3);
+      assert.equal((await store.read(head)).value.current.version,before.version);
+      assert.notEqual((await observation())?.meta.state,'SCHEDULED_OBSERVATION');
+    } else {
+      const result=await publish('205');
+      assert.equal(creates,scenario==='branch-conflict'?2:1);
+      assert.equal((await observation()).meta.version,result.version);
+      assert.equal((await store.read(head)).value.previous.version,before.version);
+    }
+    assert.equal(sourceReads,2);
+    assert.equal(commitReads,scenario==='branch-conflict'?1:0);
+  }
+});
+
 test('fixed master bounds publish retries and never writes over a changed reservation',async()=>{
   for(const replaced of [false,true]){
     const store=memory();
@@ -783,6 +830,31 @@ test('the Stage fixed master rejects rows returned for a different center',async
   const read=createStageFixedMasterSource({env:{...env,FRESHON_COOKIE:'fixture'},
     fetchImpl:async()=>Response.json({data:[{...raw()[1],totalCnt:1}]})});
   await assert.rejects(read(new Set(codes)),{code:'FIXED_MASTER_STAGE_SOURCE_SCOPE'});
+});
+
+test('the projection writer verifies returned bytes and reads back at the acknowledged commit',async()=>{
+  const commit='f'.repeat(40), projection=fixedEnvelope(source().data,new Date(start).toISOString());
+  const name='fixed-master-daily-v1/projection-'+projection.version+'.json';
+  let reads=0;
+  const store=stageFixedMasterStorage({env,write:true,async fetchImpl(input,options){
+    const url=new URL(input);
+    if(!url.pathname.includes('/contents/'))return Response.json({private:true});
+    assert.ok(url.pathname.endsWith('/'+name));
+    const bytes=Buffer.from(JSON.stringify(projection));
+    const blob=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+    if(options.method==='PUT'){
+      assert.deepEqual(Buffer.from(JSON.parse(options.body).content,'base64'),bytes);
+      return Response.json({content:{sha:blob},commit:{sha:commit}},{status:201});
+    }
+    assert.equal(url.searchParams.get('ref'),commit);
+    reads++;
+    return Response.json({sha:blob,content:bytes.toString('base64')});
+  }});
+  const ref=await store.write(name,projection,null,{confirmCommit:true});
+  assert.equal(ref,commit);
+  assert.deepEqual((await store.read(name,{ref})).value,projection);
+  assert.equal(reads,1);
+  await assert.rejects(store.read(head,{ref}),{code:'FIXED_STORE_NETWORK'});
 });
 
 test('private GitHub guard exposes no Production or legacy-file writes',async ()=>{
