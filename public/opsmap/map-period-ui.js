@@ -336,6 +336,7 @@
   function areaExportRows(rows, applyDate) {
     const date=/^\d{4}-\d{2}-\d{2}$/.test(applyDate||'')?Number(applyDate.slice(5,7))+'-'+Number(applyDate.slice(8)):'';
     return rows.map(row=>{
+      if(row.blankInput)return ['',row.originalCustomer??row.customer??'',...Array(16).fill('')];
       const decision=['O','X'].includes(row.decision)?row.decision:'검토필요';
       const reviewReason=row.lookupError||row.lookupState==='LOOKUP_BLOCKED'
         ?row.evidence||row.reason||'조회 실패':row.reason||'확인 자료 부족';

@@ -88,18 +88,20 @@ test('area XLSX projects existing decisions and nearest base vehicle without dro
     '화목', '보존할 근거', 'STORED_VERIFIED', 2, '기준 103'
   ]);
   const { filename, archive, summary, detail } = await openResults({
-    workflow: 'area', lookupDate: '2026-12-04', applyDate: '2026-12-05',
+    workflow: 'area', lookupDate: '2026-11-07', applyDate: '2026-12-05',
+    areaEvidence:{start:'2026-09-06',end:'2026-12-04',coordinateVersion:'a'.repeat(64),fixedCheckedAt:'2026-12-04T21:12:00Z'},
     detailHeadings: areaHeaders, detailRows: details
   });
   assert.equal(filename, '신규권역판정.xlsx');
-  assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-04   적용일 2026-12-05');
+  assert.equal(summary.cell('A2').value(), '적용일 2026-12-05');
+  assert.match(detail.cell('A2').value(), /확정배차 기간 2026-09-06 ~ 2026-12-04 · 좌표 게시 버전 aaaaaaaaaaaa · 기준호차 확인 2026-12-05/);
   assert.deepEqual(summary.range('A4:H4').value()[0],
     ['순번', '주소', '판정', '최근접 매장', '기준호차', '직선거리', '배송요일', '사유']);
   assert.deepEqual(summary.range('A5:H7').value(), details.map((row, index) =>
     [index + 1, row[0], row[2], row[7], row[17], row[10], row[11], row[3]]));
   assert.deepEqual(detail.range('A4:R7').value(), [areaHeaders, ...details]);
   assert.deepEqual(['C5', 'C6', 'C7'].map(address => fill(summary.cell(address))),
-    ['FFE8F5EC', 'FFFDEBEC', 'FFFFF1DC']);
+    ['FFFFFFFF', 'FFFFFFFF', 'FFFFFFFF']);
   assert.equal(summary.cell('F5').style('numberFormat'), '#,##0" m"');
   assert.equal(detail.cell('I5').style('numberFormat'), '0.000');
   checkTable(archive, 1, 'H', 7);
@@ -111,7 +113,8 @@ test('an unavailable lookup date stays visibly unknown and malformed columns can
     workflow: 'area', lookupDate: '2026-02-30', applyDate: 'not a date',
     detailHeadings: areaHeaders, detailRows: []
   });
-  assert.equal(result.summary.cell('A2').value(), '조회 기준일 미확인');
+  assert.equal(result.summary.cell('A2').value(), undefined);
+  assert.match(result.detail.cell('A2').value(), /확정배차 기간 미확인/);
   await assert.rejects(buildOpsmapResultsXlsx({
     workflow: 'area', detailHeadings: areaHeaders, detailRows: [['주소']]
   }, XlsxPopulate), /EXCEL_EXPORT_INVALID_ROWS/);

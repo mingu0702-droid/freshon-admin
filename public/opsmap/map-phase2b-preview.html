@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <script src="api-prefix.js"></script>
   <script defer fetchpriority="high" src="map-staff-entry.js?v=20261207-session-recovery"></script>
-  <link rel="preload" as="script" href="map-phase2b-runtime.js?v=20261210-minimal-search-selection" fetchpriority="high" data-map-staff-preload>
+  <link rel="preload" as="script" href="map-phase2b-runtime.js?v=approval-ledger-1" fetchpriority="high" data-map-staff-preload>
   <title>운영지도 | Smart Food Networks</title>
   <style>
     :root{--blue:#2463eb;--ink:#172033;--muted:#6b7788;--line:#dde4ec;--panel:#fff;--actual:#14825d;--estimate:#f59e0b;--danger:#dc3545;--shadow:0 7px 22px #0f172a1c;--left:254px}
@@ -72,7 +72,7 @@
               <label for="newAreaBatchInput">주소 목록 <span id="newAreaInputCount">0건</span></label>
               <label id="newAreaApplyDateField">적용일 <input id="newAreaApplyDate" type="date" required></label>
             </div>
-            <textarea id="newAreaBatchInput" class="newInput" rows="3" placeholder="주소(X열)&#9;상세주소/고객정보(Y열)"></textarea>
+            <textarea id="newAreaBatchInput" class="newInput" rows="3" placeholder="기본주소(X열)&#9;상세주소(Y열)"></textarea>
             <div class="areaBatchActions">
               <button id="judgeNewAreaBatch" class="primary">조회 실행</button>
               <button id="retryNewAreaBatch" disabled>미확인 건 재조회</button>
@@ -107,8 +107,8 @@
               <div class="areaBatchActions areaBatchExports">
                 <button id="exportNewAreaExcel" class="primary" disabled>Excel 다운로드</button>
                 <button id="exportNewAreaCsv" disabled>결과 CSV</button>
-                <button id="copyAreaDecision" disabled>판정 결과 복사</button>
-                <button id="copyAreaMatching" disabled>매칭정보 복사</button>
+                <button id="copyAreaDecision" disabled>BV:BY 4열 복사</button>
+                <button id="copyAreaMatching" disabled>BJ:BK 2열 복사</button>
                 <button id="copyLogisticsCore" disabled hidden>영업팀 4열 복사</button>
                 <button id="copyLogisticsNotes" disabled hidden>용차비용 포함 5열 복사</button>
               </div>
@@ -148,7 +148,7 @@
   <link rel="stylesheet" href="map-period.css?v=20261113-temp-pin-cleanup">
   <script type="application/x-map-staff" data-src="map-staff.js?v=20261207-osan-history"></script>
   <script type="application/x-map-staff" data-src="map-view-policy.js?v=20261203-group-reuse"></script>
-  <script type="application/x-map-staff" data-src="map-period-ui.js?v=20261209-fixed-additions"></script>
+  <script type="application/x-map-staff" data-src="map-period-ui.js?v=approval-ledger-1"></script>
   <script type="application/x-map-staff" data-src="map-data-sync.js?v=20261204-dispatch-period"></script>
   <script type="application/x-map-staff" data-src="road-route-ui.js?v=20261123-road-readiness"></script>
   <script type="application/x-map-staff" data-src="new-area-requests.js?v=20261205-batch-address"></script>
@@ -172,10 +172,10 @@
   <link rel="stylesheet" href="recent-searches.css?v=1">
   <script type="application/x-map-staff" data-src="recent-searches.js?v=3"></script>
   <script type="application/x-map-staff" data-src="administrative-region-search.js?v=2"></script>
-  <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=20261210-minimal-search-selection"></script>
+  <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=approval-ledger-1"></script>
 
 <link rel="stylesheet" href="approved-site-source.css?v=20261028-r5">
-<link rel="stylesheet" href="map-approved-shell-candidate.css?v=20261209-staff-regression">
+<link rel="stylesheet" href="map-approved-shell-candidate.css?v=approval-ledger-1">
 <script type="application/x-map-staff" data-src="map-approved-shell-candidate.js?v=20261209-staff-regression"></script>
 <link rel="stylesheet" href="navigation-ui.css?v=20261125-road-summary-top">
 <script type="application/x-map-staff" data-src="navigation-ui.js?v=20261208-region-coordinate-confirm"></script>
