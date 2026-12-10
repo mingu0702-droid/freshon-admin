@@ -53,12 +53,20 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
         return {status:'QUOTA_UNAVAILABLE'};
       const search=await request('addrLinkApi.do',{confmKey:searchKey,keyword:prepared.query,currentPage:1,countPerPage:10},signal);
       if (search.status!=='FOUND') return {status:search.status};
-      const matched=search.rows.filter(row=>String(row.hstryYn??'0')==='0'&&zip(row.zipNo)===postal&&
-        officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr)===expected&&
-        officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
-        (!verifiedLotAddress||officialAddressKey(row.jibunAddr)===officialAddressKey(verifiedLotAddress))&&
+      const current=search.rows.filter(row=>String(row.hstryYn??'0')==='0');
+      const exactAddress=current.filter(row=>
+        officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr)===expected);
+      const exactPostal=exactAddress.filter(row=>zip(row.zipNo)===postal);
+      const exactLot=exactPostal.filter(row=>!verifiedLotAddress||
+        officialAddressKey(row.jibunAddr)===officialAddressKey(verifiedLotAddress));
+      const matched=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
         buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
-      if (matched.length!==1) return {status:'BUILDING_UNVERIFIED'};
+      if (matched.length!==1) {
+        const reason=!current.length?'HISTORICAL_ADDRESS_ONLY':!exactAddress.length?'ADDRESS_MISMATCH':
+          !exactPostal.length?'POSTCODE_MISMATCH':!exactLot.length?'PARCEL_MISMATCH':
+          !matched.length?'BUILDING_IDENTITY_INCOMPLETE':'MULTIPLE_BUILDING_MATCHES';
+        return {status:'BUILDING_UNVERIFIED',reason};
+      }
       const [found]=matched;
       const fields=Object.fromEntries(attrs.map(key=>[key,String(found[key])]));
       const lookup=await request('addrCoordApi.do',{...fields,confmKey:coordKey,currentPage:1,countPerPage:10},signal);

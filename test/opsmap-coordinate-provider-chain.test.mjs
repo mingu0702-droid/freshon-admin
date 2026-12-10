@@ -44,7 +44,8 @@ test('conflicting lot does not send a coordinate request', async()=>{
   let calls=0;
   const lookup=await createJusoCoordinateReview({env,quota:{durable:true,reserve:()=>true},
     transform(){assert.fail();},fetchImpl(){calls++;return result([exact]);}});
-  assert.equal((await lookup({...input,verifiedLotAddress:'경기도 오산시 오산동 9'})).status,'BUILDING_UNVERIFIED');
+  assert.deepEqual(await lookup({...input,verifiedLotAddress:'경기도 오산시 오산동 9'}),
+    {status:'BUILDING_UNVERIFIED',reason:'PARCEL_MISMATCH'});
   assert.equal(calls,1);
 });
 test('the chain stops after a verified candidate and keeps read-only corroboration out of points',async()=>{

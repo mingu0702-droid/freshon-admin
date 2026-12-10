@@ -64,7 +64,7 @@ async function main(){
     }}).catch(()=>null);
   const reviewJuso=juso&&(async input=>{
     const result=await juso(input);
-    const status=result?.status??'INVALID_RESPONSE';
+    const status=result?.reason??result?.status??'INVALID_RESPONSE';
     jusoResults[status]=(jusoResults[status]??0)+1;
     return result;
   });
