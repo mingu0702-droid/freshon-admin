@@ -23,7 +23,7 @@ function declaration(name){
 }
 // Pick only A-owned declarations: B's interleaved temporary-pin functions remain
 // interface stubs here and are exercised by the independent full-browser QA.
-const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
+const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','rankLocalStoreNames','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
  'closeUnifiedSearchResults','invalidateUnifiedSearch','clearUnifiedSearch','selectUnifiedSearchStore','applyUnifiedSearchCoordinateGuard',
  'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','afterSearchPaint','startSearchTrace','search','searchPeriod'].map(declaration).join('\n');
 function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddress}={}){
@@ -655,4 +655,21 @@ test('primary combines the approved external lookup and protected evidence only 
  assert.deepEqual(requests,[[generation,'resolve']]);
  assert.equal(f.fallback.at(-1)?.options.externalEvidence,evidence);
  assert.equal(f.queries.length,0);
+});
+test('local multiword and collapsed store names show selectable rows before protected or external lookup',async()=>{
+ const rows=[store('S991101','할맥 서울건대역점','서울 광진구 합성로 10'),
+   store('S991102','할맥 서울건대점','서울 광진구 합성로 20'),
+   store('S991103','와플샵 검암점','인천 서구 합성로 10')];
+ const f=fixture({rows,remote:async()=>assert.fail('already installed store names must not use a remote lookup')});
+ Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true});
+ f.context.window.OpsmapAdministrativeRegions={possible:()=>true,match:async()=>assert.fail('known store names come before region lookup')};
+ vm.runInContext(declaration('executePeriodSearch'),f.context);
+ for(const [query,expected] of [['할맥 건대',2],['할맥 건대역점',1],['할맥 서울건대',2],
+   ['와플샵검암점',1],['와플샵검암',1],['와플샵 검암',1]]){
+  await f.context.executePeriodSearch(query,f.context.startSearchTrace(),0,new AbortController());
+  assert.equal(f.node('#results').buttons.length,expected,query);
+ }
+ assert.equal(f.selected.length,0);
+ assert.equal(f.queries.length,0);
+ assert.equal(f.fallback.length,0);
 });

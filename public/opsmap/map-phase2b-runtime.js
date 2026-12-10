@@ -3261,17 +3261,22 @@
     refreshMapPinSelection();
     if(state.map&&!unlocated){
       state.fitRequested=false;
-      if(trace&&state.mode==='BASE_60D'&&window.kakao?.maps?.CustomOverlay&&!state.overlays.some(overlay=>{
-        const row=mapMarkerRows.get(overlay.getContent?.());
-        return row&&markerShowsDetail(row);
-      })){
-        const pin=markerElement(row,null,'store');pin.classList.add('selected');
-        const overlay=searchSelectedOverlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),
-          content:pin,clickable:true,xAnchor:.5,yAnchor:1,zIndex:40});
-        overlay.setMap(state.map);
+      if(trace&&state.mode==='BASE_60D'&&window.kakao?.maps?.CustomOverlay){
+        const hasVisiblePin=state.overlays.some(overlay=>{
+          const markerRow=mapMarkerRows.get(overlay.getContent?.());
+          return markerRow&&markerShowsDetail(markerRow);
+        });
+        let overlay;
+        if(!hasVisiblePin){
+          const pin=markerElement(row,null,'store');pin.classList.add('selected');
+          overlay=searchSelectedOverlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),
+            content:pin,clickable:true,xAnchor:.5,yAnchor:1,zIndex:40});
+          overlay.setMap(state.map);
+        }
         afterSearchPaint(()=>{
-          if(searchSelectedOverlay!==overlay||state.selected!==row)return;
-          renderStops(state.currentRows,{viewportOnly:true});clearSearchSelectedOverlay();
+          if(state.selected!==row||overlay&&searchSelectedOverlay!==overlay)return;
+          renderStops(state.currentRows,{viewportOnly:true});
+          if(overlay)clearSearchSelectedOverlay();
         });
       }else renderStops(state.currentRows,{viewportOnly:true,numbered:state.mode==='DATE_ROUTE'});
     }
@@ -3335,7 +3340,7 @@
     if(!routeMode&&state.virtual)bindTemporaryDistanceActions();
     trace?.mark('detail');
     if (!skipEnrich && row.customerCode) {
-      if (trace&&!stageAddressBatchEnabled()) afterSearchPaint(()=>{if(state.selected===row)void enrichStoreDetail(row,element);});
+      if (trace) afterSearchPaint(()=>{if(state.selected===row)void enrichStoreDetail(row,element);});
       else enrichStoreDetail(row, element);
     }
     if(row.customerCode&&!stageAddressBatchEnabled())liveAddressLocations?.schedule([row],{priority:true});
@@ -3724,6 +3729,26 @@
     return matches.sort((a,b)=>a.priority-b.priority||naturalCompare(a.row.customerName,b.row.customerName)).slice(0,40).map(item=>item.row);
   }
 
+  function rankLocalStoreNames(text,{exactOnly=false}={}) {
+    const rank=rankSearchRow(text), matches=new Map();
+    function consider(row,entry){
+      const code=row.customerCode;
+      if(!/^[A-Z]\d{3,}$/.test(code??'')||matches.has(code)||customerRegistry?.isRetired?.(code))return;
+      const priority=rank(row,entry??{addresses:[]});
+      if(priority<=(exactOnly?1:4))matches.set(code,{row,priority});
+    }
+    if(searchIndexCurrent(searchIndex)){
+      for(const entry of searchIndex.records.values())consider(entry.row,entry);
+    }else{
+      // A name search can use the rows already installed while the address
+      // index is still being built in idle slices.
+      for(const source of [generalRegistryRows.values(),allStores,latestSnapshotRows])
+        for(const row of source)consider(row);
+    }
+    return [...matches.values()].sort((a,b)=>a.priority-b.priority||
+      naturalCompare(a.row.customerName,b.row.customerName)).slice(0,40).map(item=>item.row);
+  }
+
   function afterSearchPaint(work) { requestAnimationFrame(()=>setTimeout(work,0)); }
 
   function startSearchTrace(event, text, {updateQuery=true}={}) {
@@ -3852,10 +3877,10 @@
     return row;
   }
 
-  function renderResults(rows,{owner=state.searchRequestId,trace}={}) {
+  function renderResults(rows,{owner=state.searchRequestId,trace,alwaysList=false}={}) {
     if(owner!==state.searchRequestId)return;
     closeUnifiedSearchResults();
-    if(rows.length===1){selectUnifiedSearchStore(rows[0],{owner,trace});return;}
+    if(rows.length===1&&!alwaysList){selectUnifiedSearchStore(rows[0],{owner,trace});return;}
     if(!rows.length)return;
     const results=$('#results');results.hidden=false;$('#query').setAttribute('aria-expanded','true');
     results.innerHTML=rows.map((row,index)=>`<button type="button" class="resultItem" data-result="${index}" data-search-code="${esc(row.customerCode)}" aria-pressed="false"><div class="resultName">${esc(row.customerCode)} · ${esc(row.customerName||'-')}</div></button>`).join('');
@@ -4243,7 +4268,19 @@
     const code=/^[A-Z]\d{3,}$/i.test(text)?text.toUpperCase():null;
     const address=unifiedAddressQuery(text)||/^\d{19}$/.test(text);
     const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
-    if(!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text)){
+    const barePlace=!/\s/.test(text)&&/(?:대로|로|길|빌딩|타워|아파트|오피스텔|플라자|상가|시장|역|정류장|공원|체육관|경기장|구청|시청)$/.test(text);
+    const possibleRegion=!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text);
+    if(primaryStartup&&!code&&!address&&normalizeSearchText(text).length>=2){
+      const rows=rankLocalStoreNames(text,{exactOnly:barePlace||possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4)});
+      if(rows.length){
+        trace.mark('matching');
+        trace.count('localStoreNames',rows.length);
+        setSearchState(rows.length===1?"검색 결과 1건 · 매장을 선택해 주세요.":rows.length+"개 매장 · 선택해 주세요.");
+        renderResults(rows,{owner,trace,alwaysList:true});
+        return;
+      }
+    }
+    if(possibleRegion){
       trace.mark('regionIndexStart');
       const regions=await window.OpsmapAdministrativeRegions.match(text).catch(()=>[]);
       trace.mark('regionIndexEnd');
@@ -4293,10 +4330,6 @@
     const nameQuery=normalizeSearchText(text).replace(/\s/g,'');
     const normalizeName=row=>normalizeSearchText(row.customerName).replace(/\s/g,'');
     const isExactName=row=>normalizeName(row)===nameQuery;
-    if(primaryStartup&&!code&&!address&&nameQuery.length>=4&&/\s/.test(text)){
-      const prefix=rankSearchRows(text).filter(row=>normalizeName(row).startsWith(nameQuery));
-      if(showMatches(prefix))return;
-    }
     const broadLocation=address
       ?!/^\d{19}$/.test(text)&&!completeAddressRegion(lookupText)
       :/^(?:.*\s)?[가-힣0-9]+(?:대로|로|길)$/.test(text)||
