@@ -237,3 +237,26 @@ test('changing only the dispatch window replaces the scoped client rows without 
   assert.equal(api.isRetired(expired.customerCode),false);
   assert.equal(api.operatingOnly(),true);
 });
+
+test('the compact index shares the operating read, omits retired and out-of-scope rows and does not wait for fixed',async()=>{
+  const rows=[registryRow(0),registryRow(1),registryRow(2),{...registryRow(3),lifecycle:'INACTIVE'}];
+  rows[0].verifiedLocation={addressHash:rows[0].addressHash,lat:37.4,lng:127.2};
+  rows[1].verifiedLocation={addressHash:sha('old-address'),lat:37.4,lng:127.2};
+  const operating={ok:true,complete:true,verifiedScopes:270,version:sha('test-scope'),rows:[[customerCode(0)],[customerCode(1)],[customerCode(3)]]};
+  let release,registryReads=0;
+  const fixedWait=new Promise(resolve=>{release=resolve;});
+  const read=reader({snapshot:()=>base,registry:()=>{registryReads++;return {ref:{version,count:rows.length,checkedAt},rows};},
+    readOperating:()=>operating,fixed:()=>fixedWait});
+  const main=read(true);
+  try{
+    const index=await read.searchIndex();
+    const decoded=JSON.parse(gunzipSync(index.compressed));
+    assert.equal(registryReads,1);
+    assert.deepEqual(decoded.rows,[
+      [customerCode(0),rows[0].customerName,rows[0].basicAddress,'osan',37.4,127.2],
+      [customerCode(1),rows[1].customerName,rows[1].basicAddress,'osan']
+    ]);
+    assert.equal(await read.searchIndex(),index);
+    assert.ok(index.compressed.length<1000);
+  }finally{release(null);await main;}
+});

@@ -77,7 +77,7 @@
     storeDetailFlights.clear();storeDetailMemory.clear();storeDetailLatest=Promise.resolve();newAreaRegistryMemo=newAreaLocationsMemo=newAreaEvidenceMemo=null;deferredBatchMapRefresh=null;
     latestSnapshotRows=[];periodRows=[];allStores=[];generalRegistryRows.clear();operationStops=[];coordinateByCode.clear();baseVehicles.clear();baseVehicleExtraCodes.clear();baseVehicleRequest=null;periodSelectionCache=null;registrationCounts=operatingMapProjection=null;dateReady=false;datedSourceDate='';dailyMeta=null;closeClusterPanel();
     snapshotTransferVersion=null;baseVehicleTransfers.clear();
-    primaryStartupVersion=null;primaryMapFlight=null;newAreaFullRegistry=null;
+    primaryStartupVersion=null;primaryMapFlight=null;initialNameIndex=null;initialNameFlight=null;newAreaFullRegistry=null;
     storeByVehicleAndCode.clear();storesByCode.clear();resetDriverMaster();geocodeCache.clear();
     indexedRows=null;pointIndex=null;baseVehicleStatus='LOADING';baseVehicleMeta=null;snapshotMeta=null;periodMeta=null;modelStatus=null;
     customerRegistrySource='';customerRegistryCheckedAt='';customerRegistrySourceCheckedAt='';
@@ -104,7 +104,7 @@
   let periodSelectionCache = null;
   let baseVehicles = new Map(), baseVehicleRequest = null, baseVehicleTimer = null, baseVehicleTries = 0;
   let baseVehicleTransfers=new Map(),snapshotTransferVersion=null;
-  let primaryStartupVersion=null,primaryMapFlight=null;
+  let primaryStartupVersion=null,primaryMapFlight=null,initialNameIndex=null,initialNameFlight=null;
   let deferredBatchMapRefresh=null;
   let recentPeriodMode = true;
   let recentPeriodDays = 90;
@@ -746,6 +746,21 @@
   function startupStoreRowsReady(){
     return Boolean(generalRegistryRows.size||allStores.length||latestSnapshotRows.length);
   }
+  function loadInitialNameIndex(){
+    if(initialNameIndex)return Promise.resolve(initialNameIndex);
+    if(initialNameFlight)return initialNameFlight;
+    const owner=initialRequestId;
+    const work=fetchJson('/api/map-phase2b/private/store-name-index',{channel:'initial-store-name-index',timeout:15000})
+      .then(reply=>{
+        if(owner!==initialRequestId||startupStoreRowsReady()||document.body.dataset.mapStaffState!=='authenticated'||
+            !/^[a-f0-9]{64}$/.test(reply?.version||'')||!Array.isArray(reply.rows)||reply.rows.length>30000)return null;
+        initialNameIndex=reply.rows.map(([customerCode,customerName,address,centerGroup,lat,lng])=>
+          ({customerCode,customerName,address,centerGroup,lat,lng,initialSearchRow:true}));
+        return initialNameIndex;
+      }).catch(()=>null).finally(()=>{if(initialNameFlight===work)initialNameFlight=null;});
+    initialNameFlight=work;
+    return work;
+  }
   function waitForStartupStoreRows(signal){
     if(signal.aborted||startupStoreRowsReady())return Promise.resolve();
     return new Promise(resolve=>{
@@ -847,8 +862,10 @@
           }
         }
         applySnapshotRange();periodRows=[];replaceStoreSnapshot([],snapshotMeta);ensureDateVehicles();
+        const earlySelection=state.selected?.initialSearchRow?state.selected:null;
         if(state.selected){const refreshed=storesByCode.get(state.selected.customerCode);if(refreshed)state.selected={...state.selected,...refreshed};}
-        dateReady=true;
+        const upgraded=earlySelection&&state.selected!==earlySelection?state.selected:null;
+        dateReady=true;initialNameIndex=null;
         setPeriodViewState(allStores.length?'ready':'empty');
         window.MapDataSync?.setChecking?.(false);
         performance.mark('opsmap-verified-startup');
@@ -857,6 +874,10 @@
           count:customerRegistry.summary().count,checkedAt:customerRegistryCheckedAt,version:customerRegistry.currentVersion()
         }}));
         await loadBaseMap();
+        if(upgraded&&current()&&state.selected===upgraded){
+          delete upgraded.initialSearchRow;
+          selectStore(upgraded,null,true);
+        }
         return {ok:true,changed:!reply.notModified};
       }catch(error){
         if(!current()||isSilentRequestError(error))return {ok:false,skipped:true};
@@ -3357,7 +3378,7 @@
     if(!routeMode&&state.virtual&&!unlocated)measureTemporaryDistance(state.virtual,row);
     if(!routeMode&&state.virtual)bindTemporaryDistanceActions();
     trace?.mark('detail');
-    if (!skipEnrich && row.customerCode) {
+    if (!skipEnrich && row.customerCode&&!row.initialSearchRow) {
       if (trace) afterSearchPaint(()=>{if(state.selected===row)void enrichStoreDetail(row,element);});
       else enrichStoreDetail(row, element);
     }
@@ -3747,7 +3768,7 @@
     return matches.sort((a,b)=>a.priority-b.priority||naturalCompare(a.row.customerName,b.row.customerName)).slice(0,40).map(item=>item.row);
   }
 
-  function rankLocalStoreNames(text,{exactOnly=false}={}) {
+  function rankLocalStoreNames(text,{exactOnly=false,startupNames=null}={}) {
     const rank=rankSearchRow(text), matches=new Map();
     function consider(row,entry){
       const code=row.customerCode;
@@ -3755,7 +3776,9 @@
       const priority=rank(row,entry??{addresses:[]});
       if(priority<=(exactOnly?1:4))matches.set(code,{row,priority});
     }
-    if(searchIndexCurrent(searchIndex)){
+    if(startupNames){
+      for(const row of startupNames)consider(row);
+    }else if(searchIndexCurrent(searchIndex)){
       for(const entry of searchIndex.records.values())consider(entry.row,entry);
     }else{
       // A name search can use the rows already installed while the address
@@ -3873,7 +3896,7 @@
     try{selectStore(row,null,true,false,trace);}finally{unifiedSelectionActive=false;}
     setSearchState(row.lat===null?'매장 선택 · 좌표 미확인 · 위치 확인 필요':'매장 선택');
     trace?.finish('store',row);
-    if(row.staffRegistrationOnly)return true;
+    if(row.staffRegistrationOnly||row.initialSearchRow)return true;
     // Fixed-dispatch lookup is optional enrichment, never a barrier to selection.
     const base=baseVehicles.get(row.customerCode);
     if(baseVehicleStatus==='READY'&&baseVehicleMeta?.version&&baseVehicleMeta.stale===false
@@ -3904,7 +3927,9 @@
     results.innerHTML=rows.map((row,index)=>`<button type="button" class="resultItem" data-result="${index}" data-search-code="${esc(row.customerCode)}" aria-pressed="false"><div class="resultName">${esc(row.customerCode)} · ${esc(row.customerName||'-')}</div></button>`).join('');
     $$('[data-result]').forEach(button=>button.onclick=()=>{
       trace?.mark('candidateSelected');
-      selectUnifiedSearchStore(rows[Number(button.dataset.result)],{owner,trace});
+      const row=rows[Number(button.dataset.result)];
+      const current=row.initialSearchRow?currentSearchStore(row.customerCode):null;
+      selectUnifiedSearchStore(current||row,{owner,trace});
     });
     trace?.finish('matches');
   }
@@ -4288,10 +4313,12 @@
     const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
     const barePlace=!/\s/.test(text)&&/(?:대로|로|길|빌딩|타워|아파트|오피스텔|플라자|상가|시장|역|정류장|공원|체육관|경기장|구청|시청)$/.test(text);
     const possibleRegion=!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text);
-    const storeNameSearch=primaryStartup&&!code&&!address&&normalizeSearchText(text).length>=2;
-    const showLocalNames=()=>{
+    const storeNameSearch=primaryStartup&&!address&&normalizeSearchText(text).length>=2;
+    const showLocalNames=(startupNames=null)=>{
       if(!storeNameSearch)return false;
-      const rows=rankLocalStoreNames(text,{exactOnly:barePlace||possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4)});
+      const rows=code
+        ?[currentSearchStore(code)??startupNames?.find(row=>row.customerCode===code)].filter(row=>row&&!customerRegistry?.isRetired?.(row.customerCode))
+        :rankLocalStoreNames(text,{startupNames,exactOnly:barePlace||possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4)});
       if(!rows.length)return false;
       trace.mark('matching');
       trace.count('localStoreNames',rows.length);
@@ -4365,7 +4392,15 @@
     if(waitingForStartup){
       setSearchState('매장 목록 준비 중',true);
       trace.mark('startupStoreWaitStart');
-      await waitForStartupStoreRows(signal);
+      const full=waitForStartupStoreRows(signal);
+      const early=primaryMapFlight?loadInitialNameIndex():Promise.resolve(null);
+      const names=await Promise.race([full,early]);
+      if(!active())return;
+      if(names?.length&&!startupStoreRowsReady()&&showLocalNames(names)){
+        trace.count('initialNameIndex',true);
+        return;
+      }
+      await full;
       trace.mark('startupStoreWaitEnd');
       if(!active())return;
       if(showLocalNames())return;

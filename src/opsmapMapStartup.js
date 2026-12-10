@@ -17,10 +17,44 @@ function startupIdentity(compressed, byteLength) {
 
 export function createMapStartupReader({readSnapshot, readRegistry, readFixed, snapshotMeta, projectSnapshot, prepareAddresses, readOperating}) {
   const full = {}, operating = {};
-  let preparedAddresses;
+  let preparedAddresses, operatingInputs, indexPending, indexSaved;
+  function readOperatingInputs() {
+    operatingInputs ??= Promise.all([readRegistry(),readOperating()]).finally(()=>{operatingInputs=null;});
+    return operatingInputs;
+  }
+  function readSearchIndex() {
+    if (!readOperating) return null;
+    indexPending ??= (async()=>{
+      const [national,report]=await readOperatingInputs();
+      if (!digest(national?.ref?.version)||!Number.isFinite(Date.parse(national.ref.checkedAt))||
+          !national.rows?.length||national.rows.length!==national.ref.count||national.rows.length>maxRows||
+          report?.ok!==true||report.complete!==true||report.verifiedScopes!==270||
+          !digest(report.version)||!Array.isArray(report.rows)||!report.rows.length||report.rows.length>maxRows) return null;
+      const version=transferVersion([national.ref.version,national.ref.checkedAt,report.version]);
+      if(indexSaved?.version===version&&indexSaved.rows===national.rows)return indexSaved;
+      const allowed=new Set(report.rows.map(row=>row[0]));
+      if (allowed.size!==report.rows.length||[...allowed].some(value=>!code(value)))return null;
+      const rows=[];
+      for(const row of national.rows){
+        if(row.lifecycle!=='ACTIVE'||!allowed.has(row.customerCode)||!row.customerName)continue;
+        const point=row.verifiedLocation;
+        const verified=digest(row.addressHash)&&row.addressHash===point?.addressHash&&
+          Number.isFinite(point.lat)&&Number.isFinite(point.lng)&&point.lat>=33&&point.lat<=39.5&&point.lng>=124&&point.lng<=132;
+        rows.push([row.customerCode,row.customerName,row.basicAddress||'',row.centerGroup||'',
+          ...(verified?[point.lat,point.lng]:[])]);
+      }
+      if(!rows.length)return null;
+      const body=Buffer.from(JSON.stringify({ok:true,version,checkedAt:national.ref.checkedAt,rows}));
+      if(body.length>maxClearBytes)return null;
+      const compressed=await zip(body,{level:4});
+      indexSaved={version,rows:national.rows,compressed,identity:startupIdentity(compressed,body.length)};
+      return indexSaved;
+    })().catch(()=>null).finally(()=>{indexPending=null;});
+    return indexPending;
+  }
   async function build(cache, operatingOnly) {
-    const [snapshot, national, report] = await Promise.all([
-      readSnapshot(), readRegistry(), operatingOnly ? readOperating() : null
+    const [snapshot,[national,report]] = await Promise.all([
+      readSnapshot(),operatingOnly ? readOperatingInputs() : Promise.all([readRegistry(),null])
     ]);
     const saved = cache.saved;
     if (!digest(snapshot?.sourceGeneration) || !snapshot.rows?.length ||
@@ -118,16 +152,34 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     cache.pending ??= build(cache, operatingOnly).finally(() => {cache.pending=null;});
     return cache.pending;
   }
-  return async function read(operatingOnly = false) {
+  async function read(operatingOnly = false) {
     if (operatingOnly && readOperating) {
       const scoped = await readScope(operating, true).catch(() => null);
       return scoped ?? operating.saved ?? null;
     }
     return readScope(full, false);
-  };
+  }
+  read.searchIndex=readSearchIndex;
+  return read;
 }
 
-export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs}) {
+export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false}) {
+  if(searchIndex)app.get('/api/map-phase2b/private/store-name-index',requireStaff,async(req,res)=>{
+    res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
+    if(Object.keys(req.query).length)return res.status(400).end();
+    const started=performance.now();
+    const result=await read.searchIndex();
+    const gzipAccepted=req.acceptsEncodings('gzip','identity')==='gzip';
+    const payload=result&&(gzipAccepted?result.compressed:await result.identity().catch(()=>null));
+    const ms=(performance.now()-started).toFixed(2);
+    return requireStaff(req,res,()=>{
+      res.set('Server-Timing','opsmap-name-index;dur='+ms);
+      if(!payload)return res.status(503).json({error:'OPSMAP_STORE_INDEX_NOT_READY'});
+      res.type('application/json');
+      if(gzipAccepted)res.set('Content-Encoding','gzip');
+      return res.send(payload);
+    });
+  });
   app.get('/api/map-phase2b/private/map-startup',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
     const started=performance.now();
