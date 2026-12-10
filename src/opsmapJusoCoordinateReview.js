@@ -29,13 +29,15 @@ async function responseRows(response) {
   return {status:count?'FOUND':'NO_RESULT',rows};
 }
 
-export async function createJusoCoordinateReview({env=process.env,quota,fetchImpl=fetch,transform}={}) {
+export async function createJusoCoordinateReview({env=process.env,quota,allowRequest,fetchImpl=fetch,transform}={}) {
   const searchKey=env.OPSMAP_JUSO_ADDRESS_API_KEY?.trim(), coordKey=env.OPSMAP_JUSO_COORDINATE_API_KEY?.trim();
-  const limit=env.OPSMAP_JUSO_DAILY_LIMIT==='provider'?Number.MAX_SAFE_INTEGER:Number(env.OPSMAP_JUSO_DAILY_LIMIT);
+  const providerLimit=env.OPSMAP_JUSO_DAILY_LIMIT==='provider';
+  const limit=providerLimit?Number.MAX_SAFE_INTEGER:Number(env.OPSMAP_JUSO_DAILY_LIMIT);
+  const permit=providerLimit?allowRequest:quota?.reserve;
   if (env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED!=='1'||env.OPSMAP_JUSO_RECOVERY_ENABLED!=='1'||
       env.OPSMAP_JUSO_FREE_QUOTA_CONFIRMED!=='1'||env.OPSMAP_JUSO_COORDINATE_CRS!=='EPSG:5179'||
       !searchKey||!coordKey||!Number.isSafeInteger(limit)||limit<2||
-      quota?.durable!==true||typeof quota.reserve!=='function') return null;
+      !providerLimit&&quota?.durable!==true||typeof permit!=='function') return null;
   const toWgs=transform??await import('proj4').then(({default:proj4})=>(x,y)=>proj4(projection,'EPSG:4326',[x,y]));
   const request=async (route,form,signal)=>{
     const timeout=AbortSignal.timeout(5000);
@@ -43,16 +45,20 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout}));
   };
   let blocked=false;
-  return async function review({address,postcode,verifiedLotAddress,signal}) {
+  return async function review({address,postcode,verifiedLotAddress,signal,onAttempt}) {
     if(blocked)return {status:'QUOTA_BLOCKED'};
     const prepared=prepareRecoveryCoordinateAddress(address);
     const expected=officialAddressKey(prepared.query), postal=zip(postcode);
     if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
       return {status:'ADDRESS_UNVERIFIED'};
     try{
-      // Reserve both calls up front. A timeout or rejected lookup never refunds the allowance.
-      if (signal?.aborted||!await quota.reserve({provider:'juso',dailyLimit:limit,credits:2,addressHash:prepared.queryHash}))
-        return {status:'QUOTA_UNAVAILABLE'};
+      // Numeric trial mode reserves both calls before sending the search.
+      const allowed=async(hash,credits)=>{
+        if(signal?.aborted||blocked||!await permit({provider:'juso',dailyLimit:limit,credits,addressHash:hash}))return false;
+        onAttempt?.(hash,credits);
+        return true;
+      };
+      if(!await allowed(prepared.queryHash,2))return {status:'QUOTA_UNAVAILABLE'};
       const lookupAddress=async query=>{
         const response=await request('addrLinkApi.do',{confmKey:searchKey,keyword:query,currentPage:1,countPerPage:10},signal);
         if(response.status==='QUOTA_BLOCKED')blocked=true;
@@ -65,7 +71,7 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       if(prepared.addressKind==='ROAD'&&lotKey&&lotKey!==expected&&
           (search.status==='NO_RESULT'||search.status==='FOUND'&&!currentRows(search).some(row=>keyFor(row)===expected))){
         const lot=prepareRecoveryCoordinateAddress(verifiedLotAddress);
-        if(lot.addressKind==='LOT'&&await quota.reserve({provider:'juso',dailyLimit:limit,credits:1,addressHash:lot.queryHash})){
+        if(lot.addressKind==='LOT'&&await allowed(lot.queryHash,1)){
           const alternate=await lookupAddress(lot.query);
           if(alternate.status==='FOUND')search=alternate;
           else if(alternate.status==='QUOTA_BLOCKED')return {status:alternate.status};

@@ -102,21 +102,28 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
     const batch=queue;
     queue=[];
     tail=tail.then(async()=>{
-      let original,state;
-      const results=[];
-      try{
-        original=state=await read();
-        for(const item of batch){
-          try{
-            const value=item.compute(state);
-            if(value.next)state={...state,...value.next};
-            results.push([item,value.result]);
-          }catch(error){item.reject(error);}
+      for(let attempt=0;attempt<2;attempt++){
+        let original,state;
+        const results=[];
+        try{
+          original=state=await read();
+          for(const item of batch){
+            try{
+              const value=item.compute(state);
+              if(value.next)state={...state,...value.next};
+              results.push([item,value.result]);
+            }catch(error){results.push([item,undefined,error]);}
+          }
+          if(state!==original)await commit(state);
+          for(const [item,value,error] of results)error?item.reject(error):item.resolve(value);
+          return;
+        }catch(error){
+          if(attempt===0&&['FIXED_STORE_NETWORK','FIXED_STORE_PERMISSION','FIXED_STORE_CONFLICT','FIXED_STORE_WRITE'].includes(error?.code)){
+            await new Promise(resolve=>setTimeout(resolve,1200));
+          }else{
+            for(const item of batch)item.reject(error);
+          }
         }
-        if(state!==original)await commit(state);
-        for(const [item,value] of results)item.resolve(value);
-      }catch(error){
-        for(const item of batch)item.reject(error);
       }
     });
   }

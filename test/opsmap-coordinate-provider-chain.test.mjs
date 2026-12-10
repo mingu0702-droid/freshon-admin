@@ -108,3 +108,13 @@ test('parcel fallback is charged separately and still proves the original road a
   assert.equal((await lookup(input)).status,'REVIEW_ONLY');
   assert.deepEqual(credits,[2,1]);
 });
+
+test('approved provider mode can use the free API without writing a reservation',async()=>{
+  const attempts=[];
+  const lookup=await createJusoCoordinateReview({env:{...env,OPSMAP_JUSO_DAILY_LIMIT:'provider'},
+    allowRequest:()=>true,transform:()=>[127.5,38],fetchImpl(url){
+      return url.endsWith('/addrCoordApi.do')?result([{...exact,entX:'1000000',entY:'2000000'}]):result([exact]);
+    }});
+  assert.equal((await lookup({...input,onAttempt:hash=>attempts.push(hash)})).status,'REVIEW_ONLY');
+  assert.equal(attempts.length,1);
+});

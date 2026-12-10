@@ -19,7 +19,7 @@ import {syncDigest,syncHash} from '../src/opsmapSyncGeneration.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,
   stageVerifiedBaselineConfig} from '../src/opsmapDurableGeneration.js';
 
-import {createGeoapifyCheckpointQuota,createGeoapifyCoordinateReview,storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
+import {createGeoapifyCheckpointQuota,createGeoapifyCoordinateReview,geoapifyAddressRetryMs,storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const env=process.env;
 const timing={};
@@ -68,15 +68,30 @@ async function main(){
     }}):null;
   const jusoCalls={search:0,coordinates:0};
   const jusoResults={};
+  const useProviderLimit=env.OPSMAP_JUSO_DAILY_LIMIT==='provider';
   const ministryQuota=createGeoapifyCheckpointQuota(config.state,{source:'juso'});
-  const juso=await createJusoCoordinateReview({env,quota:{...ministryQuota,
+  const priorReviews=useProviderLimit?(await config.state.read()).checkpoint?.providerReviews?.candidates:null;
+  const lastJuso=new Map();
+  for(const review of Object.values(priorReviews??{})){
+    for(const {addressHash,at} of review.jusoAttempts??[]){
+      if(at>(lastJuso.get(addressHash)??0))lastJuso.set(addressHash,at);
+    }
+  }
+  const jusoReviewMemo=new Map();
+  const attemptsByCode=new Map();
+  const juso=await createJusoCoordinateReview({env,allowRequest({addressHash}){
+    const at=Date.now();
+    if(at-(lastJuso.get(addressHash)??-Infinity)<geoapifyAddressRetryMs)return false;
+    lastJuso.set(addressHash,at);
+    return true;
+  },quota:{...ministryQuota,
     reserve:request=>measure('quota',()=>ministryQuota.reserve(request))},
     fetchImpl(url,options){
       const phase=url.endsWith('/addrCoordApi.do')?'coordinates':'search';
       jusoCalls[phase]++;
       return measure(phase,()=>fetch(url,options));
     }}).catch(()=>null);
-  const fullRecovery=!!juso&&env.OPSMAP_JUSO_DAILY_LIMIT==='provider';
+  const fullRecovery=!!juso&&useProviderLimit;
   const providerBatchSize=fullRecovery?250:juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
   const providerStartDeadline=started+(providerBatchSize>5?380_000:50_000);
   const providerConcurrency=fullRecovery?4:1;
@@ -96,7 +111,18 @@ async function main(){
   let setupMs=null, deadlineReached=false;
   const reviewJuso=juso&&(async input=>{
     if(input.priorJuso)return input.priorJuso;
-    const result=await juso(input);
+    const key=JSON.stringify([officialAddressKey(input.address),input.postcode,officialAddressKey(input.verifiedLotAddress)]);
+    let lookup=fullRecovery?jusoReviewMemo.get(key):null;
+    if(!lookup){
+      lookup=juso({...input,onAttempt(addressHash,credits){
+        if(!fullRecovery)return;
+        const recorded=attemptsByCode.get(input.customerCode)??[];
+        recorded.push({addressHash,credits,at:Date.now()});
+        attemptsByCode.set(input.customerCode,recorded);
+      }});
+      if(fullRecovery)jusoReviewMemo.set(key,lookup);
+    }
+    const result=await lookup;
     const status=result?.reason??result?.status??'INVALID_RESPONSE';
     jusoResults[status]=(jusoResults[status]??0)+1;
     return result;
@@ -172,7 +198,7 @@ async function main(){
     return saveReview({customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
-      rebindCurrentAddress:fullRecovery,
+      jusoAttempts:attemptsByCode.get(customer.customerCode),rebindCurrentAddress:fullRecovery,
       publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1',
       publishGeoapify:!!geoapify&&env.OPSMAP_GEOAPIFY_COORDINATE_PUBLISH_APPROVED==='1'&&
         env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'

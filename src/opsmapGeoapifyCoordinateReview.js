@@ -161,7 +161,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
     }
   }};
 }
-export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, rebindCurrentAddress = false, now = Date.now} = {}) {
+export async function storeCoordinateReviewDecision(store, customer, result, {publishJuso = false, publishGeoapify = false, rebindCurrentAddress = false, jusoAttempts, now = Date.now} = {}) {
   if (!result || !Array.isArray(result.checked)) return result;
   return coordinateMutation(store,state=>{
     if (state?.checkpoint?.bindings?.[customer.customerCode] !== customer.addressHash)
@@ -202,7 +202,20 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       status='AWAITING_STAFF_MAP_VERIFICATION';
     }
     candidates[customer.customerCode]={addressHash:customer.addressHash,checked:result.checked,
-      ...(candidate&&{candidate}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
-    return {result:{status},next:{ledger,checkpoint:{...state.checkpoint,providerReviews:{...review,candidates}}}};
+      ...(candidate&&{candidate}),...(jusoAttempts?.length&&{jusoAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
+    const checkpoint={...state.checkpoint,providerReviews:{...review,candidates}};
+    if(jusoAttempts?.length){
+      const previous=checkpoint.juso;
+      const limitAt=now();
+      const lastAttempts=Object.fromEntries(Object.entries(previous?.lastAttempts??{}).filter(([,stamp])=>limitAt-stamp<geoapifyAddressRetryMs));
+      const charges=(previous?.charges??[]).filter(stamp=>limitAt-stamp<24*3_600_000);
+      for(const {addressHash,credits,at} of jusoAttempts){
+        if(lastAttempts[addressHash]===at)continue;
+        lastAttempts[addressHash]=at;
+        charges.push(...Array(credits).fill(at));
+      }
+      checkpoint.juso={...previous,lastAttempts,charges};
+    }
+    return {result:{status},next:{ledger,checkpoint}};
   });
 }

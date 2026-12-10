@@ -1,5 +1,4 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
-import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
@@ -239,11 +238,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       // A rejected reservation did not send a ministry request. Recheck the
       // next quota window; the durable address cooldown still guards real calls.
       const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
-      if(quotaBlocked&&providerConcurrency>1){
-        const key=prepareRecoveryCoordinateAddress(addressOf(target.row)).queryHash;
-        const reservedAt=old.juso?.lastAttempts?.[key];
-        if(key&&(!Number.isFinite(reservedAt)||at-reservedAt>=geoapifyAddressRetryMs))return true;
-      }
+      // A quota rejection did not return address evidence. Expanded mode may
+      // resume it; recorded lookups still respect the same-address interval.
+      if(quotaBlocked&&providerConcurrency>1&&!previous.jusoAttempts?.length)return true;
       const retryMs=quotaBlocked?24*3_600_000:geoapifyAddressRetryMs;
       return at-previous.attemptedAt>=retryMs;
     });
