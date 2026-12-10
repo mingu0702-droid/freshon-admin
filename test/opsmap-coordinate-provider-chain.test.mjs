@@ -78,3 +78,12 @@ test('a confirmed ministry entrance uses the common ledger only after publishing
     {publishJuso:true})).status,'REVIEW_SAVED');
   assert.equal(createFixedCoordinateResolver(state.ledger).get(code,hash).lat,38);
 });
+
+test('the ministry review distinguishes a wrong building number from a stale postcode',async()=>{
+  for(const [row,reason] of [[{...exact,roadAddrPart1:input.address+'1'},'BUILDING_NUMBER_MISMATCH'],
+    [{...exact,zipNo:'18102'},'POSTCODE_MISMATCH']]){
+    const lookup=await createJusoCoordinateReview({env,quota:{durable:true,reserve:()=>true},
+      transform(){assert.fail();},fetchImpl(url){assert.ok(url.endsWith('/addrLinkApi.do'));return result([row]);}});
+    assert.deepEqual(await lookup(input),{status:'BUILDING_UNVERIFIED',reason});
+  }
+});

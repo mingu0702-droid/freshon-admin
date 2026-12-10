@@ -222,8 +222,13 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const open=[...plan.targets].filter(([code,target])=>{
       if(jobs[code]?.geoapifyPending!==true)return false;
       const previous=old.providerReviews?.candidates?.[code];
-      return previous?.addressHash!==target.addressHash ||
-        !previous.candidate&&at-previous.attemptedAt>=geoapifyAddressRetryMs;
+      if(previous?.addressHash!==target.addressHash)return true;
+      if(previous.candidate)return false;
+      // A rejected reservation did not send a ministry request. Recheck the
+      // next quota window; the durable address cooldown still guards real calls.
+      const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
+      const retryMs=quotaBlocked?24*3_600_000:geoapifyAddressRetryMs;
+      return at-previous.attemptedAt>=retryMs;
     });
     open.sort(([a],[b])=>Number(jobs[b].providerNewOrChanged===true)-Number(jobs[a].providerNewOrChanged===true));
     for (const [code,target] of open.slice(0,5)) {

@@ -54,15 +54,17 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       const search=await request('addrLinkApi.do',{confmKey:searchKey,keyword:prepared.query,currentPage:1,countPerPage:10},signal);
       if (search.status!=='FOUND') return {status:search.status};
       const current=search.rows.filter(row=>String(row.hstryYn??'0')==='0');
-      const exactAddress=current.filter(row=>
-        officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr)===expected);
+      const keyFor=row=>officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr);
+      const exactAddress=current.filter(row=>keyFor(row)===expected);
+      const withoutNumber=key=>key?.replace(/\d+(?:-\d+)?$/,'');
+      const sameStreet=current.some(row=>withoutNumber(keyFor(row))===withoutNumber(expected));
       const exactPostal=exactAddress.filter(row=>zip(row.zipNo)===postal);
       const exactLot=exactPostal.filter(row=>!verifiedLotAddress||
         officialAddressKey(row.jibunAddr)===officialAddressKey(verifiedLotAddress));
       const matched=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
         buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
       if (matched.length!==1) {
-        const reason=!current.length?'HISTORICAL_ADDRESS_ONLY':!exactAddress.length?'ADDRESS_MISMATCH':
+        const reason=!current.length?'HISTORICAL_ADDRESS_ONLY':!exactAddress.length?(sameStreet?'BUILDING_NUMBER_MISMATCH':'ADDRESS_MISMATCH'):
           !exactPostal.length?'POSTCODE_MISMATCH':!exactLot.length?'PARCEL_MISMATCH':
           !matched.length?'BUILDING_IDENTITY_INCOMPLETE':'MULTIPLE_BUILDING_MATCHES';
         return {status:'BUILDING_UNVERIFIED',reason};
@@ -82,8 +84,8 @@ export async function createJusoCoordinateReview({env=process.env,quota,fetchImp
       return {status:'REVIEW_ONLY',candidate:{lat,lng,providerAttribution:'행정안전부 주소정보',
         source:'juso',sourceUrl:JUSO_COORDINATE_SOURCE,license:'공공데이터 제공 조건',measurementKind:'BUILDING_ENTRANCE',
         buildingId:found.bdMgtSn,sourceCrs:'EPSG:5179',canonicalRoad:found.roadAddrPart1,canonicalLot:found.jibunAddr}};
-    } catch {
-      return {status:'PROVIDER_UNAVAILABLE'};
+    } catch (error) {
+      return {status:error?.name==='TimeoutError'?'PROVIDER_TIMEOUT':'PROVIDER_UNAVAILABLE'};
     }
   };
 }
