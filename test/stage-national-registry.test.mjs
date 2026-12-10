@@ -840,3 +840,81 @@ test('an exact timestamp without a postal code reads current scoped logistics de
   detailAddress='경기도 오산시 경기대로 125';
   await assert.rejects(source.readIncrementalWindow(window),{code:'NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH'});
 });
+
+test('one incremental publication covers new, moved, returning and postcode-only dispatch customers',async()=>{
+  const day='2026-12-11';
+  const low='2026-12-11T05:59:00+09:00', high='2026-12-11T06:10:00+09:00';
+  const newAt='2026-12-11T06:00:00+09:00', oldAt='2026-12-06T17:00:00+09:00';
+  const first='경기도 오산시 경기대로 12', second='경기도 오산시 가상길123번길 18-2';
+  const make=(customerCode,basicAddress,sourceUpdatedAt,postalCode)=>row('osan',{customerCode,basicAddress,sourceUpdatedAt,postalCode});
+  const point={addressHash:customerRegistryAddressHash(first),lat:37.1,lng:127,kind:'BUILDING'};
+  const before=[{...make('S50702',first,oldAt,'18100'),verifiedLocation:point},
+    {...make('S50703',first,'2026-11-01T00:00:00+09:00','18100'),verifiedLocation:point},
+    make('S50704',first,oldAt),make('S50705',first,oldAt,'18100')];
+  const sourceRows=[make('S50701',second,newAt,'18101'),make('S50702',second,newAt),make('S50704',first,newAt)];
+  const sourceDetails=new Map([
+    ['S50702',make('S50702',second,newAt,'18101')],['S50704',make('S50704',first,newAt,'18100')]
+  ]);
+  const windowArgs={lowerBound:low,upperBound:high,baseRegistryVersion:'a'.repeat(64),dispatchVersion:'b'.repeat(64),
+    operatingCodes:new Set(['S50701','S50702','S50703','S50704']),saveCheckpoint:async()=>true};
+  const logistics=[];
+  const source=createStageNationalRegistrationSource({env:{RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,
+    OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({
+      method:'POST',mode:'PAGED',rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',
+      activeField:'useYn',addressField:'address'})},fetchImpl:async(url,options)=>{
+    const params=new URLSearchParams(options.body);
+    if(new URL(url).pathname.endsWith('getDetailInfoForSOSTCU001Page')){
+      const code=params.get('reqEstCd'),detail=sourceDetails.get(code);
+      logistics.push(code);
+      assert.ok(detail);
+      return Response.json({data:{estCd:code,logCd:'011',address:detail.basicAddress,zipCode:detail.postalCode,updateDate:detail.sourceUpdatedAt}});
+    }
+    const data=params.get('logCd')==='011'&&params.get('useYn')==='Y'?
+      sourceRows.map(value=>({estCd:value.customerCode,estName:value.customerName,address:value.basicAddress,
+        zipCode:value.postalCode,updateDate:value.sourceUpdatedAt,logCd:'011',useYn:'Y'})):[];
+    return Response.json({totalCnt:data.length,data});
+  }});
+  const window=await source.readIncrementalWindow(windowArgs);
+  assert.deepEqual(logistics,['S50702','S50704']);
+  const currentCodes=[...windowArgs.operatingCodes].map(code=>[code,day]);
+  const prevCodes=['S50702','S50704','S50705'].map(code=>[code,'2026-12-10']);
+  const cohort=(endDate,version,rows)=>({complete:true,verifiedScopes:270,endDate,version,rows});
+  let targetCheckpoint;
+  const reads=[];
+  const args={dispatch:cohort(day,'b'.repeat(64),currentCodes),previousDispatch:cohort('2026-12-10','c'.repeat(64),prevCodes),
+    previousRows:before,window,async readCustomer(code){reads.push(code);return make(code,second,oldAt,'18101');},
+    async saveTargetCheckpoint(next){targetCheckpoint=next;return true;}};
+  const after=await planDispatchScopedNationalRegistry(args);
+  assert.equal(after.state,'SCOPED_COMPARISON_READY');
+  assert.deepEqual(reads,['S50703']);
+  const codes=new Map(after.rows.map(value=>[value.customerCode,value]));
+  assert.equal(codes.get('S50701').postalCode,'18101');
+  assert.equal(codes.get('S50702').verifiedLocation,undefined);
+  assert.equal(codes.get('S50703').verifiedLocation,undefined);
+  assert.equal(codes.get('S50703').postalCode,'18101');
+  assert.equal(codes.get('S50704').postalCode,'18100');
+  assert.equal(codes.get('S50705').lifecycle,'ACTIVE');
+  assert.equal(after.operatingCodes.has('S50705'),false);
+  const resumed=await planDispatchScopedNationalRegistry({...args,targetCheckpoint,readCustomer:async()=>assert.fail('already verified')});
+  assert.deepEqual(resumed.rows,after.rows);
+  const now=Date.parse(high);
+  let head=null, revision=0;
+  const objects=new Map();
+  const etag=()=>revision?revision.toString(16).padStart(40,'0'):null;
+  const store={key:Buffer.alloc(32,1),
+    async readHead(){return {value:structuredClone(head),sha:etag()};},
+    async writeHead(value,expected){assert.equal(expected,etag());head=structuredClone(value);revision++;},
+    async readObject(version){return objects.get(version);},async writeObject(version,value){objects.set(version,value);}};
+  const outside=['yeongnam','honam'].map(center=>row(center));
+  await syncStageNationalRegistry({store,now:()=>now,receipt:{runId:'e'.repeat(64),date:day},readCenter:async center=>{
+    const rows=center==='osan'?before:outside.filter(row=>row.centerGroup===center);
+    return {center,rows,total:rows.length,complete:true};
+  }});
+  const result=await publishDispatchScopedRegistryRefresh({store,expectedVersion:head.current.version,
+    expectedSuccessAt:head.lastSuccessAt,now:()=>now+1000,projected:{...after,rows:[...after.rows,...outside]}});
+  assert.equal(result.admitted,1);
+  const saved=await createStageNationalRegistryReader({store}).read();
+  assert.equal(saved.rows.find(r=>r.customerCode==='S50703').postalCode,'18101');
+  assert.equal(saved.rows.find(r=>r.customerCode==='S50702').verifiedLocation,undefined);
+  assert.equal(saved.rows.find(r=>r.customerCode==='S50705').lifecycle,'ACTIVE');
+});

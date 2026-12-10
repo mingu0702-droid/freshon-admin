@@ -22,15 +22,19 @@ const aliases = new Map(Object.entries({
   전남:'전라남도', 경북:'경상북도', 경남:'경상남도', 제주:'제주특별자치도', 제주도:'제주특별자치도'
 }));
 
+export function normalizeNumberedRoad(value) {
+  return value.replace(/(?<=(?:대로|로|길))\s*(\d+)\s*((?:번|[가-힣])?길)(?=\d|\s+(?:지하\s*)?\d)/g, '$1$2');
+}
+
 export function officialAddressKey(value) {
   if (typeof value !== 'string' || value.length > 200) return null;
   const normalized = value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')
-    .replace(/(\d)\s*[-‐‑‒–—−]\s*(?=\d)/g, '$1-')
-    .replace(/(대로|로)\s+(\d+(?:번)?길)/g, '$1$2');
+    .replace(/(\d)\s*[-‐‑‒–—−]\s*(?=\d)/g, '$1-');
+  const roadNormalized = normalizeNumberedRoad(normalized);
   if (/^\d{10}[12](?!0000)\d{8}$/.test(normalized)) return 'pnu:'+normalized;
   const road = /^.*?[가-힣0-9·.]+(?:대로|로|길)\s*(?:지하\s*)?\d+(?:-\d+)?(?=$|[\s,(\[])/;
   const lot = /^.*?[가-힣0-9·.]+(?:동\d+가|동|리|읍|면|가)\s*(?:산\s*)?\d+(?:-\d+)?(?=$|[\s,(\[])/;
-  const core = (normalized.match(road) || normalized.match(lot))?.[0];
+  const core = (roadNormalized.match(road) || normalized.match(lot))?.[0];
   if (!core) return null;
   const [province, ...parts] = core.split(' ');
   return [aliases.get(province) || province, ...parts].join('');

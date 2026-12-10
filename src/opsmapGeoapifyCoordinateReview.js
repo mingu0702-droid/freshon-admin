@@ -93,6 +93,7 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
         if (signal?.aborted || kstDay(now()) !== day) return noPoint('REQUEST_BLOCKED');
         const reservation = await quota.reserve({provider:'geoapify', day, dailyLimit:limit, credits:1, addressHash:prepared.queryHash});
         if (reservation !== true) return noPoint('QUOTA_UNAVAILABLE');
+        if (signal?.aborted || quota.canStart?.() === false) return noPoint('REQUEST_BLOCKED');
         const url = new URL('https://api.geoapify.com/v1/geocode/search');
         url.search = new URLSearchParams({text:prepared.query, format:'json', lang:'ko',
           filter:'countrycode:kr', limit:'5', apiKey:key});
@@ -100,6 +101,10 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
         const timeout = AbortSignal.timeout(5000);
         const response = await fetchImpl(url, {redirect:'error', signal:signal ? AbortSignal.any([signal,timeout]) : timeout});
         if ([401,403,429].includes(response.status)) blockedDay = day;
+        if(response.status===429){
+          const utcDay=new Date(now()).toISOString().slice(0,10);
+          await quota.blockUntil?.(Date.parse(utcDay+'T00:00:00Z')+24*3_600_000);
+        }
         if (!response.ok) {
           await response.body?.cancel();
           return noPoint(blockedDay === day ? 'REQUEST_BLOCKED' : 'PROVIDER_UNAVAILABLE');
@@ -134,16 +139,35 @@ async function coordinateMutation(store,compute){
   if(next)await store.commit({version:state.version,...next});
   return result;
 }
-export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = 'geoapify'} = {}) {
+export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = 'geoapify', execution} = {}) {
   if (!store?.read || !store?.commit || !['juso','geoapify'].includes(source)) return null;
-  return {durable:true, async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash}) {
+  if(execution&&(source!=='geoapify'||!/^[-a-f0-9]{36}$/.test(execution.id)||!Number.isSafeInteger(execution.until)))return null;
+  const canStart=()=>!execution||now()+5000<execution.until;
+  return {durable:true,canStart,async blockUntil(until){
+    if(source!=='geoapify'||!Number.isSafeInteger(until)||until<=now())return;
+    try{
+      await coordinateMutation(store,state=>{
+        if(!state?.checkpoint||!state.version)return {};
+        const old=state.checkpoint.geoapify??{charges:[],lastAttempts:{}};
+        if(old.blockedUntil>=until)return {};
+        return {next:{ledger:state.ledger,checkpoint:{...state.checkpoint,geoapify:{...old,blockedUntil:until}}}};
+      });
+    }catch{
+      // This worker remains blocked even if the shared stop could not be saved.
+    }
+  },async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash}) {
     const at = now();
-    if (provider !== source || day !== kstDay(at) || !(source==='juso'?[1,2].includes(credits):credits===1) ||
+    if (!canStart() || provider !== source || day !== kstDay(at) || !(source==='juso'?[1,2].includes(credits):credits===1) ||
         !Number.isInteger(dailyLimit) || dailyLimit < 1 || source==='geoapify'&&dailyLimit>3000 ||
         !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return false;
     try{return await coordinateMutation(store,state=>{
       if (!state?.checkpoint || !state.version || !state.ledger) return {result:false};
       const old = state.checkpoint[source];
+      if(old?.blockedUntil>at)return {result:false};
+      const lease = old?.execution;
+      if(lease&&(!lease.id||!Number.isSafeInteger(lease.until)||lease.until>at&&lease.id!==execution?.id))
+        return {result:false};
+      if(execution&&!canStart())return {result:false};
       if (old && (!Array.isArray(old.charges) || !Object.values(old.lastAttempts ?? {}).every(Number.isFinite) ||
           !old.charges.every(Number.isFinite))) return {result:false};
       const lastAttempts = Object.fromEntries(Object.entries(old?.lastAttempts ?? {}).filter(([,stamp])=>at-stamp < geoapifyAddressRetryMs));
@@ -153,7 +177,7 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
       if (charges.length + credits > dailyLimit || charges.some(stamp=>stamp > at)) return {result:false};
       lastAttempts[addressHash] = at;
       return {result:true,next:{ledger:state.ledger,
-        checkpoint:{...state.checkpoint,[source]:{...old,charges:[...charges,...Array(credits).fill(at)],lastAttempts}}}};
+        checkpoint:{...state.checkpoint,[source]:{...old,charges:[...charges,...Array(credits).fill(at)],lastAttempts,...(execution&&{execution})}}}};
     });} catch {
       // The request is skipped if a concurrent job won the checkpoint or
       // the write outcome cannot be confirmed.

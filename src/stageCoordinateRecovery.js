@@ -93,8 +93,8 @@ export async function runPublishedCoordinateRecovery({
       providerReview.PROVIDER_UNAVAILABLE=(providerReview.PROVIDER_UNAVAILABLE??0)+1;
     }
   });
-  const afterProviderGroup=flushProviderResults&&async function(){
-    const results=await flushProviderResults();
+  const afterProviderGroup=flushProviderResults&&async function(progress){
+    const results=await flushProviderResults(progress);
     for(const result of results){
       const status=result?.status??'PROVIDER_UNAVAILABLE';
       providerReview[status]=(providerReview[status]??0)+1;

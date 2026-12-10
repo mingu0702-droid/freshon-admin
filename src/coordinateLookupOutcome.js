@@ -1,10 +1,11 @@
 import {preparePrivateCoordinateAddress,coordinateAddressHash,kakaoCoordinateResult} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {normalizeNumberedRoad} from './opsmapOfficialAddressLookup.js';
 
 // Search grammar only. Customer identity always uses the unchanged basic-address hash.
 export function prepareRecoveryCoordinateAddress(basic,detail='') {
  const value=preparePrivateCoordinateAddress(basic,detail);
  if(!value.query)return value;
- let query=value.query.replace(/(대로|로|길)(\d+(?:-\d+)?)(?=$)/,'$1 $2');
+ let query=normalizeNumberedRoad(value.query).replace(/(대로|로|길)(\d+(?:-\d+)?)(?=$)/,'$1 $2');
  // Administrative annotations are not a street/building identifier. Do not remove arbitrary names.
  query=query.replace(/\s*\(([가-힣0-9]+(?:동(?:\d+가)?|리))\)\s*$/,'').trim();
  const kind=/(?:대로|로|길)\s+(?:지하\s+)?\d+(?:-\d+)?/.test(query)?'ROAD':/(?:동\d+가|동|리|가|읍|면)\s+(?:산\s*)?\d+(?:-\d+)?/.test(query)?'LOT':'UNCONFIRMED';
