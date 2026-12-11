@@ -622,7 +622,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       let density=preload&&/^[a-f0-9]{64}$/.test(hint||'')?startDensity(hint,controller.signal):null;
       const regional=tier==='regional';
       const frame = !cached && (first && !geometry.hasOverview() || detailed || regional)
-        ? await viewportFrame(tier==='national'?requested:{...requested,viewport:'1',descriptor:'1',
+        ? await viewportFrame({...requested,...(tier!=='national'?{viewport:'1',descriptor:'1'}:{}),
           ...(typeof DecompressionStream==='function'?{packed:'1'}:{})},signal,
           geometry.knownTiles(tier==='national'?view?.overview:view?.boundary))
         : null;

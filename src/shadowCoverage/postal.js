@@ -642,14 +642,25 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
     },
     async dispatchDensity({days,center,generation,registry,area,location,radius,known,timing}) {
       if(readConfirmedDispatch) {
-        const opened=await ready(days,center,generation,timing);
         const checkedAt=performance.now();
-        const [window,{registryVersion,assignments,points}]=await Promise.all([
-          readConfirmedDispatch(),
-          readCurrentRegistration.dispatchDensityAssignments({registry,...currentRegistrationSource(opened)})
+        const parallel=Boolean(assetSource&&readPublication&&generation&&
+          generation===assetSource.config.generation&&readCurrentRegistration.prepareDensity);
+        // Do not prefetch on a stale hint or on a non-production source.
+        if(parallel&&(await activeIndex()).index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
+        const open=ready(days,center,generation,timing);
+        const registration=parallel?readCurrentRegistration.prepareDensity(registry):null;
+        const [opened,window,{registryVersion,assignments,points}]=await Promise.all([
+          open,
+          parallel?readConfirmedDispatch():open.then(()=>readConfirmedDispatch()),
+          Promise.all([open,registration]).then(([ref,finish])=>{
+            const source={registry,...currentRegistrationSource(ref)};
+            return finish?finish(source):readCurrentRegistration.dispatchDensityAssignments(source);
+          })
         ]);
+        if(parallel&&timing)timing.postal_parallel=performance.now()-checkedAt;
         if((await activeIndex()).index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
-        if(timing)timing.postal_density_source=performance.now()-checkedAt;
+        if(timing)timing.postal_density_source=Math.max(0,performance.now()-checkedAt-
+          (timing.postal_source||0)-(timing.postal_scope||0));
         const key=hash(JSON.stringify([window.version,generation,registryVersion,days,center]));
         if(known===key&&area===undefined)return {notModified:true,version:key};
         if(confirmedVersion!==window.version){confirmedScopes.clear();confirmedVersion=window.version;}

@@ -129,12 +129,17 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
     }
     return {byCenter,scope,additional,dispatchDensityAssignments,dispatchPoints};
   }
-  async function verifiedIndex({registry,boundary,release,hasArea,hasLegacyCode,readLegacy}) {
+  async function openRegistration(registry) {
     const before=await readRegistry();
     const version=before?.ref?.version;
     if(!digest.test(version||'')||registry!==undefined&&registry!==version)throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     const entry=await load(version);
     const asset=await entry.asset;
+    return {entry,before,version,asset};
+  }
+  async function verifiedIndex({registry,boundary,release,hasArea,hasLegacyCode,readLegacy},prepared) {
+    const {entry,before,version,asset}=prepared??await openRegistration(registry);
+    if(registry!==undefined&&registry!==version)throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     if(asset.binding.registry!==version||asset.binding.boundary!==boundary||asset.binding.release!==release) {
       throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     }
@@ -166,9 +171,16 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
       members.map(({code})=>[code,String(id).padStart(5,'0')])));
     return {registryVersion:version,postcodes:index.osanPostcodes};
   };
-  read.dispatchDensityAssignments=async source=>{
-    const {index,version}=await verifiedIndex(source);
+  async function density(source,prepared){
+    const {index,version}=await verifiedIndex(source,prepared);
     return {registryVersion:version,assignments:index.dispatchDensityAssignments,points:index.dispatchPoints};
+  }
+  read.dispatchDensityAssignments=source=>density(source);
+  // Start the private asset read in parallel with the geometry. Only the
+  // verified join below can expose results, after the last registry check.
+  read.prepareDensity=async registry=>{
+    const prepared=await openRegistration(registry);
+    return source=>density(source,prepared);
   };
   return read;
 }

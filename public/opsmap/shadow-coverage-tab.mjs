@@ -3,6 +3,7 @@ const tabs = header?.querySelector('nav');
 const workspace = document.querySelector('body > main.workspace');
 const period = document.getElementById('modePeriod');
 const daily = document.getElementById('modeDaily');
+const franchise = document.getElementById('modeFranchise');
 
 if (tabs && workspace && period && daily) {
   const tab = document.createElement('button');
@@ -94,7 +95,7 @@ if (tabs && workspace && period && daily) {
         style.href = new URL('./postal-coverage.css?v=20261204-area-camera',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261212-density');
+      return import('./postal-coverage-panel.mjs?v=20261212-packed-national');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;
@@ -197,6 +198,8 @@ if (tabs && workspace && period && daily) {
         if (opening === attempt) cancelOpening();
       }
     }
+    // Leave through the owning controller so a pending layer cannot reopen.
+    if (franchise?.getAttribute('aria-pressed') === 'true') period.click();
     const prior = daily.getAttribute('aria-pressed') === 'true' ? daily : period;
     previous = { hidden: workspace.hidden, inert: workspace.inert, scroll: window.scrollY };
     // Keep the operating controls and their selected state while the analysis is open.
@@ -227,6 +230,8 @@ if (tabs && workspace && period && daily) {
 
   period.addEventListener('click', cancelOpening);
   daily.addEventListener('click', cancelOpening);
+  // Restore the real workspace before the franchise handler reads its camera.
+  franchise?.addEventListener('click', () => close(), true);
   window.addEventListener('map-dispatch-reference-open', () => close());
   window.addEventListener('map-shadow-coverage-capability', syncAvailability);
   window.addEventListener('map-staff-ready', syncAvailability);

@@ -140,7 +140,10 @@ export function mountPostalCoverage({ app, requireStaff, readDirectory, appRoot,
       if(req.query.viewport==='1'&&req.query.descriptor==='1')return {descriptor:data};
       throw Error('POSTAL_BOOTSTRAP_UNAVAILABLE');
     }
-    const packed=req.query.packed==='1'&&req.query.viewport==='1'&&data.tier!=='national'&&ids.length>0;
+    // Keep the signed, individually compressed overview members intact for
+    // compatible clients. Older clients still receive the single gzip frame.
+    const packed=req.query.packed==='1'&&ids.length>0&&
+      (data.tier==='national'?Boolean(data.overview):req.query.viewport==='1');
     const prefix = Buffer.allocUnsafe(8 + metadata.length);
     prefix.write(packed?'PVZ1':'PVF1');
     prefix.writeUInt32LE(metadata.length,4);

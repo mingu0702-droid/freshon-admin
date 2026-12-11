@@ -210,6 +210,19 @@ test('the first viewport frame verifies the complete tile list and seeds the vie
   assert.equal(reader.metrics().bytes,0);
 });
 
+test('packed overview decodes all 23 members without recompression or loss',async()=>{
+  const tiles=Array.from({length:23},(_,i)=>Buffer.alloc(6400+i,i));
+  const metadata=Buffer.from(JSON.stringify({overview:'a'.repeat(64),tier:'national',
+    tiles:tiles.map((tile,i)=>['overview-1-1-'+i,tile.length,4])}));
+  const prefix=Buffer.alloc(8);prefix.write('PVZ1');prefix.writeUInt32LE(metadata.length,4);
+  const timing={};
+  const packet=await encodePostalTileResponse(tiles.map(tile=>gzipSync(tile)),
+    Buffer.concat(tiles).length,false,timing,Buffer.concat([prefix,metadata]),true);
+  const raw=await unpackPostalBootstrap(packet.buffer.slice(packet.byteOffset,packet.byteOffset+packet.length));
+  assert.deepEqual(Buffer.from(raw.bytes),Buffer.concat(tiles));
+  assert.deepEqual(timing,{});
+});
+
 test('packed detail frames skip recompression and decode the same geometry as the original frame',async()=>{
   const tiles=[Buffer.from([3,2,1,0,4,5,6,7]),Buffer.from([0,1,2,3,4,5,6,7])];
   const metadata=Buffer.from(JSON.stringify({boundary:'d'.repeat(64),

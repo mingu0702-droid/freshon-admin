@@ -73,6 +73,19 @@ test('current counts and roster use latest verified identity, cache one verified
   await assert.rejects(()=>read({...args,registry:'d'.repeat(64)}),/REGISTRATION_CHANGED/);
 });
 
+test('parallel density preparation never bypasses a changed registration or geometry',async()=>{
+  let version=binding.registry, assets=0;
+  const rows=[makeRow('S1',126.5),makeRow('S2',126.5)];
+  const read=createCurrentPostalRegistrationReader({readRegistry:async()=>({ref:{version:binding.registry},rows}),
+    readRegistryVersion:async()=>version,readAsset:async()=>{assets++;return checked();}});
+  const finish=await read.prepareDensity(binding.registry);
+  await assert.rejects(()=>finish({...args,boundary:'d'.repeat(64)}),/REGISTRATION_CHANGED/);
+  assert.deepEqual(await finish(args),await read.dispatchDensityAssignments(args));
+  assert.equal(assets,1);
+  version='e'.repeat(64);
+  await assert.rejects(()=>finish(args),/REGISTRATION_CHANGED/);
+});
+
 test('a registry change while loading the asset returns no stale roster',async()=>{
   let version=binding.registry;
   const rows=[makeRow('S1',126.5),makeRow('S2',126.5)];
