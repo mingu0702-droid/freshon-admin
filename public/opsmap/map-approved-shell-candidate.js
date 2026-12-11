@@ -6,7 +6,8 @@
   document.body.classList.add('approvedShellCandidate','layout-B');
   const header=document.createElement('header');header.id='approvedSiteHeader';
   const brand=document.createElement('div');brand.id='mapHeaderBrand';brand.className='brand';brand.innerHTML='<span>운영지도</span>';brand.prepend($('#officialBrand'));
-  const tabs=document.createElement('nav');for(const id of ['modePeriod','modeDaily']){const button=$('#'+id);button.classList.add('tab');tabs.append(button);}
+  const tabs=document.createElement('nav');tabs.setAttribute('aria-label','지도 조회 모드');
+  for(const id of ['modePeriod','modeDaily','modeFranchise']){const button=$('#'+id);if(button){button.classList.add('tab');tabs.append(button);}}
   const shortcuts=$('#approvedShortcuts');shortcuts.className='headerLinks';header.append(brand,tabs,shortcuts,$('#staffLogout'));
   document.body.prepend(header);
   const workspace=document.createElement('main');workspace.className='workspace';
@@ -171,6 +172,7 @@
   const picker=document.createElement('details');picker.id='sourceRoutePicker';picker.hidden=true;picker.innerHTML='<summary>호차 다중 선택</summary>';picker.append($('#operationVehicle'));dock.append(picker);$('#chooseRoutes').onclick=()=>{picker.hidden=!picker.hidden;picker.open=!picker.hidden;picker.append($('#legacyVehicleState'));};
   $('#sourceFooterLinks').append(data,$('#openOperations'));sidebar.append(foot);$('#sourceBatch').onclick=()=>{$('#newAreaBatchTool').hidden=false;$('#newAreaBatchTool').open=!$('#newAreaBatchTool').open;};$('#newAreaBatchTool').hidden=true;
   const maparea=document.createElement('div');maparea.className='maparea';maparea.append($('#map'));
+  const franchiseLoadStatus=$('#franchiseLoadStatus');if(franchiseLoadStatus)maparea.append(franchiseLoadStatus);
   const mapTop=document.createElement('div');mapTop.className='maptop';const context=document.createElement('div');context.className='mapcontext';context.id='generalMapContext';context.innerHTML='';
   const readout=document.createElement('div');readout.id='mapTopReadout';readout.append(context);
   const controls=document.createElement('div');controls.id='mapTopControls';controls.className='row';
@@ -187,7 +189,9 @@
   bridge.setGeneralLegend(legend.innerHTML);
   workspace.append(sidebar,maparea);document.body.insertBefore(workspace,header.nextSibling);
   for(const selector of ['#mapModeBar','#operationBar','.mapStatus','.mobileMapControls','#mobileBack','#mobileRouteSheet','#mobileWorkspace']){const node=$(selector);if(node)node.classList.add('compatibilityHidden');}
-  function sync(){const daily=$('#modeDaily').getAttribute('aria-pressed')==='true';document.body.classList.toggle('daily-mode',daily);$('#modePeriod').classList.toggle('active',!daily);$('#modeDaily').classList.toggle('active',daily);dock.hidden=!daily;address.hidden=true;filters.hidden=daily;context.hidden=true;route.hidden=!daily;syncModeControls(daily);if(!daily){picker.hidden=true;}$('#modeEyebrow').textContent=daily?'운행 조회':'매장 조회';$('#modeTitle').textContent=daily?'일자별 운행 조회':'매장·권역 조회';const vehicles=bridge.state.selectedVehicles;$('#chooseRoutes').textContent=vehicles.length===1?`${vehicles[0]}호차 ▾`:vehicles.length?`${vehicles.length}개 호차 ▾`:'전체 호차 ▾';$('#navSelection').textContent=$('#chooseRoutes').textContent.replace(' ▾','');for(const card of $('#periodStoreList').querySelectorAll('button')){card.classList.add('storeitem');card.style.overflowWrap='anywhere';} }
+  function sync(){const daily=$('#modeDaily').getAttribute('aria-pressed')==='true';document.body.classList.toggle('daily-mode',daily);
+    for(const button of tabs.querySelectorAll('.tab'))button.classList.toggle('active',button.getAttribute('aria-pressed')==='true');
+    dock.hidden=!daily;address.hidden=true;filters.hidden=daily;context.hidden=true;route.hidden=!daily;syncModeControls(daily);if(!daily){picker.hidden=true;}$('#modeEyebrow').textContent=daily?'운행 조회':'매장 조회';$('#modeTitle').textContent=daily?'일자별 운행 조회':'매장·권역 조회';const vehicles=bridge.state.selectedVehicles;$('#chooseRoutes').textContent=vehicles.length===1?`${vehicles[0]}호차 ▾`:vehicles.length?`${vehicles.length}개 호차 ▾`:'전체 호차 ▾';$('#navSelection').textContent=$('#chooseRoutes').textContent.replace(' ▾','');for(const card of $('#periodStoreList').querySelectorAll('button')){card.classList.add('storeitem');card.style.overflowWrap='anywhere';} }
   $('#totalBadge').onclick=()=>{$('#togglePeriodList').click();};
   // Match the source element roles; IDs and existing controller handlers stay intact.
   for(const id of ['opTotal','opCompleted','opRemaining','opEta']){const old=$('#'+id),strong=document.createElement('strong');strong.id=id;strong.className=old.className;strong.textContent=old.textContent;old.replaceWith(strong);}
@@ -372,6 +376,7 @@
   for(const node of [$('#runList'),$('#periodStoreList')])sources.observe(node,{childList:true});
   for(const node of [$('#dailySummary'),$('#roadRoutePanel')])sources.observe(node,{childList:true,subtree:true,attributes:true,attributeFilter:['data-state']});
   window.addEventListener('map-area-scope-changed',sourceSync);
+  window.addEventListener('map-franchise-view-changed',sync);
   window.addEventListener('map-daily-query-basis-changed',()=>{syncModeControls(true);sourceSync();});
   sources.observe($('#togglePeriodList'),{attributes:true,attributeFilter:['aria-expanded']});
   sources.observe(modeTab,{attributes:true,attributeFilter:['aria-pressed']});
