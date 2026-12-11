@@ -321,7 +321,12 @@
     }
     function verifiedBuilding(row) {
       if(row.coordinateStatus!=='MISSING'||!matchesRegistryAddress(row))return null;
-      const point=officialBuilding(parsed(row.address));
+      const locator=parsed(row.address);
+      const officialPostal=data.addressPostcodes?.[locator?.key];
+      const linkedPostal=row.postalEvidence;
+      if(officialPostal&&linkedPostal?.addressHash===row.currentAddressHash&&
+          /^[0-9]{5}$/.test(linkedPostal.postalCode||'')&&linkedPostal.postalCode!==officialPostal)return null;
+      const point=officialBuilding(locator);
       return point?{...row,...point,coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'}:null;
     }
     return {forStore,verifiedBuilding,verifiedQueryBuilding,verifiedQueryBuildingOptions,verifiedStoreBuildingBounds};

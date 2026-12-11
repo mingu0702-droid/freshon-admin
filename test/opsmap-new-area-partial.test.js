@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {gunzipSync} from 'node:zlib';
 import '../public/opsmap/map-period-ui.js';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/manual-waypoints.js';
@@ -29,7 +30,8 @@ const exposure = `
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
       generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
     confirmFullNationwide(version,generation,codes){newAreaFullRegistry={version,generation,codes:new Set(codes)};},
-    setJudge:fn=>judgeNewAreaRow=fn, cancelNewAreaWork, newAreaOutputSelection, coordinateChanged(){areaCoordinateRevision++;}, setCharterLoader:fn=>loadLogisticsCharterEstimator=fn, confirmLogisticsStoreLocations,
+    setJudge:fn=>judgeNewAreaRow=fn, cancelNewAreaWork, newAreaOutputSelection, coordinateChanged(){areaCoordinateRevision++;}, setCharterLoader:fn=>loadLogisticsCharterEstimator=fn, confirmLogisticsStoreLocations,preferVerifiedDecisionBuilding,
+    locality(value){newAreaLocality=value;},
     setLogisticsLocationLookup:fn=>stageBatchAddressEvidence=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
@@ -850,4 +852,40 @@ test('official building envelopes require the current registered address and res
   assert.equal(locality.verifiedStoreBuildingBounds({...row,customerRegistryAddressHash:'b'.repeat(64)}),null);
   assert.equal(locality.verifiedStoreBuildingBounds({...row,postalEvidence:{addressHash:version,postalCode:'18480'}}),null);
   assert.equal(locality.verifiedStoreBuildingBounds({...row,address:'경기 화성시 동탄순환대로 879'}),null);
+});
+
+
+test('archived official building evidence accepts verified address aliases and rejects version or postal conflicts',()=>{
+  const payload=gunzipSync(fs.readFileSync(new URL('../public/opsmap/assets/new-area-localities-v1.json.gz',import.meta.url)));
+  const source=MapPeriodUi.prepareAreaLocalityEvidence(JSON.parse(payload));
+  const addressHash='a'.repeat(64);
+  const row={customerRegistryStatus:'ACTIVE',coordinateStatus:'MISSING',
+    currentAddressHash:addressHash,customerRegistryAddressHash:addressHash};
+  for(const [address,postal,lat] of [
+    ['부산 진구 당감서로 56','47145',35.165506],
+    ['전남광주 광산구 소촌로152번길 5','62383',35.159339]
+  ]){
+    const current={...row,address,postalEvidence:{addressHash,postalCode:postal}};
+    assert.equal(source.verifiedBuilding(current)?.lat,lat);
+    assert.equal(source.verifiedBuilding({...current,customerRegistryAddressHash:'b'.repeat(64)}),null);
+    assert.equal(source.verifiedBuilding({...current,postalEvidence:{addressHash,postalCode:'00000'}}),null);
+    assert.equal(source.verifiedBuilding({...current,coordinateStatus:'CONFIRMED'}),null);
+  }
+  const earlier='용인시 처인구 양지면 양지리 493, 102호';
+  const verified=source.verifiedQueryBuilding(earlier);
+  assert.equal(verified?.lat,37.231178);
+  assert.match(verified.officialRoad,/양지읍 남평로 33/u);
+  assert.equal(source.verifiedQueryBuilding('서울 마포구 신촌로 21'),null);
+
+  const f=fixture();f.locality(source);
+  const row290=NewAreaRequests.parseAreaInput('경기 부천시 중동로279번길 24')[0];
+  const missed={status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'};
+  assert.equal(source.verifiedQueryBuilding(row290.address),null);
+  const evidence=f.preferVerifiedDecisionBuilding(row290,missed,true);
+  assert.equal(evidence.state,'CANDIDATE_REVIEW');
+  assert.equal(evidence.points.length,2);
+  assert.equal(evidence.point,undefined);
+  assert.equal(f.preferVerifiedDecisionBuilding(row290,missed,false),missed);
+  const blocked={...missed,state:'LOOKUP_BLOCKED'};
+  assert.equal(f.preferVerifiedDecisionBuilding(row290,blocked,true),blocked);
 });

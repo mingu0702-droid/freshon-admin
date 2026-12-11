@@ -5850,10 +5850,14 @@
       const point=newAreaLocality.verifiedQueryBuilding(query);
       if(point)points.set(point.lat+','+point.lng,point);
     }
-    if(!points.size&&logistics&&['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(evidence.status)){
+    const outsideLocalIndex=evidence?.status==='ADDRESS_NOT_MATCHED'&&evidence.state==='SOURCE_NOT_COVERED';
+    if(!points.size&&logistics&&(outsideLocalIndex||['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(evidence?.status))){
       const options=queries.map(query=>newAreaLocality.verifiedQueryBuildingOptions(query)).filter(Boolean);
-      if(options.length===1||options.length>1&&options.every(option=>JSON.stringify(option)===JSON.stringify(options[0])))
-        return {...evidence,logisticsBuildingOptions:options[0]};
+      if(options.length&&options.every(option=>JSON.stringify(option)===JSON.stringify(options[0]))){
+        const building=options[0];
+        return {...evidence,...(outsideLocalIndex&&{status:'OFFICIAL_ADDRESS_AMBIGUOUS',state:'CANDIDATE_REVIEW',
+          points:building.points.map(point=>({...point,address:building.road}))}),logisticsBuildingOptions:building};
+      }
     }
     if(points.size!==1)return evidence;
     const point=points.values().next().value;
@@ -6087,7 +6091,7 @@
     const controller=new AbortController(), flight={controller};
     newAreaLocalityLoad=flight;
     flight.task=(async()=>{
-        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261212-logistics-parity',location.href);
+        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261212-official-building-followup',location.href);
       const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
       if(!response.ok||!response.body)return null;
       const body=response.body.pipeThrough(new DecompressionStream('gzip'));
