@@ -178,6 +178,11 @@
   const controls=document.createElement('div');controls.id='mapTopControls';controls.className='row';
   const mapReset=$('#mapReset');mapReset.addEventListener('click',()=>queueMicrotask(syncCenterButtons));
   controls.append(centers,$('#networkPlusToggle'),mapReset);mapTop.append(readout,controls);maparea.append(mapTop);
+  const boundaryToggle=$('#legalBoundaryToggle'),boundaryStatus=$('#legalBoundaryStatus');
+  if(boundaryToggle&&boundaryStatus){
+    controls.append(boundaryToggle);
+    readout.append(boundaryStatus);
+  }
   const toolbarSize=new ResizeObserver(([entry])=>maparea.style.setProperty('--map-toolbar-height',`${entry.contentRect.height}px`));
   toolbarSize.observe(mapTop);
   window.addEventListener('pagehide',event=>{if(!event.persisted)toolbarSize.disconnect();},{once:true});
