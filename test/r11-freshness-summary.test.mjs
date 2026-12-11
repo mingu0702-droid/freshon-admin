@@ -16,3 +16,13 @@ test('an unknown cutoff is shown as such without falling back to a timestamp or 
   assert.equal(staffStatus('2026-11-07T12:00:00Z'), '매장정보 반영일을 확인할 수 없습니다');
   assert.equal(staffStatus('2026-02-30'), '매장정보 반영일을 확인할 수 없습니다');
 });
+
+test('a failed scheduled publication or map refresh stays visible with the last verified dispatch cutoff',()=>{
+  const {displayedStatus}=globalThis.MapFreshnessSummary;
+  const operatingNotice='배차 기준 기간 2026.09.13 ~ 2026.12.11';
+  assert.equal(displayedStatus({operatingNotice,publicationFailed:true}),
+    operatingNotice+' · 정기수집 실패 기록 · 마지막 정상 게시본 표시 중');
+  assert.equal(displayedStatus({operatingNotice,refreshFailed:true}),
+    operatingNotice+' · 지도 자료 갱신 실패 · 마지막 정상 게시본 표시 중');
+  assert.equal(displayedStatus({operatingNotice}),operatingNotice);
+});

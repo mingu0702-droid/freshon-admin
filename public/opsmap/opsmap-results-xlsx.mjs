@@ -137,15 +137,19 @@ export async function buildOpsmapResultsXlsx({
   const library = xlsxPopulate ?? await workbookLibrary();
   const workbook = await library.fromBlankAsync();
   const applied = dateLabel(applyDate);
-  const date = (workflow === 'logistics' && decisionBasisLabel ? decisionBasisLabel :
-    '조회 기준일 ' + (dateLabel(lookupDate) || '미확인')) + (applied ? '   적용일 ' + applied : '');
+  const application = applied ? '적용일 ' + applied : '';
+  const logisticsDate = workflow === 'logistics' &&
+    (decisionBasisLabel || '조회 기준일 ' + (dateLabel(lookupDate) || '미확인'));
+  const summaryDate = [logisticsDate, application].filter(Boolean).join('   ');
+  const detailDate = workflow === 'logistics' ? summaryDate :
+    [decisionBasisLabel || '배차 조회기간 미확인', application].filter(Boolean).join('   ');
   writeSheet(workbook.sheet(0).name('결과'), {
-    title: type.title, date, workflow, headings: type.headings,
+    title: type.title, date: summaryDate, workflow, headings: type.headings,
     rows: detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,
     statusColumn: type.summaryStatus
   });
   writeSheet(workbook.addSheet('상세 근거'), {
-    title: type.title + ' 상세 근거', date, workflow, headings: detailHeadings,
+    title: type.title + ' 상세 근거', date: detailDate, workflow, headings: detailHeadings,
     rows: detailRows, widths: type.detailWidths, centers: type.detailCenterColumns,
     statusColumn: type.detailStatus, detail: true
   });

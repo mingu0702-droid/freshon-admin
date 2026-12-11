@@ -1,5 +1,5 @@
 import {createOperationalPhotoTaskReader} from './opsmapOperationalPhotoTaskReader.js';
-import {createHmac} from 'node:crypto';
+import {createHmac,randomUUID} from 'node:crypto';
 import {assertDeliverySourceObservation, sourceTaskDate} from './snapshotRefreshEvidence.js';
 import {opsmapArchiveSite} from './stageScope.js';
 import {SYNC_DELIVERY_SOURCES} from './opsmapSyncPolicy.js';
@@ -288,7 +288,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
       groups.set(vehicle, stops);
     }
     for(const list of candidates.values())list.sort((a,b)=>String(a.task.id).localeCompare(String(b.task.id)));
-    return {rows,candidates,eventReads:new Map(),views:new Map(),legacy:{date,generatedAt:new Date(now()).toISOString(),
+    return {rows,candidates,revision:randomUUID(),eventReads:new Map(),views:new Map(),legacy:{date,generatedAt:new Date(now()).toISOString(),
       sourceReadState:'LIVE_VERIFIED',sourceError:null,sourceObservation:observation,centerScope:center,
       vehicles:[...groups].map(([vehicle,stops])=>{
         const completedStops=stops.filter(stop=>stop.appRecorded).length;
@@ -378,7 +378,8 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   readDate.retainedDates=()=>[...cached.keys()].map(key=>JSON.parse(key)).filter(
     ([date,center])=>center==='osan'&&readDate.readRetained(date)).map(([date])=>date);
   readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal}={})=>{
-    const checked=new Set(), rows=new Map();
+    const checked=new Set(), rows=new Map(), rosters=[];
+    let versionsVerified=Boolean(scope?.version);
     let sourceReadState='NOT_REQUESTED';
     const key=scope?.center==='osan'&&JSON.stringify([scope.date,scope.center]);
     if(key&&(!cached.get(key)||cached.get(key).retainUntil<=now())&&!(historyRetryAfter.get(key)>now())){
@@ -397,6 +398,8 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
       const [date,center]=JSON.parse(scopeKey);
       if(center!=='osan'||date<startDate||date>endDate||slot.retainUntil<=now())continue;
       checked.add(date);
+      if(slot.error||!slot.value.revision)versionsVerified=false;
+      rosters.push([date,slot.value.revision]);
       if(scopeKey===key)sourceReadState=slot.error?'LAST_VERIFIED_RETAINED':'VERIFIED_ROSTER';
       for(const entry of slot.value.rows){
         if(entry.customerCode!==customerCode||!entry.vehicle||entry.state==='CANCELLED')continue;
@@ -407,7 +410,8 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
       }
     }
     const data=[...rows.values()].sort((a,b)=>b.deliveryDate.localeCompare(a.deliveryDate));
-    return {data,meta:{source:'DELIVERY_ADMIN_DATED_ROSTER',readModel:null,coverage:'VERIFIED_DATED_ROSTERS_RANGE_UNCONFIRMED',
+    const version=versionsVerified&&checked.has(scope.date)?deliveryDigest([scope.version,rosters.sort()]):null;
+    return {data,version,meta:{source:'DELIVERY_ADMIN_DATED_ROSTER',readModel:null,coverage:'VERIFIED_DATED_ROSTERS_RANGE_UNCONFIRMED',
       coverageComplete:false,checkedRecordDates:[...checked].sort(),recordState:data.length?'DATED_RECORDS_OBSERVED':sourceReadState,
       projectionLimited:true}};
   };

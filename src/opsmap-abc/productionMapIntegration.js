@@ -12,6 +12,7 @@ import {mountCurrentCustomerDetailRoute} from './currentCustomerDetailRoute.js';
 import {validatePeriod,selectPeriodStores,compactPeriodStores,readStaffDriverHistory} from './mapPeriod.js';
 import {mapReadFailure} from './mapReadFailure.js';
 import {historyDeadline} from './readDeadline.js';
+import {sendStaffHistoryTransfer} from './staffHistoryTransfer.js';
 import {createStageReadModel,stageReadModelPending} from './stageReadModel.js';
 import {publicResponse,publicCustomerDetail,publicMapValue,securityAudit} from './phase2bSecurity.js';
 import {callHub as verifiedHubRead,hubRequestProfile} from './phase2bHubReadClient.js';
@@ -275,8 +276,10 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
 
 app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
   res.set('Cache-Control','private, no-store');
-  const sendHistory = payload => res.locals.staffReadResponseGuard === true
-    ? res.json(payload) : mapStaff.requireStaff(req, res, () => res.json(payload));
+  const sendHistory = (payload,sourceVersion) => {
+    const respond=()=>sendStaffHistoryTransfer(req,res,payload,[customerCode,startDate,endDate],sourceVersion);
+    return res.locals.sendVerifiedHistory ? res.locals.sendVerifiedHistory(respond) : mapStaff.requireStaff(req,res,respond);
+  };
   if (!previewEnabled()) return res.status(404).json({ error: "PREVIEW_DISABLED" });
   const customerCode = normalizeCell(req.query.customerCode).toUpperCase();
   if (!/^[A-Z]\d{3,}$/.test(customerCode)) return res.status(400).json({ error: "INVALID_CUSTOMER_CODE" });
@@ -288,7 +291,7 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
   try {
     const readAt = performance.now(); let upstreamMs = 0;
     req.historyBudget.check();
-    let storedMeta=null;
+    let storedMeta=null, sourceVersion=null;
     let data;
     if(await isStaffHistoryCenterUnsupported?.(customerCode)){
       req.historyBudget.check();
@@ -297,13 +300,18 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
       }});
     }
     if(stageReadModelEnabled){
-      try{data=stageReadModel.history({customerCode,startDate,endDate});}
+      try{
+        data=stageReadModel.history({customerCode,startDate,endDate});
+        const generation=stageReadModel.historyGeneration?.();
+        if(generation)sourceVersion='read-model:'+generation;
+      }
       catch(error){
         if(!readStoredStaffHistory||!['READ_MODEL_NOT_READY','READ_MODEL_RANGE_NOT_READY'].includes(error.message))throw error;
         const at=performance.now();
         const stored=await readStoredStaffHistory({customerCode,startDate,endDate},{budget:req.historyBudget});
         upstreamMs+=performance.now()-at;addStaffTiming(res,'upstream',performance.now()-at);
         data=stored.data;storedMeta=stored.meta;
+        if (stored.version) sourceVersion='dated-roster:'+stored.version;
       }
     }else data = await readStaffDriverHistory({ customerCode, startDate, endDate }, async (params, options) => {
       const at = performance.now();
@@ -320,7 +328,7 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     for (let at = Date.parse(startDate); at <= Date.parse(endDate); at += 86400000) unconfirmedDates.push(new Date(at).toISOString().slice(0,10));
     // A stored task proves that task, not completeness of a whole business date.
     return sendHistory({ ok: true, data, meta: { complete: true, ...mapFreshness.coverage(startDate,endDate,'history'),
-      coverage: stageReadModelEnabled ? 'AUDITED_STORED_TASKS_DATE_COMPLETENESS_UNCONFIRMED' : 'PARTIAL_UNAUDITED', availableRecordDates: dates,...(storedMeta?{unconfirmedDates}:{}), startDate, endDate, source: 'Delivery.delivery_admin_raw', readModel:stageReadModelEnabled?'Hub.StageReadModel':null,...storedMeta } });
+      coverage: stageReadModelEnabled ? 'AUDITED_STORED_TASKS_DATE_COMPLETENESS_UNCONFIRMED' : 'PARTIAL_UNAUDITED', availableRecordDates: dates,...(storedMeta?{unconfirmedDates}:{}), startDate, endDate, source: 'Delivery.delivery_admin_raw', readModel:stageReadModelEnabled?'Hub.StageReadModel':null,...storedMeta } },sourceVersion);
   } catch(error) {
     if(/^HISTORY_[A-Z_]+$/.test(error.code||'')&&[400,409,503].includes(error.status))return res.status(error.status).json({error:error.code,retryable:error.status!==400});
     if(stageReadModelEnabled && /^READ_MODEL_/.test(error.message))return res.status(503).json({error:error.message,retryable:true});

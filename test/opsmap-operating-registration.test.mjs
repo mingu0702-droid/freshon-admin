@@ -135,7 +135,7 @@ test('thirteen distinct address misses are composed into two protected bundle re
         mode:'address',data:{status:'EXACT',documents:[{address:addresses[0]}]}
       }))};
     }};
-  runInNewContext(mapRuntimeFunctions(['areaProviderPlan','preloadAreaAddresses']),context);
+  runInNewContext(mapRuntimeFunctions(['areaProviderPlan','areaAddressChunks','areaAddressTransport','areaProviderResult','preloadAreaAddresses']),context);
   const input=Array.from({length:13},(_,index)=>({address:makeAddress(index),queries:[makeAddress(index)]}));
   const lookup=context.preloadAreaAddresses(input,new AbortController().signal,1,(_ms,requests)=>timings.push(requests));
   const results=await Promise.all(input.map(({address,queries})=>lookup(address,queries)));
@@ -192,4 +192,87 @@ test('new-area verification revisits only unresolved nearby stores and retains a
   assert.equal(hold.get(0).decision,'검토');
   assert.equal(hold.get(0).locationReviewGaps.unlocatedRegion,1);
   assert.equal(await context.confirmNewAreaStoreLocations([0],previous,batch,signal,3,()=>false),undefined);
+});
+
+test('logistics batches four aliases without repeating a query shared by different plans',async()=>{
+  const calls=[];
+  const names=['primary','old','road','lot'].map(name=>'서울 합성 '+name);
+  const exact=names[3], terminal=names[2]+' 불일치';
+  const context={performance,TextEncoder,window:{KAKAO_MAP_CONFIG:{allowExternalPlaceLookup:true}},
+    unifiedAddressQuery:()=>true,interactiveProviderPoint:({rows})=>rows[0],NewAreaRequests:{stopsExternal:()=>false},
+    fetchJson:async(_url,{body})=>{
+      const {areaBatch}=JSON.parse(body);
+      const keys=areaBatch.map(({addresses,place})=>addresses[0]||place);
+      assert(areaBatch.every(plan=>plan.addresses.length<=1));
+      calls.push(keys);
+      const rows=keys.map(query=>query===exact?{mode:'address',data:{status:'OK',documents:[{address:query}]}}:
+        query===terminal?{mode:'address',data:{status:'ZERO_RESULT',resolution:{kind:'ADDRESS_OR_COORDINATE_MISMATCH'}}}:null);
+      return {ok:true,requests:keys.length,rows};
+    }};
+  runInNewContext(mapRuntimeFunctions(['areaProviderPlan','areaAddressChunks','areaAddressTransport',
+    'areaProviderResult','preloadLogisticsAddresses']),context);
+  const a={address:names[0],queries:names};
+  const b={address:names[1],queries:[names[1],names[2],exact]};
+  const c={address:terminal,queries:[terminal,exact]};
+  const lookup=context.preloadLogisticsAddresses([a,b,a,c],new AbortController().signal,1,()=>{},()=>true);
+  const result=await Promise.allSettled([a,b,a,c].map(({address,queries})=>lookup(address,queries)));
+  assert.deepEqual(result.slice(0,3).map(item=>item.value.address),[exact,exact,exact]);
+  assert.equal(result[3].reason.code,'GEOCODER_ADDRESS_MISMATCH');
+  assert.deepEqual(calls.flat(),[names[0],names[1],terminal,names[2],exact]);
+});
+
+test('logistics stops later protected chunks and fallback after a quota rejection',async()=>{
+  let requests=0;
+  const context={performance,TextEncoder,window:{KAKAO_MAP_CONFIG:{allowExternalPlaceLookup:true}},
+    unifiedAddressQuery:()=>true,NewAreaRequests:{stopsExternal:()=>false},
+    fetchJson:async(_url,{body})=>{
+      const {areaBatch}=JSON.parse(body);
+      requests++;
+      assert.equal(areaBatch.length,12);
+      const rows=Array(areaBatch.length).fill(null);
+      rows[1]={error:'GEOCODE_DAILY_LIMIT',status:429};
+      return {ok:true,requests:2,rows};
+    }};
+  runInNewContext(mapRuntimeFunctions(['areaProviderPlan','areaAddressChunks','areaAddressTransport',
+    'areaProviderResult','preloadLogisticsAddresses']),context);
+  const input=Array.from({length:13},(_,index)=>{
+    const address='서울 종로구 합성로 '+index;
+    return {address,queries:[address]};
+  });
+  const lookup=context.preloadLogisticsAddresses(input,new AbortController().signal,1,()=>{},()=>true);
+  const results=await Promise.allSettled(input.map(({address,queries})=>lookup(address,queries)));
+  assert.equal(requests,1);
+  assert(results.every(result=>result.reason?.code==='GEOCODE_DAILY_LIMIT'));
+});
+
+test('malformed protected address responses fail every pending plan with a safe error',async()=>{
+  let requests=0;
+  const context={performance,TextEncoder,window:{KAKAO_MAP_CONFIG:{allowExternalPlaceLookup:true}},unifiedAddressQuery:()=>true,
+    fetchJson:async()=>{requests++;return {ok:true,requests:0,rows:{invalid:true}};}};
+  runInNewContext(mapRuntimeFunctions(['areaProviderPlan','areaAddressChunks','areaAddressTransport',
+    'areaProviderResult','preloadLogisticsAddresses']),context);
+  const inputs=Array.from({length:13},(_,index)=>{
+    const address='서울 종로구 합성로 '+index;
+    return {address,queries:[address]};
+  });
+  const lookup=context.preloadLogisticsAddresses(inputs,new AbortController().signal,1,()=>{},()=>true);
+  const settled=await Promise.allSettled(inputs.map(({address,queries})=>lookup(address,queries)));
+  assert.equal(requests,1);
+  assert(settled.every(item=>item.reason?.code==='GEOCODER_FAILED'));
+});
+
+test('logistics registration setup packs 292 groups and bounds UTF-8 body bytes',()=>{
+  const context={TextEncoder};
+  runInNewContext(mapRuntimeFunctions(['logisticsRegistrationChunks']),context);
+  const groups=Array.from({length:292},(_,index)=>['서울 종로구 합성로 '+index]);
+  const normal=context.logisticsRegistrationChunks(groups,queries=>queries);
+  assert.deepEqual(Array.from(normal,chunk=>chunk.length),[100,100,92]);
+  assert.deepEqual(Array.from(normal).flatMap(chunk=>Array.from(chunk,item=>item.item)),groups);
+  const long=Array.from({length:100},(_,index)=>Array.from({length:6},(_,part)=>'가'.repeat(190)+index+'-'+part));
+  const bounded=context.logisticsRegistrationChunks(long,queries=>queries);
+  assert(bounded.length>1);
+  for(const chunk of bounded){
+    assert(new TextEncoder().encode(JSON.stringify({groups:chunk.map(row=>row.queries)})).length<=120*1024);
+  }
+  assert.deepEqual(Array.from(bounded).flatMap(chunk=>Array.from(chunk,item=>item.item)),long);
 });

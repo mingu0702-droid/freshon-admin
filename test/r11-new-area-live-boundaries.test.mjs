@@ -6,14 +6,23 @@ import '../public/opsmap/map-period-ui.js';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/manual-waypoints.js';
 import '../public/opsmap/new-area-requests.js';
+import {reviewLogisticsRow} from '../public/opsmap/logistics-review.mjs';
 import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 // Synthetic data and mocked transports only. No browser, API, source or coordinate writes.
 const runtime=fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const areaRequests=fs.readFileSync(new URL('../public/opsmap/new-area-requests.js',import.meta.url),'utf8');
+const administrativeRegions=fs.readFileSync(new URL('../public/opsmap/administrative-region-search.js',import.meta.url),'utf8');
 const exposed=runtime.slice(0,runtime.indexOf('\n  initVehicles();'))+`
 window.qa={state,runNewArea,clearNewAreaBatch,judgeNewAreaRow,judgeNewAreaPoint,lookupInteractiveLocation,
 preferVerifiedDecisionBuilding,setLocality(value){newAreaLocality=value;},
+attachRegionUi(onChoices){
+  state.map={};
+  showAddressCandidates=(candidates,choose,_list,options)=>onChoices(candidates,choose,options);
+  showVirtual=row=>{state.virtual=row;};
+},
+searchRegion(text){state.virtual=null;return executePeriodSearch(text,{mark(){},count(){},finish(){}},
+  ++state.searchRequestId,new AbortController());},
 setGeneration(value){snapshotMeta={...snapshotMeta,sourceGeneration:value};},
 setup(saved){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
   periodRows=[];periodMeta={complete:false};latestSnapshotRows=saved;allStores=saved;
@@ -50,6 +59,7 @@ function fixture({rows=[],stageBatch,verifiedStage=false,customer=()=>({data:[],
     vm.runInContext(areaRequests,context);
     context.NewAreaRequests=window.NewAreaRequests;
   }
+  vm.runInContext(administrativeRegions,context);
   vm.runInContext(exposed,context);window.qa.setup(rows);
   if(verifiedStage)window.qa.setGeneration('a'.repeat(64));
   const run=input=>{node('#newAreaBatchInput').value=input;return window.qa.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');};
@@ -551,26 +561,44 @@ test('only interactive bare-region search accepts administrative choices and rep
   const modes=[];
   const f=fixture({lookup:(text,callback,{mode})=>{
     modes.push({mode,text});
-    if(mode==='place')return callback([],'ZERO_RESULT');
-    if(text==='울진')return callback([],'OK',{resolution:{kind:'ADMINISTRATIVE_CHOICES',areas:[
-      {name:'울진군',label:'경상북도 울진군'},{name:'울진읍',label:'경상북도 울진군 울진읍'}
-    ]}});
-    if(text==='울진읍')return callback([{place_name:'울진읍사무소',address_name:'경북 울진군 울진읍 10',x:'129.4',y:'36.99'}],
-      'OK',{resolution:{kind:'ADMINISTRATIVE_OFFICE',area:'경상북도 울진군 울진읍'}});
-    return callback([],'OK',{resolution:{kind:'ADMINISTRATIVE_UNVERIFIED',area:'경기도 오산시'}});
+    if(mode==='region'&&text==='경기도 오산시')return callback([{x:'127.07',y:'37.15'}],
+      'OK',{resolution:{kind:'ADMINISTRATIVE_REGION'}});
+    return callback([],'ZERO_RESULT');
   }});
-  f.window.KAKAO_MAP_CONFIG.allowExternalPlaceLookup=true;
-  const choices=await f.lookupInteractiveLocation('울진',undefined,{administrativePlaces:true});
-  assert.equal(choices.administrativeChoices.length,2);
-  assert.equal(choices.candidates,undefined);
-  const point=await f.lookupInteractiveLocation('울진읍',undefined,{administrativePlaces:true});
-  assert.equal(point.coordinateSource,'KAKAO_ADMINISTRATIVE_REFERENCE');
-  assert.equal(point.administrativeArea,'경상북도 울진군 울진읍');
-  assert.equal(point.address,'경북 울진군 울진읍 10');
-  const unresolved=await f.lookupInteractiveLocation('오산',undefined,{administrativePlaces:true});
-  assert.equal(unresolved.administrativeUnverified,true);
+  const {possible,createIndex}=f.window.OpsmapAdministrativeRegions;
+  const match=createIndex([
+    ['경상북도 울진군',36.98,129.4,129,36,130,37,'47-1'],
+    ['경상북도 울진군 울진읍',36.99,129.41,129,36,130,37,'47-2'],
+    ['경기도 오산시']
+  ]);
+  f.window.OpsmapAdministrativeRegions={possible,match:async text=>match(text)};
+  let choices;
+  f.attachRegionUi((candidates,choose,options)=>{choices={candidates,choose,options};});
+  await f.searchRegion('울진');
+  assert.deepEqual(Array.from(choices.candidates,row=>row.address),['경상북도 울진군','경상북도 울진군 울진읍']);
+  assert.equal(choices.options.mapPreview,false);
+  assert.equal(f.state.virtual,null);
+  await choices.choose(choices.candidates[1]);
+  const selected=f.state.virtual;
+  assert.equal(selected.coordinateSource,'SGIS_ADMINISTRATIVE_REFERENCE');
+  assert.equal(selected.administrativeArea,'경상북도 울진군 울진읍');
+  assert.equal(selected.regionCode,'47-2');
+  assert.deepEqual(modes,[]);
+  await f.searchRegion('오산');
+  const fallback=f.state.virtual;
+  assert.equal(fallback.coordinateSource,'KAKAO_ADMINISTRATIVE_REFERENCE');
+  assert.equal(fallback.coordinateAccuracy,'ADMINISTRATIVE_REFERENCE');
+
+  const input={address:'경기도 오산시 합성로 123'};
+  for(const point of [selected,fallback,{lat:37.2,lng:127,coordinateSource:fallback.coordinateSource}]){
+    const result=f.judgeNewAreaPoint(input,point);
+    assert.deepEqual([result.decision,result.lookupStatus,result.lat,result.lng],['검토','DEFERRED',null,null]);
+    const logistics=reviewLogisticsRow(result);
+    assert.equal(logistics.reviewStatus,'REVIEW');
+    assert.equal(logistics.logisticsCandidates.length,0);
+  }
   assert.equal(await f.lookupInteractiveLocation('울진읍'),null);
-  assert.deepEqual(modes.map(entry=>entry.mode),['interactive-place','interactive-place','interactive-place','place']);
+  assert.deepEqual(modes,[{mode:'region',text:'경기도 오산시'}]);
 });
 
 test('logistics supplements ambiguous saved points and retains verified canonical address forms',()=>{

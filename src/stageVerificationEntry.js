@@ -1,5 +1,7 @@
 import express from 'express';
 import compression from 'compression';
+import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
+import {mountOpsmapBoundaryStatic} from './opsmapBoundaryStatic.js';
 import {isSmallInteractiveSearchResponse} from './opsmap-abc/staffLatency.js';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
@@ -9,7 +11,7 @@ import {mountProductionMapApi} from './opsmap-abc/productionMapIntegration.js';
 import {callHub as hubRead} from './opsmap-abc/phase2bHubReadClient.js';
 import {createFixedVehicleCache} from './opsmap-abc/fixedVehicleCache.js';
 import {createSnapshotTransfer,sendSnapshotTransfer} from './opsmapTransferVersion.js';
-import {createMapStartupReader,mountMapStartup} from './opsmapMapStartup.js';
+import {createMapStartupReader,mountMapStartup,scheduledPublicationFailed} from './opsmapMapStartup.js';
 import {createOperatingRegistrationView} from './opsmapOperatingRegistrationView.js';
 import {opsmapArchiveSite,PRIMARY_ORIGIN} from './stageScope.js';
 import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
@@ -527,6 +529,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       return staffStoreDetail(response?.data,{customerCode:code,date:null});
     }});
   const app = express(), router = express.Router();
+  const transferAccounting = primary && createOpsmapTransferAccounting({service:'main',now});
+  if(transferAccounting)app.use(transferAccounting.middleware);
   mountOpsmapWmsOfficialRoundHandoff(app,{env:stage,clock:opsmapScheduleConfig(stage),fetchImpl,now});
   const charterLink=primary?configuredCharterArchive({env:stage,fetchImpl,now}):null;
   const stageCharter=exactStageService?configuredStageCharterValidation({env:stage,now}):null;
@@ -597,7 +601,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     return center==='yeongnam'||center==='honam';
   }
   const readDatedStaffHistory=readNightOperating&&(async(query,{budget})=>{
-    const scope=await readNightOperating.latestCustomerScope(query).catch(()=>null);
+    const scope=await readNightOperating.latestCustomerScope({...query,includeVersion:true}).catch(()=>null);
     budget.check();
     return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal});
   });
@@ -642,6 +646,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   // This endpoint checks the durable staff session before and after its read.
   // Mount it ahead of the legacy page gates so those checks are not repeated.
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
+    scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
     readSnapshot,readRegistry:readStaffRegistry,readOperating:readNightOperating,operatingOnly:primary,
@@ -672,6 +677,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
+      if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>
+        res.set('Cache-Control','private, no-store').json(transferAccounting.read()));
       staffIsCurrent = isSessionCurrent;
       if(charterRates)mountCharterRates(router,{requireStaff,read:stageCharter?()=>{
         if(stageCharter.active())return charterRates();
@@ -1038,6 +1045,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   router.get('/vendor/xlsx.full.min.js',(_req,res)=>res.sendFile(excelBrowserScript,{maxAge:'1h'}));
   router.get('/vendor/xlsx-populate-no-encryption.min.js',
     (_req,res)=>res.sendFile(styledExcelBrowserScript,{maxAge:'1h'}));
+  mountOpsmapBoundaryStatic(router,publicDir);
   router.use(express.static(publicDir));
   if (exactStageService) {
     void roadRouteService.readiness().then(({stage,enabled,keyConfigured,budgetVerified,budgetError,blockedReasons})=>{

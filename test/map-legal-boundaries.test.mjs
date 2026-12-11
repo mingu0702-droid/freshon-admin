@@ -12,7 +12,7 @@ const verified={...source,state:'VERIFIED',sourceDate:'2026-12-01',sourceSha256:
   {file:'emd-11680.json',box,bytes:1000},{file:'emd-26110.json',box:otherBox,bytes:1000}
 ]};
 const flush=async()=>{for(let i=0;i<14;i++)await Promise.resolve();};
-function fixture({manifest=verified,rows=[row],hold=false}={}){
+function fixture({manifest=verified,rows=[row],hold=false,read=null}={}){
   const requests=[], overlays=[], listeners=new Set(), states=[];
   let level=13, bounds=box, release;
   const waiting=new Promise(resolve=>{release=resolve;});
@@ -28,6 +28,7 @@ function fixture({manifest=verified,rows=[row],hold=false}={}){
   const layer=createLegalBoundaryLayer({map,maps,report:(status,meta)=>states.push({status,meta}),
     async fetchJson(name,signal){
       requests.push({name,signal});
+      if(read)return read(name);
       if(name==='manifest.json')return manifest;
       if(hold)await waiting;
       return {...source,sourceDate:verified.sourceDate,rows};
@@ -163,4 +164,21 @@ test('franchise mode suspends the operating legal overlay and resumes only a pre
   await settle();
   assert.equal(activeListeners.size,1);
   assert.ok(overlays.some(overlay=>overlay.map));
+});
+
+test('a missing old shard refreshes the manifest once without reusing the wrong file',async()=>{
+  const file='emd-11680-1.json', old='b'.repeat(64), next='c'.repeat(64);
+  let manifestReads=0;
+  const f=fixture({read(name){
+    if(name==='manifest.json') {
+      manifestReads++;
+      return {...verified,release:manifestReads===1?old:next,shards:[{file,box,bytes:1000}]};
+    }
+    if(name===old+'/'+file)throw Error('LEGAL_BOUNDARY_SHARD_MISSING');
+    assert.equal(name,next+'/'+file);
+    return {...source,sourceDate:verified.sourceDate,rows:[row]};
+  }});
+  f.view(5);f.layer.setEnabled(true);await flush();
+  assert.deepEqual(names(f),['manifest.json',old+'/'+file,'manifest.json',next+'/'+file]);
+  assert.equal(f.states.at(-1).status,'READY');
 });

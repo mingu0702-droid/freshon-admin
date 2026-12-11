@@ -49,18 +49,26 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     return /^[a-f0-9]{64}$/.test(signature||'')&&crypto.timingSafeEqual(Buffer.from(signature),Buffer.from(expected))&&Number.isFinite(entry.expiresAt)&&Number.isFinite(entry.idleExpiresAt)&&entry.idleExpiresAt<=entry.expiresAt;
   }
   let pendingRead=null,writeTail=Promise.resolve(),identityWriteTail=writeTail;
+  async function measure(timings,phase,operation){
+    const started=performance.now();
+    try{return await operation();}
+    finally{timings[phase]=performance.now()-started;}
+  }
   function sharedRead({parallelValidation=false,parallelContents=false}={}){
     if(!pendingRead){
+      const timings={};
       let contents;
       const startContents=()=>{
         if(!contents){
-          contents=readFile();
-          // The proof can reject while an already-started file read is still running.
+          contents=measure(timings,'sessionContentsHeaders',readFile)
+            .then(response=>measure(timings,'sessionContentsDecode',()=>decodeFile(response)));
+          // Keep decoded state private until the independent repository proof succeeds.
           void contents.catch(()=>{});
         }
         return contents;
       };
-      const current={startContents,ready:requirePrivateWrite().then(startContents).then(decodeFile)
+      const current={startContents,ready:measure(timings,'sessionRepoProof',requirePrivateWrite)
+        .then(startContents).then(snapshot=>({snapshot,timings}))
         .finally(()=>{if(pendingRead===current)pendingRead=null;})};
       pendingRead=current;
     }
@@ -111,8 +119,15 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
   return {kind:'PRIVATE_GITHUB_CAS',async get(key,fingerprint,options){
     // An idle renewal only extends an existing deadline. The address path can
     // verify the currently signed deadline without waiting behind that write.
+    const started=performance.now();
     await (options?.parallelValidation?identityWriteTail:writeTail).catch(()=>{});
-    const {state}=await retryTransient(()=>sharedRead(options)),entry=state.sessions[key];
+    options?.onTiming?.('sessionIdentityWriteBarrier',performance.now()-started);
+    const reading=performance.now();
+    let value;
+    try{value=await retryTransient(()=>sharedRead(options));}
+    finally{options?.onTiming?.('sessionDurableRoundTrip',performance.now()-reading);}
+    for(const [phase,ms] of Object.entries(value.timings))options?.onTiming?.(phase,ms);
+    const {state}=value.snapshot,entry=state.sessions[key];
     if(state.credentialFingerprint!==fingerprint||!valid(key,entry)||entry.fingerprint!==fingerprint)return null;
     return {expiresAt:entry.expiresAt,idleExpiresAt:entry.idleExpiresAt};
   },set:(key,session,fingerprint)=>write(key,{...session,fingerprint}),

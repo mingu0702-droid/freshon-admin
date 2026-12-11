@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {gunzipSync} from 'node:zlib';
 import '../public/opsmap/map-period-ui.js';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/manual-waypoints.js';
@@ -29,7 +30,8 @@ const exposure = `
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
       generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
     confirmFullNationwide(version,generation,codes){newAreaFullRegistry={version,generation,codes:new Set(codes)};},
-    setJudge:fn=>judgeNewAreaRow=fn,confirmLogisticsStoreLocations,
+    setJudge:fn=>judgeNewAreaRow=fn, cancelNewAreaWork, newAreaOutputSelection, coordinateChanged(){areaCoordinateRevision++;}, setCharterLoader:fn=>loadLogisticsCharterEstimator=fn, confirmLogisticsStoreLocations,preferVerifiedDecisionBuilding,
+    locality(value){newAreaLocality=value;},
     setLogisticsLocationLookup:fn=>stageBatchAddressEvidence=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
@@ -541,6 +543,24 @@ test('confirmed manual pin projection is reused without pin writes',async()=>{
   const f=fixture();f.setup([{...near,lat:null,lng:null}]);f.window.MapManualPins={apply(row){row.lat=near.lat;row.lng=near.lng;row.coordinateStatus='CONFIRMED';row.coordinateSource='MANUAL_PIN';}};
   assert.equal((await f.judgeNewAreaRow({address:near.customerCode})).nearestStoreCode,near.customerCode);assert.equal(f.externalCalls(),0);
 });
+test('approval blank spacers preserve both clipboard ranges and all 18 evidence columns',async()=>{
+  const f=fixture();f.setup([near]);
+  const code=near.customerCode;
+  f.node('#newAreaBatchInput').value=[code+'\t상세','\t',code+'\t상세','\t상세만','\t\t'].join('\r\n');
+  await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
+  const rows=f.state.newAreaResults,ui=globalThis.MapPeriodUi,date='2026-12-12';
+  assert.equal(rows.length,5);
+  assert.deepEqual(ui.areaExportRows(rows,date)[1],Array(18).fill(''));
+  for(const [kind,empty] of [['matching','\t'],['decision','\t\t\t']]){
+    const out=ui.areaTsv(rows,date,kind).split('\r\n');
+    assert.equal(out.length,5);assert.equal(out[1],empty);assert.equal(out[0],out[2]);
+    if(kind==='decision'){
+      assert.match(out[0],/^O\t/);
+      assert.match(out[3],/^검토필요\t/);
+      assert.match(out[4],/^검토필요\t/);
+    }
+  }
+});
 test('TSV multiline preserves X/Y order and separates invalid addresses and row errors',async()=>{
   const f=fixture();f.setup([near]);f.node('#newAreaBatchInput').value=`${near.customerCode}\t"합성 고객\n상세주소"\n서울특별시 영등포구 합성로 2\t합성 고객2\n잘못된 입력\t오류\t추가열`;
   await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
@@ -636,6 +656,120 @@ test('cancel pending batch then rerun keeps input and suppresses stale completio
   f.setJudge(async row=>({...row,decision:'검토',nearby:[]}));await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');assert.equal(f.state.newAreaResults.length,1);
 });
 
+
+
+test('same input continues after explicit cancellation and keeps finalized area rows',async()=>{
+  const f=fixture();f.setup([near]);
+  const addresses=['경기도 화성시 합성로 1','경기도 화성시 합성로 2','경기도 화성시 합성로 3'];
+  f.node('#newAreaBatchInput').value=addresses.join('\n');
+  const started=[],settle=[];
+  const judged=row=>({...row,decision:'검토',lookupStatus:'SUCCESS',nearby:[]});
+  f.setJudge(row=>{
+    started.push(row.address);
+    if(row.address===addresses[0])return Promise.resolve(judged(row));
+    return new Promise(resolve=>settle.push(()=>resolve(judged(row))));
+  });
+  const run=(retry=false)=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',retry);
+  const initial=run();
+  await new Promise(setImmediate);
+  f.cancelNewAreaWork();
+  assert.equal(f.state.newAreaResults.length,1);
+  const first=f.state.newAreaResults[0];
+  assert.match(f.node('#newAreaBatchStatus').textContent,/처리 1 · 남은 2 · 조회 실패 0/);
+  f.setJudge(async row=>{started.push(row.address);return judged(row);});
+  await run();
+  assert.equal(f.state.newAreaResults[0],first);
+  assert.equal(f.state.newAreaResults.length,3);
+  assert.deepEqual(started,[...addresses,...addresses.slice(1)]);
+  settle.forEach(resolve=>resolve());
+  await initial;
+  assert.equal(f.state.newAreaResults[0],first);
+  await run(true);
+  assert.equal(started.length,5);
+});
+
+test('a logistics row waiting on tariffs remains incomplete and resumes without address lookup',async()=>{
+  const f=fixture();f.setup([near]);f.startLogistics(logisticsReview);
+  const addresses=['경기도 화성시 합성로 1','경기도 화성시 합성로 2'];
+  f.node('#newAreaBatchInput').value=addresses.join('\n');
+  const addressCalls=[];
+  f.setJudge(async row=>{
+    addressCalls.push(row.address);
+    return f.judgeNewAreaPoint(row,near);
+  });
+  let finishTariffs;
+  f.setCharterLoader(()=>new Promise(resolve=>{finishTariffs=resolve;}));
+  const run=(retry=false)=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',retry);
+  const first=run();
+  await new Promise(setImmediate);
+  assert.equal(f.node('#newAreaProgressStage').textContent,'용차비 단가 확인 중');
+  f.cancelNewAreaWork();
+  assert.equal(f.state.newAreaResults.length,0);
+  assert.equal(f.node('#exportNewAreaExcel').disabled,true);
+  assert.match(f.node('#newAreaBatchStatus').textContent,/처리 0 · 남은 2 · 조회 실패 0/);
+  f.setCharterLoader(async()=>null);
+  await run(true);
+  assert.equal(f.state.newAreaResults.length,2);
+  assert.deepEqual(addressCalls,addresses);
+  finishTariffs(null);
+  await first;
+  assert.equal(f.state.newAreaResults.length,2);
+});
+
+
+test('same-generation coordinate refresh discards interrupted area rows and blocks output until a fresh run',async()=>{
+  const f=fixture();f.setup([near]);f.generation('a'.repeat(64));
+  const addresses=['경기도 화성시 합성로 1','경기도 화성시 합성로 2'];
+  f.node('#newAreaBatchInput').value=addresses.join('\n');
+  let late;
+  const result=(row,version)=>({...row,decision:'O',lookupStatus:'SUCCESS',reason:version,nearby:[]});
+  f.setJudge(row=>row.address===addresses[0]?Promise.resolve(result(row,'old')):
+    new Promise(resolve=>{late=()=>resolve(result(row,'old'));}));
+  const run=(retry=false)=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',retry);
+  const original=run().catch(error=>{throw error;});
+  await new Promise(setImmediate);
+  f.coordinateChanged();
+  f.cancelNewAreaWork();
+  assert.equal(f.state.newAreaResults.length,0);
+  assert.equal(f.newAreaOutputSelection(),null);
+  await run(true);
+  assert.equal(f.state.newAreaResults.length,0);
+  f.setJudge(async row=>result(row,'fresh'));
+  await run();
+  const output=f.newAreaOutputSelection();
+  assert.deepEqual(Array.from(output.rows,row=>row.reason),['fresh','fresh']);
+  late();
+  await original;
+  assert.equal(output.current(),true);
+  f.coordinateChanged();
+  assert.equal(output.current(),false);
+  assert.equal(f.newAreaOutputSelection(),null);
+});
+
+test('version change while pricing rebuilds the draft, retaining logistics blank and duplicate positions',async()=>{
+  const f=fixture();f.setup([near]);f.startLogistics(logisticsReview);
+  const address='경기도 화성시 합성로 1';
+  f.node('#newAreaBatchInput').value=address+'\n\n'+address;
+  const calls=[];
+  f.setJudge(async row=>{calls.push(row.address);return f.judgeNewAreaPoint(row,near);});
+  let finishTariffs;
+  f.setCharterLoader(()=>new Promise(resolve=>{finishTariffs=resolve;}));
+  const run=()=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
+  const old=run();
+  await new Promise(setImmediate);
+  assert.equal(f.node('#newAreaProgressStage').textContent,'용차비 단가 확인 중');
+  f.generation('b'.repeat(64));
+  f.cancelNewAreaWork();
+  f.setCharterLoader(async()=>null);
+  await run();
+  const output=f.newAreaOutputSelection();
+  assert.deepEqual(Array.from(output.rows,row=>row.address),[address,'',address]);
+  assert.equal(output.rows[1].blankInput,true);
+  assert.deepEqual(calls,[address,address,address,address]);
+  finishTariffs(null);
+  await old;
+  assert.equal(output.current(),true);
+});
 
 test('approved production batch resolves only distinct address misses through the protected proxy',async()=>{
   const origin='https://freshon-admin-1.onrender.com', generation='a'.repeat(64);
@@ -736,4 +870,83 @@ test('official building envelopes require the current registered address and res
   assert.equal(locality.verifiedStoreBuildingBounds({...row,customerRegistryAddressHash:'b'.repeat(64)}),null);
   assert.equal(locality.verifiedStoreBuildingBounds({...row,postalEvidence:{addressHash:version,postalCode:'18480'}}),null);
   assert.equal(locality.verifiedStoreBuildingBounds({...row,address:'경기 화성시 동탄순환대로 879'}),null);
+});
+
+
+test('archived official building evidence accepts verified address aliases and rejects version or postal conflicts',()=>{
+  const payload=gunzipSync(fs.readFileSync(new URL('../public/opsmap/assets/new-area-localities-v1.json.gz',import.meta.url)));
+  const source=MapPeriodUi.prepareAreaLocalityEvidence(JSON.parse(payload));
+  const addressHash='a'.repeat(64);
+  const row={customerRegistryStatus:'ACTIVE',coordinateStatus:'MISSING',
+    currentAddressHash:addressHash,customerRegistryAddressHash:addressHash};
+  for(const [address,postal,lat] of [
+    ['부산 진구 당감서로 56','47145',35.165506],
+    ['전남광주 광산구 소촌로152번길 5','62383',35.159339]
+  ]){
+    const current={...row,address,postalEvidence:{addressHash,postalCode:postal}};
+    assert.equal(source.verifiedBuilding(current)?.lat,lat);
+    assert.equal(source.verifiedBuilding({...current,customerRegistryAddressHash:'b'.repeat(64)}),null);
+    assert.equal(source.verifiedBuilding({...current,postalEvidence:{addressHash,postalCode:'00000'}}),null);
+    assert.equal(source.verifiedBuilding({...current,coordinateStatus:'CONFIRMED'}),null);
+  }
+  const earlier='용인시 처인구 양지면 양지리 493, 102호';
+  const verified=source.verifiedQueryBuilding(earlier);
+  assert.equal(verified?.lat,37.231178);
+  assert.match(verified.officialRoad,/양지읍 남평로 33/u);
+  assert.equal(source.verifiedQueryBuilding('서울 마포구 신촌로 21'),null);
+
+  for(const address of [
+    '전남광주통합특별시 광산구 황룡동 1',
+    '대구 동구 입석동 930-37',
+    '전남광주통합특별시 목포시 하당로213번길 5',
+    '부산 동래구 충렬대로457번길 28',
+    '부산 동구 증산로 181-1'
+  ]){
+    const point=source.verifiedQueryBuilding(address);
+    assert.equal(point?.coordinateSource,'OFFICIAL_PUBLIC_BUILDING',address);
+    assert.ok(point.officialRoad&&point.officialLot,address);
+  }
+
+  const f=fixture();f.locality(source);
+  const row290=NewAreaRequests.parseAreaInput('경기 부천시 중동로279번길 24')[0];
+  const missed={status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'};
+  assert.equal(source.verifiedQueryBuilding(row290.address),null);
+  const evidence=f.preferVerifiedDecisionBuilding(row290,missed,true);
+  assert.equal(evidence.state,'CANDIDATE_REVIEW');
+  assert.equal(evidence.points.length,2);
+  assert.equal(evidence.point,undefined);
+  assert.equal(f.preferVerifiedDecisionBuilding(row290,missed,false),missed);
+  const blocked={...missed,state:'LOOKUP_BLOCKED'};
+  assert.equal(f.preferVerifiedDecisionBuilding(row290,blocked,true),blocked);
+});
+
+test('delivery exclusions distinguish address subnumbers from actual building and unit details',()=>{
+  const f=fixture();
+  f.setup([near]);
+  f.generation('a'.repeat(64));
+  const point={lat:near.lat,lng:near.lng};
+  const normal=[
+    '경기 남양주시 별내중앙로 36-31 1층 105호(별내동, 별내 백상열리츠오피스텔2차)',
+    '경기 남양주시 별내중앙로36 ‐ 31(별내동, 오피스텔)',
+    '부산 동래구 온천천로399번길29-3 (낙민동, 합성아파트)',
+    '전북 전주시 완산구 효자동1가 14-223번지 (합성아파트)',
+    '서울 관악구 봉천동 산 127-20 (합성아파트)',
+    '경기 남양주시 별내중앙로 36-31 (지번 별내동 824-15, 합성오피스텔)',
+    '경기 남양주시 별내중앙로 36-31 별도 출입구 (합성상가)'
+  ];
+  const excluded=[
+    '경기 수원시 장안구 서부로2126번길 24 (율전동), B동 101호',
+    '인천 계양구 봉오대로651번길 9 (힐스테이트자이계양), 202동 206호',
+    '서울 관악구 봉천동 223-16번지 (합성아파트) 101-1203',
+    '경기 남양주시 별내중앙로 36-31 (합성아파트 101/1203)',
+    '서울 관악구 봉천동 223-16번지 (합성아파트) 101동1203',
+    '경기 남양주시 별내중앙로 36-31 (합성오피스텔), B동 201호'
+  ];
+  for(const address of normal)assert.equal(f.judgeNewAreaPoint({address},point).decision,'O',address);
+  for(const address of excluded)assert.equal(f.judgeNewAreaPoint({address},point).reason,'아파트',address);
+  assert.equal(f.judgeNewAreaPoint({address:'S990001'},{...point,address:normal[0]}).decision,'O');
+  assert.equal(f.judgeNewAreaPoint({address:'S990001'},{...point,address:excluded[0]}).reason,'아파트');
+  f.startLogistics(logisticsReview);
+  for(const address of normal)assert.equal(f.judgeNewAreaPoint({address},point).logisticsOperationalExclusion,'',address);
+  for(const address of excluded)assert.equal(f.judgeNewAreaPoint({address},point).logisticsOperationalExclusion,'아파트',address);
 });
