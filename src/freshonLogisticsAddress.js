@@ -1,13 +1,14 @@
 import {externalCoordinateAddress} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {normalizeNumberedRoad} from './opsmapOfficialAddressLookup.js';
 
 const provinces = '서울(?:특별시|시)?|부산(?:광역시)?|대구(?:광역시)?|인천(?:광역시)?|광주(?:광역시)?|대전(?:광역시)?|울산(?:광역시)?|세종(?:특별자치시)?|경기(?:도)?|강원(?:특별자치도|도)?|충청[남북]도|충[남북]|전(?:라[남북]도|북특별자치도|[남북])|경상[남북]도|경[남북]|제주(?:특별자치도|도)?';
 const postalPrefix = new RegExp('^\\(?([0-9]{3}-?[0-9]{2})\\)?\\s*(?=(?:'+provinces+')\\s)');
-const building = /^([가-힣0-9·. ]+?(?:(?:대로|로)\d+(?:번|[가-하])?길|대로|로|길))\s*(지하\s*)?(\d+(?:-\d+)?)(.*)$/;
+const building = /^([가-힣0-9·. ]+?(?:대로|로|길))\s*(지하\s*)?(\d+(?:-\d+)?)(?=$|[층호\s,(\[])(.*)$/;
 const parcel = /^([가-힣0-9·. ]+?(?:동\d+가|동|리|가|읍|면))\s*(산\s*)?(\d+(?:-\d+)?)(.*)$/;
 
 export function prepareFreshonLogisticsAddress(address, postalCode, detailAddress) {
   const clean = typeof address==='string' ? address.normalize('NFKC').trim().replace(/[ \t]+/g,' ')
-    .replace(/(\d)\s*[-‐‑‒–—−]\s*(?=\d)/g,'$1-').replace(/(대로|로) (\d+(?:번|[가-하])?길)/g,'$1$2') : '';
+    .replace(/(\d)\s*[-‐‑‒–—−]\s*(?=\d)/g,'$1-') : '';
   const prefix = clean.match(postalPrefix);
   const supplied = String(postalCode??'').trim().replace(/^(\d{3})-(\d{2})$/,'$1$2');
   const embedded = prefix?.[1].replace('-','');
@@ -15,7 +16,7 @@ export function prepareFreshonLogisticsAddress(address, postalCode, detailAddres
   const postalConflict = Boolean(embedded && postcode!==embedded);
   const text = (prefix ? clean.slice(prefix[0].length) : clean)
     .replace(/^(세종특별자치시|[가-힣]+(?:도|시))\s*,\s*(?=[가-힣])/,'$1 ');
-  const road = text.match(building);
+  const road = normalizeNumberedRoad(text).match(building);
   const parts = road ?? text.match(parcel);
   if (!parts || /[\r\n\x00-\x08\x0b-\x1f]/.test(text)) return {addressKind:null,postcode,postalConflict,queries:[]};
   const [, street, qualifier='', number, tail] = parts;

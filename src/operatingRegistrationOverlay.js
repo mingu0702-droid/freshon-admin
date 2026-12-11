@@ -5,9 +5,12 @@ const fail=()=>{throw Object.assign(Error('NATIONAL_REGISTRY_OPERATING_OVERLAY_I
 
 export function buildOperatingRegistryOverlay({baseVersion,dispatchVersion,baseRows,rows,operatingCodes}) {
   if(!version(baseVersion)||!version(dispatchVersion)||!(operatingCodes instanceof Set)||!operatingCodes.size)fail();
-  const original=new Map(baseRows.map(row=>[row.customerCode,JSON.stringify(row)]));
+  const original=new Map();
+  for(const row of baseRows) {
+    if(operatingCodes.has(row.customerCode)) original.set(row.customerCode,row);
+  }
   return {schema:operatingRegistryOverlaySchema,baseVersion,dispatchVersion,
-    rows:rows.filter(row=>operatingCodes.has(row.customerCode)&&JSON.stringify(row)!==original.get(row.customerCode))};
+    rows:rows.filter(row=>operatingCodes.has(row.customerCode)&&JSON.stringify(row)!==JSON.stringify(original.get(row.customerCode)))};
 }
 
 export function materializeOperatingRegistryOverlay(overlay,baseRows,{baseVersion,dispatchVersion}={}) {

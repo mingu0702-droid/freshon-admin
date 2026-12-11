@@ -110,3 +110,22 @@ test('an approved Geoapify building is stored under its own provenance and exact
   assert.equal(state.ledger.revision,1);
   assert.equal(createFixedCoordinateResolver(state.ledger).get(customer.customerCode,addressHash).lat,building.lat);
 });
+
+test('ministry reservation persists across a worker restart and saving its result does not charge twice',async()=>{
+  const at=Date.parse('2026-12-08T13:00:00Z');
+  const addressHash='a'.repeat(64);
+  let state={version:'v1',ledger:{unchanged:true},checkpoint:{bindings:{S100:addressHash}}};
+  const store={async read(){return structuredClone(state);},async commit(value){
+    assert.equal(value.version,state.version);
+    assert.deepEqual(value.ledger,{unchanged:true});
+    state={...value,version:value.version+'x'};
+  }};
+  const request={provider:'juso',dailyLimit:Number.MAX_SAFE_INTEGER,credits:2,addressHash};
+  assert.equal(await createGeoapifyCheckpointQuota(store,{now:()=>at,source:'juso'}).reserve(request),true);
+  assert.equal(await createGeoapifyCheckpointQuota(store,{now:()=>at+1000,source:'juso'}).reserve(request),false);
+  const observation={checked:[{provider:'juso',status:'PROVIDER_TIMEOUT'}]};
+  await storeCoordinateReviewDecision(store,{customerCode:'S100',addressHash},observation,{
+    now:()=>at+1000,jusoAttemptsReserved:true,jusoAttempts:[{addressHash,credits:2,at:at+100}]});
+  assert.equal(state.checkpoint.juso.charges.length,2);
+  assert.equal(state.checkpoint.providerReviews.candidates.S100.jusoAttempts.length,1);
+});

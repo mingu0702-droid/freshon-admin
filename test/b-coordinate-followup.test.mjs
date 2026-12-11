@@ -67,3 +67,26 @@ test('FreshOn recovery keeps the building search separate from postal and detail
   assert.deepEqual(prepareFreshonLogisticsAddress('충북 합성시 합성로 1861층').queries,['충북 합성시 합성로 186']);
   assert.equal(prepareFreshonLogisticsAddress('08125서울 합성구 합성로 22','08126').postalConflict,true);
 });
+
+test('numbered branches of roads ending in 길 keep their building number',()=>{
+  const a=prepareFreshonLogisticsAddress('경기도 합성시 합성구 가상길123번길 81 (합성동)','18100','3층');
+  assert.deepEqual(a.queries,['경기도 합성시 합성구 가상길123번길 81']);
+  assert.equal(a.addressKind,'ROAD');
+  assert.deepEqual(
+    prepareFreshonLogisticsAddress('경기도 합성시 합성구 가상길24번길 31-3 (합성동)','18100').queries,
+    ['경기도 합성시 합성구 가상길24번길 31-3']);
+});
+
+test('road-name branches keep base, branch, basement and building suffix across all lookup paths',async()=>{
+  const {officialAddressKey}=await import('../src/opsmapOfficialAddressLookup.js');
+  const spaced='(181-00)경기도 합성시 가상길 123 번길 4 가길 지하 81 – 4 (합성동)';
+  const canonical='경기도 합성시 가상길123번길4가길 지하 81-4';
+  const result=prepareFreshonLogisticsAddress(spaced,'18100','301호');
+  assert.deepEqual(result.queries,[canonical]);
+  const raw='경기도 합성시 가상길 123 번길 4 가길 지하 81-4 (합성동)';
+  assert.equal(officialAddressKey(raw),officialAddressKey(canonical));
+  assert.equal(prepareRecoveryCoordinateAddress(raw).query,canonical);
+  assert.equal(prepareRecoveryCoordinateAddress(raw).addressHash,coordinateAddressHash(raw));
+  assert.equal(prepareFreshonLogisticsAddress('경기도 합성시 가상길123번길', '18100').queries.length,0);
+  assert.deepEqual(prepareFreshonLogisticsAddress('경기도 합성시 가상동 704-3번지','18100').queries,['경기도 합성시 가상동 704-3']);
+});

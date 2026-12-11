@@ -100,6 +100,22 @@ test('boots all three centers once, protects imported points and manually pinned
   t.diagnostic('3 isolated executions: '+(performance.now()-started).toFixed(2)+' ms, '+
     (increment.peakRss/1024**2).toFixed(2)+' MiB peak process RSS, '+increment.providerCalls+' upstream APIs');
 
+  const scopeA='b'.repeat(64), scopeB='c'.repeat(64);
+  let publishedScope=scopeA, reportScope=scopeA, operatingReads=0;
+  const scopedRun=()=>runPublishedCoordinateRecovery({state,history,wms,catalog,baselineVersion:sha,readBaselinePoints,
+    evidenceVersion:sha,now:()=>at,national:{read:()=>({rows,ref:{version:syncDigest(rows),dispatchVersion:publishedScope}})},
+    readOperating(){operatingReads++;return {complete:true,verifiedScopes:270,endDate:date,
+      version:reportScope,rows:[['S1',date],['S2',date],['S3',date],['S4',date],['S5',date]]};}});
+  await scopedRun();
+  assert.equal(operatingReads,1);
+  const prior=snapshot;
+  publishedScope=scopeB;
+  await assert.rejects(scopedRun(),/COORDINATE_OPERATING_SCOPE_UNVERIFIED/);
+  assert.equal(snapshot,prior);
+  reportScope=scopeB;
+  await scopedRun();
+  assert.equal(operatingReads,3);
+  assert.equal(snapshot.checkpoint.archive.operating.version,scopeB);
 });
 
 test('only the collector can write its encrypted checkpoint, readback uses CAS and primary is read-only',async()=>{
@@ -233,4 +249,32 @@ test('an exact private catalog filters misses before the 750-entry seed and late
   assert.equal(next.providerCalls,0);
   t.diagnostic('750-entry bootstrap + 50-entry follow-up '+(performance.now()-started).toFixed(2)+' ms, '+
     (next.peakRss/1024**2).toFixed(2)+' MiB process RSS');
+});
+
+test('139 covered addresses do not enter the coordinate lookup queue on rerun',async()=>{
+  const known=Array.from({length:139},(_,index)=>body('S'+(index+1),'osan',address+' '+(index+1)));
+  const missing=body('S140','osan',address+' 140');
+  const rows=[...known,missing];
+  const baseline=Object.fromEntries(known.map(row=>[row.customerCode,[row.addressHash,false,37.1,127]]));
+  const allowed=new Set([missing.basicAddress]);
+  const catalog={async resolveMany(addresses){
+    for(const value of addresses) assert.ok(allowed.has(value));
+    return {resolve:()=>null};
+  }};
+  let snapshot={version:null,ledger:empty,checkpoint:null};
+  const parameters={catalog,baselineVersion:sha,readBaselinePoints:()=>baseline,
+    national:{read:()=>({ref:{version:sha},rows})},wms:{coordinateEvidenceVersion:()=>null},
+    state:{read:()=>snapshot,commit({ledger,checkpoint}){snapshot={version:'saved',ledger,checkpoint};}},
+    history:{async scanCoordinateHistory(visit){
+      visit({date:'2026-11-01',centerKey:'osan',source:'freshon_orders',
+        rows:rows.map(({customerCode})=>({customerCode,evidence:'order_confirmed'}))});
+      return {version:sha};
+    },async readDay(){return [];},async readCoordinateScope(){return {outcome:{state:'NO_ACCEPTED_EVIDENCE'}};}},
+    evidenceVersion:sha,now:()=>at};
+  const first=await runPublishedCoordinateRecovery(parameters);
+  allowed.clear();
+  const replay=await runPublishedCoordinateRecovery(parameters);
+  assert.equal(first.result.unresolved,1);
+  assert.equal(replay.result.unresolved,1);
+  assert.equal(first.providerCalls+replay.providerCalls,0);
 });

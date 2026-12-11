@@ -254,8 +254,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
         return onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
           previousReview:previousReview(item),priorJuso:priorGeoFollowup(item)});
       }));
-      await afterProviderGroup?.();
-      if(results.includes(false))break;
+      const stopped=results.includes(false);
+      await afterProviderGroup?.({hasNext:!stopped&&start+providerConcurrency<batch.length});
+      if(stopped)break;
     }
   }
   return metrics;

@@ -2,6 +2,7 @@ import {prepareFreshonLogisticsAddress} from '../src/freshonLogisticsAddress.js'
 import {officialAddressKey} from '../src/opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 import {fileURLToPath} from 'node:url';
+import {randomUUID} from 'node:crypto';
 import {createStageCoordinateRecoveryStore} from '../src/stageCoordinateRecoveryStore.js';
 import {openApprovedCoordinateCatalog,runPublishedCoordinateRecovery} from '../src/stageCoordinateRecovery.js';
 import {prepareRecoveryCoordinateAddress} from '../src/coordinateLookupOutcome.js';
@@ -61,7 +62,8 @@ async function main(){
   const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
   const providerApproved=env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED==='1';
   let geoapifyCalls=0;
-  const geoapify=providerApproved?createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state),
+  const geoapifyExecution={id:randomUUID(),until:started+420_000};
+  const geoapify=providerApproved?createGeoapifyCoordinateReview({env,quota:createGeoapifyCheckpointQuota(config.state,{execution:geoapifyExecution}),
     fetchImpl(...args){
       geoapifyCalls++;
       return fetch(...args);
@@ -79,11 +81,15 @@ async function main(){
   }
   const jusoReviewMemo=new Map();
   const attemptsByCode=new Map();
-  const juso=await createJusoCoordinateReview({env,allowRequest({addressHash}){
+  const juso=await createJusoCoordinateReview({env,async allowRequest(request){
+    const {addressHash}=request;
     const at=Date.now();
     if(at-(lastJuso.get(addressHash)??-Infinity)<geoapifyAddressRetryMs)return false;
-    lastJuso.set(addressHash,at);
-    return true;
+    // The address reservation survives a shutdown between the provider call and the result save.
+    beginProviderResultFlush();
+    const allowed=await measure('quota',()=>ministryQuota.reserve(request));
+    if(allowed)lastJuso.set(addressHash,at);
+    return allowed;
   },quota:{...ministryQuota,
     reserve:request=>measure('quota',()=>ministryQuota.reserve(request))},
     fetchImpl(url,options){
@@ -95,17 +101,26 @@ async function main(){
   const providerBatchSize=fullRecovery?250:juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
   const providerStartDeadline=started+(providerBatchSize>5?380_000:50_000);
   const providerConcurrency=fullRecovery?(env.OPSMAP_COORDINATE_WORKER_RETRY==='1'?2:4):1;
-  let pendingResults=[];
+  let pendingResults=[], resultFlushes=[];
   function saveReview(customer,result,approvals){
     const save=()=>measure('resultStore',()=>storeCoordinateReviewDecision(config.state,customer,result,approvals));
     if(!fullRecovery)return save();
     pendingResults.push(save);
     return {status:'PENDING_BATCH_WRITE'};
   }
-  async function flushProviderResults(){
+  function beginProviderResultFlush(){
+    if(!pendingResults.length)return;
     const pending=pendingResults;
     pendingResults=[];
-    return Promise.all(pending.map(save=>save().catch(()=>({status:'PROVIDER_UNAVAILABLE'}))));
+    // Register result mutations before the next reservation joins the same store batch.
+    resultFlushes.push(Promise.all(pending.map(save=>save().catch(()=>({status:'PROVIDER_UNAVAILABLE'})))));
+  }
+  async function flushProviderResults({hasNext}){
+    // Keep at most one completed group pending if the next group can combine its writes.
+    if(!hasNext||pendingResults.length>providerConcurrency)beginProviderResultFlush();
+    const flushed=resultFlushes;
+    resultFlushes=[];
+    return (await Promise.all(flushed)).flat();
   }
   const providerReviewed={first:0,retry:0};
   let setupMs=null, deadlineReached=false;
@@ -198,7 +213,8 @@ async function main(){
     return saveReview({customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
-      jusoAttempts:attemptsByCode.get(customer.customerCode),rebindCurrentAddress:fullRecovery,
+      jusoAttempts:attemptsByCode.get(customer.customerCode),jusoAttemptsReserved:fullRecovery,
+      rebindCurrentAddress:fullRecovery,
       publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1',
       publishGeoapify:!!geoapify&&env.OPSMAP_GEOAPIFY_COORDINATE_PUBLISH_APPROVED==='1'&&
         env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
