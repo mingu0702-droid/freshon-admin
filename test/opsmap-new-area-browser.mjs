@@ -109,6 +109,15 @@ try{
     document.querySelector('#judgeNewAreaBatch').click();
   });
   await page.waitForFunction(()=>window.finishOldBatch&&document.querySelector('#newAreaBatchProgress').value===2);
+  await page.locator('#closeBatch').click();
+  await page.waitForFunction(()=>!document.querySelector('#mapBatchDialog').open);
+  await page.locator('#sourceBatch').click();
+  assert.equal(await page.locator('#cancelNewAreaBatch').isEnabled(),true);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>!document.querySelector('#mapBatchDialog').open);
+  await page.locator('#sourceBatch').click();
+  assert.equal(await page.locator('#cancelNewAreaBatch').isEnabled(),true);
+  assert.equal(await page.locator('#newAreaBatchProgress').evaluate(progress=>progress.value),2);
   assert.equal(await page.locator('[data-judged]').count(),0);
   assert.equal(await page.evaluate(()=>MapUiLocalBridge.state.newAreaResults.length),0);
   assert.equal(await page.locator('#exportNewAreaExcel').isDisabled(),true);

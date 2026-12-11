@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {gunzipSync} from 'node:zlib';
 import express from 'express';
-import {createMapStartupReader,mountMapStartup} from '../src/opsmapMapStartup.js';
+import {createMapStartupReader,mountMapStartup,scheduledPublicationFailed} from '../src/opsmapMapStartup.js';
 
 const checkedAt='2026-11-25T01:00:00Z';
 const sha=value=>createHash('sha256').update(value).digest('hex');
@@ -193,7 +193,10 @@ test('operating startup uses the verified 90-day scope with a distinct transfer 
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(preparations,1);
   reportUnavailable=true;
-  assert.equal(await scoped(true),map);
+  const retained=await scoped(true);
+  assert.equal(retained.retained,true);
+  assert.equal(retained.version,map.version);
+  assert.equal(retained.compressed,map.compressed);
   const cold=reader({snapshot:()=>snapshots,registry:()=>({ref:{version,count:rows.length,checkedAt},rows}),
     fixed:()=>{throw Error('must not materialize the full registry');},readOperating:()=>({...report,complete:false,verifiedScopes:269})});
   assert.equal(await cold(true),null);
@@ -259,4 +262,45 @@ test('the compact index shares the operating read, omits retired and out-of-scop
     assert.equal(await read.searchIndex(),index);
     assert.ok(index.compressed.length<1000);
   }finally{release(null);await main;}
+});
+
+test('retained startup and known versions expose collection failure without replacing the last verified map',async t=>{
+  const app=express();
+  const rows=[registryRow(0)];
+  const operating={ok:true,complete:true,verifiedScopes:270,version:sha('ops'),
+    startDate:'2026-08-10',endDate:'2026-11-07',expectedEndDate:'2026-11-07',
+    rows:[[customerCode(0),'2026-11-07']]};
+  let available=true;
+  const read=reader({snapshot:()=>base,registry:()=>({ref:{version,count:1,checkedAt},rows}),
+    fixed:()=>({ok:true,meta:fixedMeta(1),data:[fixedRow(0)],transferVersion:sha('fixed-export')}),
+    readOperating:()=>{if(!available)throw Error('UNAVAILABLE');return operating;}});
+  let successAt='2026-11-07T22:00:00Z';
+  let failureAt=null;
+  const requireStaff=(req,res,next)=>req.get('X-Test-Staff')==='1'?next():res.sendStatus(401);
+  mountMapStartup(app,{requireStaff,read,scheduledFailed:()=>scheduledPublicationFailed(successAt,failureAt)});
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  await new Promise(resolve=>server.once('listening',resolve));
+  const url='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/map-startup';
+  const headers={'X-Test-Staff':'1','X-Opsmap-Operating-Startup':'1'};
+  const first=await fetch(url,{headers});
+  const firstBody=await first.json();
+  const known=first.headers.get('X-Opsmap-Startup-Version');
+  assert.equal(first.headers.get('X-Opsmap-Startup-Retained'),null);
+  assert.equal(firstBody.data.operating.endDate,'2026-11-07');
+  available=false;failureAt='2026-11-08T22:00:00Z';
+  const saved=await fetch(url,{headers});
+  assert.equal(saved.headers.get('X-Opsmap-Startup-Retained'),'1');
+  assert.equal(saved.headers.get('X-Opsmap-Scheduled-Failed'),'1');
+  assert.deepEqual(await saved.json(),firstBody);
+  const same=await fetch(url,{headers:{...headers,'X-Opsmap-Known-Startup':known}});
+  assert.equal((await same.json()).notModified,true);
+  assert.equal(same.headers.get('X-Opsmap-Startup-Retained'),'1');
+  assert.equal(same.headers.get('X-Opsmap-Scheduled-Failed'),'1');
+  assert.equal((await fetch(url)).status,401);
+  successAt='2026-11-08T23:00:00Z';available=true;
+  const restored=await fetch(url,{headers:{...headers,'X-Opsmap-Known-Startup':known}});
+  assert.equal(restored.headers.get('X-Opsmap-Startup-Retained'),null);
+  assert.equal(restored.headers.get('X-Opsmap-Scheduled-Failed'),null);
+  assert.equal((await restored.json()).notModified,true);
 });

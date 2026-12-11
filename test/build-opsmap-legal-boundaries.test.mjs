@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {buildLegalBoundaryRelease} from '../scripts/build-opsmap-legal-boundaries.mjs';
 
@@ -20,7 +21,10 @@ test('joins eight-digit geometric code to the verified exact legal code, preserv
   assert.equal(manifest.kind,'LEGAL_EMD');
   assert.equal(manifest.sourceSha256,proof.sourceSha256);
   assert.deepEqual(manifest.shards.map(s=>s.file),['emd-11680-1.json','emd-41370-1.json']);
-  const [dong]=JSON.parse(a.files.get('emd-11680-1.json')).rows;
+  const hashEntries=[...a.files].map(([file,body])=>[file,createHash('sha256').update(body).digest('hex')]);
+  assert.equal(manifest.release,createHash('sha256').update(JSON.stringify(hashEntries)).digest('hex'));
+  assert.notEqual(manifest.release,build([{...feature,geometry:{type:'Polygon',coordinates:[ring]}}]).release);
+  const [dong]=JSON.parse(a.files.get(manifest.shards[0].file)).rows;
   assert.deepEqual(dong,{code:'1168010600',box:[127,37,127.025,37.01],rings:[ring,inner,island]});
 });
 
@@ -44,5 +48,6 @@ test('rejects unclosed, projected, degenerate, or oversize geometry without drop
 
 test('accepts the new official Jeonnam-Gwangju legal province prefix',()=>{
   const feature12={...feature,properties:{EMD_CD:'1211010100'}};
-  assert.deepEqual([...build([feature12],{codes:['1211010100']}).files.keys()],['emd-12110-1.json']);
+  const [name]=build([feature12],{codes:['1211010100']}).files.keys();
+  assert.match(name,/^emd-12110-1\.json$/);
 });

@@ -38,7 +38,7 @@
   let allVehiclesSelected = false;
   let generalAllStores = true;
   let generalMap = true;
-  let recentOperationsState = 'loading', recentOperationsReport = null;
+  let recentOperationsState = 'loading', recentOperationsReport = null, recentOperationsReadFailed = false;
   let recentOperationsFlight = null, recentOperationsNextRead = 0, recentOperationsSelection = null;
   let recentOperationsSearchCode = '';
   const emptyFranchisePins=[];
@@ -60,7 +60,7 @@
     closeFranchiseView({restore:false});franchiseLayer?.reset();
     showNetworkPlus=false;networkPlusPreviousView=networkPlusCache=null;
     recentOperationsState='loading';recentOperationsSearchCode='';
-    recentOperationsReport=recentOperationsFlight=recentOperationsSelection=null;recentOperationsNextRead=0;
+    recentOperationsReport=recentOperationsFlight=recentOperationsSelection=null;recentOperationsNextRead=0;recentOperationsReadFailed=false;
     newAreaLocalityLoad?.controller.abort();newAreaLocalityLoad=newAreaLocality=null;
     syncRecentOperationsUi();
     liveAddressLocations?.clear();
@@ -519,6 +519,7 @@
       if(!recentOperationsReport)return recentOperationsState==='loading'?'야간 확정배차 확인 중':'야간 확정배차 확인 필요';
       const {startDate,endDate}=recentOperationsReport;
       const date='배차 기준 기간 '+startDate.replaceAll('-','.')+' ~ '+endDate.replaceAll('-','.');
+      if(recentOperationsReadFailed)return date+' · 배차 갱신 실패 · 마지막 정상 게시본 표시 중';
       return recentOperationsState==='stale'||recentOperationsReport.staleWindow||!recentOperationsReport.complete
         ?date+' · 최신 야간 확정배차 확인 필요':date;
     }
@@ -575,18 +576,20 @@
           const next=dispatchOnly?window.MapRecentOperations.readNightDispatchOperations(value):
             window.MapRecentOperations.readRecentOperations(value);
           if(dispatchOnly&&previous?.complete&&(!next.complete||next.endDate<previous.endDate)){
+            recentOperationsReadFailed=false;
             recentOperationsState='stale';
             recentOperationsNextRead=Date.now()+60_000;
             return;
           }
           recentOperationsReport=next;
         }
-        recentOperationsState = 'ready';
+        recentOperationsReadFailed=false;recentOperationsState = 'ready';
         recentOperationsNextRead = Date.now() + (dispatchOnly?60000:300000);
       })
       .catch(error => {
         if (recentOperationsFlight !== flight) return;
         if (error?.status === 401 || error?.status === 403) recentOperationsReport = null;
+        recentOperationsReadFailed=Boolean(recentOperationsReport);
         recentOperationsState = recentOperationsReport ? 'stale' : 'error';
         recentOperationsNextRead = Date.now() + Math.max(60000, error?.retryAfterMs || 0);
       })
@@ -806,19 +809,26 @@
       const known=primaryStartupVersion;
       const dateWasReady=dateReady;
       try{
-        let version;
+        let version, retained=false, failedPublication=false;
         const scopedRequest=primaryStartup;
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
           headers:{...(known&&{'X-Opsmap-Known-Startup':known}),...(scopedRequest&&{'X-Opsmap-Operating-Startup':'1'})},
-          onHeaders:headers=>{version=headers.get('X-Opsmap-Startup-Version');},
+          onHeaders:headers=>{
+            version=headers.get('X-Opsmap-Startup-Version');
+            retained=headers.get('X-Opsmap-Startup-Retained')==='1';
+            failedPublication=headers.get('X-Opsmap-Scheduled-Failed')==='1';
+          },
           prefetch:!known&&!full?window.MapStaffEntry?.takeInitialSnapshot:undefined
         });
         if(!current())return {ok:false,skipped:true};
         if(!reply.ok||!/^[a-f0-9]{64}$/.test(version||''))throw Error('OPSMAP_STARTUP_VERSION');
         if(reply.notModified){
           if(!known||version!==known)throw Error('OPSMAP_STARTUP_VERSION');
-          if(dateWasReady)return {ok:true,changed:false};
+          if(dateWasReady){
+            window.MapDataSync?.setRefreshFailed?.(retained,failedPublication);
+            return {ok:true,changed:false};
+          }
         }else{
           const {snapshot,registry,fixed,operating}=reply.data||{};
           const scope=reply.meta?.scope;
@@ -846,6 +856,7 @@
             ?{scope,dispatchVersion:report?.version,version:registry.version,generation:snapshot.meta.sourceGeneration,codes:new Set(registry.rows.map(row=>row.customerCode))}:null;
           if(report){
             recentOperationsReport=report;
+            if(!retained)recentOperationsReadFailed=false;
             recentOperationsState='ready';
             recentOperationsNextRead=Date.now()+60000;
           }else if(primaryStartup&&!recentOperationsReport)refreshRecentOperations();
@@ -878,6 +889,7 @@
         dateReady=true;initialNameIndex=null;
         setPeriodViewState(allStores.length?'ready':'empty');
         window.MapDataSync?.setChecking?.(false);
+        window.MapDataSync?.setRefreshFailed?.(retained,failedPublication);
         performance.mark('opsmap-verified-startup');
         window.dispatchEvent(new Event('map-fixed-master-ready'));
         window.dispatchEvent(new CustomEvent('map-customer-registry-updated',{detail:{
@@ -891,6 +903,7 @@
         return {ok:true,changed:!reply.notModified};
       }catch(error){
         if(!current()||isSilentRequestError(error))return {ok:false,skipped:true};
+        if(dateWasReady&&![401,403].includes(error.status))window.MapDataSync?.setRefreshFailed?.(true);
         if(!dateWasReady){
           if(primaryStartup){
             setPeriodViewState('not-ready');
@@ -3023,6 +3036,8 @@
   function clearActualRoute() {
     $('#map')?.removeAttribute('data-actual-route-audit');
     if(!actualRouteLayer)return;
+    for(const [line,onClick] of actualRouteLayer.listeners)kakao.maps.event.removeListener(line,'click',onClick);
+    for(const badge of actualRouteLayer.badges)badge.onclick=null;
     actualRouteLayer.items.forEach(item=>item.setMap(null));
     actualRouteLayer.info?.close();
     actualRouteLayer=null;
@@ -3061,7 +3076,7 @@
     if(points.length<2)return;
     const path=points.map(({row})=>new kakao.maps.LatLng(row.lat,row.lng));
     const info=new kakao.maps.InfoWindow({removable:true,zIndex:20});
-    const items=[];
+    const items=[],listeners=[],badges=[];
     const open=(indices,position)=>{
       info.setContent('<div style="padding:8px;font-size:12px"><b>실제 완료 시각 순 직선 동선</b>'+indices.map(index=>{
         const {row,at}=points[index];
@@ -3071,7 +3086,9 @@
     };
     for(let i=1;i<path.length;i++){
       const line=new kakao.maps.Polyline({map:state.map,path:[path[i-1],path[i]],strokeWeight:5,strokeColor:'#087985',strokeOpacity:.9,strokeStyle:'solid',zIndex:3});
-      kakao.maps.event.addListener(line,'click',event=>open([i-1,i],event?.latLng||path[i]));
+      const onClick=event=>open([i-1,i],event?.latLng||path[i]);
+      kakao.maps.event.addListener(line,'click',onClick);
+      listeners.push([line,onClick]);
       items.push(line);
     }
     for(const index of [0,path.length-1]){
@@ -3079,9 +3096,10 @@
       badge.type='button';badge.textContent=index?'종료':'시작';
       badge.style.cssText='border:1px solid #fff;border-radius:5px;background:'+(index?'#9f1239':'#06626d')+';color:#fff;padding:3px 6px';
       badge.onclick=()=>open([index],path[index]);
+      badges.push(badge);
       items.push(new kakao.maps.CustomOverlay({map:state.map,position:path[index],content:badge,yAnchor:1.8,zIndex:9,clickable:true}));
     }
-    actualRouteLayer={key,items,info};
+    actualRouteLayer={key,items,info,listeners,badges};
     auditActualRoute(points,items.slice(0,-2),items.slice(-2));
   }
 
@@ -3619,7 +3637,6 @@
   }
 
   function activateSheet(tab = sheetTab) {
-    if (sheetTab === 'new' && tab !== 'new') cancelNewAreaWork();
     sheetTab = tab;
     if($('#approvedSiteHeader'))return;
     if (tab === "detail") tab = state.mode === "BASE_60D" ? "stores" : "runs";
@@ -5022,7 +5039,8 @@
         input.value+=(input.value&&!input.value.endsWith('\n')?'\n':'')+cell(row.address)+'\t'+cell(row.customerName);
         input.dispatchEvent(new Event('input',{bubbles:true}));
       }
-      newAreaSelectedPoints.set(row.address,{address:row.address,lat:row.lat,lng:row.lng,coordinateSource:row.coordinateSource});
+      newAreaSelectedPoints.set(row.address,{address:row.address,lat:row.lat,lng:row.lng,
+        coordinateSource:row.coordinateSource,sourceVersion:newAreaSourceVersion()});
       const open=$('#sourceBatch');
       if(open)open.click();else {const tool=$('#newAreaBatchTool');tool.hidden=false;tool.open=true;}
     };
@@ -5554,7 +5572,8 @@
     const explicitDongHo = /(^|[^\dA-Za-z가-힣])(?:[A-Za-z]|\d{1,4})\s*동\s*\d{1,4}\s*호(?=$|[^\d가-힣])/;
     const attachedDongHo = /(^|[^\dA-Za-z가-힣])(?:[A-Za-z]|\d{1,4})\s*동\s*\d{2,4}(?=$|[^\d가-힣])/;
     const hyphenDongHo = /(^|[^\d])\d{1,4}\s*[-\/]\s*\d{2,4}(?=$|[^\d가-힣])/;
-    if ((hyphenDongHo.test(value) || explicitDongHo.test(value) || attachedDongHo.test(value)) && apartment.test(value)) return "아파트";
+    if (apartment.test(value) && (explicitDongHo.test(value) || attachedDongHo.test(value) ||
+        hyphenDongHo.test(Phase2bUi.withoutHyphenatedAddressNumbers(value)))) return "아파트";
     if (commercial.test(value)) return "";
     return (explicitDongHo.test(value) || attachedDongHo.test(value)) ? "아파트" : "";
   }
@@ -5582,8 +5601,14 @@
     return /(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주|(?:로|길|동|읍|면)\s*\d|\d{1,4}[-번길로동읍면가])/i.test(text);
   }
 
+  function administrativeReference(point) {
+    return Boolean(point?.administrativeArea ||
+      (point?.coordinateAccuracy||point?.raw?.coordinateAccuracy)==='ADMINISTRATIVE_REFERENCE' ||
+      /^(?:SGIS|KAKAO)_ADMINISTRATIVE_REFERENCE$/.test(point?.coordinateSource||point?.raw?.coordinateSource||''));
+  }
+
   function newAreaCoordinate(row, {fixedOnly=false}={}) {
-    if (!row) return null;
+    if (!row||administrativeReference(row)) return null;
     const point = {...row};
     if (/^[A-Z]\d+$/.test(point.customerCode||'')) window.MapManualPins?.apply(point);
     applyUnifiedSearchCoordinateGuard(point);
@@ -5850,15 +5875,38 @@
       const point=newAreaLocality.verifiedQueryBuilding(query);
       if(point)points.set(point.lat+','+point.lng,point);
     }
-    if(!points.size&&logistics&&['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(evidence.status)){
+    const outsideLocalIndex=evidence?.status==='ADDRESS_NOT_MATCHED'&&evidence.state==='SOURCE_NOT_COVERED';
+    if(!points.size&&logistics&&(outsideLocalIndex||['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(evidence?.status))){
       const options=queries.map(query=>newAreaLocality.verifiedQueryBuildingOptions(query)).filter(Boolean);
-      if(options.length===1||options.length>1&&options.every(option=>JSON.stringify(option)===JSON.stringify(options[0])))
-        return {...evidence,logisticsBuildingOptions:options[0]};
+      if(options.length&&options.every(option=>JSON.stringify(option)===JSON.stringify(options[0]))){
+        const building=options[0];
+        return {...evidence,...(outsideLocalIndex&&{status:'OFFICIAL_ADDRESS_AMBIGUOUS',state:'CANDIDATE_REVIEW',
+          points:building.points.map(point=>({...point,address:building.road}))}),logisticsBuildingOptions:building};
+      }
     }
     if(points.size!==1)return evidence;
     const point=points.values().next().value;
     if(official&&(!point.officialLot||point.lat!==evidence.point.lat||point.lng!==evidence.point.lng))return evidence;
     return {...evidence,status:'OFFICIAL',state:'OFFICIAL_VERIFIED',point};
+  }
+
+  function logisticsRegistrationChunks(items,queriesFor) {
+    const chunks=[], encoder=new TextEncoder();
+    // The protected endpoint accepts up to 100 groups and a 128 KiB JSON body.
+    let entries=[], bytes=encoder.encode('{"groups":[]}').length;
+    for(const item of items){
+      const queries=queriesFor(item);
+      const needed=encoder.encode(JSON.stringify(queries)).length+1;
+      if(entries.length===100||entries.length&&bytes+needed>120*1024){
+        chunks.push(entries);
+        entries=[];
+        bytes=encoder.encode('{"groups":[]}').length;
+      }
+      entries.push({item,queries});
+      bytes+=needed;
+    }
+    if(entries.length)chunks.push(entries);
+    return chunks;
   }
 
   function areaProviderInput(row,evidence) {
@@ -5879,16 +5927,10 @@
       place:usePlace?(aliases[0]||address):null};
   }
 
-  function preloadAreaAddresses(inputs,signal,requestId,record) {
-    const plans=new Map();
-    const key=input=>JSON.stringify(areaProviderPlan(input));
-    for(const input of inputs){
-      const plan=areaProviderPlan(input);
-      if(plan.addresses.length||plan.place)plans.set(key(input),plan);
-    }
+  function areaAddressChunks(plans) {
     const batches=[];
     let chunk=[];
-    for(const plan of plans.values()){
+    for(const plan of plans){
       if(chunk.length===12||new TextEncoder().encode(JSON.stringify({areaBatch:[...chunk,plan]})).length>3800){
         batches.push(chunk);
         chunk=[];
@@ -5896,43 +5938,121 @@
       chunk.push(plan);
     }
     if(chunk.length)batches.push(chunk);
-    const replies=new Map();
-    // Resolve only rows that lacked locally verified address evidence. The server
-    // owns provider pacing and retains results for this HTTP request only.
-    const completion=(async()=>{
-      for(const [i,areaBatch] of batches.entries()){
+    return batches;
+  }
+
+  function areaAddressTransport(signal,requestId,record,enabled=()=>true) {
+    let sequence=0, stopped=null;
+    return async function read(plans,deliver) {
+      for(const chunk of areaAddressChunks(plans)){
+        if(signal.aborted||!enabled())stopped??={error:'STAGE_ADDRESS_CANCELLED'};
+        if(stopped){
+          for(const plan of chunk)deliver(plan,stopped);
+          continue;
+        }
         const start=performance.now();
-        let result,error;
+        let result;
         try{
           result=await fetchJson('/api/map-phase2b/private/address-lookup',{
-            channel:'new-area-provider:'+requestId+':'+i,method:'POST',signal,timeout:25000,
-            headers:{'Content-Type':'application/json'},body:JSON.stringify({areaBatch})
+            channel:'new-area-provider:'+requestId+':'+sequence++,method:'POST',signal,timeout:25000,
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({areaBatch:chunk})
           });
-          if(result?.ok!==true||!Array.isArray(result.rows)||result.rows.length!==areaBatch.length)
+          if(result?.ok!==true||!Array.isArray(result.rows)||result.rows.length!==chunk.length)
             throw Object.assign(Error('GEOCODER_FAILED'),{code:'GEOCODER_FAILED'});
-        }catch(cause){error=cause;}
-        record(performance.now()-start,result?.requests??0);
-        areaBatch.forEach((plan,j)=>replies.set(JSON.stringify(plan),error?{error:error.code||'GEOCODER_FAILED',status:error.status}:result.rows[j]));
-        if(error){
-          for(const pending of batches.slice(i+1).flat())replies.set(JSON.stringify(pending),{error:error.code||'GEOCODER_FAILED',status:error.status});
+        }catch(error){
+          stopped={error:error.code||'GEOCODER_FAILED',status:error.status,providerHttp:error.providerHttp};
         }
-        if(signal.aborted||error)break;
+        record(performance.now()-start,result?.requests??0);
+        chunk.forEach((plan,index)=>deliver(plan,stopped??result.rows[index]));
+        if(!stopped)stopped=result.rows.find(row=>row?.error&&(
+          [401,403,429].includes(row.status)||[401,403,429].includes(row.providerHttp)||
+          NewAreaRequests.stopsExternal({code:row.error})||row.error==='GEOCODE_RETRY_COOLDOWN'))??null;
       }
-    })();
+    };
+  }
+
+  function areaProviderResult(result) {
+    if(!result)return null;
+    if(result.error)throw Object.assign(Error(result.error),{code:result.error,status:result.status,providerHttp:result.providerHttp});
+    if(result.data?.status==='ZERO_RESULT'){
+      const failures={MULTIPLE_CANDIDATES:'GEOCODER_MULTIPLE_CANDIDATES',TRUNCATED:'GEOCODER_RESULT_TRUNCATED',
+        ADDRESS_OR_COORDINATE_MISMATCH:'GEOCODER_ADDRESS_MISMATCH',INVALID_RESPONSE:'GEOCODER_INVALID_RESPONSE'};
+      const code=failures[result.data.resolution?.kind];
+      if(code)throw Object.assign(Error(code),{code,status:200});
+      return null;
+    }
+    return interactiveProviderPoint({rows:result.data?.documents,resolution:result.data?.resolution},result.mode==='address');
+  }
+
+  function preloadAreaAddresses(inputs,signal,requestId,record) {
+    const plans=new Map();
+    const key=input=>JSON.stringify(areaProviderPlan(input));
+    for(const input of inputs){
+      const plan=areaProviderPlan(input);
+      if(plan.addresses.length||plan.place)plans.set(key(input),plan);
+    }
+    const replies=new Map();
+    const read=areaAddressTransport(signal,requestId,record);
+    const completion=read(plans.values(),(plan,result)=>replies.set(JSON.stringify(plan),result));
     return async(address,queries)=>{
       await completion;
       if(signal.aborted)throw signal.reason;
-      const result=replies.get(key({address,queries}));
-      if(!result)return null;
-      if(result.error)throw Object.assign(Error(result.error),{code:result.error,status:result.status,providerHttp:result.providerHttp});
-      if(result.data?.status==='ZERO_RESULT'){
-        const failures={MULTIPLE_CANDIDATES:'GEOCODER_MULTIPLE_CANDIDATES',TRUNCATED:'GEOCODER_RESULT_TRUNCATED',
-          ADDRESS_OR_COORDINATE_MISMATCH:'GEOCODER_ADDRESS_MISMATCH',INVALID_RESPONSE:'GEOCODER_INVALID_RESPONSE'};
-        const code=failures[result.data.resolution?.kind];
-        if(code)throw Object.assign(Error(code),{code,status:200});
-        return null;
+      return areaProviderResult(replies.get(key({address,queries})));
+    };
+  }
+
+  function preloadLogisticsAddresses(inputs,signal,requestId,record,enabled) {
+    const key=input=>JSON.stringify(areaProviderPlan(input));
+    const pending=new Map(), replies=new Map();
+    const read=areaAddressTransport(signal,requestId,record,enabled);
+    for(const input of inputs){
+      const plan=areaProviderPlan(input), id=key(input);
+      if(pending.has(id))continue;
+      let resolve;
+      const promise=new Promise(done=>{resolve=done;});
+      const remaining=plan.addresses.map(address=>({addresses:[address],place:null}));
+      if(plan.place)remaining.push({addresses:[],place:plan.place});
+      pending.set(id,{remaining,promise,resolve});
+    }
+    // Each fallback wave advances only after a proven empty address reply.
+    // Responses, including empty ones, are shared only inside this batch.
+    const lookupKey=plan=>(plan.place?'place:':'address:')+
+      (plan.place||plan.addresses[0]).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    void (async()=>{
+      let waiting=[...pending.values()];
+      while(waiting.length){
+        const groups=new Map(), next=[];
+        for(const job of waiting){
+          const plan=job.remaining.shift();
+          if(!plan){job.resolve(null);continue;}
+          const id=lookupKey(plan);
+          if(!groups.has(id))groups.set(id,{plan,jobs:[]});
+          groups.get(id).jobs.push(job);
+        }
+        function distribute(plan,result){
+          const id=lookupKey(plan);
+          replies.set(id,result);
+          for(const job of groups.get(id).jobs){
+            // Address-only plans return null for a conclusive zero result.
+            if(!result&&job.remaining.length)next.push(job);
+            else job.resolve(result);
+          }
+        }
+        const queries=[];
+        for(const [id,{plan}] of groups){
+          if(replies.has(id))distribute(plan,replies.get(id));
+          else queries.push(plan);
+        }
+        await read(queries,distribute);
+        waiting=next;
       }
-      return interactiveProviderPoint({rows:result.data?.documents,resolution:result.data?.resolution},result.mode==='address');
+    })().catch(()=>{
+      for(const job of pending.values())job.resolve({error:'GEOCODER_FAILED'});
+    });
+    return async(address,queries)=>{
+      const result=await pending.get(key({address,queries}))?.promise;
+      if(signal.aborted)throw signal.reason;
+      return areaProviderResult(result);
     };
   }
 
@@ -5996,7 +6116,7 @@
     const controller=new AbortController(), flight={controller};
     newAreaLocalityLoad=flight;
     flight.task=(async()=>{
-        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261212-logistics-parity',location.href);
+        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261212-area-five-verified',location.href);
       const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
       if(!response.ok||!response.body)return null;
       const body=response.body.pipeThrough(new DecompressionStream('gzip'));
@@ -6201,6 +6321,10 @@
   }
 
   function judgeNewAreaPoint(row, point, batch, verifiedLocations) {
+    if(administrativeReference(row)||administrativeReference(point)){
+      return {...row,lat:null,lng:null,decision:'검토',lookupStatus:'DEFERRED',
+        lookupState:'SOURCE_NOT_COVERED',reason:'행정구역 대표 위치 · 실제 주소 확인 필요'};
+    }
     const checked=newAreaCoordinate(point);
     const logistics=newAreaWorkflow==='logistics';
     const decisionAddress=logistics?NewAreaRequests.decisionAddressInput(point?.address||row.address):undefined;
@@ -6321,7 +6445,8 @@
   const newAreaFixedVersion=()=>JSON.stringify([baseVehicleMeta?.version,baseVehicleMeta?.checkedAt,
     baseVehicleMeta?.sourceObservationDate,baseVehicleMeta?.sourceObservedAt,baseVehicleMeta?.stale,baseVehicleMeta?.lastError]);
   const newAreaBatchStale=()=>Boolean(newAreaBatch&&
-    (newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
+    (state.mode!=='BASE_60D'||newAreaBatch.input!==$('#newAreaBatchInput').value||
+      newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
       (newAreaBatch.fixedVersion!==undefined&&newAreaBatch.fixedVersion!==newAreaFixedVersion())));
   const canExportNewArea=()=>!newAreaBusy&&!newAreaBatchStale()&&state.newAreaResults.length>0&&
     (!newAreaBatch||newAreaBatch.rows.every((_row,index)=>Boolean(newAreaBatch.judged[index])));
@@ -6465,7 +6590,8 @@
       ['O','X'].includes(row.decision)?row.decision:'review';
   }
   function updateNewAreaBatchSummary(inputCount){
-    const rows=newAreaBatch?.judged||[], stale=newAreaBatchStale();
+    const stale=newAreaBatchStale();
+    const rows=stale?[]:newAreaBatch?.judged||[];
     const total=inputCount??newAreaBatch?.rows.length??0;
     const counts={all:total,O:0,X:0,review:0};
     let completed=0, undeliverable=false;
@@ -6564,14 +6690,25 @@
     return !row.inputAmbiguous&&(!result?.lookupStatus||['FAILED','DEFERRED','LIMIT'].includes(result.lookupStatus)||
       newAreaWorkflow==='logistics'&&result.reviewStatus==='REVIEW'&&!logisticsCandidate(result)?.count);
   }
+  function newAreaBatchProgressText(total, completed, failed, located) {
+    return '입력 '+total+' · 처리 '+completed+' · 남은 '+(total-completed)+
+      (located===undefined?'':' · 위치 확인 '+located)+' · 조회 실패 '+failed;
+  }
+  function failedAreaResult(row) {
+    return row?.lookupStatus==='FAILED'||row?.lookupState==='LOOKUP_FAILED';
+  }
   function cancelNewAreaWork() {
     if(!newAreaBusy)return;
     batchController?.abort();
     batchController=null;
+    if(newAreaBatch)newAreaBatch.interrupted=true;
     setNewAreaBusy(false);
-    renderNewAreaBatchRows();
+    if(newAreaBatchStale())$('#newAreaBatchResults').replaceChildren();
+    else renderNewAreaBatchRows();
     publishNewAreaResults();
-    $('#newAreaBatchStatus').textContent='조회 취소 · '+state.newAreaResults.length+' / '+(newAreaBatch?.rows.length??0)+'건 처리';
+    const results=state.newAreaResults;
+    const total=newAreaBatch?.rows.length??0;
+    $('#newAreaBatchStatus').textContent='조회 취소 · '+newAreaBatchProgressText(total,results.length,results.filter(failedAreaResult).length);
   }
   function clearNewAreaBatch(clearInput = true) {
     ++newAreaRequestId;
@@ -6624,9 +6761,9 @@
 
   function newAreaSourceVersion() {
     return JSON.stringify([snapshotMeta?.sourceGeneration,snapshotMeta?.preservation?.version,snapshotMeta?.version,
-      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'',
+      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'',areaCoordinateRevision,
         ...(usesNightDispatchOperating()?[recentOperationsReport?.version,recentOperationsReport?.startDate,
-          recentOperationsReport?.endDate,recentOperationsReport?.staleWindow,recentOperationsState,areaCoordinateRevision]:[])]);
+          recentOperationsReport?.endDate,recentOperationsReport?.staleWindow,recentOperationsState]:[])]);
   }
 
   function reviewNewAreaPosition(row,index,dialog) {
@@ -6865,13 +7002,15 @@
     batch.rows[index]=row;
     batch.manualPoints.delete(index);
     batch.judged[index]=undefined;
+    batch.logisticsDrafts?.delete(index);
+    batch.logisticsCoverageReady?.delete(index);
     void runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',true,index);
   }
 
   function publishNewAreaResults() {
-    state.newAreaResults = newAreaBusy?[]:newAreaBatch?.judged.filter(Boolean)||[];
+    state.newAreaResults = newAreaBusy||newAreaBatchStale()?[]:newAreaBatch?.judged.filter(Boolean)||[];
     const region=$('#newAreaResultRegion');
-    if(region)region.hidden=!state.newAreaResults.length;
+    if(region)region.hidden=!state.newAreaResults.length&&(!newAreaBatchStale()||!$('#newAreaBatchResults').children.length);
     const empty=!canExportNewArea();
     for(const id of ['#exportNewAreaCsv','#exportNewAreaExcel','#copyAreaDecision','#copyAreaMatching','#copyLogisticsResults']) {
       const control=$(id);
@@ -6897,28 +7036,35 @@
     let periodKey = state.rangeStart + '|' + state.rangeEnd;
     const input = $(inputId).value;
     const sourceVersion = newAreaSourceVersion();
-    const sameBatch = newAreaBatch?.input===input && !newAreaBatchStale();
+    const sameBatch = newAreaBatch?.input===input && !newAreaBatchStale() &&
+      (!newAreaBatch.staffScope||newAreaBatch.staffScope.isCurrent());
     if(retry && !sameBatch){
       status.textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';return;
     }
-    if(!retry){
+    if(!sameBatch||!retry&&!newAreaBatch.interrupted){
       const manualPoints=sameBatch?newAreaBatch.manualPoints:new Map();
       clearNewAreaBatch(false);
       const rows = parseNewArea(inputId);
       if(!rows.length){status.textContent='주소를 입력해주세요.';return;}
-      newAreaBatch={input,periodKey,sourceVersion,rows,manualPoints,judged:new Array(rows.length)};
+      newAreaBatch={input,periodKey,sourceVersion,rows,manualPoints,judged:new Array(rows.length),
+        logisticsDrafts:new Map(),logisticsCoverageReady:new Set(),
+        staffScope:stage?NewAreaRequests.stageStoredAddressCache(snapshotMeta?.sourceGeneration,sourceVersion):null};
     }
-    const owner=newAreaBatch,{rows,judged,manualPoints}=owner;
+    const owner=newAreaBatch,{rows,judged,manualPoints,logisticsDrafts,logisticsCoverageReady}=owner;
     const indexes=rows.map((_row,index)=>index).filter(index=>(onlyIndex===null||onlyIndex===index)&&
-      (!retry||retryableAreaRow(rows[index],judged[index])));
+      (!judged[index]||retry&&retryableAreaRow(rows[index],judged[index])));
     if(!indexes.length)return;
+    const lookupIndexes=logistics?indexes.filter(index=>!logisticsDrafts.has(index)):indexes;
     const requestId = ++newAreaRequestId;
     const controller = batchController = new AbortController();
     const {signal} = controller;
     const ownsInput=()=>requestId===newAreaRequestId&&!signal.aborted&&state.mode==='BASE_60D'&&newAreaWorkflow===workflow&&$(inputId).value===input;
     const inputIsCurrent = () => ownsInput()&&periodKey===state.rangeStart+'|'+state.rangeEnd;
     const current = () => inputIsCurrent() && !newAreaBatchStale();
-    const selectedPoints=new Map(newAreaSelectedPoints);
+    const selectedPoints=new Map();
+    for(const [address,point] of newAreaSelectedPoints){
+      if(point.sourceVersion===owner.sourceVersion)selectedPoints.set(address,point);
+    }
     if(onlyIndex!==null)selectedPoints.delete(rows[onlyIndex].address);
     const batch = {requestId,signal,customers:new Map(),queries:new Map(),blocked:null,selectedPoints};
     const exactMatches=new Map(),targetedLogistics=new Map();
@@ -6930,7 +7076,7 @@
       const point=manualPoints.get(index)||batch.selectedPoints.get(row.address);
       if(point)retainedPoints.set(index,point);
     }
-    let next = 0, completed = 0, progressStage='조회 자료 준비 중';
+    let next = 0, completed = 0, progressStage='조회 자료 준비 중', lastProgressPaint=-Infinity, progressTimer;
     list.replaceChildren();
     setNewAreaBusy(true);
     publishNewAreaResults();
@@ -6944,27 +7090,40 @@
         if(row.nearestBaseVehicle||row.nearestDispatch?.length)counts.assigned+=change;
         if(row.decision==='O'||row.decision==='X')counts.judged+=change;
       }
-      else if(row.lookupStatus==='FAILED'||row.lookupState==='LOOKUP_FAILED')counts.failed+=change;
+      else if(failedAreaResult(row))counts.failed+=change;
       else if(row.lookupStatus==='LIMIT'||row.lookupState==='LOOKUP_BLOCKED')counts.blocked+=change;
       else if(row.inputAmbiguous||row.lookupState==='CANDIDATE_REVIEW')counts.candidate+=change;
       else counts.outside+=change;
       if(row.decision==='O')counts.inside+=change;
     }
     judged.forEach(row=>countResult(row,1));
-    function showProgress() {
+    function showProgress(force=true) {
+      const now=performance.now();
+      if(!force&&now-lastProgressPaint<150){
+        progressTimer??=setTimeout(()=>{
+          progressTimer=undefined;
+          if(current()&&batchController===controller)showProgress();
+        },150-(now-lastProgressPaint));
+        return;
+      }
+      clearTimeout(progressTimer);
+      progressTimer=undefined;
+      lastProgressPaint=now;
+      const summary=newAreaBatchProgressText(rows.length,counts.done,counts.failed,counts.located);
       if(newAreaBusy){
-        status.textContent=progressStage+' · '+completed+' / '+indexes.length+'건';
-        showNewAreaBatchProgress(completed,indexes.length,progressStage);
+        status.textContent=progressStage+' · '+summary;
+        showNewAreaBatchProgress(counts.done,rows.length,progressStage);
         return;
       }
       status.textContent=`입력 ${rows.length} · 처리 ${counts.done} · 위치 확인 ${counts.located}`+
-        (logistics?'':` · 직접 지정 ${counts.manual} · 후보·입력 검토 ${counts.candidate} · 자료 범위 밖 ${counts.outside} · 권한·한도 ${counts.blocked} · 조회 실패 ${counts.failed} · 권역 판단 가능 ${counts.judged}`)+
-        (retry&&completed<indexes.length?' · 재조회 '+completed+'/'+indexes.length:'');
+        (logistics?'':` · 직접 지정 ${counts.manual} · 후보·입력 검토 ${counts.candidate} · 자료 범위 밖 ${counts.outside} · 권한·한도 ${counts.blocked}`)+
+        ` · 조회 실패 ${counts.failed} · 남은 ${rows.length-counts.done}`+
+        (logistics?'':` · 권역 판단 가능 ${counts.judged}`);
       updateNewAreaBatchSummary();
     }
     async function worker() {
-      while (current() && next<indexes.length) {
-        const index=indexes[next++], row=rows[index];
+      while (current() && next<lookupIndexes.length) {
+        const index=lookupIndexes[next++], row=rows[index];
         const exact=exactMatches.get(index);
         const decisionStarted=performance.now();
         let result;
@@ -7005,10 +7164,16 @@
             candidate=>reviewLogisticsResult(candidate,batch.evidence));
           logisticsMs+=performance.now()-started;
         }
-        countResult(judged[index],-1);
-        judged[index]=result;completed++;
-        countResult(result,1);
-        showProgress();
+        if(logistics){
+          logisticsDrafts.set(index,result);
+          logisticsCoverageReady.delete(index);
+        }else{
+          countResult(judged[index],-1);
+          judged[index]=result;
+          countResult(result,1);
+        }
+        completed++;
+        showProgress(false);
         if(completed%16===0)await new Promise(resolve=>setTimeout(resolve,0));
       }
     }
@@ -7026,7 +7191,7 @@
         progressStage='등록 주소와 최근 배차 확인 중';showProgress();
         if(!recentOperationsReport)await refreshRecentOperations();
         if(!ownsInput())return;
-        if(!retry){
+        if(!retry&&owner.fixedVersion===undefined){
           periodKey=owner.periodKey=state.rangeStart+'|'+state.rangeEnd;
           owner.sourceVersion=newAreaSourceVersion();
         }
@@ -7040,18 +7205,17 @@
         }
       }
       if(logistics&&usesNightDispatchOperating()){
-        const pending=indexes.filter(index=>!retainedPoints.has(index)&&rows[index].address&&!rows[index].inputAmbiguous&&
+        const pending=lookupIndexes.filter(index=>!retainedPoints.has(index)&&rows[index].address&&!rows[index].inputAmbiguous&&
           !MapPeriodUi.isJejuDeliveryAddress(rows[index].address));
         if(customerRegistry?.operatingOnly?.()&&pending.length){
           progressStage='등록 주소 확인 중';showProgress();
           try {
-            for(let start=0;start<pending.length;start+=30){
-              const chunk=pending.slice(start,start+30);
-              const groups=chunk.map(index=>[...new Set([rows[index].address,
-                ...NewAreaRequests.addressQueries(rows[index].address,Phase2bUi.addressVariants)])].slice(0,6));
-              const matches=await lookupTargetedCustomers(groups,signal,'logistics-targeted-'+requestId);
+            const chunks=logisticsRegistrationChunks(pending,index=>[...new Set([rows[index].address,
+              ...NewAreaRequests.addressQueries(rows[index].address,Phase2bUi.addressVariants)])].slice(0,6));
+            for(const chunk of chunks){
+              const matches=await lookupTargetedCustomers(chunk.map(({queries})=>queries),signal,'logistics-targeted-'+requestId);
               if(!current())return;
-              chunk.forEach((index,i)=>targetedLogistics.set(index,matches[i]));
+              chunk.forEach(({item:index},i)=>targetedLogistics.set(index,matches[i]));
             }
           } catch {
             if(current())loadError='등록 주소 조회에 실패했습니다. 다시 조회해 주세요.';
@@ -7067,7 +7231,7 @@
       if(logistics)charterPending=loadLogisticsCharterEstimator(signal);
       if (stage) {
         progressStage='저장 주소 확인 중';showProgress();
-        const requested=indexes.filter(index=>!retainedPoints.has(index)&&!exactMatches.get(index)?.customerCode&&(!logistics||rows[index].address)&&!rows[index].inputAmbiguous&&
+        const requested=lookupIndexes.filter(index=>!retainedPoints.has(index)&&!exactMatches.get(index)?.customerCode&&(!logistics||rows[index].address)&&!rows[index].inputAmbiguous&&
           !MapPeriodUi.isJejuDeliveryAddress(rows[index].address));
         const addressStarted=performance.now();
         setupMs=addressStarted-started;
@@ -7098,11 +7262,10 @@
             return group.length?[[index,group,result]]:[];
           });
           try{
-            for(let start=0;start<aliases.length;start+=30){
-              const chunk=aliases.slice(start,start+30);
-              const matches=await lookupTargetedCustomers(chunk.map(([,group])=>group),signal,'logistics-targeted-'+requestId);
+            for(const chunk of logisticsRegistrationChunks(aliases,([,group])=>group)){
+              const matches=await lookupTargetedCustomers(chunk.map(({queries})=>queries),signal,'logistics-targeted-'+requestId);
               if(!current())return;
-              chunk.forEach(([index,,result],i)=>{
+              chunk.forEach(({item:[index,,result]},i)=>{
                 const previous=targetedLogistics.get(index), next=matches[i];
                 const verified=new Map([...(previous?.rows??[]),...next.rows].map(row=>[row.customerCode,row]));
                 const merged={complete:next.complete&&previous?.complete!==false,rows:[...verified.values()]};
@@ -7125,16 +7288,20 @@
           const singleAddress=requested.length===1&&(retry||allowProvider||rows.length===1);
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
-          if(current()&&enabled()&&!logistics&&requested.length>1&&window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true){
+          if(enabled()&&requested.length>1&&window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true){
             const inputs=results.flatMap((result,i)=>{
-              const input=areaProviderInput(rows[requested[i]],result);
+              const index=requested[i];
+              if(logistics&&exactMatches.get(index)?.customerCode)return [];
+              const input=areaProviderInput(rows[index],result);
               return input?[input]:[];
             });
-            batch.lookupAddress=preloadAreaAddresses(inputs,signal,requestId,(elapsed,calls)=>{
+            const record=(elapsed,calls)=>{
               externalAddressMs+=elapsed;
               externalAddressRequests++;
               externalProviderRequests+=calls;
-            });
+            };
+            batch.lookupAddress=logistics?preloadLogisticsAddresses(inputs,signal,requestId,record,enabled):
+              preloadAreaAddresses(inputs,signal,requestId,record);
           }else if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
             serial:window.KAKAO_MAP_CONFIG?.supportsPipelinedAddressLookup!==true,
             lookup:async(address,rowSignal,queries,assertExternalCurrent)=>{
@@ -7153,27 +7320,43 @@
       }
       if (!current()) return;
       owner.fixedVersion=newAreaFixedVersion();
-      if(logistics)owner.decisionBasis=MapPeriodUi.logisticsDecisionBasis(usesNightDispatchOperating()?recentOperationsReport:null,baseVehicleMeta);
+      owner.decisionBasis=MapPeriodUi.logisticsDecisionBasis(usesNightDispatchOperating()?recentOperationsReport:null,baseVehicleMeta);
       batch.evidence=newAreaEvidence();
       progressStage=batch.lookupAddress?'외부 주소 확인 및 판정 중':'판정 중';showProgress();
-      await Promise.all(Array.from({length:Math.min(3,indexes.length)},worker));
+      await Promise.all(Array.from({length:Math.min(3,lookupIndexes.length)},worker));
       if(logistics&&current()){
         if(stage){
           progressStage='운영 매장 좌표 확인 중';showProgress();
-          await confirmLogisticsStoreLocations(judged,batch.evidence,signal,requestId,current);
+          const pendingCoverage=indexes.filter(index=>logisticsDrafts.has(index)&&!logisticsCoverageReady.has(index));
+          const drafts=pendingCoverage.map(index=>logisticsDrafts.get(index));
+          await confirmLogisticsStoreLocations(drafts,batch.evidence,signal,requestId,current);
           if(!current())return;
+          pendingCoverage.forEach((index,offset)=>{
+            logisticsDrafts.set(index,drafts[offset]);
+            logisticsCoverageReady.add(index);
+          });
         }
         progressStage='용차비 단가 확인 중';showProgress();
         const estimator=await charterPending;
         if(!current())return;
         owner.charterEstimator=estimator;
-        judged.forEach((row,index)=>{if(row)judged[index]=logisticsEngine.applyLogisticsCharterRate(row,estimator);});
+        for(const index of indexes){
+          if(!logisticsDrafts.has(index))continue;
+          const result=logisticsEngine.applyLogisticsCharterRate(logisticsDrafts.get(index),estimator);
+          countResult(judged[index],-1);
+          judged[index]=result;
+          countResult(result,1);
+          logisticsDrafts.delete(index);
+          logisticsCoverageReady.delete(index);
+        }
       }
     } finally {
+      clearTimeout(progressTimer);
       if (batchController===controller && requestId===newAreaRequestId) {
         const valid = current();
         controller.abort(); batchController=null; setNewAreaBusy(false);
         if(valid){
+          owner.interrupted=Boolean(loadError);
           const renderStarted=performance.now();
           renderNewAreaBatchRows();publishNewAreaResults();showProgress();
           if(loadError)status.textContent=loadError;
@@ -7193,7 +7376,8 @@
         } else if(restart){
           await runNewArea(inputId,statusId,resultId,false,null,false,true);
         } else {
-          renderNewAreaBatchRows();publishNewAreaResults();
+          list.replaceChildren();
+          publishNewAreaResults();
           status.textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
         }
       }
@@ -7421,26 +7605,30 @@
     return {detailHeadings,detailRows};
   }
 
+  function newAreaOutputSelection() {
+    if(!canExportNewArea())return null;
+    const owner=newAreaBatch,results=state.newAreaResults,workflow=newAreaWorkflow,date=$('#newAreaApplyDate').value;
+    return {owner,workflow,date,rows:newAreaExportRows(),
+      current:()=>owner===newAreaBatch&&results===state.newAreaResults&&workflow===newAreaWorkflow&&
+        date===$('#newAreaApplyDate').value&&canExportNewArea()};
+  }
+
   async function exportNewArea(format) {
-    if (!canExportNewArea())return;
-    const workflow=newAreaWorkflow;
+    const selection=newAreaOutputSelection();
+    if(!selection)return;
+    const {owner,workflow,date,rows:results,current}=selection;
     if(workflow==='area'&&!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
     if(workflow==='logistics'&&format!=='xlsx')return;
-    const batch=state.newAreaResults,owner=newAreaBatch;
-    const results=newAreaExportRows(), date=$('#newAreaApplyDate').value;
-    const current=()=>state.newAreaResults===batch&&owner===newAreaBatch&&workflow===newAreaWorkflow&&
-      canExportNewArea()&&$('#newAreaApplyDate').value===date;
     const records=workflow==='logistics'?logisticsExport(results):{
       detailHeadings:MapPeriodUi.areaExportHeadings, detailRows:MapPeriodUi.areaExportRows(results,date)
     };
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261212-logistics-rate-basis');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261212-decision-period');
         if(!current())return;
-        const lookupDate=results.find(row=>row.rangeEnd)?.rangeEnd || state.rangeEnd;
-        file=await buildOpsmapResultsXlsx({workflow,lookupDate,applyDate:date,
-          decisionBasisLabel:workflow==='logistics'?owner?.decisionBasis?.label:undefined,...records});
+        file=await buildOpsmapResultsXlsx({workflow,applyDate:date,
+          decisionBasisLabel:owner?.decisionBasis?.label,...records});
       }catch{
         if(current())$('#newAreaBatchStatus').textContent='Excel 파일을 만들지 못했습니다. 다시 시도해 주세요.';
         return;
@@ -7626,7 +7814,15 @@
       scroller.scrollTop=0;scroller.scrollLeft=0;
     });
     for(const event of ['map-fixed-master-ready','map-customer-registry-updated','map-coordinate-updated']){
-      window.addEventListener(event,()=>{if(newAreaBatch&&!newAreaBusy)updateNewAreaBatchSummary();});
+      window.addEventListener(event,()=>{
+        if(!newAreaBatch||!newAreaBatchStale())return;
+        if(newAreaBusy){
+          // Initial source preparation may legitimately install the first evidence.
+          if(newAreaBatch.fixedVersion===undefined)return;
+          cancelNewAreaWork();
+          $('#newAreaBatchStatus').textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
+        }else publishNewAreaResults();
+      });
     }
     $('#newAreaApplyDate').onchange=()=>{
       for(const entry of $('#newAreaBatchResults').children){
@@ -7634,8 +7830,6 @@
         if(row)bindNewAreaDatedDispatch(entry,row);
       }
     };
-    $('#newAreaBatchTool').addEventListener('toggle', event => { if (!event.target.open) cancelNewAreaWork(); });
-    $('#newAreaBatchTool > summary').addEventListener('click', () => { if ($('#newAreaBatchTool').open) cancelNewAreaWork(); });
     $('#newAreaBatchInput').oninput = () => {
       if(newAreaBatch)clearNewAreaBatch(false);
       else updateNewAreaBatchSummary(parseNewArea('#newAreaBatchInput').length);
@@ -7647,20 +7841,26 @@
     $("#exportNewAreaCsv").onclick = () => exportNewArea("csv");
     $("#exportNewAreaExcel").onclick = () => exportNewArea("xlsx");
     for(const [id,kind] of [['#copyAreaDecision','decision'],['#copyAreaMatching','matching']])$(id).onclick=async()=>{
-      if(!canExportNewArea())return;
-      if(!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
-      try{await navigator.clipboard.writeText(MapPeriodUi.areaTsv(newAreaExportRows(),$('#newAreaApplyDate').value,kind));$('#newAreaBatchStatus').textContent=`${state.newAreaResults.length}행 · ${kind==='decision'?'BV:BY 4열':'BJ:BK 2열'} 복사 완료`;}
-      catch{$('#newAreaBatchStatus').textContent='클립보드 권한을 확인해 주세요. 결과 Excel 내보내기도 사용할 수 있습니다.';}
+      const selection=newAreaOutputSelection();
+      if(!selection)return;
+      const {date,rows,current}=selection;
+      if(!date){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
+      try{
+        await navigator.clipboard.writeText(MapPeriodUi.areaTsv(rows,date,kind));
+        if(current())$('#newAreaBatchStatus').textContent=`${rows.length}행 · ${kind==='decision'?'BV:BY 4열':'BJ:BK 2열'} 복사 완료`;
+      }catch{
+        if(current())$('#newAreaBatchStatus').textContent='클립보드 권한을 확인해 주세요. 결과 Excel 내보내기도 사용할 수 있습니다.';
+      }
     };
     $('#copyLogisticsResults').onclick=async()=>{
-      if(newAreaWorkflow!=='logistics'||!canExportNewArea())return;
-      const owner=newAreaBatch;
-      const rows=newAreaExportRows();
+      const selection=newAreaOutputSelection();
+      if(selection?.workflow!=='logistics')return;
+      const {rows,current}=selection;
       try{
         await navigator.clipboard.writeText(logisticsEngine.logisticsClipboardText(rows));
-        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent=`${rows.length}행 · 6열 복사 완료`;
+        if(current())$('#newAreaBatchStatus').textContent=`${rows.length}행 · 6열 복사 완료`;
       }catch{
-        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
+        if(current())$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
       }
     };
     $("#todayStatusTool")?.addEventListener("toggle", (event) => { if (event.target.open) loadTodayStatus(); });
@@ -7673,7 +7873,7 @@
     $("#sheetExpand").onclick = () => { if ($("#mobileWorkspace").classList.contains("collapsed")) $("#mobileWorkspace").classList.remove("collapsed"); else $("#mobileWorkspace").classList.toggle("expanded"); };
     window.addEventListener("resize", () => { if (innerWidth <= 760) showMobileMap(); else hideMobileMap(); activateSheet(); requestAnimationFrame(positionDetailPopup); });
     for(const event of ['resize','scroll'])window.visualViewport?.addEventListener(event,()=>{mapCamera?.scheduleRelayout();scheduleDetailPosition();});
-    document.addEventListener("keydown", (event) => { if (event.key === "Escape") {cancelManualRoadRoute(); cancelNewAreaWork(); clearSelection(); } });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") {cancelManualRoadRoute(); clearSelection(); } });
   }
 
   function renderManualDraft(message = '도로 경로를 조회하면 거리와 예상 시간이 표시됩니다.') {

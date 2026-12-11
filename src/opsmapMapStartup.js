@@ -158,7 +158,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     if(requireOperating&&!readOperating)return null;
     if ((requireOperating||operatingOnly) && readOperating) {
       const scoped = await readScope(operating, true).catch(() => null);
-      return scoped ?? operating.saved ?? null;
+      return scoped ?? (operating.saved ? {...operating.saved,retained:true} : null);
     }
     return readScope(full, false);
   }
@@ -166,7 +166,13 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   return read;
 }
 
-export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false}) {
+export function scheduledPublicationFailed(successAt,failureAt) {
+  const failure=Date.parse(failureAt);
+  const success=Date.parse(successAt);
+  return Number.isFinite(failure)&&(!Number.isFinite(success)||failure>success);
+}
+
+export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false,scheduledFailed}) {
   if(searchIndex)app.get('/api/map-phase2b/private/store-name-index',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
     if(Object.keys(req.query).length)return res.status(400).end();
@@ -207,6 +213,8 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
         return res.status(503).json({error:restoring?'OPSMAP_STARTUP_NOT_READY':'OPSMAP_STARTUP_UNAVAILABLE'});
       }
       res.set('X-Opsmap-Startup-Version',result.version);
+      if(result.retained)res.set('X-Opsmap-Startup-Retained','1');
+      if(scheduledFailed?.())res.set('X-Opsmap-Scheduled-Failed','1');
       if (known===result.version)
         return res.json({ok:true,notModified:true,meta:result.meta});
       res.type('application/json');

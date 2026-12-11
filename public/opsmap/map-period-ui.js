@@ -321,7 +321,12 @@
     }
     function verifiedBuilding(row) {
       if(row.coordinateStatus!=='MISSING'||!matchesRegistryAddress(row))return null;
-      const point=officialBuilding(parsed(row.address));
+      const locator=parsed(row.address);
+      const officialPostal=data.addressPostcodes?.[locator?.key];
+      const linkedPostal=row.postalEvidence;
+      if(officialPostal&&linkedPostal?.addressHash===row.currentAddressHash&&
+          /^[0-9]{5}$/.test(linkedPostal.postalCode||'')&&linkedPostal.postalCode!==officialPostal)return null;
+      const point=officialBuilding(locator);
       return point?{...row,...point,coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'}:null;
     }
     return {forStore,verifiedBuilding,verifiedQueryBuilding,verifiedQueryBuildingOptions,verifiedStoreBuildingBounds};
@@ -364,6 +369,9 @@
   function areaExportRows(rows, applyDate) {
     const date=/^\d{4}-\d{2}-\d{2}$/.test(applyDate||'')?Number(applyDate.slice(5,7))+'-'+Number(applyDate.slice(8)):'';
     return rows.map(row=>{
+      // A blank X:Y spacer must not write a decision or an effective date into the approval ledger.
+      if(!row.inputAmbiguous&&typeof row.originalAddress==='string'&&typeof row.originalCustomer==='string'&&
+          !row.originalAddress.trim()&&!row.originalCustomer.trim())return Array(areaExportHeadings.length).fill('');
       const decision=['O','X'].includes(row.decision)?row.decision:'검토필요';
       const reviewReason=row.lookupError||row.lookupState==='LOOKUP_BLOCKED'
         ?row.evidence||row.reason||'조회 실패':row.reason||'확인 자료 부족';

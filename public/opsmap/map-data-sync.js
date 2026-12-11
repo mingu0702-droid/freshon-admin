@@ -6,7 +6,13 @@
     const label = osanDelivery ? '오산센터 배송정보 ' : '매장정보 ';
     return label + appliedDate.replaceAll('-', '.') + '까지 반영' + (checking ? ' · 새 정보 확인 중' : '');
   }
-  root.MapFreshnessSummary = Object.freeze({ staffStatus });
+  function displayedStatus({appliedDate,checking,osanDelivery,operatingNotice,refreshFailed,publicationFailed}) {
+    const summary=operatingNotice ?? staffStatus(appliedDate,checking,osanDelivery);
+    if(publicationFailed)return summary+' · 정기수집 실패 기록 · 마지막 정상 게시본 표시 중';
+    if(!refreshFailed)return summary;
+    return summary+' · 지도 자료 갱신 실패 · 마지막 정상 게시본 표시 중';
+  }
+  root.MapFreshnessSummary = Object.freeze({ staffStatus, displayedStatus });
   if (typeof document === 'undefined') return;
 
   const strip = document.createElement('span');
@@ -23,21 +29,33 @@
     @media(min-width:901px){.dotRestored .workspace{height:calc(100dvh - var(--r11-header-height,96px))}}
     @media(max-width:900px){.mapFreshnessStrip{text-align:left;font-size:10px}}
   `;
-  let appliedDate = null, checking = true, osanDelivery = false, operatingNotice = null;
+  let appliedDate = null, checking = true, osanDelivery = false, operatingNotice = null, refreshFailed = false, publicationFailed = false;
   const render = () => {
-    const text = operatingNotice ?? staffStatus(appliedDate, checking, osanDelivery);
+    const text=displayedStatus({appliedDate,checking,osanDelivery,operatingNotice,refreshFailed,publicationFailed});
     if (strip.textContent !== text) strip.textContent = text;
+    const panel=document.querySelector('#operationsPanel');
+    if(panel){
+      const hasWarning=refreshFailed||publicationFailed;
+      panel.hidden=!hasWarning;
+      if(panel.textContent!==(hasWarning?text:''))panel.textContent=hasWarning?text:'';
+    }
   };
   window.MapDataSync = {
     onPublished: null,
     applied(date, osanThrough) { appliedDate = osanThrough || date; osanDelivery = Boolean(osanThrough); render(); },
     setChecking(value) { checking = value; render(); },
+    setRefreshFailed(value, failedPublication) {
+      refreshFailed = value;
+      if(failedPublication!==undefined)publicationFailed=failedPublication;
+      render();
+    },
     setOperatingNotice(value) { operatingNotice = value; render(); }
   };
   window.addEventListener('map-staff-signed-out', () => {
     appliedDate = null;
     osanDelivery = false;
     operatingNotice = null;
+    refreshFailed = publicationFailed = false;
     checking = true;
     render();
   });

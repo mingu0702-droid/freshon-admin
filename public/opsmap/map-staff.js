@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   let generation = 0, controller = null, authController = null, expiryTimer = null, requested = null, sessionHint = null, detailPending = false, refreshTimer = null, inlineHost = null, inlineTrigger = null;
+  let retainedHistory=null, historyExpiryTimer=null;
   const metrics = [];
   const trace = document.createElement('output'); trace.id = 'staffRequestMetrics'; trace.hidden = true; document.body.append(trace);
   const dialog = document.createElement('dialog');
@@ -12,7 +13,13 @@
   loadingStyle.textContent = '.staffLoadingSpinner{display:inline-block;width:1em;height:1em;margin-right:.5em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:middle;animation:staffLoadingSpin .8s linear infinite}@keyframes staffLoadingSpin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.staffLoadingSpinner{animation:none}}';
   document.head.append(loadingStyle);
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('map-staff-session') : null;
-  function clear() {
+  function clearHistory() {
+    retainedHistory=null;
+    clearTimeout(historyExpiryTimer);
+    historyExpiryTimer=null;
+  }
+  function clear() { clearHistory(); closePanel(); }
+  function closePanel() {
     generation++; controller?.abort(); authController?.abort(); controller = null; clearTimeout(expiryTimer);
     clearTimeout(refreshTimer);refreshTimer=null;
     if(inlineHost){inlineHost.replaceChildren();inlineHost.hidden=true;}
@@ -27,7 +34,7 @@
     surface.replaceChildren();surface.dataset.modal=String(modal);
     if(surface!==dialog){surface.hidden=false;surface.classList.add('staffAuxCard');inlineTrigger?.setAttribute('aria-expanded','true');}
     node('h2',title);
-    const close=node('button','접기');close.type='button';close.addEventListener('click',clear);
+    const close=node('button','접기');close.type='button';close.addEventListener('click',closePanel);
     if(surface===dialog){if(modal)dialog.showModal();else dialog.show();}
   }
   async function request(path, options = {}) {
@@ -53,6 +60,10 @@
       const parsedAt = performance.now(), value = await response.json(); parseMs = performance.now() - parsedAt;
       const expiresAt = Number(response.headers.get('x-staff-expires-at')), idleExpiresAt = Number(response.headers.get('x-staff-idle-expires-at'));
       if (isDetail && expiresAt && idleExpiresAt && !local.signal.aborted) deadline({ authenticated: true, expiresAt, idleExpiresAt });
+      if (path.startsWith('private/driver-history?')) {
+        const version=response.headers.get('X-Opsmap-History-Version');
+        return {value,version};
+      }
       return value;
     } catch (error) {
       if (timedOut && error.name === 'AbortError') throw Object.assign(new Error('REQUEST_TIMEOUT'), {status:504});
@@ -101,6 +112,34 @@
     account.focus();
   }
   function line(label, value, state) { const dl=node('div','');dl.className='staffDetailLine';node('b',label,dl);const blank=state==='CLEARED'?'삭제 확인':state==='DELETED'?'삭제된 정보':state==='CONFLICT'?'변경값 확인 필요':state==='UNOBSERVED'?'확인된 자료 없음':'미등록';node('span',value===true?'있음':value===false?'없음':value||blank,dl); }
+  async function readHistory(query,id) {
+    const path='private/driver-history?'+query;
+    const authenticated=()=>window.MapStaffEntry?.session()?.authenticated===true;
+    if (!authenticated() || retainedHistory?.path!==path || retainedHistory.expiresAt<=Date.now()) clearHistory();
+    const saved=retainedHistory;
+    try {
+      let {value,version}=await request(path,{headers:saved?{'X-Opsmap-Known-History':saved.version}:undefined});
+      if (id!==generation) return value;
+      if (value.notModified===true) {
+        if (saved && retainedHistory===saved && saved.expiresAt>Date.now() && authenticated() && version===saved.version) return saved.value;
+        if (!authenticated()) throw new Error('HISTORY_REVALIDATION_MISMATCH');
+        ({value,version}=await request(path));
+        if (id!==generation) return value;
+        if (value.notModified===true) throw new Error('HISTORY_REVALIDATION_MISMATCH');
+      }
+      clearHistory();
+      if (authenticated() && value?.ok===true && value.meta?.complete===true && Array.isArray(value.data) &&
+          value.data.length>0 && /^[a-f0-9]{64}$/.test(version??'')) {
+        retainedHistory={path,value,version,expiresAt:Math.min(Date.now()+60000,sessionHint.expiresAt,sessionHint.idleExpiresAt)};
+        historyExpiryTimer=setTimeout(clearHistory,Math.max(0,retainedHistory.expiresAt-Date.now()));
+      }
+      return value;
+    } catch(error) {
+      if (id===generation) clearHistory();
+      throw error;
+    }
+  }
+
   async function showRequested(id) {
     const target = requested;
     if (!target || id !== generation) return;
@@ -118,7 +157,8 @@
       if (target.refresh===true) query.set('refresh','1');
       if (target.rangeStart) query.set('startDate', target.rangeStart);
       if (target.rangeEnd) query.set('endDate', target.rangeEnd);
-      const payload = await request('private/' + (target.kind === 'history' ? 'driver-history' : target.current?'customer-current-detail':'customer-detail') + '?' + query);
+      const payload = target.kind==='history' ? await readHistory(query,id) :
+        await request('private/' + (target.current?'customer-current-detail':'customer-detail') + '?' + query);
       if(target.kind !== 'history' && (payload.data?.customerCode !== target.customerCode || (target.current?payload.data?.memoDate!==null||payload.data?.sourceBasis!=='CURRENT_CUSTOMER_LOOKUP':target.date&&payload.data?.memoDate!==target.date))) throw Object.assign(new Error('DETAIL_INVALID_RESPONSE'),{status:502,detailCode:'DETAIL_INVALID_RESPONSE'});
       if (id !== generation || (inlineHost && !inlineHost.isConnected)) return;
       // Server validates the session again after the upstream read.
@@ -192,9 +232,10 @@
     } finally { clearTimeout(delayNotice); if (id === generation) detailPending = false; }
   }
   async function open(target, host=null, trigger=null) {
-    if(host&&host===inlineHost&&trigger===inlineTrigger&&requested?.kind===target.kind&&requested?.customerCode===target.customerCode){clear();return;}
+    if(host&&host===inlineHost&&trigger===inlineTrigger&&requested?.kind===target.kind&&requested?.customerCode===target.customerCode){closePanel();return;}
     if(detailPending&&!host&&JSON.stringify(requested)===JSON.stringify(target))return;
-    clear();inlineHost=host?.isConnected?host:null;inlineTrigger=trigger||null;
+    if(target.kind==='history') closePanel(); else clear();
+    inlineHost=host?.isConnected?host:null;inlineTrigger=trigger||null;
     if(inlineHost){inlineHost.hidden=false;inlineTrigger?.setAttribute('aria-expanded','true');}
     requested={...target};const id=generation;
     if (sessionHint?.authenticated && Date.now() < Math.min(sessionHint.expiresAt, sessionHint.idleExpiresAt)) { deadline(sessionHint); void showRequested(id); return; }
@@ -211,7 +252,7 @@
     } catch (error) { /* Keep the login form; never display raw cancellation text. */ }
   }
   channel?.addEventListener('message', event => { if (event.data === 'logout') { sessionHint = null; clear(); } });
-  dialog.addEventListener('cancel', clear);
+  dialog.addEventListener('cancel', closePanel);
   window.addEventListener('pagehide', clear);
   window.addEventListener('map-staff-signed-out',()=>{sessionHint=null;clear();});
   window.addEventListener('map-staff-session',event=>{if(event.detail?.authenticated===false){sessionHint=null;clear();}});

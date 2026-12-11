@@ -87,5 +87,5 @@ export function createStageReadModel({ secret, now = Date.now } = {}) {
     }
     return {ok:true,data:publicPeriods.get(key),meta:{...status(),complete:true,phase:'DONE',startDate,endDate,source:'Customer.daily_routes via Hub.StageReadModel',coverageComplete:false}};
   }
-  return {ingest,status,history,period};
+  return {ingest,status,history,historyGeneration:()=>live?.generation,period};
 }

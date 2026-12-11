@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import XlsxPopulate from 'xlsx-populate';
 import XLSX from 'xlsx';
+import '../public/opsmap/map-period-ui.js';
 import { buildOpsmapResultsXlsx } from '../public/opsmap/opsmap-results-xlsx.mjs';
 
 const logisticsHeaders = ['순번', '입력 주소', '검색 주소', '담당 물류센터', '배송예정 호차',
@@ -84,12 +85,16 @@ test('area XLSX projects existing decisions and nearest base vehicle without dro
     '실제 배차 076', '최근접 매장', 0.190, '0000123', 190, '월수금', '원본 기준일',
     '화목', '보존할 근거', 'STORED_VERIFIED', 2, '기준 103'
   ]);
+  const {label} = globalThis.MapPeriodUi.logisticsDecisionBasis(
+    {startDate:'2026-09-13', endDate:'2026-12-11', complete:true},
+    {sourceObservationDate:'2026-12-11', stale:false});
   const { filename, archive, summary, detail } = await openResults({
-    workflow: 'area', lookupDate: '2026-12-04', applyDate: '2026-12-05',
+    workflow: 'area', lookupDate: '2026-11-07', applyDate: '2026-12-12', decisionBasisLabel: label,
     detailHeadings: areaHeaders, detailRows: details
   });
   assert.equal(filename, '신규권역판정.xlsx');
-  assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-04   적용일 2026-12-05');
+  assert.equal(summary.cell('A2').value(), '적용일 2026-12-12');
+  assert.equal(detail.cell('A2').value(), '기준호차 원장 기준일 2026.12.11 | 배차 조회기간 2026.09.13 ~ 2026.12.11   적용일 2026-12-12');
   assert.deepEqual(summary.range('A4:H4').value()[0],
     ['순번', '주소', '판정', '최근접 매장', '기준호차', '직선거리', '배송요일', '사유']);
   assert.deepEqual(summary.range('A5:H7').value(), details.map((row, index) =>
@@ -108,7 +113,8 @@ test('an unavailable lookup date stays visibly unknown and malformed columns can
     workflow: 'area', lookupDate: '2026-02-30', applyDate: 'not a date',
     detailHeadings: areaHeaders, detailRows: []
   });
-  assert.equal(result.summary.cell('A2').value(), '조회 기준일 미확인');
+  assert.equal(result.summary.cell('A2').value(), undefined);
+  assert.equal(result.detail.cell('A2').value(), '배차 조회기간 미확인');
   await assert.rejects(buildOpsmapResultsXlsx({
     workflow: 'area', detailHeadings: areaHeaders, detailRows: [['주소']]
   }, XlsxPopulate), /EXCEL_EXPORT_INVALID_ROWS/);

@@ -210,6 +210,48 @@
   $('#roadRoutePanel').style.display='contents';
   const manualShortcut=document.createElement('button');manualShortcut.id='sourceManualShortcut';manualShortcut.textContent='경유 내비';manualShortcut.onclick=()=>{planner.hidden=false;planner.scrollIntoView({block:'start'});};data.append(manualShortcut);
   const areaShortcut=document.createElement('button');areaShortcut.id='sourceAreaShortcut';areaShortcut.textContent='신규권역 일괄조회';areaShortcut.onclick=()=>$('#sourceBatch').click();data.append(areaShortcut);
+  const traffic=document.createElement('details'), trafficToggle=document.createElement('summary');
+  const trafficStatus=document.createElement('p'), trafficGrid=document.createElement('table');
+  trafficToggle.textContent='서버 응답 전송량';
+  trafficStatus.setAttribute('role','status');
+  traffic.append(trafficToggle,trafficStatus,trafficGrid);
+  advanced.append(traffic);
+  let trafficRequest;
+  const numberFormat = new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2});
+  const formatTraffic = bytes => bytes < 1024 ? numberFormat.format(bytes)+' B' :
+    bytes < 1048576 ? numberFormat.format(bytes/1024)+' KiB' : numberFormat.format(bytes/1048576)+' MiB';
+  traffic.addEventListener('toggle',async()=>{
+    trafficRequest?.abort();
+    if(!traffic.open)return;
+    const controller=new AbortController();
+    trafficRequest=controller;
+    trafficGrid.replaceChildren();
+    trafficStatus.textContent='전송량 확인 중';
+    try{
+      const url=new URL('api/map-phase2b/private/transfer-usage',new URL('/opsmap/',location.href));
+      const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw Error('TRANSFER_USAGE_UNAVAILABLE');
+      const {since,day,month,categories,byDay,byMonth}=await response.json();
+      if(controller.signal.aborted)return;
+      const heading=trafficGrid.createTHead().insertRow();
+      for(const title of ['본서버 기능',day,month]){
+        const cell=document.createElement('th');cell.scope='col';cell.textContent=title;heading.append(cell);
+      }
+      const body=trafficGrid.createTBody();
+      for(const [category,label] of Object.entries(categories)){
+        const row=body.insertRow();
+        for(const value of [label,formatTraffic(byDay[day]?.[category]?.bytes||0),formatTraffic(byMonth[month]?.[category]?.bytes||0)])
+          row.insertCell().textContent=value;
+      }
+      const sinceKst=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'short'}).format(new Date(since));
+      trafficStatus.textContent='내부 집계 · '+sinceKst+' 본서버 프로세스 기동 이후의 HTTP 응답 본문(KST, 압축 적용 후 크기). Render Billing에는 워크스페이스 전체의 월간 송신량이 표시됩니다. 수집 서버의 내부 집계는 해당 서버의 Render 로그에서 확인할 수 있습니다.';
+    }catch{
+      if(!controller.signal.aborted)trafficStatus.textContent='현재 전송량을 확인할 수 없습니다.';
+    }
+  });
+  window.addEventListener('map-staff-signed-out',()=>{
+    trafficRequest?.abort();traffic.open=false;trafficGrid.replaceChildren();trafficStatus.textContent='';
+  });
   advanced.append($('#periodControls'),$('#operationsPanel'));$('#mapDateBar').classList.add('compatibilityHidden');
   const controllerCount=$('#periodStoreListCount'),displayCount=document.createElement('span');displayCount.id='sourceListCount';controllerCount.replaceWith(displayCount);advanced.append(controllerCount);
   const result=$('#results');result.className='results unifiedSearchResults';result.hidden=true;result.setAttribute('aria-label','매장 검색 후보');
@@ -251,8 +293,8 @@
   const placeNext=()=>{const button=$('#nextPeriodPage');if(button&&button.parentNode!==context)context.append(button);};
   new MutationObserver(placeNext).observe(dailyForm,{childList:true,subtree:true});
   const batchDialog=document.createElement('dialog');batchDialog.id='mapBatchDialog';batchDialog.setAttribute('aria-labelledby','mapBatchHeading');batchDialog.innerHTML='<div class="modalhead"><h2 id="mapBatchHeading">주소 일괄조회</h2><button id="closeBatch" aria-label="주소 일괄조회 닫기">✕</button></div>';document.body.append(batchDialog);batchDialog.append($('#newAreaBatchTool'));
-  $('#sourceBatch').onclick=()=>{if(bridge.state.mode!=='BASE_60D')return;$('#newAreaBatchTool').hidden=false;$('#newAreaBatchTool').open=true;if(!batchDialog.open)batchDialog.showModal();window.dispatchEvent(new Event('map-area-batch-open'));};$('#closeBatch').onclick=()=>{if($('#judgeNewAreaBatch').disabled)$('#cancelNewAreaBatch').click();batchDialog.close();};batchDialog.addEventListener('cancel',()=>{if($('#judgeNewAreaBatch').disabled)$('#cancelNewAreaBatch').click();});
-  batchDialog.addEventListener('close',()=>{if($('#judgeNewAreaBatch').disabled)$('#cancelNewAreaBatch').click();$('#newAreaBatchTool').open=false;});
+  $('#sourceBatch').onclick=()=>{if(bridge.state.mode!=='BASE_60D')return;$('#newAreaBatchTool').hidden=false;$('#newAreaBatchTool').open=true;if(!batchDialog.open)batchDialog.showModal();window.dispatchEvent(new Event('map-area-batch-open'));};$('#closeBatch').onclick=()=>batchDialog.close();
+  batchDialog.addEventListener('close',()=>{$('#newAreaBatchTool').open=false;});
   const dataDialog=document.createElement('dialog');dataDialog.id='mapDataInfoDialog';dataDialog.innerHTML='<div class="modalhead"><h2>조회 옵션</h2><button id="closeDataInfo" aria-label="조회 옵션 닫기">✕</button></div>';document.body.append(dataDialog);
   const dataContent=document.createElement('div');dataContent.className='sourceDataContent dataHelp';for(const child of [...data.children])if(child.tagName!=='SUMMARY')dataContent.append(child);dataDialog.append(dataContent);dataContent.append(periodButton);
   function modeVisible(node,visible){if(!node)return;node.hidden=!visible;node.inert=!visible;node.dataset.modeHidden=String(!visible);}

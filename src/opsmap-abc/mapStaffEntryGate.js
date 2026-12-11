@@ -40,6 +40,7 @@ export function mountMapStaffEntryGate(app, requireStaff, {isInlineSessionCurren
       res.json = value => checked(() => json(value));
       res.send = value => checked(() => send(value));
       res.locals.staffReadResponseGuard = true;
+      if(req.method==='GET'&&req.path==='/api/map-phase2b/private/driver-history')res.locals.sendVerifiedHistory=checked;
       next();
     });
   });
