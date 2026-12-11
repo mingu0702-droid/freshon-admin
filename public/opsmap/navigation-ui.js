@@ -342,7 +342,7 @@
     routePointOverlays.forEach(({overlay})=>overlay.setMap(null));routePointOverlays=[];
   }
   function renderRolePins(roles){
-    const map=bridge.state.map;if(!map)return;
+    const map=bridge.state.map;if(!map||franchiseView)return;
     roles??=roleRows();
     const signature=JSON.stringify(roles.map(item=>[item.row.customerCode,item.row.customerName,item.row.lat,item.row.lng,item.role,item.index]));
     if(rolePinMap===map&&signature===roleSignature){scheduleRolePins();return;}
@@ -413,6 +413,7 @@
     }catch(error){status(error.message);planner.open=true;}
   };
   function drawCenters(){
+    if(franchiseView)return;
     const rows=lookup.registeredCenters(),map=bridge.state.map;
     const signature=JSON.stringify(rows.map(row=>[row.id,row.lat,row.lng,row.address,row.sourceVersion]));
     if(centerDraw?.map===map&&centerDraw.signature===signature)return;
@@ -511,7 +512,7 @@
     appendPage(0);
   }
   function sync(){
-    if(disposed)return;const daily=bridge.state.mode==='DATE_ROUTE';workspace.hidden=!daily;
+    if(disposed||franchiseView)return;const daily=bridge.state.mode==='DATE_ROUTE';workspace.hidden=!daily;
     if(!window.MapDotUi?.arrangeNavigation?.()){
       if(daily){if(planner.parentNode!==workspace)workspace.insertBefore(planner,missing);if(routeList.parentNode!==workspace)workspace.prepend(routeList);planner.hidden=false;routeList.hidden=false;}
       else{if(planner.parentNode!==plannerAnchor.parentNode)plannerAnchor.after(planner);if(routeList.parentNode!==routeAnchor.parentNode)routeAnchor.after(routeList);planner.hidden=true;}
@@ -520,6 +521,7 @@
   }
   const onManual=event=>{if(event.detail?.state==='loading')clearTimeout(recalculateTimer);if(['success','partial'].includes(event.detail?.state))autoRecalculate=event.detail.manualOnly!==true;else if(['error','disabled'].includes(event.detail?.state))autoRecalculate=false;showResult(event.detail,'manual');},onRecorded=event=>showResult(event.detail,'recorded'),onSelected=()=>{closeCenterCard();refreshPointActions();},onReady=()=>{roleSignature='';drawCenters();sync();};
   const onDraft=()=>{
+    if(franchiseView)return;
     clearTimeout(recalculateTimer);status('');hideSuggestions();describeInputs();
     const values=editor.values(),roles=roleRows();renderRolePins(roles);window.MapDotUi?.arrangeNavigation?.();
     temporaryPlaces.retainSearchPoints(values);
@@ -539,7 +541,20 @@
       clearCenters();
     }
   };
-  const events=[['map-manual-route',onManual],['map-recorded-route',onRecorded],['map-store-selected',onSelected],['map-sdk-ready',onReady],['map-navigation-logout',onContext],['map-navigation-context-changed',onContext],['map-navigation-draft',onDraft],['map-coordinate-updated',sync]];
+  let franchiseView=false;
+  const onFranchise=event=>{
+    franchiseView=event.detail?.active===true;
+    if(franchiseView){
+      clearTimeout(recalculateTimer);
+      hideSuggestions();
+      roleSignature='';
+      if(rolePinMap)kakao.maps.event?.removeListener(rolePinMap,'idle',scheduleRolePins);
+      rolePinMap=null;
+      clearRolePins();
+      clearCenters();
+    }else onReady();
+  };
+  const events=[['map-franchise-view-changed',onFranchise],['map-manual-route',onManual],['map-recorded-route',onRecorded],['map-store-selected',onSelected],['map-sdk-ready',onReady],['map-navigation-logout',onContext],['map-navigation-context-changed',onContext],['map-navigation-draft',onDraft],['map-coordinate-updated',sync]];
   events.forEach(([name,listener])=>window.addEventListener(name,listener));
   const observer=new MutationObserver(sync);if($('#modeDaily'))observer.observe($('#modeDaily'),{attributes:true,attributeFilter:['aria-pressed']});if($('#runList'))observer.observe($('#runList'),{childList:true});
   function dispose(event){

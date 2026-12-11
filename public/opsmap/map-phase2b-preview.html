@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <script src="api-prefix.js"></script>
   <script defer fetchpriority="high" src="map-staff-entry.js?v=20261207-session-recovery"></script>
-  <link rel="preload" as="script" href="map-phase2b-runtime.js?v=20261212-rollout-search" fetchpriority="high" data-map-staff-preload>
+  <link rel="preload" as="script" href="map-phase2b-runtime.js?v=20261212-rollout-franchise" fetchpriority="high" data-map-staff-preload>
   <title>운영지도 | Smart Food Networks</title>
   <style>
     :root{--blue:#2463eb;--ink:#172033;--muted:#6b7788;--line:#dde4ec;--panel:#fff;--actual:#14825d;--estimate:#f59e0b;--danger:#dc3545;--shadow:0 7px 22px #0f172a1c;--left:254px}
@@ -35,10 +35,10 @@
   <link rel="stylesheet" href="map-local-integration.css?v=20261028-r5">
 </head>
 <body>
-  <nav id="mapModeBar" aria-label="지도 조회 모드"><button id="modePeriod" aria-pressed="true">매장·권역 지도</button><button id="modeDaily" aria-pressed="false">일자별 운행</button><nav id="approvedShortcuts" aria-label="업무 바로가기"><a href="https://docs.google.com/spreadsheets/d/1PKyuviFYRKFO9seAvhEmhnlwxKBjjcrpbkPJnK3tFNc/edit#gid=1584114128" target="_blank" rel="noopener noreferrer">기사연락처</a><a href="https://docs.google.com/spreadsheets/d/1YGm_bnxB1IwJR7PP2VTWyX0fUYMuNYE6Vw9sCQ37HN0/edit#gid=0" target="_blank" rel="noopener noreferrer">운영라운지</a><a href="https://docs.google.com/spreadsheets/d/1dec0pB-Efh0WGKPkvylny5femqVSOOFDxnQb99zgXaw/edit?gid=21009#gid=21009" target="_blank" rel="noopener noreferrer">앱 미사용 현황</a></nav><span id="periodIdentity" aria-live="polite">기간 확인 중</span><button id="toggleRunList">운행목록</button><button id="staffLogout">로그아웃</button></nav>
+  <nav id="mapModeBar" aria-label="지도 조회 모드"><button id="modePeriod" aria-pressed="true">매장·권역 지도</button><button id="modeDaily" aria-pressed="false">일자별 운행</button><button id="modeFranchise" type="button" aria-pressed="false" hidden>프랜차이즈 현황</button><nav id="approvedShortcuts" aria-label="업무 바로가기"><a href="https://docs.google.com/spreadsheets/d/1PKyuviFYRKFO9seAvhEmhnlwxKBjjcrpbkPJnK3tFNc/edit#gid=1584114128" target="_blank" rel="noopener noreferrer">기사연락처</a><a href="https://docs.google.com/spreadsheets/d/1YGm_bnxB1IwJR7PP2VTWyX0fUYMuNYE6Vw9sCQ37HN0/edit#gid=0" target="_blank" rel="noopener noreferrer">운영라운지</a><a href="https://docs.google.com/spreadsheets/d/1dec0pB-Efh0WGKPkvylny5femqVSOOFDxnQb99zgXaw/edit?gid=21009#gid=21009" target="_blank" rel="noopener noreferrer">앱 미사용 현황</a></nav><span id="periodIdentity" aria-live="polite">기간 확인 중</span><button id="toggleRunList">운행목록</button><button id="staffLogout">로그아웃</button></nav>
   <div id="mapDateBar"><div id="periodControls"><label>시작일 <input id="rangeStart" type="date"></label><label>종료일 <input id="rangeEnd" type="date"></label><button id="applyPeriod">기간 적용</button><button id="recent60">최근 60일</button><button id="recent90">최근 90일</button></div><div id="dailyControls" hidden><label>운행일 <input id="selectedDate" class="operationField" type="date" aria-label="운행일"></label><button id="todayBtn">최신 운행일</button></div><details class="dataHelp"><summary>데이터 안내</summary><p>현재 저장된 자료 기준입니다. 일부 날짜의 수집 완료 여부는 별도 확인이 필요합니다.</p></details></div>
   <select id="periodDriver" aria-label="기간별 기사" hidden><option value="">전체 기사</option></select>
-  <div id="map"></div>
+  <div id="map"></div><p id="franchiseLoadStatus" role="status" hidden></p>
   <div class="open-coordinate-credit">일부 주소 위치 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a></div>
   <div class="app">
     <aside id="leftPanel" class="leftPanel">
@@ -171,13 +171,13 @@
   <link rel="stylesheet" href="recent-searches.css?v=1">
   <script type="application/x-map-staff" data-src="recent-searches.js?v=3"></script>
   <script type="application/x-map-staff" data-src="administrative-region-search.js?v=2"></script>
-  <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=20261212-rollout-search"></script>
+  <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=20261212-rollout-franchise"></script>
 
 <link rel="stylesheet" href="approved-site-source.css?v=20261028-r5">
-<link rel="stylesheet" href="map-approved-shell-candidate.css?v=20261211-common-logistics-results">
-<script type="application/x-map-staff" data-src="map-approved-shell-candidate.js?v=20261209-staff-regression"></script>
+<link rel="stylesheet" href="map-approved-shell-candidate.css?v=20261212-rollout-franchise">
+<script type="application/x-map-staff" data-src="map-approved-shell-candidate.js?v=franchise-tab-1"></script>
 <link rel="stylesheet" href="navigation-ui.css?v=20261125-road-summary-top">
-<script type="application/x-map-staff" data-src="navigation-ui.js?v=20261208-region-coordinate-confirm"></script>
+<script type="application/x-map-staff" data-src="navigation-ui.js?v=franchise-tab-2"></script>
 <link rel="stylesheet" href="daily-route-arrival.css?v=20261127-arrival">
 <script type="application/x-map-staff" data-module="1" data-src="daily-route-arrival.mjs?v=20261127-arrival"></script>
 <link rel="stylesheet" href="manual-map-pins.css?v=20261204-projection">
