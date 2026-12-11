@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/map-period-ui.js';
-import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,logisticsUnlocatedStore,logisticsResultCells,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
+import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,logisticsUnlocatedStore,logisticsResultCells,reviewLogisticsRow,reviewLogisticsBuildingOptions,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
 
 const version='a'.repeat(64);
 const addressed={address:'경기도 수원시 장안구 수성로 1',lookupStatus:'SUCCESS',lookupState:'STORED_VERIFIED',
@@ -419,4 +419,44 @@ test('missing 90-day coverage and conflicting or nonregistered locations do not 
   assert.deepEqual(review.logisticsCandidates,[]);
   assert.match(review.reviewReason,/최근 90일/);
   assert.doesNotMatch(review.reviewReason,/배송 불가|주 0회/);
+});
+
+test('an unlocated operating store cannot add a missing day when its verified routes match',()=>{
+  const located=store('S10201',150);
+  const notLocated={customerCode:'S10202',address:addressed.address};
+  const primary=assignment(located.customerCode,'101',three('101'));
+  const source={version,stale:false};
+  for(const [fixed,complete] of [
+    [assignment(notLocated.customerCode,'101',three('101')),true],
+    [assignment(notLocated.customerCode,'101',{...three('101'),Tue:'101'}),false],
+    [assignment(notLocated.customerCode,'102',three('102')),false],
+    [assignment(notLocated.customerCode,'101',{...three('101'),Tue:''}),false]
+  ]){
+    const pending=logisticsUnlocatedStore(notLocated,fixed,source,'2026-12-11');
+    const result=review(addressed,[located],[primary],{
+      coverageFor:()=>({nearbyUnlocated:1,stores:[pending]})});
+    assert.equal(result.logisticsWeek.complete,complete);
+    assert.deepEqual(result.logisticsWeek.missingDays,complete?['화','목','토']:[]);
+  }
+});
+
+test('independent building positions can confirm identical delivery evidence without assigning a pin',()=>{
+  const rates=()=>price(170000);
+  const row={...addressed,lat:null,lng:null,lookupStatus:'DEFERRED',lookupState:'CANDIDATE_REVIEW',
+    candidates:[addressed],reason:'복수 위치'};
+  const nearby=store('S10203',200);
+  const allDays={Mon:'101',Tue:'101',Wed:'101',Thu:'101',Fri:'101',Sat:'101'};
+  const options={road:row.address,lot:'경기도 수원시 장안구 정자동 7',
+    points:[addressed,{lat:37.50001,lng:127.00001}]};
+  const fixed=assignment(nearby.customerCode,'101',allDays);
+  const one=point=>review(point,[nearby],[fixed]);
+  const decided=reviewLogisticsBuildingOptions(row,options,one);
+  assert.equal(decided.lat,null);
+  assert.equal(decided.lng,null);
+  assert.equal(decided.logisticsSelected,'osan:101');
+  const priced=applyLogisticsCharterRate(decided,rates);
+  assert.equal(priced.logisticsCharterUnitRate,170000);
+  assert.equal(priced.logisticsAdditionalCharterCost,0);
+  const conflicting=point=>review(point,point.lat===addressed.lat?[nearby]:[],[fixed]);
+  assert.equal(reviewLogisticsBuildingOptions(row,options,conflicting).reviewStatus,'REVIEW');
 });

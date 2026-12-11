@@ -720,3 +720,20 @@ test('batch place names use the unified provider and stay unjudged until a posit
     ['검토','CANDIDATE_REVIEW'],['O','STORED_VERIFIED']
   ]);
 });
+
+test('official building envelopes require the current registered address and respect postal conflicts',()=>{
+  const key='경기도화성시동탄순환대로878';
+  const version='a'.repeat(64);
+  const locality=MapPeriodUi.prepareAreaLocalityEvidence({schema:'opsmap-area-locality-v1',counties:{},legal:{},
+    postcodes:{},points:{},buildingBounds:{[key]:{buildingId:'1'.repeat(25),postal:'18469',
+      box:[12709074,3720918,12709206,3720975]}}});
+  const row={address:'경기 화성시 동탄순환대로 878',customerRegistryStatus:'ACTIVE',coordinateStatus:'MISSING',
+    currentAddressHash:version,customerRegistryAddressHash:version};
+  const box=locality.verifiedStoreBuildingBounds(row);
+  assert.ok(box);
+  assert.equal(MapPeriodUi.areaLocationCoverage({lat:37.152819,lng:127.170046},{dispatchComplete:true,
+    unlocatedRegion:0,missingEnvelopes:new Map([[box,1]])},1).nearbyUnlocated,0);
+  assert.equal(locality.verifiedStoreBuildingBounds({...row,customerRegistryAddressHash:'b'.repeat(64)}),null);
+  assert.equal(locality.verifiedStoreBuildingBounds({...row,postalEvidence:{addressHash:version,postalCode:'18480'}}),null);
+  assert.equal(locality.verifiedStoreBuildingBounds({...row,address:'경기 화성시 동탄순환대로 879'}),null);
+});

@@ -5761,9 +5761,11 @@
       return saved;
     }catch(error){return {error:error.code||error.message,httpStatus:error.status};}
   }
-  function preferVerifiedDecisionBuilding(row,evidence) {
-    if(!newAreaLocality||row.inputAmbiguous||evidence?.error||
-        !(NewAreaRequests.canSupplementDecisionAddress(evidence)||evidence?.status==='ADDRESS_AMBIGUOUS'))return evidence;
+  function preferVerifiedDecisionBuilding(row,evidence,logistics) {
+    const official=logistics&&evidence?.status==='OFFICIAL'&&evidence.point?.coordinateSource==='OFFICIAL_PUBLIC_BUILDING';
+    const eligible=NewAreaRequests.canSupplementDecisionAddress(evidence)||evidence?.status==='ADDRESS_AMBIGUOUS'||
+      logistics&&['OFFICIAL_ADDRESS_AMBIGUOUS','ADDRESS_NOT_MATCHED'].includes(evidence?.status);
+    if(!newAreaLocality||row.inputAmbiguous||evidence?.error||!(eligible||official))return evidence;
     const queries=[...new Set([row.address,evidence?.officialRoad,evidence?.officialLot]
       .filter(Boolean).flatMap(text=>NewAreaRequests.decisionAddressQueries(text,Phase2bUi.addressVariants)))];
     const points=new Map();
@@ -5771,8 +5773,15 @@
       const point=newAreaLocality.verifiedQueryBuilding(query);
       if(point)points.set(point.lat+','+point.lng,point);
     }
+    if(!points.size&&logistics&&['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(evidence.status)){
+      const options=queries.map(query=>newAreaLocality.verifiedQueryBuildingOptions(query)).filter(Boolean);
+      if(options.length===1||options.length>1&&options.every(option=>JSON.stringify(option)===JSON.stringify(options[0])))
+        return {...evidence,logisticsBuildingOptions:options[0]};
+    }
     if(points.size!==1)return evidence;
-    return {...evidence,status:'OFFICIAL',state:'OFFICIAL_VERIFIED',point:points.values().next().value};
+    const point=points.values().next().value;
+    if(official&&(!point.officialLot||point.lat!==evidence.point.lat||point.lng!==evidence.point.lng))return evidence;
+    return {...evidence,status:'OFFICIAL',state:'OFFICIAL_VERIFIED',point};
   }
 
   async function judgeStoredBatchAreaRow(row,evidence,batch){
@@ -5830,7 +5839,8 @@
       lookupStatus:failed?'FAILED':blocked?'LIMIT':'DEFERRED',
       lookupState:failed?'LOOKUP_FAILED':blocked?'LOOKUP_BLOCKED':evidence?.state||
         (candidates||['STORED_COORDINATE_UNVERIFIED','OFFICIAL_COORDINATE_UNVERIFIED','INVALID_ADDRESS'].includes(status)?'CANDIDATE_REVIEW':'SOURCE_NOT_COVERED'),
-      lookupError:failed,lookupHttpStatus:http,officialRoad:evidence?.officialRoad,officialLot:evidence?.officialLot};
+      lookupError:failed,lookupHttpStatus:http,officialRoad:evidence?.officialRoad,officialLot:evidence?.officialLot,
+      ...(evidence?.logisticsBuildingOptions&&{logisticsBuildingOptions:evidence.logisticsBuildingOptions})};
   }
   let newAreaRegistryMemo=null,newAreaLocationsMemo=null,newAreaEvidenceMemo=null,newAreaFullRegistry=null,areaCoordinateRevision=0;
   let newAreaLocality=null,newAreaLocalityLoad=null;
@@ -5841,7 +5851,7 @@
     const controller=new AbortController(), flight={controller};
     newAreaLocalityLoad=flight;
     flight.task=(async()=>{
-        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261212-postal-building',location.href);
+        const url=new URL('assets/new-area-localities-v1.json.gz?v=20261212-logistics-parity',location.href);
       const response=await fetch(url,{credentials:'same-origin',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
       if(!response.ok||!response.body)return null;
       const body=response.body.pipeThrough(new DecompressionStream('gzip'));
@@ -6048,11 +6058,12 @@
   function judgeNewAreaPoint(row, point, batch) {
     const checked=newAreaCoordinate(point);
     const logistics=newAreaWorkflow==='logistics';
+    const decisionAddress=logistics?NewAreaRequests.decisionAddressInput(point?.address||row.address):undefined;
     const text=row.address+' '+(row.customer||'');
     const jeju=[row.address,checked?.address,point?.officialRoad,point?.officialLot].some(MapPeriodUi.isJejuDeliveryAddress);
     const exception=jeju?'제주도':legacyException(text)||(checked?.address?legacyException(checked.address+' '+(row.customer||'')):'');
     const base={...row,...point,...checked,address:row.address,customer:row.customer,originalAddress:row.originalAddress,originalCustomer:row.originalCustomer,
-      resolvedAddress:point?.address,lookupStatus:checked?'SUCCESS':'DEFERRED',
+      resolvedAddress:point?.address&&(decisionAddress||point.address),decisionAddress,lookupStatus:checked?'SUCCESS':'DEFERRED',
       lookupState:checked?areaLocationState(checked):point?.candidates?'CANDIDATE_REVIEW':'SOURCE_NOT_COVERED',
       addressRegion:row.addressRegion||point?.addressRegion||window.MapLocationContract?.addressRegion(row.address)||'주소 권역 미확인',
       actualDispatchCenter:row.actualDispatchCenter||point?.actualDispatchCenter||{state:'UNCONFIRMED',label:'담당 센터 미확인'},rangeStart:state.rangeStart,rangeEnd:state.rangeEnd,
@@ -6142,11 +6153,12 @@
         generalRegistryRows.values(),row=>verified&&recentOperationsReport.latest.has(row.customerCode)
           ?logisticsEngine.logisticsOperatingCenter(row,evidence.assignments.get(row.customerCode),evidence.source):null);
       const bounded=new Map(),unbounded=[];
-      for(const {registered,box} of evidence.unlocatedStores?.values()||[]){
+      for(const {registered,box:addressBox} of evidence.unlocatedStores?.values()||[]){
         const code=registered.customerCode;
         const store=logisticsEngine.logisticsUnlocatedStore(registered,evidence.assignments.get(code),evidence.source,
           recentOperationsReport?.latest.get(code));
         if(!store)continue;
+        const box=newAreaLocality?.verifiedStoreBuildingBounds(registered)||addressBox;
         if(box){
           if(!bounded.has(box))bounded.set(box,[]);
           bounded.get(box).push(store);
@@ -6807,7 +6819,8 @@
           else if(match)result={...result,logisticsExactStore:{
             customerCode:match.customerCode,customerName:match.customerName,address:match.address,center:match.center
           }};
-          result=reviewLogisticsResult(result,batch.evidence);
+          result=logisticsEngine.reviewLogisticsBuildingOptions(result,result.logisticsBuildingOptions,
+            candidate=>reviewLogisticsResult(candidate,batch.evidence));
           logisticsMs+=performance.now()-started;
         }
         countResult(judged[index],-1);
@@ -6820,7 +6833,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261212-logistics-rate-basis');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261212-logistics-parity');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;
@@ -6894,7 +6907,7 @@
           if(inputIsCurrent()&&!current()){restart=true;return;}
         }
         if(!current())return;
-        for(const [index,rowIndex] of requested.entries())results[index]=preferVerifiedDecisionBuilding(rows[rowIndex],results[index]);
+        for(const [index,rowIndex] of requested.entries())results[index]=preferVerifiedDecisionBuilding(rows[rowIndex],results[index],logistics);
         if(logistics&&customerRegistry?.operatingOnly?.()){
           const aliases=requested.flatMap((index,i)=>{
             const result=results[i];

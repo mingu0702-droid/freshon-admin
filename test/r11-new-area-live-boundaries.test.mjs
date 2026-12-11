@@ -13,6 +13,7 @@ const runtime=fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',
 const areaRequests=fs.readFileSync(new URL('../public/opsmap/new-area-requests.js',import.meta.url),'utf8');
 const exposed=runtime.slice(0,runtime.indexOf('\n  initVehicles();'))+`
 window.qa={state,runNewArea,clearNewAreaBatch,judgeNewAreaRow,judgeNewAreaPoint,lookupInteractiveLocation,
+preferVerifiedDecisionBuilding,setLocality(value){newAreaLocality=value;},
 setGeneration(value){snapshotMeta={...snapshotMeta,sourceGeneration:value};},
 setup(saved){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
   periodRows=[];periodMeta={complete:false};latestSnapshotRows=saved;allStores=saved;
@@ -570,4 +571,20 @@ test('only interactive bare-region search accepts administrative choices and rep
   assert.equal(unresolved.administrativeUnverified,true);
   assert.equal(await f.lookupInteractiveLocation('울진읍'),null);
   assert.deepEqual(modes.map(entry=>entry.mode),['interactive-place','interactive-place','interactive-place','place']);
+});
+
+test('logistics supplements ambiguous saved points and retains verified canonical address forms',()=>{
+  const f=fixture();
+  const address='인천광역시 중구 테스트로 1';
+  const point={lat:37.5,lng:126.5,coordinateSource:'OFFICIAL_PUBLIC_BUILDING',
+    address:'인천광역시 영종구 테스트로 1',officialRoad:'인천광역시 영종구 테스트로 1',
+    officialLot:'인천광역시 영종구 운서동 1'};
+  f.setLocality({verifiedQueryBuilding:value=>value===address?point:null});
+  const old={status:'ADDRESS_AMBIGUOUS'};
+  assert.equal(f.preferVerifiedDecisionBuilding({address},old,true).point,point);
+  const saved={status:'OFFICIAL',point:{lat:37.5,lng:126.5,coordinateSource:'OFFICIAL_PUBLIC_BUILDING'}};
+  assert.equal(f.preferVerifiedDecisionBuilding({address},saved,true).point,point);
+  const conflicting={...saved,point:{...saved.point,lat:37.6}};
+  assert.equal(f.preferVerifiedDecisionBuilding({address},conflicting,true),conflicting);
+  assert.equal(f.preferVerifiedDecisionBuilding({address},saved,false),saved);
 });

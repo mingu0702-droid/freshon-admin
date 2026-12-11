@@ -296,14 +296,35 @@
     function verifiedQueryBuilding(address) {
       const locator=parsed(address);
       const point=locator&&data.addressPostcodes?.[locator.key]&&officialBuilding(locator);
-      return point?{address,...point}:null;
+      const forms=data.buildingAddressForms?.[locator?.key];
+      return point?{address:forms?.road||address,...point,
+        ...(forms&&{officialRoad:forms.road,officialLot:forms.lot})}:null;
+    }
+    function verifiedQueryBuildingOptions(address) {
+      const locator=parsed(address);
+      const record=locator&&data.buildingOptions?.[locator.key];
+      if(!['road','lot'].includes(locator?.part.kind)||!/^\d{25}$/.test(record?.buildingId||'')||
+         !Object.hasOwn(data.postcodes,record.postal)||!Array.isArray(record.positions)||
+         record.positions.length<2||record.positions.length>8)return null;
+      const points=record.positions.map(([lat,lng])=>({lat,lng}));
+      return points.every(({lat,lng})=>Number.isFinite(lat)&&lat>=33&&lat<=39.5&&
+        Number.isFinite(lng)&&lng>=124&&lng<=132)?{road:record.road,lot:record.lot,points}:null;
+    }
+    function verifiedStoreBuildingBounds(row) {
+      if(row.coordinateStatus!=='MISSING'||!matchesRegistryAddress(row))return null;
+      const locator=parsed(row.address);
+      const proof=locator&&data.buildingBounds?.[locator.key];
+      if(!['road','lot'].includes(locator?.part.kind)||!/^\d{25}$/.test(proof?.buildingId||'')||
+          !/^\d{5}$/.test(proof.postal)||row.postalEvidence?.addressHash===row.currentAddressHash&&
+            row.postalEvidence.postalCode!==proof.postal)return null;
+      return boundary(proof.box);
     }
     function verifiedBuilding(row) {
       if(row.coordinateStatus!=='MISSING'||!matchesRegistryAddress(row))return null;
       const point=officialBuilding(parsed(row.address));
       return point?{...row,...point,coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'}:null;
     }
-    return {forStore,verifiedBuilding,verifiedQueryBuilding};
+    return {forStore,verifiedBuilding,verifiedQueryBuilding,verifiedQueryBuildingOptions,verifiedStoreBuildingBounds};
   }
   function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0,
       missingStores, center, recovered}, radiusKm=0.5) {

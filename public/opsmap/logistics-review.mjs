@@ -52,7 +52,7 @@ function addressRegion(address) {
 function territoryRegion(row){
   const verified=[row.officialRoad,row.officialLot,row.resolvedAddress].map(addressRegion).filter(Boolean);
   const first=verified[0];
-  if(!first)return addressRegion(row.address);
+  if(!first)return addressRegion(row.decisionAddress||row.address);
   if(!verified.every(region=>region.province===first.province&&region.municipality===first.municipality))return null;
   const districts=new Set(verified.map(region=>region.district).filter(Boolean));
   return districts.size>1?null:{...first,district:[...districts][0]||''};
@@ -141,7 +141,9 @@ export function logisticsUnlocatedStore(row, assignment, source, latest) {
   if(schedule?.status==='NO_DELIVERY')return null;
   return {customerCode:row.customerCode,customerName:row.customerName,address:row.address,
     center:trusted?assignment.baseVehicleGroup:null,vehicle:trusted?assignment.baseVehicle:'',
-    weekdays:schedule?.days.filter(day=>day!=='일')||[],latest,canResolve:!!schedule?.days.length};
+    weekdays:schedule?.days.filter(day=>day!=='일')||[],latest,canResolve:!!schedule?.days.length,
+    ...(schedule?.status==='VERIFIED'&&{confirmedRoutes:schedule.byDay.filter(day=>day.key!=='Sun'&&day.route)
+      .map(day=>({day:day.label,vehicle:day.route}))})};
 }
 const regionKey = (region, district = '') => [region.province,region.municipality,district].join('/');
 
@@ -335,7 +337,13 @@ export function reviewLogisticsRow(row,evidence={},{
   const week=band==='WITHIN_1KM'?coveredDays(candidates):selected?.weekdays||[];
   const checkOneKm=band==='WITHIN_5KM'||band==='WITHIN_1KM'&&week.length<6;
   const nearCoverage=queryConfirmed&&checkOneKm?evidence.coverageFor?.(row,1,center):null;
-  const nearbyUnlocated=nearCoverage?.nearbyUnlocated||0;
+  // Fully verified schedules already covered by the representative route cannot
+  // add a missing day or replace that route, regardless of their position.
+  const coverageStores=nearCoverage?.stores||[];
+  const unresolvedStores=coverageStores.filter(store=>band!=='WITHIN_1KM'||!selected||
+    store.center!==center||!store.confirmedRoutes?.length||
+    !store.confirmedRoutes.every(({day,vehicle})=>vehicle===selected.vehicle&&selected.weekdays.includes(day)));
+  const nearbyUnlocated=Math.max(0,(nearCoverage?.nearbyUnlocated||0)-coverageStores.length)+unresolvedStores.length;
   const farCoverage=band==='FAR'&&queryConfirmed&&hasLocations?evidence.coverageFor?.(row,5,center):null;
   const locality=band==='FAR'&&queryConfirmed&&hasLocations&&
     (farCoverage?.complete??evidence.locationCoverageComplete===true);
@@ -357,7 +365,7 @@ export function reviewLogisticsRow(row,evidence={},{
   reasons.push(...coverageNotes);
   return selectLogisticsCandidate({...empty,logisticsCenter:center,logisticsBand:band,
     logisticsOutside:outside,logisticsCandidates:candidates,logisticsSharedReasons:[...new Set(reasons)],
-    logisticsUnlocatedStores:(nearCoverage||farCoverage)?.stores||[],
+    logisticsUnlocatedStores:nearCoverage?unresolvedStores:farCoverage?.stores||[],
     logisticsNearbyRoutes:band==='WITHIN_1KM'?makeRouteCandidates(
       scheduled.filter(entry=>!entry.exact&&entry.km>1),center,false):[],
     logisticsWeek:band==='WITHIN_1KM'?summarizeWeek(week,scheduleComplete):null,
@@ -365,6 +373,27 @@ export function reviewLogisticsRow(row,evidence={},{
       customerCode:store.customerCode,customerName:store.customerName||'',address:store.address,
       distanceMeters,center,exact:exact===true,routes:[...routes].map(([vehicle,days])=>({vehicle,days}))
     }))},selected?.key||'');
+}
+
+/** Evaluate every verified location for one address. Keep the original
+ * unresolved result if any position changes the delivery decision. */
+export function reviewLogisticsBuildingOptions(row, options, review) {
+  if(!options||row.inputAmbiguous||row.logisticsExactStoreConflict||
+      row.lookupState!=='CANDIDATE_REVIEW'||!options.points.every(isPoint))return review(row);
+  const locations=options.points.map(point=>review({...row,...point,
+    resolvedAddress:options.road,officialRoad:options.road,officialLot:options.lot,
+    lookupStatus:'SUCCESS',lookupState:'OFFICIAL_VERIFIED',candidates:[]}));
+  const candidate=result=>result.logisticsCandidates?.find(route=>route.key===result.logisticsSelected);
+  const signature=result=>JSON.stringify([result.logisticsCenter,result.logisticsSelected,result.logisticsWeek,
+    candidate(result)?.weekdays]);
+  const first=locations[0];
+  if(!first||locations.some(result=>result.reviewStatus!=='READY'||result.logisticsBand!=='WITHIN_1KM'||
+      !result.logisticsWeek?.complete||signature(result)!==signature(first)))return review(row);
+  // Use the least favorable distance as supporting evidence. The application
+  // address still has no single verified position.
+  const conservative=locations.reduce((a,b)=>candidate(b).distanceMeters>candidate(a).distanceMeters?b:a);
+  return {...conservative,lat:null,lng:null,lookupStatus:row.lookupStatus,lookupState:row.lookupState,
+    logisticsBuildingConsensus:true};
 }
 
 export function selectLogisticsCandidate(row,key){
@@ -385,10 +414,10 @@ export function applyLogisticsCharterRate(row, estimator) {
   const band=row.logisticsBand, week=row.logisticsWeek;
   const noCost=band==='WITHIN_1KM'&&row.reviewStatus==='READY'&&week?.requiredTrips===0;
   const exactCode=customerCodeInput(row);
-  const address=row.logisticsExactRegisteredAddress||(!exactCode&&(row.resolvedAddress||row.officialRoad||row.officialLot||row.address));
+  const address=row.logisticsExactRegisteredAddress||(!exactCode&&(row.resolvedAddress||row.officialRoad||row.officialLot||row.decisionAddress||row.address));
+  const knownPoint=row.lookupStatus==='SUCCESS'&&isPoint(row)&&!row.candidates?.length&&row.lookupState!=='USER_SELECTED_LOCATION';
   const verifiedLocation=Boolean(row.logisticsExactRegisteredAddress)||
-    (row.lookupStatus==='SUCCESS'&&isPoint(row)&&!row.candidates?.length&&row.lookupState!=='USER_SELECTED_LOCATION'&&
-      Boolean(territoryRegion(row)));
+    ((knownPoint||row.logisticsBuildingConsensus===true)&&Boolean(territoryRegion(row)));
   const regional=!verifiedLocation&&row.logisticsRegionalRateScope;
   const center=regional?.center||row.logisticsCenter;
   const requestRate=!row.logisticsJejuExcluded&&!!center&&!row.logisticsExactStoreConflict&&
@@ -444,5 +473,5 @@ export function logisticsSupplementDays(row) {
 
 
 if (typeof window === 'object') {
-  window.MapLogisticsReview = Object.freeze({createLogisticsTerritoryIndex, logisticsOperatingCenter, logisticsUnlocatedStore, reviewLogisticsRow, selectLogisticsCandidate, applyLogisticsCharterRate,logisticsResultHeadings, logisticsResultCells, logisticsClipboardText, logisticsSupplementDays});
+  window.MapLogisticsReview = Object.freeze({createLogisticsTerritoryIndex, logisticsOperatingCenter, logisticsUnlocatedStore, reviewLogisticsRow, reviewLogisticsBuildingOptions, selectLogisticsCandidate, applyLogisticsCharterRate,logisticsResultHeadings, logisticsResultCells, logisticsClipboardText, logisticsSupplementDays});
 }
