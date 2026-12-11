@@ -1,5 +1,6 @@
 import express from 'express';
 import compression from 'compression';
+import {mountOpsmapBoundaryStatic} from './opsmapBoundaryStatic.js';
 import {isSmallInteractiveSearchResponse} from './opsmap-abc/staffLatency.js';
 import {fileURLToPath} from 'node:url';
 import {readFileSync} from 'node:fs';
@@ -1038,6 +1039,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   router.get('/vendor/xlsx.full.min.js',(_req,res)=>res.sendFile(excelBrowserScript,{maxAge:'1h'}));
   router.get('/vendor/xlsx-populate-no-encryption.min.js',
     (_req,res)=>res.sendFile(styledExcelBrowserScript,{maxAge:'1h'}));
+  mountOpsmapBoundaryStatic(router,publicDir);
   router.use(express.static(publicDir));
   if (exactStageService) {
     void roadRouteService.readiness().then(({stage,enabled,keyConfigured,budgetVerified,budgetError,blockedReasons})=>{
