@@ -44,6 +44,8 @@ test('accounts for completed gzip bodies, KST periods and bounded privacy-safe c
   assert.deepEqual(byDay['2026-12-31'].history,{bytes:0,requests:1});
   assert.deepEqual(byMonth['2027-01'],{collection:{bytes:result.body.length,requests:1}});
   assert.deepEqual(reports.map(report=>report.day),['2026-12-31','2027-01-01']);
+  assert.ok(reports.every(report=>report.scope==='process-http-response-body' &&
+    report.since==='2026-12-31T14:59:00.000Z'));
   assert.deepEqual(reports[0].dayTotal,byDay['2026-12-31']);
   assert.deepEqual(reports[1].monthTotal,byMonth['2027-01']);
   assert.doesNotMatch(JSON.stringify(reports),/never-store-this|private-identifier/);

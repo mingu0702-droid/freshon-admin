@@ -239,7 +239,7 @@
           row.insertCell().textContent=value;
       }
       const sinceKst=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'short'}).format(new Date(since));
-      trafficStatus.textContent='내부 집계 · '+sinceKst+' 본서버 기동 이후의 응답 본문(KST). Render Billing은 서비스 전체의 월간 송신량 기준입니다. 수집 서버 내부 집계는 Render 로그에서 확인할 수 있습니다.';
+      trafficStatus.textContent='내부 집계 · '+sinceKst+' 본서버 프로세스 기동 이후의 HTTP 응답 본문(KST, 압축 적용 후 크기). Render Billing에는 워크스페이스 전체의 월간 송신량이 표시됩니다. 수집 서버의 내부 집계는 해당 서버의 Render 로그에서 확인할 수 있습니다.';
     }catch{
       if(!controller.signal.aborted)trafficStatus.textContent='현재 전송량을 확인할 수 없습니다.';
     }
