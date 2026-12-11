@@ -66,6 +66,12 @@
   const lotNumber = '(?:산\\s*)?\\d+(?:-\\d+)?';
   const roadAddress = new RegExp(`(?:^|\\s)(${roadName})\\s*(${roadNumber})(?=$|[\\s,])`, 'g');
   const lotAddress = new RegExp(`(?:^|\\s)(${lotName})\\s*(${lotNumber})(?:\\s*번지)?(?=$|[\\s,])`, 'g');
+  // Mask location numbers only when checking a separate residential-unit shorthand.
+  const hyphenatedAddressNumber = new RegExp(
+    `(?<![가-힣A-Za-z\\d·.])((?:${roadName})\\s*(?:지하\\s*)?|(?=[가-힣])${lotName}\\s*(?:산\\s*)?)\\d+-\\d+(?=$|[^가-힣A-Za-z\\d-]|번지)`, 'g');
+  function withoutHyphenatedAddressNumbers(input) {
+    return normalizeAddressText(input).replace(hyphenatedAddressNumber, '$1');
+  }
   function parseAddress(input) {
     const original = String(input ?? '');
     const text = normalizeAddressText(original);
@@ -263,7 +269,7 @@
     };
   }
 
-  root.Phase2bUi = Object.freeze({ storeDetailMatches, normalizeVehicleLabel, vehicleColorKey, vehicleMatches, vehicleColor, parseAddress, addressLookupText, addressVariants, addressMatches, distanceKm, nearbyVehicles,
+  root.Phase2bUi = Object.freeze({ storeDetailMatches, normalizeVehicleLabel, vehicleColorKey, vehicleMatches, vehicleColor, parseAddress, withoutHyphenatedAddressNumbers, addressLookupText, addressVariants, addressMatches, distanceKm, nearbyVehicles,
     normalizeSearchText, normalizeSearchAddress, rankSearchRow,
     nearestRegisteredStore, indexedNearbyStores, observedWeekdays, nearbyVehicleWeekdays, vehiclesAtRadius, deliveryBoundary, requestError });
 })(typeof window === "undefined" ? globalThis : window);

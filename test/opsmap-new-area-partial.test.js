@@ -901,3 +901,34 @@ test('archived official building evidence accepts verified address aliases and r
   const blocked={...missed,state:'LOOKUP_BLOCKED'};
   assert.equal(f.preferVerifiedDecisionBuilding(row290,blocked,true),blocked);
 });
+
+test('delivery exclusions distinguish address subnumbers from actual building and unit details',()=>{
+  const f=fixture();
+  f.setup([near]);
+  f.generation('a'.repeat(64));
+  const point={lat:near.lat,lng:near.lng};
+  const normal=[
+    '경기 남양주시 별내중앙로 36-31 1층 105호(별내동, 별내 백상열리츠오피스텔2차)',
+    '경기 남양주시 별내중앙로36 ‐ 31(별내동, 오피스텔)',
+    '부산 동래구 온천천로399번길29-3 (낙민동, 합성아파트)',
+    '전북 전주시 완산구 효자동1가 14-223번지 (합성아파트)',
+    '서울 관악구 봉천동 산 127-20 (합성아파트)',
+    '경기 남양주시 별내중앙로 36-31 (지번 별내동 824-15, 합성오피스텔)',
+    '경기 남양주시 별내중앙로 36-31 별도 출입구 (합성상가)'
+  ];
+  const excluded=[
+    '경기 수원시 장안구 서부로2126번길 24 (율전동), B동 101호',
+    '인천 계양구 봉오대로651번길 9 (힐스테이트자이계양), 202동 206호',
+    '서울 관악구 봉천동 223-16번지 (합성아파트) 101-1203',
+    '경기 남양주시 별내중앙로 36-31 (합성아파트 101/1203)',
+    '서울 관악구 봉천동 223-16번지 (합성아파트) 101동1203',
+    '경기 남양주시 별내중앙로 36-31 (합성오피스텔), B동 201호'
+  ];
+  for(const address of normal)assert.equal(f.judgeNewAreaPoint({address},point).decision,'O',address);
+  for(const address of excluded)assert.equal(f.judgeNewAreaPoint({address},point).reason,'아파트',address);
+  assert.equal(f.judgeNewAreaPoint({address:'S990001'},{...point,address:normal[0]}).decision,'O');
+  assert.equal(f.judgeNewAreaPoint({address:'S990001'},{...point,address:excluded[0]}).reason,'아파트');
+  f.startLogistics(logisticsReview);
+  for(const address of normal)assert.equal(f.judgeNewAreaPoint({address},point).logisticsOperationalExclusion,'',address);
+  for(const address of excluded)assert.equal(f.judgeNewAreaPoint({address},point).logisticsOperationalExclusion,'아파트',address);
+});

@@ -5572,7 +5572,8 @@
     const explicitDongHo = /(^|[^\dA-Za-z가-힣])(?:[A-Za-z]|\d{1,4})\s*동\s*\d{1,4}\s*호(?=$|[^\d가-힣])/;
     const attachedDongHo = /(^|[^\dA-Za-z가-힣])(?:[A-Za-z]|\d{1,4})\s*동\s*\d{2,4}(?=$|[^\d가-힣])/;
     const hyphenDongHo = /(^|[^\d])\d{1,4}\s*[-\/]\s*\d{2,4}(?=$|[^\d가-힣])/;
-    if ((hyphenDongHo.test(value) || explicitDongHo.test(value) || attachedDongHo.test(value)) && apartment.test(value)) return "아파트";
+    if (apartment.test(value) && (explicitDongHo.test(value) || attachedDongHo.test(value) ||
+        hyphenDongHo.test(Phase2bUi.withoutHyphenatedAddressNumbers(value)))) return "아파트";
     if (commercial.test(value)) return "";
     return (explicitDongHo.test(value) || attachedDongHo.test(value)) ? "아파트" : "";
   }
