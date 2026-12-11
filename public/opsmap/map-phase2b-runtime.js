@@ -7187,7 +7187,7 @@
       }
       if (!current()) return;
       owner.fixedVersion=newAreaFixedVersion();
-      if(logistics)owner.decisionBasis=MapPeriodUi.logisticsDecisionBasis(usesNightDispatchOperating()?recentOperationsReport:null,baseVehicleMeta);
+      owner.decisionBasis=MapPeriodUi.logisticsDecisionBasis(usesNightDispatchOperating()?recentOperationsReport:null,baseVehicleMeta);
       batch.evidence=newAreaEvidence();
       progressStage=batch.lookupAddress?'외부 주소 확인 및 판정 중':'판정 중';showProgress();
       await Promise.all(Array.from({length:Math.min(3,lookupIndexes.length)},worker));
@@ -7486,11 +7486,10 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261212-logistics-rate-basis');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261212-decision-period');
         if(!current())return;
-        const lookupDate=results.find(row=>row.rangeEnd)?.rangeEnd || state.rangeEnd;
-        file=await buildOpsmapResultsXlsx({workflow,lookupDate,applyDate:date,
-          decisionBasisLabel:workflow==='logistics'?owner?.decisionBasis?.label:undefined,...records});
+        file=await buildOpsmapResultsXlsx({workflow,applyDate:date,
+          decisionBasisLabel:owner?.decisionBasis?.label,...records});
       }catch{
         if(current())$('#newAreaBatchStatus').textContent='Excel 파일을 만들지 못했습니다. 다시 시도해 주세요.';
         return;
