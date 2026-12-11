@@ -12,7 +12,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH,FRESHON_NIGHT_DISPATCH_LABEL,SYNC_CENTERS} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
-import {isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry} from './stageScheduledJobs.js';
+import {isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry,isRegistryWindowIncident,windowIncidentError} from './stageScheduledJobs.js';
 
 const repository = 'mingu0702-droid/freshon-cache';
 const branch = 'stage/opsmap-snapshots';
@@ -229,7 +229,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     const params=new URLSearchParams({logCd:code?'':centerCodes[center],useYn:code?'':status,sort,page:String(page),
       size:String(pageSize),isPaging:code||updated||ordered||contract.mode==='PAGED'?'true':'false',isCount:'true'});
     if(code)params.set('estCd',code);
-    const responseLimit=code?128*1024:updated?Math.ceil(updateSize/100)*1024*1024:maxClearBytes;
+    const responseLimit=code?128*1024:updated?Math.min(32,Math.ceil(updateSize/100))*1024*1024:maxClearBytes;
     const selectedFields=code||updated||ordered?new Set([...fields,contract.updatedAtField??'updateDate','zipCode']):fields;
     const url=new URL(registrationPath,freshonOrigin);
     const headers={Cookie:cookie,Accept:'application/json, text/plain, */*','X-Requested-With':'XMLHttpRequest',
@@ -450,11 +450,12 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     // Sort by the unique source key. Verify two scans before trusting offset pages
     // that could have shifted while FreshOn was updating this center.
     const scan=async retain=>{
-      let total, last=null, scanned=0, pages=0;
+      let total, last=null, scanned=0, pages=0, bytesRead=0;
       const hash=createHash('sha256'), changes=[];
       do {
         const response=await readPage(center,status,pages,total,scanned,{ordered:true});
         total??=response.total;
+        bytesRead+=response.bytes;
         if(response.total!==total||response.rows.length!==Math.min(1000,total-scanned))
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
         for(const raw of response.rows){
@@ -475,12 +476,78 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         scanned+=response.rows.length;
         pages++;
       } while(scanned<total);
-      return {changes,scanned,pages,digest:hash.digest('hex')};
+      return {changes,scanned,pages,bytesRead,digest:hash.digest('hex')};
     };
     const first=await scan(true), second=await scan(false);
     if(first.digest!==second.digest||first.scanned!==second.scanned)
       throw failure('NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
-    return {changes:first.changes,scanned:first.scanned+second.scanned,pages:first.pages+second.pages,overflow:true};
+    return {changes:first.changes,scanned:first.scanned+second.scanned,pages:first.pages+second.pages,bytesRead:first.bytesRead+second.bytesRead,overflow:true};
+  }
+
+  // ciList returns calendar days and can reshuffle ties between offset pages.
+  // Locate the day boundary independently. Never publish unverified offset pages.
+  async function readOverflowWindow(center,status,lowerDay,cutoff,operatingCodes,total,firstSize) {
+    let pages=0,scanned=0,bytesRead=0;
+    const expectedCenter=contract.centerField==='logCdName'?centerNames[center]:centerCodes[center];
+    const reject=(reason,code='NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED')=>
+      Object.assign(failure(code),{registryDiagnostic:{center,status,reason,pages,expectedTotal:total,collectedRows:scanned}});
+    async function page(index,size,count=size){
+      const res=await readPage(center,status,index,total,scanned,{updated:true,updateSize:size});
+      pages++; scanned+=res.rows.length; bytesRead+=res.bytes;
+      if(res.total!==total)throw reject('TOTAL_CHANGED');
+      if(res.rows.length!==count)throw reject('PAGE_SIZE');
+      return res.rows;
+    }
+    function inspect(raw) {
+      const value=readField(raw,contract.updatedAtField??'updateDate');
+      const day=/^\d{4}-\d{2}-\d{2}$/.test(value);
+      const stamp=Date.parse(day?value+'T00:00:00+09:00':offsetDateTime(value));
+      if(!Number.isFinite(stamp)||readField(raw,contract.centerField)!==expectedCenter||
+          readField(raw,contract.activeField)!==status||typeof raw.estCd!=='string'||!raw.estCd)
+        throw reject('WINDOW_SCOPE_INVALID','NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED');
+      return {stamp,older:day?value<lowerDay:stamp<cutoff};
+    }
+    // Locate the first older record, even for a mass edit.
+    let lo=firstSize,hi=firstSize,hasOlder=false;
+    while(hi<total){
+      hi=Math.min(total,hi*2);
+      const [sample]=await page(hi-1,1);
+      if(inspect(sample).older){hasOlder=true;break;}
+      lo=hi;
+    }
+    while(hi-lo>1){
+      const mid=Math.floor((lo+hi)/2);
+      const [sample]=await page(mid-1,1);
+      if(inspect(sample).older)hi=mid;
+      else lo=mid;
+    }
+    async function verify(keep){
+      // Small windows fit one streamed prefix. Large ones use bounded pages,
+      // never the entire archive. Require the exact cardinality, unique IDs,
+      // chronological order and the same canonical contents on both passes.
+      const size=hi<=6_000?hi:1600;
+      const keys=new Map(),changes=[];
+      let previous=Infinity;
+      for(let offset=0;offset<hi;offset+=size){
+        const rows=await page(offset/size,size,Math.min(size,total-offset));
+        for(let j=0;j<rows.length&&j+offset<hi;j++){
+          const raw=rows[j],{stamp,older}=inspect(raw);
+          if(older!==(hasOlder&&offset+j===hi-1)||stamp>previous||keys.has(raw.estCd))
+            throw reject('WINDOW_BOUNDARY_CHANGED','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
+          previous=stamp;
+          if(older)continue;
+          keys.set(raw.estCd,sha(JSON.stringify([stamp,raw.estName,raw[contract.addressField],raw.zipCode])));
+          if(keep&&operatingCodes.has(raw.estCd))changes.push(selectedRecord(raw));
+        }
+      }
+      if(keys.size!==lo)throw reject('PAGE_SIZE');
+      const digest=createHash('sha256');
+      for(const code of [...keys.keys()].sort())digest.update(JSON.stringify([code,keys.get(code)]));
+      return {changes,digest:digest.digest('hex')};
+    }
+    const first=await verify(true),second=await verify(false);
+    if(first.digest!==second.digest)throw reject('WINDOW_CONTENT_CHANGED','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
+    return {changes:first.changes,scanned,pages,bytesRead,boundaryTie:false,overflow:true};
   }
 
   async function readUpdatedSince(center,status,since,{maxPages=4,operatingCodes}={}) {
@@ -489,7 +556,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       throw failure('NATIONAL_REGISTRY_SOURCE_SCOPE');
     const lowerDay=new Date(Date.parse(since)+9*3_600_000).toISOString().slice(0,10);
     const cutoff=Date.parse(since), sizes=maxPages===1?[100]:operatingCodes?[100,400,800,1600]:[100,maxPages*100];
-    let scanned=0,bytesRead=0,requests=0;
+    let scanned=0,bytesRead=0,requests=0,expected;
     try {
       for(const [request,updateSize] of sizes.entries()){
         // FreshOn sorts equal modification times without a reliable tiebreaker.
@@ -497,7 +564,8 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         requests++;
         const {rows,total,bytes}=await readPage(center,status,0,null,0,{updated:true,updateSize});
         bytesRead+=bytes;
-        if(rows.length!==Math.min(updateSize,total))
+        expected??=total;
+        if(rows.length!==Math.min(updateSize,total)||!allowFullScopeScan&&total!==expected)
           throw failure('NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED');
         const changes=[], seen=new Set();
         let previous=Infinity,passedCutoff=false,dateOnly=false;
@@ -524,12 +592,13 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         if(passedCutoff||rows.length===total)return {changes,scanned,bytesRead,pages:request+1,boundaryTie:false,...(dateOnly?{dateOnly:true}:{})};
       }
     } catch(error){
-      if(!operatingCodes||!['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED','NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED',
+      if(!operatingCodes||!allowFullScopeScan||!['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED','NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED',
         'NATIONAL_REGISTRY_CENTER_INCOMPLETE','NATIONAL_REGISTRY_SOURCE_SIZE'].includes(error.code))throw error;
     }
-    if(!operatingCodes||!allowFullScopeScan)throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
-    const expanded=await verifyOverflowScope(center,status,lowerDay,cutoff,operatingCodes);
-    return {...expanded,scanned:expanded.scanned+scanned,pages:expanded.pages+requests};
+    if(!operatingCodes||!allowFullScopeScan&&maxPages===1)throw failure('NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE');
+    const expanded=allowFullScopeScan?await verifyOverflowScope(center,status,lowerDay,cutoff,operatingCodes):
+      await readOverflowWindow(center,status,lowerDay,cutoff,operatingCodes,expected,sizes.at(-1));
+    return {...expanded,bytesRead:expanded.bytesRead+bytesRead,scanned:expanded.scanned+scanned,pages:expanded.pages+requests};
   }
 
   return Object.assign(readCenter,{readCustomer,readCustomerLogistics,readScopedCustomer,readUpdatedSince,
@@ -553,6 +622,10 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
   if(checkpoint&&(checkpoint.binding!==binding||!completed||typeof completed!=='object'||Array.isArray(completed)||
       Object.keys(completed).some(key=>!incrementalScopes.some(scope=>scope.key===key))))
     throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+  const pending=checkpoint?.pending;
+  if(pending&&(!hash(pending.digest)||!Array.isArray(pending.checked)||pending.checked.length>operatingCodes.size||
+      pending.key!==incrementalScopes.find(s=>!Object.hasOwn(completed,s.key))?.key))
+    throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
   const accepted=new Map(),conflicts=new Set(),details=new Map();
   let detailReads=0;
   for(const {center,status,key} of incrementalScopes){
@@ -561,8 +634,61 @@ async function stageNationalRegistrationIncrementalWindow({readUpdatedSince, rea
     if(scope?.boundaryTie===true)throw failure('NATIONAL_REGISTRY_INCREMENTAL_TIED_BOUNDARY');
     if(!Array.isArray(scope?.changes)||scope.changes.length>limit||
         !Number.isSafeInteger(scope.scanned)||scope.scanned<scope.changes.length||scope.scanned>2*scanLimit+3000||
-        !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>2*Math.ceil(scanLimit/1000)+4)
+        !Number.isSafeInteger(scope.pages)||scope.pages<1||scope.pages>2*Math.ceil(scanLimit/1000)+24)
       throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+    // A date-only ciList item is never promoted to an exact change by inference.
+    // Bind partial detail progress to the entire operating projection, not a page offset.
+    if(!saved&&scope.changes.length>100&&readCustomerLogistics){
+      const dated=scope.changes.filter(v=>operatingCodes.has(v.customerCode)&&
+        /^\d{4}-\d{2}-\d{2}$/.test(v.sourceUpdatedAt)).sort(byCustomerCode);
+      const digest=sha(JSON.stringify([binding,key,dated]));
+      if(pending?.key===key&&pending.digest!==digest)
+        throw failure('NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED');
+      const checked=pending?.key===key?[...pending.checked]:[];
+      if(checked.length>dated.length)throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+      for(const [i,r] of checked.entries()){
+        if(r?.deferred===true&&r.customerCode===dated[i].customerCode&&offsetTimestamp(r.sourceUpdatedAt)&&
+            Date.parse(r.sourceUpdatedAt)>upper){
+          details.set(r.customerCode,r);
+          continue;
+        }
+        if(!r||r.deferred||r.customerCode!==dated[i].customerCode||!offsetTimestamp(r.sourceUpdatedAt)||
+            r.centerGroup!==center||customerRegistryAddressHash(r.basicAddress)!==dated[i].addressHash||
+            koreanDay(r.sourceUpdatedAt)!==dated[i].sourceUpdatedAt)
+          throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
+        details.set(r.customerCode,r);
+      }
+      for(let i=checked.length;i<dated.length;i+=2){
+        const batch=dated.slice(i,i+2);
+        if(details.size+batch.length>limit)throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_LIMIT');
+        const replies=await Promise.all(batch.map(v=>readCustomerLogistics(v.customerCode)));
+        detailReads+=batch.length;
+        for(const [j,d] of replies.entries()){
+          const v=batch[j];
+          if(!d||d.customerCode!==v.customerCode||!offsetTimestamp(d.sourceUpdatedAt))
+            throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH');
+          if(Date.parse(d.sourceUpdatedAt)>upper){
+            // Rows that moved after the fence are only for the next window.
+            const deferred={customerCode:v.customerCode,sourceUpdatedAt:d.sourceUpdatedAt,deferred:true};
+            checked.push(deferred);
+            details.set(v.customerCode,deferred);
+            continue;
+          }
+          if(d.centerGroup!==center||koreanDay(d.sourceUpdatedAt)!==v.sourceUpdatedAt||
+              customerRegistryAddressHash(d.basicAddress)!==v.addressHash)
+            throw failure('NATIONAL_REGISTRY_INCREMENTAL_DETAIL_MISMATCH');
+          const item={customerCode:v.customerCode,centerGroup:center,sourceUpdatedAt:d.sourceUpdatedAt,
+            basicAddress:v.basicAddress,postalCode:d.postalCode};
+          details.set(v.customerCode,item);
+          checked.push(item);
+        }
+        if(checked.length%200===0&&checked.length<dated.length){
+          const next={binding,completed,pending:{key,digest,checked:[...checked]}};
+          if(await saveCheckpoint(next,Object.keys(completed).length)!==true)
+            throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT');
+        }
+      }
+    }
     const changes=[];
     for(const value of scope.changes){
       const row=rowOf(value,false,true);
@@ -1143,8 +1269,15 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
   if(useOverlay&&!prepareIncremental)throw failure('NATIONAL_REGISTRY_OPERATING_OVERLAY_SOURCE_REQUIRED');
   if (previousSuccessAt && kstDay(Date.parse(previousSuccessAt))===receipt.date) return {state:'ALREADY_VERIFIED'};
   const sameRun=head.attempt?.id===receipt.runId&&now()-Date.parse(head.attempt.at)<dayMs;
-  const takeover=workerRecovery&&!nationalRetry&&sameRun&&head.attempt.state==='RUNNING'&&!head.attempt.nationalRetry;
+  const resumeWindow=workerRecovery&&!nationalRetry&&sameRun&&operatingOverlay&&!!prepareIncremental&&
+    isRegistryWindowIncident(receipt,now())&&head.attempt.state==='RUNNING'&&head.attempt.nationalRetry===true&&
+    hash(head.attempt.progress)&&head.lastError===windowIncidentError&&!!head.operating;
+  const takeover=workerRecovery&&!nationalRetry&&sameRun&&head.attempt.state==='RUNNING'&&(!head.attempt.nationalRetry||resumeWindow);
   if (!takeover&&head.attempt?.state==='RUNNING' && now()-Date.parse(head.attempt.at)<leaseMs) return {state:'BUSY'};
+  if(nationalRetry&&head.lastError===windowIncidentError&&
+      (!isRegistryWindowIncident(receipt,now())||!operatingOverlay||!head.operating||!prepareIncremental||
+       !sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||head.attempt.progress!=null))
+    return {state:'ALREADY_ATTEMPTED'};
   const lateSourceRetry=sameRun&&head.attempt.nationalRetry===true&&
     isNationalRegistryLateSourceRetry(receipt.date,now(),head.lastError);
   const checkpointReplay=nationalRetry&&sameRun&&head.attempt.nationalRetry===true&&hash(head.attempt.progress)&&

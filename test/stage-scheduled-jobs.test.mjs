@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHmac} from 'node:crypto';
+import {PRIMARY_ORIGIN} from '../src/stageScope.js';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createStageScheduledJobs,signStageScheduledTask,stageSyncHeadroom,verifyStageScheduledTask,stageWmsNightDate,stageWmsNightWindow} from '../src/stageScheduledJobs.js';
@@ -26,6 +27,37 @@ function fixture(fileName='fixed-master-daily-v1/jobs-2026-11-24.json'){
   };
   return {store,inspect:()=>value,tamper:()=>{value.jobs[0].state='PUBLISHED';}};
 }
+
+test('December 12 window repair runs once on restart, only in the signed morning lease window',async()=>{
+  const date='2026-12-12',issued=Date.parse(date+'T06:13:48+09:00'),error='NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE';
+  for(const mode of ['ready','expired','not-approved','unverified-fixed','unverified-dispatch','already-published','wrong-slot','second-failure']){
+    const original={date,runId:receipt.runId,version:2,origin:'APPS_SCRIPT_TIME_TRIGGER',audience:PRIMARY_ORIGIN,
+      issuedAt:new Date(issued).toISOString(),slot:Math.floor(issued/3600_000)+(mode==='wrong-slot'?1:0)};
+    const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json'),calls=[];
+    let time=issued;
+    const open=approved=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+      allowWindowRecovery:approved,now:()=>time,measure:async()=>memory(180),log(){},
+      readNationalCompletion:async()=>approved&&mode==='already-published'?{state:'PUBLISHED',checkedAt:new Date(issued).toISOString()}:null,
+      async execute({receipt:received,kind,nationalRetry}){
+        assert.deepEqual(received,original);calls.push([kind,nationalRetry]);
+        if(kind==='national'&&(!nationalRetry||mode==='second-failure'))return {state:'FAILED',error};
+        if(kind==='fixed'&&mode==='unverified-fixed'||kind==='recent'&&mode==='unverified-dispatch')return {state:'SOURCE_UNAVAILABLE'};
+        return {state:'PUBLISHED'};
+      }});
+    const first=open(false);
+    await first.accept(original,['recent','fixed','national','postal']);
+    for(let n=0;n<4;n++)await first.drain();
+    assert.equal(calls.length,4);
+    time+=mode==='expired'?3*3600_000:3600_000;
+    const restarted=open(mode!=='not-approved');
+    await restarted.drain();
+    assert.deepEqual(await open(mode!=='not-approved').drain(),{done:true});
+    const retry=mode==='ready'||mode==='second-failure';
+    assert.deepEqual(calls.slice(4),retry?[['national',true]]:[]);
+    assert.deepEqual(inspect().jobs.map(j=>j.attempts),[1,1,retry?2:1,1]);
+    assert.equal(inspect().lease,null);
+  }
+});
 
 test('the signed incident reopens only national once after the completed production plan',async()=>{
   const time=Date.parse('2026-12-02T21:13:00Z');

@@ -1,6 +1,7 @@
 import {createHmac,randomUUID,timingSafeEqual} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {setTimeout as delay} from 'node:timers/promises';
+import {PRIMARY_ORIGIN} from './stageScope.js';
 
 const MiB=1024*1024;
 const leaseMs=90_000;
@@ -17,6 +18,15 @@ const checkpointRetry=new Set(['FIXED_STORE_CONFLICT','FIXED_STORE_NETWORK','FIX
 const registryCountDrift='NATIONAL_REGISTRY_CENTER_TOTAL_DRIFT';
 // Recover the already-signed incident once. New jobs retry only an observed count change.
 const registryIncidentDate='2026-12-03';
+export const windowIncidentError='NATIONAL_REGISTRY_INCREMENTAL_WINDOW_INCOMPLETE';
+const windowIncidentDate='2026-12-12';
+export function isRegistryWindowIncident(receipt,at){
+  const issued=Date.parse(receipt?.issuedAt);
+  const slot=Math.floor(Date.parse(windowIncidentDate+'T06:00:00+09:00')/3600_000);
+  return receipt?.version===2&&receipt.origin==='APPS_SCRIPT_TIME_TRIGGER'&&receipt.audience===PRIMARY_ORIGIN&&
+    receipt.date===windowIncidentDate&&receipt.slot===slot&&Math.floor(issued/3600_000)===slot&&
+    at>=issued&&at-issued<retentionMs;
+}
 const fixedCustomerIncidentDate='2026-12-09';
 const registryStorageIncidentDate='2026-12-10';
 export const publicationStorageIncidentDate='2026-12-11';
@@ -32,6 +42,7 @@ const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHAN
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'||
+  date===windowIncidentDate&&code===windowIncidentError||
   date===publicationStorageIncidentDate&&(code===fixedStorageDependency||code==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
 const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_JOBS_MEMORY_GUARD',
   'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_UNEXPLAINED_SIGKILL','OPSMAP_WORKER_HEAP_EXHAUSTED',
@@ -136,7 +147,7 @@ export async function stageSyncMemoryEvents() {
 }
 
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
-  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false}={}) {
+  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowWindowRecovery=false,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
@@ -281,6 +292,16 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
        national.attempts===2&&isNationalRegistryLateSourceRetry(date,now(),national.error))&&
       record.jobs.every(job=>finished.has(job.state))?national:null;
     const fixed=record.jobs.find(job=>job.kind==='fixed');
+    // Reopen only the failed signed morning receipt. Never add this error to generic retries.
+    const validPrerequisite=kind=>record.jobs.some(job=>job.kind===kind&&!job.error&&
+      ['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED'].includes(job.state));
+    const windowRecovery=allowWindowRecovery&&recoverInterruptedJobs&&readNationalCompletion&&
+      !night&&namespace==='primary-jobs'&&!oldLease&&record.expiresAt>now()&&
+      isRegistryWindowIncident(record.receipt,now())&&national&&!national.retryAt&&
+      (national.state==='FAILED'&&national.attempts===1&&national.error===windowIncidentError||
+       national.state==='INTERRUPTED'&&national.attempts===2&&national.windowRepairAt&&
+         ['OPSMAP_JOBS_WORKER_LOST','OPSMAP_JOBS_MEMORY_GUARD'].includes(national.error))&&record.jobs.every(job=>finished.has(job.state))&&
+      validPrerequisite('recent')&&validPrerequisite('fixed')?national:null;
     const canRecoverPublication=allowPublicationRecovery&&!night&&namespace==='primary-jobs'&&publicationRecoveryWindow(date,now());
     const needsNationalRecovery=national?.state==='FAILED'&&national.attempts===1&&national.error===fixedStorageDependency;
     let publicationRecovery;
@@ -335,20 +356,26 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
     // Postal publication binds to the exact registration version produced by national.
     const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup))||checkpointRecovery||storageRecovery||publicationRecovery;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery))||checkpointRecovery||storageRecovery||publicationRecovery;
     if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
       return {nextAt:now()+60_000};
     }
+    if(next===windowRecovery&&(record.expiresAt<=now()||!isRegistryWindowIncident(record.receipt,now())))return {done:true};
     const checkpointOnly=next===checkpointRecovery;
     const isPublicationRecovery=next===publicationRecovery;
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs,...(checkpointOnly&&{checkpointOnly:true}),
       ...(isPublicationRecovery&&{publicationRecovery:true})};
     const isScopedRegistryFollowup=next===scopedRegistryFollowup;
     record.lease=lease;
-    const workerRecovery=next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
+    const resumeWindow=next===windowRecovery&&next.attempts===2;
+    if(next===windowRecovery&&!resumeWindow){
+      next.windowRepairAt=now();
+      next.initialFailure={error:next.error,finishedAt:next.finishedAt};
+    }
+    const workerRecovery=resumeWindow||next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
       next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
     const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
     next.state='RUNNING';

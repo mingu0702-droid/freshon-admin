@@ -200,6 +200,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:()=>measureMemory(child?.pid),
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
       readNationalCompletion:nationalJob?readNationalCompletion:undefined,
+      allowWindowRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_STAGE_NATIONAL_REGISTRY_INCREMENTAL_APPROVED==='1'&&
+        env.OPSMAP_OPERATING_REGISTRY_OVERLAY_APPROVED==='1'&&env.OPSMAP_GITHUB_WRITE_COORDINATION_REF==='stage/opsmap-write-coordination',
       allowPublicationRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_20261211_PUBLICATION_RECOVERY_APPROVED==='1'&&
         env.OPSMAP_GITHUB_WRITE_COORDINATION_REF==='stage/opsmap-write-coordination',
       allowDeliveryCheckpointRecovery:splitRecent.includes('recent-delivery'),recoverInterruptedJobs:Boolean(requiredDailyJobs),
@@ -435,7 +437,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
             if(value?.component==='opsmap-national-registry-source'&&value.runId===receipt.runId&&
                ['osan','yeongnam','honam'].includes(value.center)&&
                (['Y','N'].includes(value.status)&&(value.state==='VERIFIED'||value.state==='FAILED'&&
-                ['TOTAL_CHANGED','PAGE_LIMIT','COUNT_EXCEEDED','EMPTY_PAGE','PAGE_SIZE','REPEATED_PAGE','FULL_SHORT','SCAN_LIMIT'].includes(value.reason))||
+                ['TOTAL_CHANGED','PAGE_LIMIT','COUNT_EXCEEDED','EMPTY_PAGE','PAGE_SIZE','REPEATED_PAGE','FULL_SHORT','SCAN_LIMIT',
+                 'WINDOW_SCOPE_INVALID','WINDOW_BOUNDARY_CHANGED','WINDOW_CONTENT_CHANGED'].includes(value.reason))||
                 value.state==='FAILED'&&value.status===null&&['CENTER_RESULT','ACTIVE_SCOPE'].includes(value.reason))) {
               const counts=Object.fromEntries(['page','pages','expectedTotal','reportedTotal','collectedRows','pageRows']
                 .map(key=>[key,boundedCount(value[key])]));
