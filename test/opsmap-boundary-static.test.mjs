@@ -17,10 +17,11 @@ test('only public boundary files get reuse and mutable legal shards always reval
     await fs.writeFile(dest,value);
   };
   const geo=JSON.stringify({rows:Array(250).fill([127.0,37.5])});
-  const hashed=createHash('sha256').update(geo).digest('hex')+'/emd-11680-1.json';
-  await write('legal-boundaries/v1/'+hashed,geo);
-  await Promise.all([write('assets/franchise-boundaries-v1/national.json',geo),
-    write('legal-boundaries/v1/manifest.json',geo),write('legal-boundaries/v1/emd-11680-1.json',geo)]);
+  const release=createHash('sha256').update(geo).digest('hex');
+  const hashed=release+'/emd-11680-1.json';
+  const manifest=JSON.stringify({schema:'opsmap-legal-boundaries-v1',release});
+  await Promise.all([write('legal-boundaries/v1/'+hashed,geo),
+    write('assets/franchise-boundaries-v1/national.json',geo),write('legal-boundaries/v1/manifest.json',manifest)]);
   const app=express(),router=express.Router();
   app.use('/opsmap',router);
   router.use(compression());
@@ -48,11 +49,12 @@ test('only public boundary files get reuse and mutable legal shards always reval
       assert.equal(response.headers.get('cache-control'),'public, no-cache');
       const etag=response.headers.get('etag');
       assert.ok(etag);
-      assert.equal(await response.text(),geo);
+      assert.equal(await response.text(),route==='manifest.json'?manifest:geo);
       assert.equal((await fetch(url,{cache:'force-cache',headers:{'if-none-match':etag}})).status,304);
     }
     for(const route of ['/api/map-phase2b/private/probe','/assets/franchise-boundaries-v1/province-88.json',
-      '/legal-boundaries/v1/emd-missing.json','/assets/franchise-boundaries-v1/source.json']){
+      '/legal-boundaries/v1/emd-missing.json','/legal-boundaries/v1/'+'0'.repeat(64)+'/emd-11680-1.json',
+      '/assets/franchise-boundaries-v1/source.json']){
       const response=await fetch(base+route);
       assert.ok([401,404].includes(response.status));
       assert.match(response.headers.get('cache-control'),/no-store/);
