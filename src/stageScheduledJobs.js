@@ -6,6 +6,7 @@ const MiB=1024*1024;
 const leaseMs=90_000;
 const heartbeatMs=25_000;
 const memorySampleMs=2000;
+const memoryReadMs=5000;
 const retentionMs=3*3600_000;
 const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
 const hash=/^[a-f0-9]{64}$/;
@@ -45,6 +46,20 @@ const recoverableWorkerLoss=new Set(['fixed','national','postal','wms','wms-nigh
 const signedWorkerRecovery=new Set(['fixed','national']);
 const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
 const error=code=>Object.assign(Error(code),{code});
+async function readMemoryWithin(read,timeoutMs){
+  const controller=new AbortController();
+  let timer;
+  try{
+    const deadline=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{
+        const reason=error('OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT');
+        reject(reason);
+        controller.abort(reason);
+      },timeoutMs);
+    });
+    return await Promise.race([deadline,read(controller.signal)]);
+  }finally{clearTimeout(timer);}
+}
 const inRegistryStorageRecoveryWindow=(date,at)=>date===registryStorageIncidentDate&&
   at>=Date.parse(date+'T22:00:00+09:00')&&at<Date.parse(date+'T23:55:00+09:00');
 export const isNationalRegistryLateSourceRetry=(date,at,reason)=>inRegistryStorageRecoveryWindow(date,at)&&
@@ -95,10 +110,10 @@ export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nation
   return receipt;
 }
 
-export async function stageSyncMemory(workerPid) {
+export async function stageSyncMemory(workerPid,{signal}={}) {
   const readInt=async file=>{
     try {
-      const value=Number((await readFile(file,'utf8')).trim());
+      const value=Number((await readFile(file,{encoding:'utf8',signal})).trim());
       return Number.isSafeInteger(value)&&value>0?value:null;
     } catch {return null;}
   };
@@ -112,7 +127,7 @@ export async function stageSyncMemory(workerPid) {
       let workerRss;
       if(Number.isSafeInteger(workerPid)&&workerPid>0){
         try{
-          const field=/^VmRSS:\s+(\d+) kB$/m.exec(await readFile(`/proc/${workerPid}/status`,'utf8'));
+          const field=/^VmRSS:\s+(\d+) kB$/m.exec(await readFile(`/proc/${workerPid}/status`,{encoding:'utf8',signal}));
           if(field)workerRss=Number(field[1])*1024;
         }catch{/* The worker may have exited between samples. */}
       }
@@ -129,7 +144,7 @@ export function stageSyncHeadroom({bytes,limit,measured},running=false) {
 
 export async function stageSyncMemoryEvents() {
   try {
-    const events=await readFile('/sys/fs/cgroup/memory.events','utf8');
+    const events=await readMemoryWithin(signal=>readFile('/sys/fs/cgroup/memory.events',{encoding:'utf8',signal}),memoryReadMs);
     const counts=Object.fromEntries([...events.matchAll(/^(oom|oom_kill|max) (\d+)$/gm)]
       .map(([,key,value])=>[key,Number(value)]));
     if(!['oom','oom_kill','max'].every(key=>Number.isSafeInteger(counts[key])))return null;
@@ -138,10 +153,11 @@ export async function stageSyncMemoryEvents() {
 }
 
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
-  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false,requireCoherentPublication=false}={}) {
+  log=console.log,intervalMs=heartbeatMs,memoryTimeoutMs=memoryReadMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false,requireCoherentPublication=false}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
+  const measureMemory=()=>readMemoryWithin(signal=>measure(undefined,{signal}),memoryTimeoutMs);
   let uncommittedNational;
   const stamp=data=>createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(data)).digest();
   function verify(value,date,night) {
@@ -367,10 +383,17 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       }
       return done();
     }
-    const memory=await measure();
+    const dailyDeadline=next===storageRecovery?Date.parse(date+'T23:55:00+09:00'):
+      next===publicationRecovery?Date.parse(date+'T20:00:00+09:00'):
+      next===checkpointRecovery?Date.parse(date+'T00:00:00+09:00')+86_400_000:record.expiresAt;
+    let memory;
+    try{memory=await measureMemory();}
+    catch(problem){
+      if(problem.code!=='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT')throw problem;
+      output(record.receipt.runId,next.kind,'WAITING_MEMORY_SAMPLE',{error:problem.code});
+      return now()>=dailyDeadline?done():{nextAt:Math.min(now()+retryDelayMs,dailyDeadline)};
+    }
     // A delayed sample must not reserve a fresh lease after the run has expired.
-    const dailyDeadline=coherent&&next!==checkpointRecovery&&next!==storageRecovery&&next!==publicationRecovery
-      ?record.expiresAt:Infinity;
     if(now()>=dailyDeadline)return done();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
@@ -417,7 +440,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       peakSampledBytes:memory.bytes,endBytes:null,samples:1,sampleIntervalMs:memorySampleMs};
     if(Number.isSafeInteger(memory.webRss))memorySummary.startWebRss=memorySummary.peakWebRss=memory.webRss;
     async function sampleMemory() {
-      const usage=await measure();
+      const usage=await measureMemory();
       if(usage.measured===memory.measured&&usage.limit===memory.limit&&Number.isSafeInteger(usage.bytes)){
         memorySummary.peakSampledBytes=Math.max(memorySummary.peakSampledBytes,usage.bytes);
         if(Number.isSafeInteger(usage.webRss))memorySummary.peakWebRss=Math.max(memorySummary.peakWebRss??0,usage.webRss);
@@ -456,7 +479,15 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       if(!alive)return;
       renewing=(async()=>{
         try {
-          const usage=await sampleMemory();
+          const usage=await sampleMemory().catch(problem=>{
+            if(problem.code!=='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT')throw problem;
+            if(alive&&!controller.signal.aborted){
+              output(receipt.runId,lease.kind,'MEMORY_SAMPLE_TIMEOUT',{error:problem.code});
+              controller.abort(error('OPSMAP_JOBS_MEMORY_GUARD'));
+            }
+            return null;
+          });
+          if(!alive||controller.signal.aborted||!usage)return;
           if(!stageSyncHeadroom(usage,true)){
             output(receipt.runId,lease.kind,'MEMORY_GUARD',usage);
             controller.abort(error('OPSMAP_JOBS_MEMORY_GUARD'));

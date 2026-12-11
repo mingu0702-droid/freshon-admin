@@ -630,3 +630,39 @@ test('a delayed memory read cannot reserve an expired daily job or wake beyond t
   assert.equal(inspect().lease,null);
   assert.ok(inspect().jobs.every(job=>job.attempts===undefined));
 });
+
+test('an unresponsive memory sample does not hold the queue or prevent a completed job from releasing its lease', {timeout:2000}, async()=>{
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  let clock=start, stalled=true;
+  const calls=[], aborted=[], logs=[];
+  const schedule=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>clock,
+    requireCoherentPublication:true,memoryTimeoutMs:20,log:line=>logs.push(JSON.parse(line)),
+    async measure(_pid,{signal}){
+      if(!stalled)return memory(250);
+      signal.addEventListener('abort',()=>aborted.push(signal.reason.code),{once:true});
+      return new Promise(()=>{});
+    },
+    async execute({kind}){
+      calls.push(kind);
+      if(kind==='fixed')stalled=true;
+      return {state:'PUBLISHED'};
+    }});
+  await schedule.accept(receipt,['postal','national','fixed']);
+  const waiting=await schedule.drain();
+  assert.equal(waiting.nextAt,start+60_000);
+  assert.equal(logs.at(-1).state,'WAITING_MEMORY_SAMPLE');
+  assert.equal(inspect().lease,null);
+  assert.deepEqual(calls,[]);
+  clock=waiting.nextAt;
+  stalled=false;
+  await schedule.drain();
+  assert.equal(inspect().jobs.find(job=>job.kind==='fixed').state,'PUBLISHED');
+  assert.equal(inspect().lease,null);
+  assert.deepEqual(aborted,Array(2).fill('OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT'));
+  stalled=false;
+  await schedule.drain();
+  await schedule.drain();
+  assert.deepEqual(await schedule.drain(),{done:true});
+  assert.deepEqual(calls,['fixed','national','postal']);
+  assert.deepEqual(inspect().jobs.map(job=>job.attempts),[1,1,1]);
+});

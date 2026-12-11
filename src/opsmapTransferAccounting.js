@@ -45,7 +45,7 @@ export function createOpsmapTransferAccounting({ service, now = Date.now, log = 
       for (const [category, { bytes, requests }] of Object.entries(totals)) add(monthTotal, category, bytes, requests);
     }
     log(JSON.stringify({
-      component: 'opsmap-http-transfer', service, day, month,
+      component: 'opsmap-http-transfer', scope: 'process-http-response-body', service, day, month,
       since: new Date(startedAt).toISOString(), from: new Date(reportStart).toISOString(),
       through: new Date(at).toISOString(), totals: pending, dayTotal: days.get(day), monthTotal
     }));
