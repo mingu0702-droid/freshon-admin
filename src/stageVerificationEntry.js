@@ -581,7 +581,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       void Promise.resolve(refreshBaseline()).then(auditRegionalCoordinates);
       void refreshScheduled();
       // Refresh the registry head on the existing poll so staff search can use verified rows in memory.
-      if(primary)void coordinateRegistry?.read().catch(()=>{});
+      if(primary)void readStaffRegistry().catch(()=>{});
       else void coordinateRegistry?.refresh?.();
       auditRegionalCoordinates();
     };
@@ -685,8 +685,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
           readAddressMaster:readStaffRegistry,
-          scopeAddressSnapshot:primary?(saved,master)=>master?.dispatchVersion&&
-            master.dispatchVersion===operatingRegistry?.lastVerified()?.dispatchVersion?
+          readReadyAddressMaster:primary?operatingRegistry?.lastVerified:undefined,
+          scopeAddressSnapshot:primary?(saved,master)=>master?.ref?.version&&
+            master.ref.version===operatingRegistry?.lastVerified()?.ref?.version?
               operatingRegistry.filterSnapshot(saved):null:undefined,
           useCurrentAddressRegistry:primary,
           readBaseVehicles:codes=>base.get(codes),

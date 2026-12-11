@@ -132,6 +132,7 @@ export function mountProductionMapApi(app,{
       ...(driverContactCenter?{driverContactCenter}:{}),allowIndependentAddressLookup:lookup?.independentEnabled===true,
       allowExternalAddressLookup:lookup?.enabled===true,allowExternalBatchAddressLookup,
       supportsPipelinedAddressLookup:allowExternalBatchAddressLookup,
+      supportsAreaAddressBatch:stageOnly&&allowExternalBatchAddressLookup,
       allowExternalPlaceLookup:lookup?.keywordEnabled===true,addressLookupReason:lookup?.reason||null,addressLookupPending:sdkOnly,addressLookupRetention:'REQUEST_ONLY',addressLookupServerProxy:true});
     if(sdkOnly&&stageOnly){
       if(!mapStaff.isSessionCurrent(req,res.locals.staffSession?.key))return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
@@ -142,7 +143,7 @@ export function mountProductionMapApi(app,{
   });
   // The entry gate checks the durable session before and after the address lookup.
   // Its inner route can reuse the same request's session and still check revocation.
-  mountKakaoCoordinateConnection({app,requireStaff:requireStageRead,isSessionCurrent:mapStaff.isSessionCurrent,service:addressLookupService,jsonBody:express.json({limit:'4kb'}),origin:env.MAP_STAFF_ORIGIN||env.RENDER_EXTERNAL_URL});
+  mountKakaoCoordinateConnection({app,requireStaff:requireStageRead,isSessionCurrent:mapStaff.isSessionCurrent,service:addressLookupService,jsonBody:express.json({limit:'4kb'}),allowAreaBatch:stageOnly&&externalBatchAddressApproved===true,origin:env.MAP_STAFF_ORIGIN||env.RENDER_EXTERNAL_URL});
   app.get('/api/map-phase2b/private/address-lookup/config',async(req,res)=>{
     const value=await addressLookupService.configuration({javascriptKey:env.KAKAO_MAP_JAVASCRIPT_KEY});
     return mapStaff.requireStaff(req,res,()=>res.set('Cache-Control','private, no-store').json({ok:true,data:value}));
