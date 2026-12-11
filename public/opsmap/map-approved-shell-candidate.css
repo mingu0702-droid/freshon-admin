@@ -210,6 +210,10 @@
 .approvedShellCandidate #mapTopControls{flex:none;align-items:center;gap:6px;margin-left:auto;pointer-events:none}
 .approvedShellCandidate #mapTopControls #centers{gap:4px}
 .approvedShellCandidate #mapTopControls button{min-width:44px;min-height:40px;padding:6px 8px;font-size:12px;pointer-events:auto}
+.approvedShellCandidate #mapTopControls:has(#legalBoundaryToggle){max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+.approvedShellCandidate #mapTopControls:has(#legalBoundaryToggle) #centers{flex:none}
+.approvedShellCandidate #legalBoundaryToggle[aria-pressed=true]{background:#eaf0ff;color:#2059dc;border-color:#a0b6f7}
+.approvedShellCandidate #legalBoundaryStatus:not([hidden]){align-self:center;max-width:100%;padding:5px 8px;border-radius:6px;background:#fff;color:#445873;font-size:12px;overflow-wrap:anywhere}
 @media(min-width:901px){
   .approvedShellCandidate.dotRestored .maparea>#detailSection{
     --map-detail-top:max(66px,calc(28px + var(--map-toolbar-height,0px)));
