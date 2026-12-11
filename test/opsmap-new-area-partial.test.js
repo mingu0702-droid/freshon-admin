@@ -29,7 +29,7 @@ const exposure = `
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
       generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
     confirmFullNationwide(version,generation,codes){newAreaFullRegistry={version,generation,codes:new Set(codes)};},
-    setJudge:fn=>judgeNewAreaRow=fn,confirmLogisticsStoreLocations,
+    setJudge:fn=>judgeNewAreaRow=fn, cancelNewAreaWork, setCharterLoader:fn=>loadLogisticsCharterEstimator=fn, confirmLogisticsStoreLocations,
     setLogisticsLocationLookup:fn=>stageBatchAddressEvidence=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
@@ -636,6 +636,65 @@ test('cancel pending batch then rerun keeps input and suppresses stale completio
   f.setJudge(async row=>({...row,decision:'검토',nearby:[]}));await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');assert.equal(f.state.newAreaResults.length,1);
 });
 
+
+
+test('same input continues after explicit cancellation and keeps finalized area rows',async()=>{
+  const f=fixture();f.setup([near]);
+  const addresses=['경기도 화성시 합성로 1','경기도 화성시 합성로 2','경기도 화성시 합성로 3'];
+  f.node('#newAreaBatchInput').value=addresses.join('\n');
+  const started=[],settle=[];
+  const judged=row=>({...row,decision:'검토',lookupStatus:'SUCCESS',nearby:[]});
+  f.setJudge(row=>{
+    started.push(row.address);
+    if(row.address===addresses[0])return Promise.resolve(judged(row));
+    return new Promise(resolve=>settle.push(()=>resolve(judged(row))));
+  });
+  const run=(retry=false)=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',retry);
+  const initial=run();
+  await new Promise(setImmediate);
+  f.cancelNewAreaWork();
+  assert.equal(f.state.newAreaResults.length,1);
+  const first=f.state.newAreaResults[0];
+  assert.match(f.node('#newAreaBatchStatus').textContent,/처리 1 · 남은 2 · 조회 실패 0/);
+  f.setJudge(async row=>{started.push(row.address);return judged(row);});
+  await run();
+  assert.equal(f.state.newAreaResults[0],first);
+  assert.equal(f.state.newAreaResults.length,3);
+  assert.deepEqual(started,[...addresses,...addresses.slice(1)]);
+  settle.forEach(resolve=>resolve());
+  await initial;
+  assert.equal(f.state.newAreaResults[0],first);
+  await run(true);
+  assert.equal(started.length,5);
+});
+
+test('a logistics row waiting on tariffs remains incomplete and resumes without address lookup',async()=>{
+  const f=fixture();f.setup([near]);f.startLogistics(logisticsReview);
+  const addresses=['경기도 화성시 합성로 1','경기도 화성시 합성로 2'];
+  f.node('#newAreaBatchInput').value=addresses.join('\n');
+  const addressCalls=[];
+  f.setJudge(async row=>{
+    addressCalls.push(row.address);
+    return f.judgeNewAreaPoint(row,near);
+  });
+  let finishTariffs;
+  f.setCharterLoader(()=>new Promise(resolve=>{finishTariffs=resolve;}));
+  const run=(retry=false)=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',retry);
+  const first=run();
+  await new Promise(setImmediate);
+  assert.equal(f.node('#newAreaProgressStage').textContent,'용차비 단가 확인 중');
+  f.cancelNewAreaWork();
+  assert.equal(f.state.newAreaResults.length,0);
+  assert.equal(f.node('#exportNewAreaExcel').disabled,true);
+  assert.match(f.node('#newAreaBatchStatus').textContent,/처리 0 · 남은 2 · 조회 실패 0/);
+  f.setCharterLoader(async()=>null);
+  await run(true);
+  assert.equal(f.state.newAreaResults.length,2);
+  assert.deepEqual(addressCalls,addresses);
+  finishTariffs(null);
+  await first;
+  assert.equal(f.state.newAreaResults.length,2);
+});
 
 test('approved production batch resolves only distinct address misses through the protected proxy',async()=>{
   const origin='https://freshon-admin-1.onrender.com', generation='a'.repeat(64);
