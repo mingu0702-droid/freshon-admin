@@ -201,7 +201,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       redraw();
     }
   }
-  setCollapsed(false);
+  setCollapsed(window.matchMedia('(max-width:760px)').matches);
   function chooseBrands(value,focusBrand){
     if(!summary)return;
     selectedBrands=value;
@@ -237,6 +237,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     heading.title=heading.textContent='브랜드별 사업장';
     all.setAttribute('aria-pressed',String(!selectedBrands||summary.active.length===summary.national.size));
     none.setAttribute('aria-pressed',String(summary.active.length===0));
+    panel.dataset.country=String(!province);
     const term=fold(search.value);
     const max=summary.ranking[0]?.[1]||1;
     const controls=[];
@@ -318,6 +319,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     if(district)trail.append(el('span','',districtName(district)));
     trail.lastElementChild.setAttribute('aria-current','location');
     const unknown=summary.areas.get('권역 미확인')?.total??0;
+    if(unknown)trail.append(el('small','fa-unassigned','권역 미확인 '+format(unknown)));
     values[0].textContent=number.format(summary.active.length);
     values[1].textContent=format(summary.total);
     values[1].title='최근 90일 공식 확정배차 사업장'+(unknown?' · 권역 미확인 '+format(unknown):'');
@@ -413,7 +415,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       row.append(el('span','',province?districtName(name):name),el('strong','',format(n)));
       return row;
     }));
-    jump.textContent='권역';
+    jump.textContent='권역 '+number.format(byName.size);
   }
   function placeLabels({map,labels}){
     if(!labels.length||!window.MapViewPolicy?.placeOverlayLabels)return;

@@ -372,3 +372,28 @@
   .franchiseRank{max-height:min(125px,21vh)}
   .franchisePanel[data-store-scale=true] .franchiseDetails{display:none}
 }
+/* Keep five staff tabs reachable without widening the map viewport. */
+@media (max-width:1200px) {
+  body.approvedShellCandidate #approvedSiteHeader > nav:not(.headerLinks) {
+    min-width:0;
+    gap:2px;
+    justify-content:safe center;
+    overflow-x:auto;
+    overscroll-behavior-x:contain;
+    scrollbar-width:thin;
+  }
+  body.approvedShellCandidate #approvedSiteHeader > nav:not(.headerLinks) .tab {
+    font-size:13px;
+    padding:10px 7px;
+    min-width:0;
+    flex:none;
+  }
+}
+@media (max-width:900px) {
+  body.approvedShellCandidate #approvedSiteHeader > nav:not(.headerLinks) .tab {
+    font-size:clamp(11px,3.05vw,13px);
+    padding:9px clamp(2px,1vw,6px);
+    letter-spacing:-.04em;
+    min-height:39px;
+  }
+}

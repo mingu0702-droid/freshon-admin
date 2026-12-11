@@ -531,3 +531,11 @@
     max-height:40dvh!important;
   }
 }
+/* On the national view both columns otherwise contain the same numbers. */
+.franchise-mode #franchisePanel[data-country=true] :is(.fa-list-heading > span:nth-child(2),.fa-count > button:first-child){
+  display:none;
+}
+.franchise-mode #franchisePanel[data-country=true] .fa-list-heading > span:last-child { grid-column: 4 / 6; }
+.franchise-mode #franchisePanel[data-country=true] .fa-count { grid-template-columns:1fr; }
+.franchise-mode #franchisePanel[data-country=true] .fa-count > button:last-child { font-size:14px; font-weight:700; color:var(--fa-text); }
+.franchise-mode .fa-crumbs .fa-unassigned { color:var(--fa-muted); font-weight:500; font-size:11px; }
