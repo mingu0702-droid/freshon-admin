@@ -52,9 +52,15 @@ async function main(){
   const source=JSON.parse(raw);
   const approved=stageVerifiedBaselineConfig(env);
   if(!approved)throw Error('COORDINATE_BASELINE_UNAVAILABLE');
+  // This process runs one plan. Keep archive readers (and their complete caches)
+  // scoped to the one projection, not to the lifetime of the provider loop.
+  const nationalStore=createStageNationalRegistryStorage({env});
+  const dispatchArchive=createStageNightDispatchArchive({env});
+  if(!nationalStore)throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
+  if(!dispatchArchive)throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
   const config={
     state:createStageCoordinateRecoveryStore({env,write:true,workerSession:true}),
-    national:createStageNationalRegistryReader({store:createStageNationalRegistryStorage({env})}),
+    national:{read:()=>createStageNationalRegistryReader({store:nationalStore}).read()},
     history:createStageRecentOperationsStore({env,coordinateHistory:true}),
     wms:createStageWmsDispatchExportReader({env})
   };
@@ -157,9 +163,11 @@ async function main(){
   const readDelivery=async input=>{
     if(input.centerGroup!=='osan'||!input.lastDeliveryDate) return {status:'OUTSIDE_DELIVERY_SCOPE'};
     const date=input.lastDeliveryDate;
-    if(!deliveryDays.has(date))deliveryDays.set(date,config.history.readCoordinateScope({date,centerKey:'osan',source:'delivery_admin'}));
-    const {evidence}=await deliveryDays.get(date)??{};
-    const confirmed=evidence?.rows?.some(row=>row.customerCode===input.customerCode&&row.evidence==='delivery_completed');
+    if(!deliveryDays.has(date))deliveryDays.set(date,Promise.resolve(
+      config.history.readCoordinateScope({date,centerKey:'osan',source:'delivery_admin'})
+    ).then(saved=>new Set((saved?.evidence?.rows??[])
+      .filter(row=>row.evidence==='delivery_completed').map(row=>row.customerCode))));
+    const confirmed=(await deliveryDays.get(date)).has(input.customerCode);
     return {status:confirmed?'DELIVERY_ACTIVITY_CONFIRMED_NO_COORDINATE':'DELIVERY_EVIDENCE_UNAVAILABLE'};
   };
   const kakaoReview=kakao?async ({address})=>{
@@ -220,8 +228,7 @@ async function main(){
         env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'
     });
   } : null;
-  const readOperating=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env})});
-  if (!readOperating) throw Error('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
+  const readOperating=()=>createNightDispatchOperatingReader({archive:dispatchArchive})();
   const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});

@@ -15,16 +15,20 @@ const hash=/^[a-f0-9]{64}$/;
 const empty={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
 const failure=code=>Object.assign(Error(code),{code});
 
-function unpack(value,key){
-  if(!value)return null;
+function openEnvelope(value,key){
   if(value.schema!==1||!hash.test(value.version||'')||!/^[a-f0-9]{24}$/.test(value.nonce||'')||
       !/^[a-f0-9]{32}$/.test(value.tag||'')||typeof value.content!=='string'||value.content.length>maxWire)
     throw failure('COORDINATE_STORE_INTEGRITY');
   const cipher=createDecipheriv('aes-256-gcm',key,Buffer.from(value.nonce,'hex'));
   cipher.setAAD(aad);
   cipher.setAuthTag(Buffer.from(value.tag,'hex'));
-  const clear=gunzipSync(Buffer.concat([cipher.update(Buffer.from(value.content,'base64')),cipher.final()]),
+  return gunzipSync(Buffer.concat([cipher.update(Buffer.from(value.content,'base64')),cipher.final()]),
     {maxOutputLength:maxClear});
+}
+
+function unpack(value,key){
+  if(!value)return null;
+  const clear=openEnvelope(value,key);
   const body=JSON.parse(clear.toString('utf8'));
   if(body?.schema!==1||digest(body)!==value.version||!body.checkpoint||typeof body.checkpoint!=='object')
     throw failure('COORDINATE_STORE_INTEGRITY');
@@ -64,13 +68,42 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
     }};
   }
   let confirmed;
+  // Copy only changed paths before the first await. Never hold a caller's
+  // mutable object in the confirmed worker cache, even on quota-only commits.
+  const owned=new WeakSet();
+  function snapshot(value,fromRead=false){
+    if(value===null||typeof value==='string'||typeof value==='boolean'||Number.isFinite(value))return value;
+    if(typeof value!=='object')throw failure('COORDINATE_STORE_INTEGRITY');
+    if(owned.has(value))return value;
+    const list=Array.isArray(value);
+    if(!list&&![Object.prototype,null].includes(Object.getPrototypeOf(value)))
+      throw failure('COORDINATE_STORE_INTEGRITY');
+    const result=fromRead?value:list?new Array(value.length):{};
+    for(const name of Object.keys(value)){
+      const item=value[name];
+      if(!list&&item===undefined)continue;
+      const child=snapshot(item===undefined?null:item,fromRead);
+      if(!fromRead){
+        if(name==='__proto__')Object.defineProperty(result,name,{value:child,enumerable:true});
+        else result[name]=child;
+      }
+    }
+    owned.add(result);
+    return Object.freeze(result);
+  }
   async function readRemote(){
     const {value,sha}=await client.read(file);
     if((!value)!==(!sha))throw failure('COORDINATE_STORE_INTEGRITY');
-    return {version:sha,...(value?unpack(value,key):{ledger:{...empty,sha256:digest(empty)},checkpoint:null})};
+    const state={version:sha,...(value?unpack(value,key):{ledger:{...empty,records:{},sha256:digest(empty)},checkpoint:null})};
+    return workerSession?snapshot(state,true):state;
   }
   const read=workerSession?async()=>confirmed??=await readRemote():readRemote;
   async function commit({version,ledger,checkpoint}){
+    if(workerSession){
+      if(!checkpoint||typeof checkpoint!=='object')throw failure('COORDINATE_STORE_INTEGRITY');
+      ledger=snapshot(ledger);
+      checkpoint=snapshot(checkpoint);
+    }
     validateFixedCoordinateLedger(ledger);
     const text=JSON.stringify({schema:1,ledger,checkpoint});
     if(Buffer.byteLength(text)>maxClear)throw failure('COORDINATE_STORE_LIMIT');
@@ -84,12 +117,19 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
         tag:cipher.getAuthTag().toString('hex'),content:ciphertext};
       const sha=await client.write(file,envelope,version,{confirmBlob:workerSession});
       const onlyCheckpoint=confirmed&&confirmed.version===version&&confirmed.ledger.sha256===ledger.sha256;
-      if(workerSession&&onlyCheckpoint){
-        confirmed={version:sha,contentVersion:nextVersion,ledger,checkpoint};
+      if(workerSession){
+        if(!onlyCheckpoint){
+          // The PUT verified the blob SHA. Re-read that revision and verify
+          // its authenticated plaintext against the exact validated JSON.
+          const saved=await client.read(file);
+          if(saved.sha!==sha||saved.value?.version!==nextVersion||
+              createHash('sha256').update(openEnvelope(saved.value,key)).digest('hex')!==nextVersion)
+            throw failure('COORDINATE_STORE_READBACK');
+        }
+        confirmed=Object.freeze({version:sha,contentVersion:nextVersion,ledger,checkpoint});
       }else{
         const saved=await readRemote();
         if(saved.contentVersion!==nextVersion)throw failure('COORDINATE_STORE_READBACK');
-        if(workerSession)confirmed=saved;
       }
     }catch(error){
       confirmed=undefined;
