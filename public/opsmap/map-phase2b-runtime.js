@@ -5582,8 +5582,14 @@
     return /(서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청|충북|충남|전라|전북|전남|경상|경북|경남|제주|(?:로|길|동|읍|면)\s*\d|\d{1,4}[-번길로동읍면가])/i.test(text);
   }
 
+  function administrativeReference(point) {
+    return Boolean(point?.administrativeArea ||
+      (point?.coordinateAccuracy||point?.raw?.coordinateAccuracy)==='ADMINISTRATIVE_REFERENCE' ||
+      /^(?:SGIS|KAKAO)_ADMINISTRATIVE_REFERENCE$/.test(point?.coordinateSource||point?.raw?.coordinateSource||''));
+  }
+
   function newAreaCoordinate(row, {fixedOnly=false}={}) {
-    if (!row) return null;
+    if (!row||administrativeReference(row)) return null;
     const point = {...row};
     if (/^[A-Z]\d+$/.test(point.customerCode||'')) window.MapManualPins?.apply(point);
     applyUnifiedSearchCoordinateGuard(point);
@@ -6296,6 +6302,10 @@
   }
 
   function judgeNewAreaPoint(row, point, batch, verifiedLocations) {
+    if(administrativeReference(row)||administrativeReference(point)){
+      return {...row,lat:null,lng:null,decision:'검토',lookupStatus:'DEFERRED',
+        lookupState:'SOURCE_NOT_COVERED',reason:'행정구역 대표 위치 · 실제 주소 확인 필요'};
+    }
     const checked=newAreaCoordinate(point);
     const logistics=newAreaWorkflow==='logistics';
     const decisionAddress=logistics?NewAreaRequests.decisionAddressInput(point?.address||row.address):undefined;

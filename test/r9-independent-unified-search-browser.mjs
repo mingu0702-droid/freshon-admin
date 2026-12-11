@@ -251,7 +251,8 @@ try{
   check(`selected administrative region at ${width} uses the official point without a provider lookup`,
    await page.locator('[data-search-temporary-pin][aria-label^="행정구역 대표 위치"]').count()===1&&
    await page.locator('.newAreaTemporaryPanel').innerText().then(t=>t.includes('행정구역 대표 위치'))&&
-   before===searchCalls&&await page.evaluate(()=>MapUiLocalBridge.navigationStores().length===5));
+   before===searchCalls&&await page.locator('#searchPointToBatch').count()===0&&
+   await page.evaluate(()=>MapUiLocalBridge.navigationStores().length===5));
   await page.locator('#detail [data-nav-pick="destination"]').click();
   check(`regional navigation at ${width} asks for vehicle access confirmation`,await page.locator('[data-nav-feedback]').innerText().then(t=>t.includes('차량 접근이 확인되지 않은')));
   await page.locator('#detail [data-nav-pick="destination"]').click();
