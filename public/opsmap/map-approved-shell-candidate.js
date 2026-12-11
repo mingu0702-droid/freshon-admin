@@ -205,6 +205,48 @@
   $('#roadRoutePanel').style.display='contents';
   const manualShortcut=document.createElement('button');manualShortcut.id='sourceManualShortcut';manualShortcut.textContent='경유 내비';manualShortcut.onclick=()=>{planner.hidden=false;planner.scrollIntoView({block:'start'});};data.append(manualShortcut);
   const areaShortcut=document.createElement('button');areaShortcut.id='sourceAreaShortcut';areaShortcut.textContent='신규권역 일괄조회';areaShortcut.onclick=()=>$('#sourceBatch').click();data.append(areaShortcut);
+  const traffic=document.createElement('details'), trafficToggle=document.createElement('summary');
+  const trafficStatus=document.createElement('p'), trafficGrid=document.createElement('table');
+  trafficToggle.textContent='서버 응답 전송량';
+  trafficStatus.setAttribute('role','status');
+  traffic.append(trafficToggle,trafficStatus,trafficGrid);
+  advanced.append(traffic);
+  let trafficRequest;
+  const numberFormat = new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2});
+  const formatTraffic = bytes => bytes < 1024 ? numberFormat.format(bytes)+' B' :
+    bytes < 1048576 ? numberFormat.format(bytes/1024)+' KiB' : numberFormat.format(bytes/1048576)+' MiB';
+  traffic.addEventListener('toggle',async()=>{
+    trafficRequest?.abort();
+    if(!traffic.open)return;
+    const controller=new AbortController();
+    trafficRequest=controller;
+    trafficGrid.replaceChildren();
+    trafficStatus.textContent='전송량 확인 중';
+    try{
+      const url=new URL('api/map-phase2b/private/transfer-usage',new URL('/opsmap/',location.href));
+      const response=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+      if(!response.ok)throw Error('TRANSFER_USAGE_UNAVAILABLE');
+      const {since,day,month,categories,byDay,byMonth}=await response.json();
+      if(controller.signal.aborted)return;
+      const heading=trafficGrid.createTHead().insertRow();
+      for(const title of ['본서버 기능',day,month]){
+        const cell=document.createElement('th');cell.scope='col';cell.textContent=title;heading.append(cell);
+      }
+      const body=trafficGrid.createTBody();
+      for(const [category,label] of Object.entries(categories)){
+        const row=body.insertRow();
+        for(const value of [label,formatTraffic(byDay[day]?.[category]?.bytes||0),formatTraffic(byMonth[month]?.[category]?.bytes||0)])
+          row.insertCell().textContent=value;
+      }
+      const sinceKst=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',dateStyle:'short',timeStyle:'short'}).format(new Date(since));
+      trafficStatus.textContent=sinceKst+' 이후 현재 본서버 기동분(KST). 압축 전송된 응답 본문 기준입니다. Render Billing은 서비스가 보낸 외부 요청 등도 집계합니다. 수집 서버는 Render 로그에서 확인할 수 있습니다.';
+    }catch{
+      if(!controller.signal.aborted)trafficStatus.textContent='현재 전송량을 확인할 수 없습니다.';
+    }
+  });
+  window.addEventListener('map-staff-signed-out',()=>{
+    trafficRequest?.abort();traffic.open=false;trafficGrid.replaceChildren();trafficStatus.textContent='';
+  });
   advanced.append($('#periodControls'),$('#operationsPanel'));$('#mapDateBar').classList.add('compatibilityHidden');
   const controllerCount=$('#periodStoreListCount'),displayCount=document.createElement('span');displayCount.id='sourceListCount';controllerCount.replaceWith(displayCount);advanced.append(controllerCount);
   const result=$('#results');result.className='results unifiedSearchResults';result.hidden=true;result.setAttribute('aria-label','매장 검색 후보');

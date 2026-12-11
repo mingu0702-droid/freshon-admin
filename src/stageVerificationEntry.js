@@ -1,5 +1,6 @@
 import express from 'express';
 import compression from 'compression';
+import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
 import {mountOpsmapBoundaryStatic} from './opsmapBoundaryStatic.js';
 import {isSmallInteractiveSearchResponse} from './opsmap-abc/staffLatency.js';
 import {fileURLToPath} from 'node:url';
@@ -528,6 +529,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       return staffStoreDetail(response?.data,{customerCode:code,date:null});
     }});
   const app = express(), router = express.Router();
+  const transferAccounting = primary && createOpsmapTransferAccounting({service:'main',now});
+  if(transferAccounting)app.use(transferAccounting.middleware);
   mountOpsmapWmsOfficialRoundHandoff(app,{env:stage,clock:opsmapScheduleConfig(stage),fetchImpl,now});
   const charterLink=primary?configuredCharterArchive({env:stage,fetchImpl,now}):null;
   const stageCharter=exactStageService?configuredStageCharterValidation({env:stage,now}):null;
@@ -674,6 +677,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
+      if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>
+        res.set('Cache-Control','private, no-store').json(transferAccounting.read()));
       staffIsCurrent = isSessionCurrent;
       if(charterRates)mountCharterRates(router,{requireStaff,read:stageCharter?()=>{
         if(stageCharter.active())return charterRates();
