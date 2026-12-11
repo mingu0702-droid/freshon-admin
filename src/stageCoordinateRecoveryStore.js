@@ -72,8 +72,9 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
   const read=workerSession?async()=>confirmed??=await readRemote():readRemote;
   async function commit({version,ledger,checkpoint}){
     validateFixedCoordinateLedger(ledger);
-    const body={schema:1,ledger,checkpoint}, nextVersion=digest(body), text=JSON.stringify(body);
+    const text=JSON.stringify({schema:1,ledger,checkpoint});
     if(Buffer.byteLength(text)>maxClear)throw failure('COORDINATE_STORE_LIMIT');
+    const nextVersion=createHash('sha256').update(text).digest('hex');
     const nonce=randomBytes(12), cipher=createCipheriv('aes-256-gcm',key,nonce);
     cipher.setAAD(aad);
     const ciphertext=Buffer.concat([cipher.update(gzipSync(text)),cipher.final()]).toString('base64');

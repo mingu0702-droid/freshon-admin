@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {buildOperatingRegistryOverlay,materializeOperatingRegistryOverlay} from '../src/operatingRegistrationOverlay.js';
 import {assertStageNationalRegistryDelta,planDispatchScopedNationalRegistry,publishDispatchScopedRegistryRefresh} from '../src/stageNationalRegistry.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -774,6 +775,25 @@ test('a scoped follow-up preserves the original receipt and cannot alter records
   const saved=await createStageNationalRegistryReader({store}).read();
   assert.equal(saved.rows.find(r=>r.customerCode==='S10004').postalCode,'12345');
   await assert.rejects(publishDispatchScopedRegistryRefresh(args),/TARGETED_BUSY/);
+});
+
+test('operating overlay retains the exact serialized delta and reader coverage',()=>{
+  const baseVersion='a'.repeat(64),dispatchVersion='b'.repeat(64);
+  const baseRows=Array.from({length:17883},(_,index)=>row('osan',{customerCode:'S'+(index+1)}));
+  const rows=baseRows.map((base,index)=>index%100===0?{...base,lifecycle:'INACTIVE'}:base);
+  const additions=Array.from({length:32},(_,index)=>row('honam',{customerCode:'S'+(17884+index)}));
+  rows.push(...additions);
+  const operatingCodes=new Set([...rows.slice(0,8015),...additions].map(value=>value.customerCode));
+  const baseline=new Map(baseRows.map(value=>[value.customerCode,JSON.stringify(value)]));
+  const previous={schema:'opsmap-operating-registry-overlay-v1',baseVersion,dispatchVersion,
+    rows:rows.filter(value=>operatingCodes.has(value.customerCode)&&JSON.stringify(value)!==baseline.get(value.customerCode))};
+  const overlay=buildOperatingRegistryOverlay({baseVersion,dispatchVersion,baseRows,rows,operatingCodes});
+  assert.equal(JSON.stringify(overlay),JSON.stringify(previous));
+  assert.equal(overlay.rows.length,113);
+  const materialized=materializeOperatingRegistryOverlay(overlay,baseRows,{baseVersion,dispatchVersion});
+  assert.equal(materialized.length,17915);
+  assert.equal(materialized[8100].lifecycle,'ACTIVE');
+  assert.equal(materialized[8000].lifecycle,'INACTIVE');
 });
 
 test('operating overlay keeps the archive pointer frozen and removes exited changes from the next projection',async()=>{

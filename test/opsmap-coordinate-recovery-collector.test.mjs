@@ -250,3 +250,31 @@ test('an exact private catalog filters misses before the 750-entry seed and late
   t.diagnostic('750-entry bootstrap + 50-entry follow-up '+(performance.now()-started).toFixed(2)+' ms, '+
     (next.peakRss/1024**2).toFixed(2)+' MiB process RSS');
 });
+
+test('139 covered addresses do not enter the coordinate lookup queue on rerun',async()=>{
+  const known=Array.from({length:139},(_,index)=>body('S'+(index+1),'osan',address+' '+(index+1)));
+  const missing=body('S140','osan',address+' 140');
+  const rows=[...known,missing];
+  const baseline=Object.fromEntries(known.map(row=>[row.customerCode,[row.addressHash,false,37.1,127]]));
+  const allowed=new Set([missing.basicAddress]);
+  const catalog={async resolveMany(addresses){
+    for(const value of addresses) assert.ok(allowed.has(value));
+    return {resolve:()=>null};
+  }};
+  let snapshot={version:null,ledger:empty,checkpoint:null};
+  const parameters={catalog,baselineVersion:sha,readBaselinePoints:()=>baseline,
+    national:{read:()=>({ref:{version:sha},rows})},wms:{coordinateEvidenceVersion:()=>null},
+    state:{read:()=>snapshot,commit({ledger,checkpoint}){snapshot={version:'saved',ledger,checkpoint};}},
+    history:{async scanCoordinateHistory(visit){
+      visit({date:'2026-11-01',centerKey:'osan',source:'freshon_orders',
+        rows:rows.map(({customerCode})=>({customerCode,evidence:'order_confirmed'}))});
+      return {version:sha};
+    },async readDay(){return [];},async readCoordinateScope(){return {outcome:{state:'NO_ACCEPTED_EVIDENCE'}};}},
+    evidenceVersion:sha,now:()=>at};
+  const first=await runPublishedCoordinateRecovery(parameters);
+  allowed.clear();
+  const replay=await runPublishedCoordinateRecovery(parameters);
+  assert.equal(first.result.unresolved,1);
+  assert.equal(replay.result.unresolved,1);
+  assert.equal(first.providerCalls+replay.providerCalls,0);
+});
