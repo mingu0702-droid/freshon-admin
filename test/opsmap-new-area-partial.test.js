@@ -877,6 +877,18 @@ test('archived official building evidence accepts verified address aliases and r
   assert.match(verified.officialRoad,/양지읍 남평로 33/u);
   assert.equal(source.verifiedQueryBuilding('서울 마포구 신촌로 21'),null);
 
+  for(const address of [
+    '전남광주통합특별시 광산구 황룡동 1',
+    '대구 동구 입석동 930-37',
+    '전남광주통합특별시 목포시 하당로213번길 5',
+    '부산 동래구 충렬대로457번길 28',
+    '부산 동구 증산로 181-1'
+  ]){
+    const point=source.verifiedQueryBuilding(address);
+    assert.equal(point?.coordinateSource,'OFFICIAL_PUBLIC_BUILDING',address);
+    assert.ok(point.officialRoad&&point.officialLot,address);
+  }
+
   const f=fixture();f.locality(source);
   const row290=NewAreaRequests.parseAreaInput('경기 부천시 중동로279번길 24')[0];
   const missed={status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'};
