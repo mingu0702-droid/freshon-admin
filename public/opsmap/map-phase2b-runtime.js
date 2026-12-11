@@ -2510,24 +2510,113 @@
     }
   }
 
-  function franchiseMarkerElement(row, brands) {
-    const stores = row.clusterRows || [row];
-    const names = new Set(stores.map(store => brands.get(store.customerCode)).filter(Boolean));
-    const name = names.size === 1 ? names.values().next().value :
-      stores.length > 1 ? stores.length + '개 매장' : row.customerName;
-    const label = stores.length > 1 && names.size === 1 ? name + ' · ' + stores.length : name;
+  function selectFranchiseStoreByCode(code) {
+    if(!franchiseView||!state.map||state.mode!=='BASE_60D'||!dateReady||
+      !recentOperationsReport?.complete||!recentOperationsReport.latest.has(code)||!franchiseLayer?.contains?.(code))return false;
+    const row=storesByCode.get(code);
+    if(!row||!hasVerifiedStageStorePoint(row))return false;
+    jumpToMapRegion(row,Math.min(2,state.map.getLevel()));
+    selectStore(row,null,false);
+    return true;
+  }
+
+  function clearFranchiseSelection(){
+    if(franchiseView&&(state.selected||clusterPanel||activeMapPinKey))clearSelection({preserveSearch:true,fast:true});
+  }
+
+  function franchiseViewportPins(locations,project,viewport,level){
+    // Count customers, not overlays. The standard map queries padded bounds,
+    // so trim those here before grouping labels in screen space.
+    const codes=new Set(), visible=[];
+    for(const row of locations){
+      const {x,y}=project(row);
+      if(!(x>=0&&x<viewport.width&&y>=0&&y<viewport.height))continue;
+      visible.push(row);
+      for(const store of row.clusterRows||[row])codes.add(store.customerCode);
+    }
+    showSelectedStoreAtSharedLocation(visible);
+    const width=level<=3?150:110, height=level<=3?56:40;
+    const groups=[], grid=new Map();
+    for(const row of visible){
+      const {x,y}=project(row), col=Math.floor(x/width), line=Math.floor(y/height);
+      // Never absorb a selected customer's marker into a neighbouring group.
+      const selected=markerShowsDetail(row);
+      let group;
+      if(!selected){
+        for(let dx=-1;dx<=1&&!group;dx++)for(let dy=-1;dy<=1;dy++){
+          const near=grid.get((col+dx)+':'+(line+dy));
+          if(near&&Math.abs(near.x-x)<width&&Math.abs(near.y-y)<height){group=near;break;}
+        }
+      }
+      if(group){
+        group.members??=[...(group.row.clusterRows||[group.row])];
+        group.members.push(...(row.clusterRows||[row]));
+      }else{
+        group={row,x,y};groups.push(group);
+        if(!selected)grid.set(col+':'+line,group);
+      }
+    }
+    const pins=groups.map(({row,members})=>{
+      if(!members)return row;
+      // Use one of the verified positions as the zoom target, never a centroid.
+      const memberCodes=members.map(item=>item.customerCode);
+      return {lat:row.lat,lng:row.lng,clusterKind:'franchise',clusterLabel:'주변 매장',
+        clusterCount:members.length,clusterRows:members,memberCodes,
+        clusterKey:'near:'+row.lat+':'+row.lng,clusterMemberKey:memberCodes.join('|')};
+    });
+    return {pins,codes:[...codes]};
+  }
+
+  function franchisePinAppearance(row,franchise,level){
+    const members=row.clusterRows||[row];
+    const names=[...new Set(members.map(item=>franchise.codes.get(item.customerCode)).filter(Boolean))];
+    const brand=franchise.codes.get(row.customerCode)||(names.length===1?names[0]:'');
+    const colors=[...new Set((brand?[brand]:names).map(name=>franchise.colorForBrand?.(name)||'#1d568b'))].slice(0,3);
+    const label=brand||members.length+'개 매장';
+    const count=brand&&members.length>1?members.length:0;
+    const storeName=row.customerCode&&level<=3&&row.customerName!==label?row.customerName:'';
+    const title=members.length===1?[...new Set([label,row.customerName].filter(Boolean))].join(' · '):
+      (row.clusterKind==='franchise'?'주변':'같은 위치')+' '+members.length+'개 매장 · '+
+        members.slice(0,5).map(store=>store.customerName).join(', ')+(members.length>5?' 외 '+(members.length-5)+'곳':'');
+    return {label,count,storeName,title,colors};
+  }
+
+  function franchiseMarkerElement(row,appearance) {
+    const {label,count,storeName,title,colors}=appearance;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'marker franchiseStorePin';
-    if(stores.length === 1)button.dataset.customerCode = row.customerCode;
-    button.title = stores.length > 1 ? '같은 위치 · ' + stores.length + '개 매장 · ' +
-      stores.map(store => store.customerName).join(', ') :
-      [...new Set([name, row.customerName].filter(Boolean))].join(' · ');
-    button.setAttribute('aria-label', button.title);
+    if(row.customerCode)button.dataset.customerCode = row.customerCode;
+    button.title=title;
+    button.setAttribute('aria-label',title);
+    button.style.setProperty('--fa-pin',colors.length===1?colors[0]:'#364e68');
     button.classList.toggle('selected', markerIsSelected(row));
     const caption = document.createElement('span');
     caption.className = 'franchisePinLabel';
-    caption.textContent = label;
+    const name=document.createElement('span');
+    name.className='franchisePinBrand';
+    name.textContent=label;
+    caption.append(name);
+    if(count){
+      const quantity=document.createElement('span');
+      quantity.className='franchisePinCount';quantity.textContent=String(count);
+      caption.append(quantity);
+    }
+    if(colors.length>1){
+      const swatches=document.createElement('span');
+      swatches.className='franchisePinSwatches';
+      swatches.setAttribute('aria-hidden','true');
+      for(const color of colors){
+        const swatch=document.createElement('span');
+        swatch.style.backgroundColor=color;swatches.append(swatch);
+      }
+      caption.append(swatches);
+    }
+    if(storeName){
+      const branch=document.createElement('span');
+      branch.className='franchisePinBranch';branch.textContent=storeName;
+      caption.append(branch);
+    }
     const dot = document.createElement('span');
     dot.className = 'franchisePinDot';
     dot.setAttribute('aria-hidden', 'true');
@@ -2928,8 +3017,12 @@
       grouping:networkPlus?'locations':focusedStops?'individual':'territory',protectedCodes:navCodes,sourceVersion:markerSourceVersion,
       nearbyVehicleOnly:!base||assignmentMode==='BASE_60D'};
     let pins,readyOverview=false;
+    let franchiseViewport;
     if(franchise){
-      pins=franchise.pins?detailedMarkerRows(mapViewport,null,assignmentMode,activeIndex,false,franchise.codes):[];
+      franchiseViewport=franchise.pins?franchiseViewportPins(
+        detailedMarkerRows(mapViewport,null,assignmentMode,activeIndex,false,franchise.codes),projectPin,mapViewport,level
+      ):{pins:[],codes:[]};
+      pins=franchiseViewport.pins;
     }else if(detailedStores){
       pins=detailedMarkerRows(mapViewport,selectedExtra,assignmentMode,activeIndex,Boolean(areaIndex));
       if(base&&selectedCode)showSelectedStoreAtSharedLocation(pins);
@@ -2968,8 +3061,12 @@
         if(base&&!masterStatus)markerSignatures.set(row,fingerprint);
       }
       const key=row.representative?'vehicle:'+row.vehicle:row.clusterKey||[row.virtual?'virtual':'store',runVisitId(row),row.lat,row.lng].join('|');
-      return {row,selected,assigned,fingerprint,zIndex:markerLayer(row,selected,assigned),
-        key:franchise?.pins?'franchise:'+key:key};
+      if(franchise?.pins){
+        const appearance=franchisePinAppearance(row,franchise,level);
+        return {row,selected,assigned,appearance,fingerprint:fingerprint+JSON.stringify(appearance),
+          zIndex:markerLayer(row,selected,false),key:'franchise:'+key};
+      }
+      return {row,selected,assigned,fingerprint,zIndex:markerLayer(row,selected,assigned),key};
     });
     const planMs=performance.now()-started;
     const mobilePins=innerWidth<=760;
@@ -2991,7 +3088,7 @@
       const config={
         position:markerPosition(row),
         clickable: true,
-        content: franchise?.pins ? franchiseMarkerElement(row,franchise.codes) :
+        content: franchise?.pins ? franchiseMarkerElement(row,entry.appearance) :
           markerElement(row, options.numbered ? Number(row.order) || '—' : null, row.virtual ? "virtual" : row.nearbyVehicle ? "nearbyVehicle" : row.representative ? "representative" : "store"),
         xAnchor: .5,
         yAnchor: 1,
@@ -3010,6 +3107,12 @@
     const overlayMs=performance.now()-started-planMs;
     markerEntries = reconciled.next;
     state.overlays = [...markerEntries.values()].map(entry=>entry.value);
+    if(franchiseViewport){
+      const {codes}=franchiseViewport;
+      const metrics={count:codes.length,markerCount:entries.length,level};
+      mapNode.dataset.franchiseViewport=JSON.stringify(metrics);
+      franchiseLayer?.setVisibleStores?.({...metrics,codes,selectedCode:selectedCode||''});
+    }
     if(neighborhood?.trace&&temporaryDetailPoint===neighborhood.point&&neighborhood.cameraInteraction===mapCamera?.interaction()){
       const view=searchPinView();
       if(neighborhood.paintedView!==view)watchNearbyPinPaint(neighborhood,entries,view);
@@ -3345,7 +3448,7 @@
   }
 
   function selectStore(row, element, focus, skipEnrich = false, trace) {
-    if(!isNetworkPlus(row)&&exitNetworkPlusView())void loadBaseMap({viewportOnly:true});
+    if(!franchiseView&&!isNetworkPlus(row)&&exitNetworkPlusView())void loadBaseMap({viewportOnly:true});
     if (!unifiedSelectionActive && recentOperationsSearchCode !== row.customerCode) recentOperationsSearchCode = '';
     clearSearchSelectedOverlay();
     if(!row.virtual){if(!unifiedSelectionActive)invalidateUnifiedSearch();cancelAddressLookup();closeUnifiedSearchResults();}
@@ -7950,6 +8053,7 @@
     franchiseLayer?.close();
     clearSelection({preserveSearch:true,fast:true});
     setFranchiseView(false);
+    delete $('#map').dataset.franchiseViewport;
     $('#modeFranchise')?.removeAttribute('aria-busy');
     $('#franchiseLoadStatus').hidden=true;
     const saved=franchisePreviousView;
@@ -8001,6 +8105,7 @@
       if(!map)throw new Error('FRANCHISE_MAP_UNAVAILABLE');
       if(!franchiseLayer)franchiseLayer=module.mountFranchiseLayer({host:$('#map'),
         regions:module.createFranchiseRegions(index),maps:kakao.maps,
+        selectStoreByCode:selectFranchiseStoreByCode,clearSelection:clearFranchiseSelection,
         redraw:()=>renderStops(allStores,{viewportOnly:true})});
       mapCamera?.relayout();
       franchiseLayer.open(map);
