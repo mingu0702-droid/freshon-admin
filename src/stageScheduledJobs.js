@@ -7,6 +7,7 @@ const MiB=1024*1024;
 const leaseMs=90_000;
 const heartbeatMs=25_000;
 const memorySampleMs=2000;
+const memoryReadMs=5000;
 const retentionMs=3*3600_000;
 const dayPattern=/^\d{4}-\d{2}-\d{2}$/;
 const hash=/^[a-f0-9]{64}$/;
@@ -32,6 +33,8 @@ const registryStorageIncidentDate='2026-12-10';
 export const publicationStorageIncidentDate='2026-12-11';
 const fixedStorageFailure='FIXED_STORE_INVALID';
 const fixedStorageDependency='NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE';
+const postalStorageDependency='POSTAL_REGISTRY_DEPENDENCY_UNAVAILABLE';
+const verifiedPublication=new Set(['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED']);
 const publicationRecoveryWindow=(date,at)=>date===publicationStorageIncidentDate&&
   at>=Date.parse(date+'T06:00:00+09:00')&&at<Date.parse(date+'T20:00:00+09:00');
 export const isPublicationCheckpointRetry=(date,at,reason)=>publicationRecoveryWindow(date,at)&&
@@ -54,6 +57,20 @@ const recoverableWorkerLoss=new Set(['fixed','national','postal','wms','wms-nigh
 const signedWorkerRecovery=new Set(['fixed','national']);
 const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
 const error=code=>Object.assign(Error(code),{code});
+export async function readMemoryWithin(read,timeoutMs=memoryReadMs){
+  const controller=new AbortController();
+  let timer;
+  try{
+    const deadline=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{
+        const reason=error('OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT');
+        reject(reason);
+        controller.abort(reason);
+      },timeoutMs);
+    });
+    return await Promise.race([deadline,read(controller.signal)]);
+  }finally{clearTimeout(timer);}
+}
 const inRegistryStorageRecoveryWindow=(date,at)=>date===registryStorageIncidentDate&&
   at>=Date.parse(date+'T22:00:00+09:00')&&at<Date.parse(date+'T23:55:00+09:00');
 export const isNationalRegistryLateSourceRetry=(date,at,reason)=>inRegistryStorageRecoveryWindow(date,at)&&
@@ -104,10 +121,10 @@ export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nation
   return receipt;
 }
 
-export async function stageSyncMemory(workerPid) {
+export async function stageSyncMemory(workerPid,{signal}={}) {
   const readInt=async file=>{
     try {
-      const value=Number((await readFile(file,'utf8')).trim());
+      const value=Number((await readFile(file,{encoding:'utf8',signal})).trim());
       return Number.isSafeInteger(value)&&value>0?value:null;
     } catch {return null;}
   };
@@ -121,7 +138,7 @@ export async function stageSyncMemory(workerPid) {
       let workerRss;
       if(Number.isSafeInteger(workerPid)&&workerPid>0){
         try{
-          const field=/^VmRSS:\s+(\d+) kB$/m.exec(await readFile(`/proc/${workerPid}/status`,'utf8'));
+          const field=/^VmRSS:\s+(\d+) kB$/m.exec(await readFile(`/proc/${workerPid}/status`,{encoding:'utf8',signal}));
           if(field)workerRss=Number(field[1])*1024;
         }catch{/* The worker may have exited between samples. */}
       }
@@ -138,7 +155,7 @@ export function stageSyncHeadroom({bytes,limit,measured},running=false) {
 
 export async function stageSyncMemoryEvents() {
   try {
-    const events=await readFile('/sys/fs/cgroup/memory.events','utf8');
+    const events=await readMemoryWithin(signal=>readFile('/sys/fs/cgroup/memory.events',{encoding:'utf8',signal}),memoryReadMs);
     const counts=Object.fromEntries([...events.matchAll(/^(oom|oom_kill|max) (\d+)$/gm)]
       .map(([,key,value])=>[key,Number(value)]));
     if(!['oom','oom_kill','max'].every(key=>Number.isSafeInteger(counts[key])))return null;
@@ -147,10 +164,11 @@ export async function stageSyncMemoryEvents() {
 }
 
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
-  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowWindowRecovery=false,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false}={}) {
+  log=console.log,intervalMs=heartbeatMs,memoryTimeoutMs=memoryReadMs,namespace='jobs',readNationalCompletion,allowWindowRecovery=false,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false,requireCoherentPublication=false}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
+  const measureMemory=()=>readMemoryWithin(signal=>measure(undefined,{signal}),memoryTimeoutMs);
   let uncommittedNational;
   const stamp=data=>createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(data)).digest();
   function verify(value,date,night) {
@@ -303,6 +321,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
          ['OPSMAP_JOBS_WORKER_LOST','OPSMAP_JOBS_MEMORY_GUARD'].includes(national.error))&&record.jobs.every(job=>finished.has(job.state))&&
       validPrerequisite('recent')&&validPrerequisite('fixed')?national:null;
     const canRecoverPublication=allowPublicationRecovery&&!night&&namespace==='primary-jobs'&&publicationRecoveryWindow(date,now());
+    const coherent=requireCoherentPublication&&!night&&!canRecoverPublication;
+    const publicationBlocked=()=>coherent&&[fixed,national].some(job=>job&&!verifiedPublication.has(job.state));
+    const done=()=>({done:true,...(publicationBlocked()&&{publicationBlocked:true})});
     const needsNationalRecovery=national?.state==='FAILED'&&national.attempts===1&&national.error===fixedStorageDependency;
     let publicationRecovery;
     if(canRecoverPublication&&record.jobs.every(job=>finished.has(job.state))){
@@ -322,7 +343,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         await write(record,sha,night);
         output(record.receipt.runId,'wms-night','SKIPPED',{error:'WMS_NIGHT_WINDOW_MISSED'});
       }
-      return {done:true};
+      return done();
     }
     if(night){
       const starts=stageWmsNightWindow(record.receipt).dueAt;
@@ -343,7 +364,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const recovery=incidentComplete&&national?.state==='FAILED'&&national.attempts===1&&
       national.error==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'?national:null;
     const fixedFieldRecovery=!night&&namespace==='primary-jobs'&&recoverInterruptedJobs&&
-      record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
+      record.jobs.every(job=>finished.has(job.state)||coherent&&job.state==='PENDING'&&['national','postal'].includes(job.kind))&&
+      record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
         (job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD'||
          date===fixedCustomerIncidentDate&&job.attempts===2&&job.error==='FIXED_MASTER_EXCEL_HTTP'));
     // The follow-up needs its own verified publish, not just a readback of the morning receipt.
@@ -354,14 +376,49 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         ?national:null;
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
-    // Postal publication binds to the exact registration version produced by national.
-    const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
+    function dependency(job) {
+      if(job.kind==='national'&&coherent&&fixed)return [fixed,fixedStorageDependency];
+      if(job.kind==='postal'&&national)return [national,postalStorageDependency];
+      return [];
+    }
+    const readyPlan=pending.filter(job=>{
+      const [upstream]=dependency(job);
+      return !upstream||(coherent?verifiedPublication.has(upstream.state):upstream.state!=='PENDING');
+    });
     const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery))||checkpointRecovery||storageRecovery||publicationRecovery;
-    if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
-    const memory=await measure();
+    if(!next){
+      if(readyPlan.length)return {nextAt:Math.min(...readyPlan.map(job=>job.retryAt??now()))};
+      // Only finalize dependents after eligible upstream recovery and independent jobs have run.
+      const blocked=new Map();
+      for(const job of pending){
+        const [upstream,reason]=dependency(job);
+        if(coherent&&upstream&&finished.has(upstream.state)&&!verifiedPublication.has(upstream.state))
+          blocked.set(job,reason);
+      }
+      // The plan is signed, but need not be ordered by dependency.
+      if(blocked.size){
+        for(const [job,reason] of blocked)Object.assign(job,{state:'SKIPPED',error:reason,finishedAt:now(),retryAt:null});
+        await write(record,sha,night);
+        for(const [job,reason] of blocked)output(record.receipt.runId,job.kind,'SKIPPED',{error:reason});
+        return {nextAt:now()};
+      }
+      return done();
+    }
+    const dailyDeadline=next===storageRecovery?Date.parse(date+'T23:55:00+09:00'):
+      next===publicationRecovery?Date.parse(date+'T20:00:00+09:00'):
+      next===checkpointRecovery?Date.parse(date+'T00:00:00+09:00')+86_400_000:record.expiresAt;
+    let memory;
+    try{memory=await measureMemory();}
+    catch(problem){
+      if(problem.code!=='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT')throw problem;
+      output(record.receipt.runId,next.kind,'WAITING_MEMORY_SAMPLE',{error:problem.code});
+      return now()>=dailyDeadline?done():{nextAt:Math.min(now()+retryDelayMs,dailyDeadline)};
+    }
+    // A delayed sample must not reserve a fresh lease after the run has expired.
+    if(now()>=dailyDeadline)return done();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
-      return {nextAt:now()+60_000};
+      return {nextAt:Math.min(now()+60_000,dailyDeadline)};
     }
     if(next===windowRecovery&&(record.expiresAt<=now()||!isRegistryWindowIncident(record.receipt,now())))return {done:true};
     const checkpointOnly=next===checkpointRecovery;
@@ -400,7 +457,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     if(date!==kstDay(now()))return {done:true};
     let reservation,expiresAt;
     try {reservation=await reserve(date,night,value=>{expiresAt=value;});}
-    catch(problem) {if(problem.code==='FIXED_STORE_CONFLICT')return {nextAt:now()+1000};throw problem;}
+    catch(problem) {if(problem.code==='FIXED_STORE_CONFLICT'&&!requireCoherentPublication)return {nextAt:now()+1000};throw problem;}
     if(expiresAt)observeQueue?.({expiresAt,pending:!reservation.done});
     if(!reservation.lease)return reservation;
     const {receipt,lease,memory,nationalRetry,postalRebind,checkpointOnly,workerRecovery}=reservation;
@@ -410,7 +467,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       peakSampledBytes:memory.bytes,endBytes:null,samples:1,sampleIntervalMs:memorySampleMs};
     if(Number.isSafeInteger(memory.webRss))memorySummary.startWebRss=memorySummary.peakWebRss=memory.webRss;
     async function sampleMemory() {
-      const usage=await measure();
+      const usage=await measureMemory();
       if(usage.measured===memory.measured&&usage.limit===memory.limit&&Number.isSafeInteger(usage.bytes)){
         memorySummary.peakSampledBytes=Math.max(memorySummary.peakSampledBytes,usage.bytes);
         if(Number.isSafeInteger(usage.webRss))memorySummary.peakWebRss=Math.max(memorySummary.peakWebRss??0,usage.webRss);
@@ -449,7 +506,15 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       if(!alive)return;
       renewing=(async()=>{
         try {
-          const usage=await sampleMemory();
+          const usage=await sampleMemory().catch(problem=>{
+            if(problem.code!=='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT')throw problem;
+            if(alive&&!controller.signal.aborted){
+              output(receipt.runId,lease.kind,'MEMORY_SAMPLE_TIMEOUT',{error:problem.code});
+              controller.abort(error('OPSMAP_JOBS_MEMORY_GUARD'));
+            }
+            return null;
+          });
+          if(!alive||controller.signal.aborted||!usage)return;
           if(!stageSyncHeadroom(usage,true)){
             output(receipt.runId,lease.kind,'MEMORY_GUARD',usage);
             controller.abort(error('OPSMAP_JOBS_MEMORY_GUARD'));
@@ -503,7 +568,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     try{
       await mutate(record=>{
         const job=record.jobs.find(value=>value.kind===lease.kind);
-        const retryAt=checkpointOnly?null:nextAttempt(job,failure,record.expiresAt);
+        const retryAt=!checkpointOnly&&['FAILED','INTERRUPTED'].includes(state)?
+          nextAttempt(job,failure,record.expiresAt):null;
         completion={state:retryAt?'PENDING':state,error:failure,finishedAt:now(),memory:memorySummary,retryAt};
         Object.assign(job,completion);
         record.lease=null;

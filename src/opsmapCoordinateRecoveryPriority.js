@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {opsmapPrimaryCollector} from './stageScope.js';
-import {stageSyncHeadroom,stageSyncMemory} from './stageScheduledJobs.js';
+import {readMemoryWithin,stageSyncHeadroom,stageSyncMemory} from './stageScheduledJobs.js';
 import {githubArchiveStorageDiagnostic} from './githubArchiveWriteLease.js';
 
 const worker=fileURLToPath(new URL('../scripts/run-stage-coordinate-recovery.mjs',import.meta.url));
@@ -20,10 +20,19 @@ export function createCoordinateRecoveryPriority({
     child.kill('SIGKILL');
   };
 
+  const sampleMemory=pid=>readMemoryWithin(signal=>measureMemory(pid,{signal}));
+  const sampleFailure=error=>error?.code==='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT'
+    ? 'MEMORY_SAMPLE_TIMEOUT':'MEMORY_SAMPLE_FAILED';
   async function run(){
     const version=generation;
     requested=false;
-    const estimate=await measureMemory();
+    let estimate;
+    try {
+      estimate=await sampleMemory();
+    }catch(error){
+      if(version===generation)report({state:'DEFERRED',reason:sampleFailure(error)});
+      return;
+    }
     if(version!==generation)return;
     // The separate child is limited to 96 MiB old-space. Start only with
     // sufficient cgroup room and preempt it for any official publication.
@@ -55,11 +64,11 @@ export function createCoordinateRecoveryPriority({
       if(sampling||child!==handle)return;
       sampling=true;
       try {
-        const sample=await measureMemory(handle.pid);
+        const sample=await sampleMemory(handle.pid);
         if(child!==handle)return;
         peak=Math.max(peak,sample.bytes);
         if(sample.bytes>=400*MiB||!stageSyncHeadroom(sample,true))abort('MEMORY_BUDGET');
-      }catch{if(child===handle)abort('MEMORY_SAMPLE_FAILED');}
+      }catch(error){if(child===handle)abort(sampleFailure(error));}
       finally{sampling=false;}
     },intervalMs);
     timer.unref();

@@ -152,12 +152,17 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   let newlyMissing = 0;
   const lastRecoveryAt = old.lastRecoveryAt ?? null;
   for (const [code, target] of plan.targets) {
-    const key = syncDigest([target.row?'RESOLVE_POINT':target.reason, target.addressHash, input.evidenceVersion]);
+    const address=target.row&&addressOf(target.row);
+    const catalogRevision=address&&catalog.evidenceRevision?.(address,target.row);
+    // Make exhausted jobs eligible only when new official evidence matches this address.
+    const evidence=[target.row?'RESOLVE_POINT':target.reason,target.addressHash,input.evidenceVersion];
+    if(catalogRevision)evidence.push(catalogRevision);
+    const key=syncDigest(evidence);
     const prior = old.jobs?.[code];
     const job = prior?.key === key ? {...prior} : {key, firstSeen:date, attempts:0, nextAt:0, status:target.reason};
     if (!prior) newlyMissing++;
     if (target.row && !manualCodes.has(code) && job.attempts < maxAttempts && job.nextAt <= at) {
-      if (catalog.canResolve && !catalog.canResolve(addressOf(target.row))) {
+      if (catalog.canResolve && !catalog.canResolve(address,target.row)) {
         job.status = 'PENDING_OFFICIAL_COVERAGE';
         job.nextAt = Number.MAX_SAFE_INTEGER;
       } else ready.push({code, target, job});

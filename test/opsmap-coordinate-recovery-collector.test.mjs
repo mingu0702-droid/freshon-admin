@@ -204,6 +204,60 @@ test('coordinate worker is preempted for official work and guarded by measured c
   assert.equal((await blocked)[0].state,'DEFERRED_MEMORY');
 });
 
+
+test('approved building supplement reopens only its checked addresses and preserves existing locations',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'opsmap-official-supplement-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const file=join(folder,'opsmap-coordinate-recovery-official-index.json');
+  const asset=JSON.stringify({schema:'opsmap-official-address-index-v1',source:OFFICIAL_BUILDING_SOURCE,
+    date:'2026-09-01',datasetSha256:sha,rows:[{addressSha256:syncSha256(officialAddressKey(address)),
+      buildingSha256:sha,lat:37.1,lng:127}]});
+  await writeFile(file,asset,{mode:0o400});
+  const catalog=await openApprovedCoordinateCatalog({officialCoordinateIndex:{file,sha256:syncSha256(asset)}});
+  const busan='부산 진구 당감서로 56', gwangju='전남광주 광산구 소촌로152번길 5';
+  const rows=[
+    {...body('S80001','yeongnam',busan),postalCode:'47145'},
+    {...body('S80002','honam',gwangju),postalCode:'62383'},
+    {...body('S80003','yeongnam',busan),postalCode:'47146'},
+    body('S80004','osan','경기도 오산시 경기대로 999'),
+    body('S80005','yeongnam',busan),
+    body('S80006','yeongnam',busan)
+  ];
+  const scoped=rows.slice(0,5);
+  const input={ref:{version:syncDigest(rows),dispatchVersion:sha},rows};
+  let snapshot={version:null,ledger:empty,checkpoint:null},reviews=0,commits=0;
+  const state={read:()=>snapshot,commit({version,ledger,checkpoint}){
+    assert.equal(version,snapshot.version);
+    snapshot={version:String(++commits),ledger,checkpoint};
+  }};
+  const run=currentCatalog=>runPublishedCoordinateRecovery({state,national:{read:()=>input},
+    history:{scanCoordinateHistory:async()=>({version:sha}),readDay:async()=>[],readCoordinateScope:async()=>null},
+    wms:{coordinateEvidenceVersion:async()=>null},baselineVersion:sha,
+    readBaselinePoints:()=>({S80005:[coordinateAddressHash(busan),true,35.18,129.04]}),
+    catalog:currentCatalog,evidenceVersion:sha,now:()=>at,
+    reviewMissingAddress:()=>{reviews++;assert.fail('existing failure must not trigger a provider retry');},
+    readOperating:async()=>({complete:true,verifiedScopes:270,endDate:date,version:sha,
+      rows:scoped.map(({customerCode})=>[customerCode,date])})});
+  await run({canResolve:()=>false,resolveMany:()=>assert.fail('no catalog hit')});
+  const {jobs}=snapshot.checkpoint;
+  assert.equal(jobs.S80001.status,'PENDING_OFFICIAL_COVERAGE');
+  assert.equal(jobs.S80002.status,'PENDING_OFFICIAL_COVERAGE');
+  assert.equal(jobs.S80003.status,'PENDING_OFFICIAL_COVERAGE');
+  const after=await run(catalog);
+  assert.equal(after.result.todayRecovered,2);
+  assert.deepEqual(Object.keys(snapshot.ledger.records).sort(),['S80001','S80002']);
+  assert.deepEqual(['S80003','S80004'].map(code=>snapshot.checkpoint.jobs[code]),
+    ['S80003','S80004'].map(code=>jobs[code]));
+  const results=['S80001','S80002'].map(code=>snapshot.ledger.records[code].at(-1).point);
+  assert.deepEqual(results.map(point=>[point.lat,point.lng,point.coordinateSource]),
+    [[35.165506,129.03701,'BUILDING_VERIFIED'],[35.159339,126.792319,'BUILDING_VERIFIED']]);
+  assert.deepEqual(results.map(point=>point.addressHash),[coordinateAddressHash(busan),coordinateAddressHash(gwangju)]);
+  const saved=snapshot.ledger.sha256;
+  assert.equal((await run(catalog)).result.todayRecovered,2);
+  assert.equal(snapshot.ledger.sha256,saved);
+  assert.equal(reviews,0);
+});
+
 test('an exact private catalog filters misses before the 750-entry seed and later keeps 50-item batches',async t=>{
   const secretDir=await mkdtemp(join(tmpdir(),'opsmap-private-catalog-'));
   t.after(()=>rm(secretDir,{recursive:true,force:true}));
@@ -277,4 +331,77 @@ test('139 covered addresses do not enter the coordinate lookup queue on rerun',a
   assert.equal(first.result.unresolved,1);
   assert.equal(replay.result.unresolved,1);
   assert.equal(first.providerCalls+replay.providerCalls,0);
+});
+
+test('coordinate preflight timeout defers, yields to official work, and resumes on the next request',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval']});
+  const reports=[], samples=[];
+  let launches=0, aborted=0;
+  const settle=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
+  const tick=async ms=>{t.mock.timers.tick(ms);await settle();};
+  const priority=createCoordinateRecoveryPriority({env,
+    measureMemory:async(pid,{signal}={})=>{
+      samples.push(pid);
+      if(samples.length<3)return new Promise(()=>signal?.addEventListener('abort',()=>aborted++));
+      return {measured:'cgroup',bytes:160*1024**2,limit:512*1024**2};
+    },
+    launch(){
+      launches++;
+      const child=new EventEmitter();
+      child.stdout=new PassThrough();
+      child.kill=()=>queueMicrotask(()=>child.emit('close',null,'SIGKILL'));
+      return child;
+    },
+    log:entry=>reports.push(JSON.parse(entry))
+  });
+  priority.request();await settle();
+  await tick(4999);
+  assert.deepEqual([launches,reports.length,aborted],[0,0,0]);
+  await tick(1);
+  assert.deepEqual([launches,reports[0]?.reason,aborted],[0,'MEMORY_SAMPLE_TIMEOUT',1]);
+  await tick(60_000);
+  assert.deepEqual([launches,samples.length],[0,1]);
+  priority.request();await settle();
+  priority.pause();await tick(5000);
+  assert.deepEqual([launches,reports.length,aborted],[0,1,2]);
+  priority.request();await settle();
+  assert.deepEqual([launches,samples.length],[1,3]);
+  priority.pause();await settle();
+  assert.equal(reports.at(-1).reason,'OFFICIAL_WORK');
+});
+
+test('coordinate worker stops if its in-flight memory check stalls, with no autonomous retries',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval']});
+  const reports=[];
+  let launches=0, stops=0, samples=0, aborted=0;
+  const settle=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
+  const tick=async ms=>{t.mock.timers.tick(ms);await settle();};
+  const priority=createCoordinateRecoveryPriority({env,deadlineMs:420_000,
+    measureMemory:async(pid,{signal}={})=>{
+      samples++;
+      if(pid)return new Promise(()=>signal?.addEventListener('abort',()=>aborted++));
+      return {measured:'cgroup',bytes:160*1024**2,limit:512*1024**2};
+    },
+    launch(){
+      launches++;
+      const child=new EventEmitter();
+      child.pid=123;
+      child.stdout=new PassThrough();
+      child.kill=()=>{stops++;queueMicrotask(()=>child.emit('close',null,'SIGKILL'));};
+      return child;
+    },
+    log:entry=>reports.push(JSON.parse(entry))
+  });
+  priority.request();await settle();
+  await tick(2000);
+  await tick(4999);
+  assert.deepEqual([launches,stops,samples],[1,0,2]);
+  await tick(1);
+  assert.deepEqual([stops,aborted,reports[0]?.reason],[1,1,'MEMORY_SAMPLE_TIMEOUT']);
+  await tick(60_000);
+  assert.deepEqual([launches,stops,samples],[1,1,2]);
+  priority.request();await settle();
+  assert.equal(launches,2);
+  priority.pause();await settle();
+  assert.equal(reports.at(-1).reason,'OFFICIAL_WORK');
 });

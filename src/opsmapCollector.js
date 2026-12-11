@@ -1,4 +1,5 @@
 import express from 'express';
+import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
 import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun.js';
 import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
@@ -71,6 +72,7 @@ export function createOpsmapCollectorApp({
   const activeRegistry=readRegistry({env:archive,fetchImpl});
   const readDispatch=createNightDispatchOperatingReader({archive:createStageNightDispatchArchive({env:archive,fetchImpl,now}),now});
   const app=express();
+  app.use(createOpsmapTransferAccounting({service:'collector',now,log}).middleware);
   let dailyQueue,scheduled;
   const recovery=createCoordinateRecoveryPriority({env:archive,launch,measureMemory,now,log});
   let officialHandoffActive=false;

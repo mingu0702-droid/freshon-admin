@@ -425,3 +425,62 @@ test('signed morning receipt preempts coordinate background without changing the
   assert.deepEqual(queued.jobs.map(job=>job.kind),['recent','fixed','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
   assert.equal(children.length,1);
 });
+
+test('collector cancels a stalled memory read and automatically resumes the same pending receipt', {timeout:2500},async t=>{
+  const {store,files}=privateStore(), seen=new EventEmitter();
+  let at=morning, launched=0, stalled=true;
+  const receipt=sign(at), name='fixed-master-daily-v1/primary-jobs-'+date+'.json';
+  const seed=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>at,execute:()=>assert.fail('seed must not launch')});
+  await seed.accept(receipt,['wms']);
+  const before=await store.read(name);
+  t.mock.timers.enable({apis:['setTimeout']});
+  const app=createOpsmapCollectorApp({env:fixtureEnv,now:()=>at,openJobStore:()=>store,
+    readRegistry:()=>()=>assert.fail('test must not read the registry'),
+    fetchImpl:()=>assert.fail('test must not contact a provider'),
+    measureMemory(_pid,{signal}={}){
+      if(!stalled)return memoryMiB(260);
+      seen.emit('reading',signal);
+      return new Promise(()=>{});
+    },
+    log(line){const event=JSON.parse(line);if(event.component==='opsmap-stage-jobs')seen.emit(event.state,event);},
+    launch(){
+      launched++;
+      const child=new EventEmitter();
+      child.stdin=new PassThrough();
+      child.stdout=new PassThrough();
+      child.stderr=new PassThrough();
+      queueMicrotask(()=>{
+        child.stdout.write(JSON.stringify({component:'opsmap-stage-job-result',runId:receipt.runId,job:'wms',state:'PUBLISHED'})+'\n');
+        child.emit('close',0);
+      });
+      return child;
+    }});
+  const reading=once(seen,'reading');
+  app.emit('opsmap-stage-listening');
+  t.mock.timers.tick(0);
+  const [signal]=await reading;
+  assert.ok(signal instanceof AbortSignal);
+  const waiting=once(seen,'WAITING_MEMORY_SAMPLE');
+  at+=5000;
+  t.mock.timers.tick(5000);
+  assert.equal((await waiting)[0].job,'wms');
+  await new Promise(setImmediate);
+  assert.equal(signal.reason.code,'OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT');
+  assert.deepEqual(await store.read(name),before);
+  assert.equal(launched,0);
+  stalled=false;
+  const finished=once(seen,'MIS_PUBLISHED');
+  at+=59_999;
+  t.mock.timers.tick(59_999);
+  assert.equal(launched,0);
+  at++;
+  t.mock.timers.tick(1);
+  await finished;
+  await new Promise(setImmediate);
+  assert.equal(launched,1);
+  const {value}=await store.read(name);
+  assert.equal(value.receipt.runId,receipt.runId);
+  assert.equal(value.lease,null);
+  assert.deepEqual(value.jobs.map(job=>[job.kind,job.state,job.attempts]),[['wms','PUBLISHED',1]]);
+  assert.equal(files.size,1);
+});
