@@ -5762,10 +5762,11 @@
     }catch(error){return {error:error.code||error.message,httpStatus:error.status};}
   }
   async function judgeStoredBatchAreaRow(row,evidence,batch){
-    const address=row.address.normalize('NFKC').replace(/\s+/g,' ').trim();
-    const addressQueries=NewAreaRequests.addressQueries(address,Phase2bUi.addressVariants,{historicCatalog:true});
+    const address=NewAreaRequests.decisionAddressInput(row.address);
+    const addressQueries=[...new Set([address,evidence?.officialRoad,evidence?.officialLot]
+      .filter(Boolean).flatMap(text=>NewAreaRequests.decisionAddressQueries(text,Phase2bUi.addressVariants)))].slice(0,4);
     const keywordInput=row.inputKind==='UNPARSED'&&address.length>=2&&address.length<=200&&/[가-힣a-z]/i.test(address);
-    const notMatched=evidence?.state==='SOURCE_NOT_COVERED'&&evidence.status==='ADDRESS_NOT_MATCHED';
+    const notMatched=NewAreaRequests.canSupplementDecisionAddress(evidence);
     if(!batch.lookupAddress||!(notMatched||keywordInput&&evidence?.status==='INVALID_ADDRESS')||
       (!addressQueries.length&&!keywordInput)||addressQueries.some(query=>query.length>200)){
       return judgeStageAreaRow(row,evidence,batch);
@@ -6157,11 +6158,7 @@
     });
   }
 
-  async function confirmLogisticsStoreLocations(judged,evidence,signal,requestId,current){
-    const candidates=new Map();
-    for(const row of judged)for(const store of row?.logisticsUnlocatedStores||[]){
-      candidates.set(store.customerCode,store);
-    }
+  async function confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current){
     const checked=new Map();
     // Use only the existing authenticated official address lookup and bound the extra work per batch.
     const requested=[...candidates.values()].filter(({customerCode,address,canResolve})=>{
@@ -6169,12 +6166,12 @@
       const note=row?.addressChanged||row?.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'?'주소 변경 근거 확인 필요':
         row?.coordinateStatus!=='MISSING'||row.customerRegistryStatus!=='ACTIVE'||
         !/^[a-f0-9]{64}$/.test(row.currentAddressHash||'')||row.currentAddressHash!==row.customerRegistryAddressHash?'현행 등록 주소·좌표 근거 확인 필요':
-        !Phase2bUi.parseAddress(address).base?'등록 주소 형식 확인 필요':
+        !NewAreaRequests.decisionAddressQueries(address,Phase2bUi.addressVariants).length?'등록 주소 형식 확인 필요':
         !canResolve?'등록 지역 범위 또는 배송요일 근거 확인 필요':'';
       if(note)checked.set(customerCode,note);
       return !note;
     }).slice(0,24);
-    const now=Date.now(),cache=evidence.logisticsLocationRechecks??=new Map();
+    const now=Date.now(),cache=evidence.decisionLocationRechecks??=new Map();
     const missing=requested.filter(({customerCode})=>(cache.get(customerCode)?.until||0)<=now);
     const results=missing.length?await stageBatchAddressEvidence(missing,signal,requestId):[];
     if(!current())return;
@@ -6210,8 +6207,18 @@
       checked.set(code,note);
       if(point)located.set(code,{...evidence.unlocatedStores.get(code).registered,...point});
     }
-    if(!checked.size)return;
     const verifiedLocations=located.size?{codes:located,index:MapPeriodUi.spatialIndex([...evidence.locationRows,...located.values()])}:null;
+    return {checked,located,verifiedLocations};
+  }
+
+  async function confirmLogisticsStoreLocations(judged,evidence,signal,requestId,current){
+    const candidates=new Map();
+    for(const row of judged)for(const store of row?.logisticsUnlocatedStores||[]){
+      candidates.set(store.customerCode,store);
+    }
+    const result=await confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current);
+    if(!result?.checked.size)return;
+    const {checked,located,verifiedLocations}=result;
     judged.forEach((row,index)=>{
       if(!row)return;
       const pending=row.logisticsUnlocatedStores||[];
@@ -6902,7 +6909,7 @@
         dispatchPending=prepareNewAreaDispatch([...new Set([...exactCodes,...[...exactMatches.values()]
           .flatMap(match=>match.customerCode?[match.customerCode]:[])])]);
         batch.stageRows=new Map(requested.map((index,i)=>[index,results[i]]));
-        if(results.some((result,index)=>result?.status==='ADDRESS_NOT_MATCHED'&&result.state==='SOURCE_NOT_COVERED'||
+        if(results.some((result,index)=>NewAreaRequests.canSupplementDecisionAddress(result)||
             result?.status==='INVALID_ADDRESS'&&rows[requested[index]].inputKind==='UNPARSED')){
           await window.KakaoMapsAdapter?.refreshAddressLookup?.();
           const singleAddress=requested.length===1&&(retry||allowProvider||rows.length===1);

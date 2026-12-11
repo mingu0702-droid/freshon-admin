@@ -29,11 +29,37 @@
     // Reserve the second query for a scoped administrative boundary change.
     return query !== primary ? [primary,query] : [primary];
   }
+  function decisionAddressInput(value) {
+    const text=String(value||'').normalize('NFKC').replace(/\s+/g,' ').trim()
+      .replace(/^([가-힣]+)틀별자치([도시])(?=\s)/,'$1특별자치$2');
+    const parse=root.Phase2bUi.parseAddress;
+    const parsed=parse(text);
+    if(parsed.base){
+      const region=root.MapVehiclePickerRegions?.addressRegionParts;
+      const canonical=region?.(parsed.base,{inferProvince:true});
+      return canonical&&!region(parsed.base)?canonical.region.split(' ')[0]+' '+text:text;
+    }
+    // A shop's unit identifiers sometimes look like a second lot number.
+    // Strip only a clearly marked suite after a complete road/building address.
+    const suite=text.match(/^(.+?),\s*((?:제)?(?:상가|근생)[가-힣0-9]*동\s+\d.*)$/);
+    return suite&&parse(suite[1]).kind==='road'?suite[1]:text;
+  }
+  function decisionAddressQueries(address,variants) {
+    return addressQueries(decisionAddressInput(address),variants,{historicCatalog:true});
+  }
+  function canSupplementDecisionAddress(evidence) {
+    if(!evidence||evidence.error)return false;
+    return evidence.status==='ADDRESS_NOT_MATCHED'&&evidence.state==='SOURCE_NOT_COVERED'||
+      evidence.status==='STORED_COORDINATE_UNVERIFIED'&&evidence.externalEligible===true||
+      ['OFFICIAL_COORDINATE_UNVERIFIED','OFFICIAL_ADDRESS_REVIEW_REQUIRED'].includes(evidence.status)&&
+        Boolean(evidence.officialRoad||evidence.officialLot);
+  }
+
   function addressQuery(address, variants) { return addressQueries(address,variants)[0] || ''; }
   function parseAreaInput(text, parse = root.MapPeriodUi.parseAreaInput) {
     return parse(text).map(row => {
       const key = lookupIdentity(row.address);
-      const parsed = root.Phase2bUi.parseAddress(row.originalAddress);
+      const parsed = root.Phase2bUi.parseAddress(decisionAddressInput(row.originalAddress));
       const inputKind = row.inputAmbiguous ? 'AMBIGUOUS' : customerCode.test(key) ? 'CUSTOMER_CODE' :
         parcelNumber.test(key) ? 'PARCEL_NUMBER' : parsed.kind ? parsed.kind.toUpperCase() : 'UNPARSED';
       return {...row,inputKind,lookupAddress:parsed.base,detailAddress:parsed.details,addressAnnotations:parsed.annotations};
@@ -44,7 +70,7 @@
     const indexes = rows.map(row => {
       if (row.inputAmbiguous) return -1;
       const code = lookupIdentity(row.address);
-      const queries = customerCode.test(code) || parcelNumber.test(code) ? [code] : addressQueries(row.address, variants,{historicCatalog:true});
+      const queries = customerCode.test(code) || parcelNumber.test(code) ? [code] : decisionAddressQueries(row.address,variants);
       if (!queries.length || queries.some(query=>query.length>200)) return -1;
       const key = JSON.stringify(queries.map(addressKey));
       if (!unique.has(key)) unique.set(key, {index:unique.size, queries});
@@ -309,7 +335,7 @@
     flights.clear();
   }
   root.addEventListener?.('map-staff-signed-out',()=>{resetStageAddress();temporary.clear();});
-  root.NewAreaRequests = { lookup, message, parseAreaInput, addressQuery, addressQueries, batchAddressQueries, addressFailureHint, stopsExternal, outcome, singleStoredLocation,
+  root.NewAreaRequests = { lookup, message, parseAreaInput, addressQuery, addressQueries, batchAddressQueries, addressFailureHint,decisionAddressInput,decisionAddressQueries,canSupplementDecisionAddress, stopsExternal, outcome, singleStoredLocation,
     addressProviderUnavailable, storedAddressConflict, storedAddressUnavailable, createBatchAddressLookup, stageAddress, cachedStageAddress, stageStoredAddressCache, rememberTemporary, forgetTemporary, temporaryPoint:query=>temporary.get(addressKey(query)) };
 })(typeof window === 'object' ? window : globalThis);
 

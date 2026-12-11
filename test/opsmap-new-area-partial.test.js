@@ -81,6 +81,20 @@ test('logistics renders and exports the same six cells with a single route and t
   assert.deepEqual([detail[4][4],detail[4][9],detail[4][14]],['','배송불가','제주도 배송 제외']);
 });
 
+test('decision address variants retain the input and permit independent checks only for eligible stored outcomes',()=>{
+  const {decisionAddressQueries,parseAreaInput,canSupplementDecisionAddress}=globalThis.NewAreaRequests;
+  const address='세종틀별자치시 한누리대로 2165, A도 207호 (보람동)';
+  const staged=parseAreaInput(address)[0];
+  assert.equal(staged.originalAddress,address);
+  assert.deepEqual(decisionAddressQueries(address),['세종특별자치시 한누리대로 2165']);
+  assert.deepEqual(decisionAddressQueries('서울시 성북구 한천로 713, 제상가516동 105,106호'),['서울시 성북구 한천로 713']);
+  assert.equal(canSupplementDecisionAddress({status:'OFFICIAL_ADDRESS_REVIEW_REQUIRED',officialLot:'서울 성북구 장위동 7'}),true);
+  assert.equal(canSupplementDecisionAddress({status:'STORED_COORDINATE_UNVERIFIED',externalEligible:true}),true);
+  for(const status of ['ADDRESS_AMBIGUOUS','LOOKUP_BLOCKED','CUSTOMER_CODE_NOT_FOUND']){
+    assert.equal(canSupplementDecisionAddress({status,officialLot:'서울 성북구 장위동 7'}),false);
+  }
+});
+
 test('logistics reuses terminal coordinate checks for the same evidence and separates lookup and address failures',async()=>{
   const f=fixture();
   const hash='a'.repeat(64);

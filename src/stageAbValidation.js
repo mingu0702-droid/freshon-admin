@@ -521,7 +521,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const matching=performance.now();
         const lookupTimings=includeCustomers?{}:null;
         const data=resolvePreservedAddressBatch(rows,currentRows,official,{includeCustomers,timings:lookupTimings,master,
-          includeExternalEligibility:!!external}).map(row=>
+          includeExternalEligibility:true}).map(row=>
           !snapshotReady&&!masterReady&&['CUSTOMER_CODE_NOT_FOUND','ADDRESS_NOT_MATCHED'].includes(row.status)
             ?{status:'STORED_REGISTRY_UNAVAILABLE',state:'LOOKUP_FAILED'}:{...row,state:addressState(row.status)});
         stateRows=data;
@@ -532,8 +532,9 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           'opsmap-address-match':matched-matching,
           ...(lookupTimings?{'opsmap-address-customer':lookupTimings.customer||0, 'opsmap-address-official':lookupTimings.official||0}:{})
         };
-        const eligibleForExternal=externalAddressMisses.has(data[0].status)||data[0].externalEligible===true;
-        delete data[0].externalEligible;
+        const eligibleForExternal=externalAddressMisses.has(data[0].status)||data[0].externalEligible===true||
+          data[0].status==='OFFICIAL_ADDRESS_REVIEW_REQUIRED'&&Boolean(data[0].officialRoad||data[0].officialLot);
+        if(external)delete data[0].externalEligible;
         if(currentLookup&&masterReady&&data[0].customerCodes?.length){
           const targets=targetedRegisteredCustomers({groups:data[0].customerCodes.map(code=>[code])},
             master,currentRows,master.ref.version,{singleLookup:true});

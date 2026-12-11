@@ -144,8 +144,10 @@ export function resolvePreservedAddressBatch(rows,snapshot,officialIndex,{includ
   const isCode=code(queries[0].toUpperCase());
   const matched=new Set(queries.flatMap(find));
   let official,officialError=false;
-  // A verified road/lot pair is one address identity, including when the postal point is unverified.
-  if(!isCode&&![...matched].some(approvedPoint)){
+  const distinctStoredPoints=new Set([...matched].map(approvedPoint).filter(Boolean).map(({lat,lng})=>lat+','+lng));
+  // When stored points disagree, try the independent official building record.
+  // A lone approved stored point does not need another lookup.
+  if(!isCode&&distinctStoredPoints.size!==1){
    try{
     const hits=measure('official',()=>queries.map(query=>officialIndex?.lookup(query)).filter(Boolean));
     for(const alias of hits.flatMap(hit=>[hit.road,hit.lot]).filter(Boolean)){
@@ -162,8 +164,19 @@ export function resolvePreservedAddressBatch(rows,snapshot,officialIndex,{includ
     return {status:'STORED_COORDINATE_UNVERIFIED',...customers};
    const points=new Map();
    for(const row of matched){const point=approvedPoint(row);if(point)points.set(`${point.lat},${point.lng}`,point);}
-   if(points.size>1)return {status:'ADDRESS_AMBIGUOUS',...customers,
-    points:[...points.values()].slice(0,12).map(point=>({...point,coordinateSource:'STAGE_PRESERVED_COORDINATE'}))};
+   if(points.size>1){
+    const published=official?.points||[[official?.lat,official?.lng]];
+    const [lat,lng]=published[0]||[];
+    const independent=official&&!official.reviewOnly&&(official.kind==='EXACT'||official.kind===undefined)&&
+      ['BUILDING','PARCEL'].includes(official.coordinateKind||'BUILDING')&&published.length===1&&safePoint({lat,lng});
+    if(independent){
+     return {status:'OFFICIAL',...customers,point:{...independent,
+      coordinateSource:official.coordinateKind==='PARCEL'?'OFFICIAL_PUBLIC_PARCEL':'OFFICIAL_PUBLIC_BUILDING',
+      address:official.road||official.lot||queries[0],officialRoad:official.road,officialLot:official.lot}};
+    }
+    return {status:'ADDRESS_AMBIGUOUS',...customers,
+      points:[...points.values()].slice(0,12).map(point=>({...point,coordinateSource:'STAGE_PRESERVED_COORDINATE'}))};
+   }
    if(points.size===1)return {status:'STORED',...customers,point:{...points.values().next().value,coordinateSource:'STAGE_PRESERVED_COORDINATE'}};
    if(isCode||!official)return {status:'STORED_COORDINATE_UNVERIFIED',...customers,
     ...(includeExternalEligibility&&!isCode?{externalEligible:true}:{})};
@@ -176,8 +189,8 @@ export function resolvePreservedAddressBatch(rows,snapshot,officialIndex,{includ
   if(official.coordinateKind==='STORED'&&points.length===1)return {status:'STORED',...customers,point:{...points[0],coordinateSource:'STAGE_PRESERVED_COORDINATE'}};
   if((!official.kind||official.kind==='EXACT')&&points.length===1)return {status:'OFFICIAL',...customers,point:{...points[0],
     coordinateSource:official.coordinateKind==='PARCEL'?'OFFICIAL_PUBLIC_PARCEL':official.coordinateKind==='ADDRESS'?'OFFICIAL_PUBLIC_ADDRESS':'OFFICIAL_PUBLIC_BUILDING'}};
-  if(official.reviewOnly)return {status:'OFFICIAL_ADDRESS_REVIEW_REQUIRED',...customers};
-  return {status:'OFFICIAL_COORDINATE_UNVERIFIED',...customers};
+  if(official.reviewOnly)return {status:'OFFICIAL_ADDRESS_REVIEW_REQUIRED',...customers,officialRoad:official.road,officialLot:official.lot};
+  return {status:'OFFICIAL_COORDINATE_UNVERIFIED',...customers,officialRoad:official.road,officialLot:official.lot};
  });
 }
 export async function searchCustomerSummaries({query,snapshot,searchMaster,signal,deadline}){

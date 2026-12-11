@@ -72,10 +72,23 @@ test('supplemental review accepts only Stage-pinned candidates and never selects
   const index=readStageOfficialAddressReview(env,{readFile,onReject});
   const results=resolvePreservedAddressBatch([[address],[lot]],{rows:[]},index);
   assert.deepEqual(results,[{status:'OFFICIAL_ADDRESS_AMBIGUOUS',points:[{lat:37.4,lng:127.1},{lat:37.401,lng:127.101}]},
-    {status:'OFFICIAL_ADDRESS_REVIEW_REQUIRED'}]);
+    {status:'OFFICIAL_ADDRESS_REVIEW_REQUIRED',officialRoad:address,officialLot:lot}]);
   const exact=bytes({...data,rows:[{...first,kind:'EXACT',points:[candidates[0]]}]});
   assert.equal(readStageOfficialAddressReview({...env,OPSMAP_STAGE_OFFICIAL_ADDRESS_REVIEW_SHA256:digest(exact)},{readFile:()=>exact,onReject}),null);
   assert.equal(rejected,1);
+});
+
+test('a unique official building resolves disagreeing saved coordinates without selecting a registry candidate',()=>{
+  const sources={rows:[{customerCode:'S111',address,lat:37.40,lng:127.1},{customerCode:'S112',address,lat:37.401,lng:127.101}]};
+  const official={lat:37.402,lng:127.102,coordinateKind:'BUILDING'};
+  const decide=value=>resolvePreservedAddressBatch([[address]],sources,{lookup:()=>value},{includeCustomers:true})[0];
+  const {status,customerCodes,point}=decide(official);
+  assert.equal(status,'OFFICIAL');
+  assert.deepEqual(customerCodes,['S111','S112']);
+  assert.equal(point.lat,official.lat);
+  assert.equal(point.coordinateSource,'OFFICIAL_PUBLIC_BUILDING');
+  assert.equal(decide({...official,coordinateKind:'ADDRESS'}).status,'ADDRESS_AMBIGUOUS');
+  assert.equal(decide({...official,reviewOnly:true}).status,'ADDRESS_AMBIGUOUS');
 });
 
 test('official-only relay is independent of the external ledger and is revoked with its index',async()=>{
