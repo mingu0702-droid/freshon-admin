@@ -4477,7 +4477,13 @@
       try {
         const [group]=await lookupTargetedCustomers([[code]],signal);
         if(!active())return;
-        if(group.complete&&showMatches(group.rows.filter(row=>row.customerCode===code)))return;
+        if(group.complete){
+          if(!showMatches(group.rows.filter(row=>row.customerCode===code))){
+            setSearchState('고객코드를 확인해 주세요.');
+            trace.finish('unresolved');
+          }
+          return;
+        }
       }catch(error){
         if(!active())return;
         if([401,403,429].includes(error.status)){setSearchState(NewAreaRequests.message(error));trace.finish('error');return;}
@@ -5749,6 +5755,24 @@
       return {status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'};
     }
     try{
+      const queries=NewAreaRequests.addressQueries(query,Phase2bUi.addressVariants);
+      if(primaryStartup&&completeAddressRegion(query)&&queries.length===1&&
+          window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&!NewAreaRequests.temporaryPoint(query)){
+        const generation=snapshotMeta?.sourceGeneration??null;
+        const combined=await NewAreaRequests.stageAddress(query,generation,{signal,external:'resolve'});
+        if(combined?.customerCodes?.length&&currentStageSearchCustomers(combined.customerCodes).length!==combined.customerCodes.length)
+          return {status:'STORED_COORDINATE_UNVERIFIED'};
+        if(combined?.state==='EXTERNAL_VERIFIED'||combined?.external){
+          const {documents,resolution}=combined.external??{};
+          const point=interactiveProviderPoint({rows:documents,resolution},true);
+          if(point?.candidates)return {status:'OFFICIAL_ADDRESS_AMBIGUOUS',points:point.candidates};
+          if(point)return {status:'OFFICIAL',state:'EXTERNAL_VERIFIED',point};
+          // The protected request already consulted the provider for this input.
+          return {...combined,status:combined.status==='ADDRESS_NOT_MATCHED'?'EXTERNAL_ADDRESS_REVIEW':combined.status};
+        }
+        if(combined&&combined.state!=='LOOKUP_BLOCKED')return combined;
+        if(combined?.state==='LOOKUP_BLOCKED')return {...combined,status:'EXTERNAL_ADDRESS_REVIEW'};
+      }
       const saved=(await stageBatchAddressEvidence([row],signal,requestId))[0];
       if(!saved&&!signal.aborted)return {status:'INVALID_ADDRESS'};
       if(saved?.customerCodes?.length&&currentStageSearchCustomers(saved.customerCodes).length!==saved.customerCodes.length){
@@ -5775,18 +5799,86 @@
     return {...evidence,status:'OFFICIAL',state:'OFFICIAL_VERIFIED',point:points.values().next().value};
   }
 
-  async function judgeStoredBatchAreaRow(row,evidence,batch){
+  function areaProviderInput(row,evidence) {
     const address=NewAreaRequests.decisionAddressInput(row.address);
-    const addressQueries=[...new Set([address,evidence?.officialRoad,evidence?.officialLot]
+    const queries=[...new Set([address,evidence?.officialRoad,evidence?.officialLot]
       .filter(Boolean).flatMap(text=>NewAreaRequests.decisionAddressQueries(text,Phase2bUi.addressVariants)))].slice(0,4);
-    const keywordInput=row.inputKind==='UNPARSED'&&address.length>=2&&address.length<=200&&/[가-힣a-z]/i.test(address);
-    const notMatched=NewAreaRequests.canSupplementDecisionAddress(evidence);
-    if(!batch.lookupAddress||!(notMatched||keywordInput&&evidence?.status==='INVALID_ADDRESS')||
-      (!addressQueries.length&&!keywordInput)||addressQueries.some(query=>query.length>200)){
-      return judgeStageAreaRow(row,evidence,batch);
+    const keyword=row.inputKind==='UNPARSED'&&address.length>=2&&address.length<=200&&/[가-힣a-z]/i.test(address);
+    const missing=NewAreaRequests.canSupplementDecisionAddress(evidence);
+    if(!(missing||keyword&&evidence?.status==='INVALID_ADDRESS')||(!queries.length&&!keyword)||
+        queries.some(query=>query.length>200))return null;
+    return {address,queries:queries.length?queries:[address]};
+  }
+
+  function areaProviderPlan({address,queries}) {
+    const usePlace=window.KAKAO_MAP_CONFIG?.allowExternalPlaceLookup===true;
+    const aliases=unifiedAddressQuery(address)?queries:[];
+    return {addresses:aliases.filter(query=>query.length>=8||!usePlace),
+      place:usePlace?(aliases[0]||address):null};
+  }
+
+  function preloadAreaAddresses(inputs,signal,requestId,record) {
+    const plans=new Map();
+    const key=input=>JSON.stringify(areaProviderPlan(input));
+    for(const input of inputs){
+      const plan=areaProviderPlan(input);
+      if(plan.addresses.length||plan.place)plans.set(key(input),plan);
     }
+    const batches=[];
+    let chunk=[];
+    for(const plan of plans.values()){
+      if(chunk.length===12||new TextEncoder().encode(JSON.stringify({areaBatch:[...chunk,plan]})).length>3800){
+        batches.push(chunk);
+        chunk=[];
+      }
+      chunk.push(plan);
+    }
+    if(chunk.length)batches.push(chunk);
+    const replies=new Map();
+    // Resolve only rows that lacked locally verified address evidence. The server
+    // owns provider pacing and retains results for this HTTP request only.
+    const completion=(async()=>{
+      for(const [i,areaBatch] of batches.entries()){
+        const start=performance.now();
+        let result,error;
+        try{
+          result=await fetchJson('/api/map-phase2b/private/address-lookup',{
+            channel:'new-area-provider:'+requestId+':'+i,method:'POST',signal,timeout:25000,
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({areaBatch})
+          });
+          if(result?.ok!==true||!Array.isArray(result.rows)||result.rows.length!==areaBatch.length)
+            throw Object.assign(Error('GEOCODER_FAILED'),{code:'GEOCODER_FAILED'});
+        }catch(cause){error=cause;}
+        record(performance.now()-start,result?.requests??0);
+        areaBatch.forEach((plan,j)=>replies.set(JSON.stringify(plan),error?{error:error.code||'GEOCODER_FAILED',status:error.status}:result.rows[j]));
+        if(error){
+          for(const pending of batches.slice(i+1).flat())replies.set(JSON.stringify(pending),{error:error.code||'GEOCODER_FAILED',status:error.status});
+        }
+        if(signal.aborted||error)break;
+      }
+    })();
+    return async(address,queries)=>{
+      await completion;
+      if(signal.aborted)throw signal.reason;
+      const result=replies.get(key({address,queries}));
+      if(!result)return null;
+      if(result.error)throw Object.assign(Error(result.error),{code:result.error,status:result.status,providerHttp:result.providerHttp});
+      if(result.data?.status==='ZERO_RESULT'){
+        const failures={MULTIPLE_CANDIDATES:'GEOCODER_MULTIPLE_CANDIDATES',TRUNCATED:'GEOCODER_RESULT_TRUNCATED',
+          ADDRESS_OR_COORDINATE_MISMATCH:'GEOCODER_ADDRESS_MISMATCH',INVALID_RESPONSE:'GEOCODER_INVALID_RESPONSE'};
+        const code=failures[result.data.resolution?.kind];
+        if(code)throw Object.assign(Error(code),{code,status:200});
+        return null;
+      }
+      return interactiveProviderPoint({rows:result.data?.documents,resolution:result.data?.resolution},result.mode==='address');
+    };
+  }
+
+  async function judgeStoredBatchAreaRow(row,evidence,batch){
+    const input=batch.lookupAddress&&areaProviderInput(row,evidence);
+    if(!input)return judgeStageAreaRow(row,evidence,batch);
     try {
-      const point=await batch.lookupAddress(address,addressQueries.length?addressQueries:[address]);
+      const point=await batch.lookupAddress(input.address,input.queries);
       if(point?.candidates)return judgeStageAreaRow(row,{status:'OFFICIAL_ADDRESS_AMBIGUOUS',points:point.candidates},batch);
       if(point)return judgeStageAreaRow(row,{status:'OFFICIAL',state:'EXTERNAL_VERIFIED',point},batch);
       return judgeStageAreaRow(row,evidence,batch);
@@ -5810,7 +5902,7 @@
       ADDRESS_NOT_MATCHED:'현재 연결된 자료에서 주소 위치를 찾지 못했습니다.',ADDRESS_AMBIGUOUS:'주소에 연결된 저장 위치가 여러 곳입니다',
       INVALID_ADDRESS:'주소 입력 확인 필요',OFFICIAL_COORDINATE_UNVERIFIED:'공식 주소 확인 · 좌표 검증 필요',
       OFFICIAL_ADDRESS_INDEX_UNAVAILABLE:'공식 주소 자료를 사용할 수 없습니다',OFFICIAL_ADDRESS_UNAVAILABLE:'공식 주소 조회 실패',
-      STORED_REGISTRY_UNAVAILABLE:'저장 매장 자료 복원 중 · 다시 조회해 주세요',
+      STORED_REGISTRY_UNAVAILABLE:'저장 매장 자료 복원 중 · 다시 조회해 주세요',EXTERNAL_ADDRESS_REVIEW:'외부 주소 위치 확인 필요',
       REQUEST_TIMEOUT:'저장 주소 조회 시간 초과',STAGE_BATCH_UNAVAILABLE:'저장 주소 자료 조회 실패'};
     const candidates=['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(status)?evidence.points?.map(point=>({
       ...point,coordinateSource:point.coordinateSource||(status==='ADDRESS_AMBIGUOUS'?'STAGE_PRESERVED_COORDINATE':'OFFICIAL_PUBLIC_BUILDING')
@@ -6696,7 +6788,7 @@
     if (newAreaBusy) return;
     const status = $(statusId), list = $(resultId);
     const started=performance.now();
-    let addressMs=0,prepareMs=0,decisionMs=0,logisticsMs=0,externalAddressMs=0,externalAddressRequests=0,renderMs=0,setupMs=0;
+    let addressMs=0,prepareMs=0,decisionMs=0,logisticsMs=0,externalAddressMs=0,externalAddressRequests=0,externalProviderRequests=0,renderMs=0,setupMs=0;
     const stage=stageAddressBatchEnabled(),workflow=newAreaWorkflow,logistics=workflow==='logistics';
     const addressTiming={requests:0,storedHits:0,server:{}};
     if (state.mode !== 'BASE_60D') { status.textContent = '매장·권역 지도에서 조회해 주세요.'; return; }
@@ -6930,7 +7022,17 @@
           const singleAddress=requested.length===1&&(retry||allowProvider||rows.length===1);
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
-          if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
+          if(current()&&enabled()&&!logistics&&requested.length>1&&window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true){
+            const inputs=results.flatMap((result,i)=>{
+              const input=areaProviderInput(rows[requested[i]],result);
+              return input?[input]:[];
+            });
+            batch.lookupAddress=preloadAreaAddresses(inputs,signal,requestId,(elapsed,calls)=>{
+              externalAddressMs+=elapsed;
+              externalAddressRequests++;
+              externalProviderRequests+=calls;
+            });
+          }else if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
             serial:window.KAKAO_MAP_CONFIG?.supportsPipelinedAddressLookup!==true,
             lookup:async(address,rowSignal,queries,assertExternalCurrent)=>{
               const start=performance.now();
@@ -6977,7 +7079,7 @@
             list.setAttribute('data-batch-timing',JSON.stringify({rows:rows.length,completed:counts.done,located:counts.located,addressMs,
               candidate:counts.candidate,outside:counts.outside,blocked:counts.blocked,failed:counts.failed,assigned:counts.assigned,
               setupMs:Math.round(setupMs),prepareMs:Math.round(prepareMs),decisionMs:Math.round(decisionMs),renderMs:Math.round(renderMs),
-              logisticsMs:Math.round(logisticsMs),externalAddressMs:Math.round(externalAddressMs),externalAddressRequests,
+              logisticsMs:Math.round(logisticsMs),externalAddressMs:Math.round(externalAddressMs),externalAddressRequests,externalProviderRequests,
               ...(batch.evidence&&{registryCenters:batch.evidence.centers}),
               ...(rows.length>1&&{addressRequests:addressTiming.requests,storedAddressHits:addressTiming.storedHits,server:addressTiming.server}),
               totalMs:Math.round(performance.now()-started)}));

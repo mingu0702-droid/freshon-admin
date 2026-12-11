@@ -7,6 +7,7 @@
   return {allowIndependentAddressLookup:payload.allowIndependentAddressLookup===true&&payload.addressLookupServerProxy===true,allowExternalAddressLookup:address,allowExternalPlaceLookup:address&&payload.allowExternalPlaceLookup===true,
    allowExternalBatchAddressLookup:address&&payload.allowExternalBatchAddressLookup===true,
    supportsPipelinedAddressLookup:address&&payload.allowExternalBatchAddressLookup===true&&payload.supportsPipelinedAddressLookup===true,
+   supportsAreaAddressBatch:address&&payload.allowExternalBatchAddressLookup===true&&payload.supportsAreaAddressBatch===true,
    addressLookupReason:payload.addressLookupReason||null};
  }
  function refreshAddressLookup(){
