@@ -163,7 +163,9 @@ export async function runPublishedCoordinateRecovery({
     const currentWindow=operating?.endDate>=due;
     const checkedRecently=Number.isSafeInteger(operating?.checkedAt)&&
       started>=operating.checkedAt&&started-operating.checkedAt<15*60_000;
-    if (readOperating && !currentWindow && !checkedRecently) {
+    const publishedScope=registry.ref.dispatchVersion;
+    const scopeChanged=publishedScope&&publishedScope!==operating?.version;
+    if (readOperating && (scopeChanged||!currentWindow&&!checkedRecently)) {
       const report=await readOperating();
       if (!report?.complete||report.verifiedScopes!==270||!syncHash(report.version)||
           !/^\d{4}-\d{2}-\d{2}$/.test(report.endDate)||report.endDate>through||
@@ -172,6 +174,8 @@ export async function runPublishedCoordinateRecovery({
       if(operating?.endDate>report.endDate)throw publishError('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
       operating={through,endDate:report.endDate,checkedAt:started,version:report.version,rows:report.rows};
     }
+    if(publishedScope&&publishedScope!==operating?.version)
+      throw publishError('COORDINATE_OPERATING_SCOPE_UNVERIFIED');
     const operatingDates=operating&&new Map(operating.rows);
 
     const allBindings={}, stores=[], currentPoints=new Map();

@@ -100,6 +100,22 @@ test('boots all three centers once, protects imported points and manually pinned
   t.diagnostic('3 isolated executions: '+(performance.now()-started).toFixed(2)+' ms, '+
     (increment.peakRss/1024**2).toFixed(2)+' MiB peak process RSS, '+increment.providerCalls+' upstream APIs');
 
+  const scopeA='b'.repeat(64), scopeB='c'.repeat(64);
+  let publishedScope=scopeA, reportScope=scopeA, operatingReads=0;
+  const scopedRun=()=>runPublishedCoordinateRecovery({state,history,wms,catalog,baselineVersion:sha,readBaselinePoints,
+    evidenceVersion:sha,now:()=>at,national:{read:()=>({rows,ref:{version:syncDigest(rows),dispatchVersion:publishedScope}})},
+    readOperating(){operatingReads++;return {complete:true,verifiedScopes:270,endDate:date,
+      version:reportScope,rows:[['S1',date],['S2',date],['S3',date],['S4',date],['S5',date]]};}});
+  await scopedRun();
+  assert.equal(operatingReads,1);
+  const prior=snapshot;
+  publishedScope=scopeB;
+  await assert.rejects(scopedRun(),/COORDINATE_OPERATING_SCOPE_UNVERIFIED/);
+  assert.equal(snapshot,prior);
+  reportScope=scopeB;
+  await scopedRun();
+  assert.equal(operatingReads,3);
+  assert.equal(snapshot.checkpoint.archive.operating.version,scopeB);
 });
 
 test('only the collector can write its encrypted checkpoint, readback uses CAS and primary is read-only',async()=>{
