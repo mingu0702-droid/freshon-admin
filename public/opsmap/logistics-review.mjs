@@ -416,11 +416,13 @@ export function logisticsResultCells(row) {
   const week=row.logisticsWeek;
   const center=row.logisticsCenter||(row.logisticsRateReference&&row.logisticsRegionalRateScope?.center);
   const frequency=week?.frequency||(week?.weekdays?.length?'주 '+week.weekdays.length+'회 확인':'미확인');
+  const unconfirmedBasis=row.logisticsCharterRateUnconfirmed&&row.charterRate?.amount==null
+    ?String(row.charterRate?.basis||'').replace(/\s+/g,' ').trim():'';
   const rate=Number.isSafeInteger(row.logisticsCharterUnitRate)&&row.logisticsCharterUnitRate>0
     ?'회당 용차단가 '+row.logisticsCharterUnitRate.toLocaleString('ko-KR')+'원'+
       ([row.logisticsRateReference&&'권역 참고',row.charterRate?.stale&&'이전 검증 단가'].filter(Boolean)
         .map(label=>' ('+label+')').join(''))
-    :'용차단가 미확인';
+    :'용차단가 미확인'+(unconfirmedBasis?' ('+unconfirmedBasis+')':'');
   const notes=[row.logisticsBand==='WITHIN_5KM'&&'인근호차',row.logisticsBand==='FAR'&&row.reviewStatus==='OUTSIDE'&&'별도 용차 검토',
     row.logisticsOutside&&'배송외권역',row.reviewStatus==='REVIEW'&&'검토필요',
     week?.missingDays?.length&&'부족요일 '+week.missingDays.join('·'),rate,

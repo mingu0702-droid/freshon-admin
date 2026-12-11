@@ -1,4 +1,4 @@
-import {logisticsResultHeadings} from './logistics-review.mjs?v=20261211-common-logistics-results';
+import {logisticsResultHeadings} from './logistics-review.mjs?v=20261212-logistics-rate-basis';
 
 const workbookTypes = {
   logistics: {

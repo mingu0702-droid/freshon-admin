@@ -307,6 +307,18 @@ test('a regional rate is independent of pin and delivery assignment, including v
   assert.equal(applyLogisticsCharterRate(zoneMismatch,address=>price(address.includes('운서동')?240000:180000)).logisticsCharterUnitRate,null);
 });
 
+test('unavailable tariff names its source gap without blanking verified delivery information',()=>{
+  const result=applyLogisticsCharterRate(
+    review(addressed,[store('S10001',100)],[assignment('S10001','124',{Mon:'124',Tue:'124',Wed:'124',Thu:'124',Fri:'124',Sat:'124'})]),
+    ()=>({...price(null),basis:'기본운임 적용 종료 (2026-11-30)'}));
+  assert.equal(result.reviewStatus,'READY');
+  assert.equal(result.logisticsCharterUnitRate,null);
+  const cells=logisticsResultCells(result);
+  assert.equal(cells.length,6);
+  assert.deepEqual(cells.slice(2,5),['124','주 6회','월~토']);
+  assert.equal(cells[5],'용차단가 미확인 (기본운임 적용 종료 (2026-11-30)) · 추가 용차비 0원');
+});
+
 test('the nearest route breaks a tie after the number of verified days, while the same address overrides both',()=>{
   const near=store('S10001',200), wide=store('S10002',400), other=store('S10003',500);
   const fixed=[assignment(near.customerCode,'101',three('101')),
