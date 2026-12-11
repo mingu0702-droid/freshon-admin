@@ -6137,7 +6137,7 @@
     return facts;
   }
 
-  function judgeNewAreaPoint(row, point, batch) {
+  function judgeNewAreaPoint(row, point, batch, verifiedLocations) {
     const checked=newAreaCoordinate(point);
     const logistics=newAreaWorkflow==='logistics';
     const text=row.address+' '+(row.customer||'');
@@ -6153,7 +6153,7 @@
       reason:point?.candidates?'주소 복수 후보':'주소 확인 필요'};
     if(!checked||point.candidates)return {...base,...(exception?{decision:'X',reason:exception,evidence:'기존 배송 제외 규칙 · 위치 미확인'}:
       {reason:point?.candidates?'주소 복수 후보':'주소 확인 필요',evidence:point?.candidates?'주소 후보를 먼저 확정해 주세요.':'검증된 주소 위치 미확인'})};
-    const evidence=batch?(batch.evidence ||= newAreaEvidence()):newAreaEvidence();
+    const evidence=verifiedLocations?.evidence??(batch?(batch.evidence ||= newAreaEvidence()):newAreaEvidence());
     const operating=usesNightDispatchOperating();
     const local=operating?Phase2bUi.indexedNearbyStores(checked,evidence.locationIndex,1):null;
     const nearest=Phase2bUi.nearestRegisteredStore(checked,local??evidence.locationRows);
@@ -6167,7 +6167,9 @@
     const basis=operating?'최근 90일 야간 확정배차 매장':'고정 등록 매장';
     if(nearest?.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:operating?'NIGHT_DISPATCH_90D_500M':'FIXED_REGISTRY_500M',
       evidence:'최근접 '+basis+'까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
-    const coverage=evidence.localCoverage&&MapPeriodUi.areaLocationCoverage(checked,evidence.localCoverage);
+    const coverage=evidence.localCoverage&&MapPeriodUi.areaLocationCoverage(checked,verifiedLocations
+      ?{...evidence.localCoverage,missingStores:verifiedLocations.bounded,recovered:verifiedLocations.codes}
+      :evidence.localCoverage);
     if(!(coverage?.complete??evidence.locationCoverageComplete)){
       const gaps=[
         coverage&&!coverage.dispatchComplete?'90일 확정배차 자료 미확인':'',
@@ -6180,6 +6182,41 @@
     }
     return {...facts,decision:'X',reason:'배송동선 맞지않음',...(operating&&{eligibilityBasis:'NIGHT_DISPATCH_90D_500M_OUTSIDE'}),
       evidence:nearest?'최근접 '+basis+'까지 반올림 전 직선거리 500m 초과':'500m 이내 '+basis+' 없음'};
+  }
+
+  async function confirmNewAreaStoreLocations(indexes, judged, batch, signal, requestId, current) {
+    const evidence=batch.evidence, coverage=evidence?.localCoverage;
+    if(!coverage?.dispatchComplete||!evidence.unlocatedStores?.size)return;
+    const reviewIndexes=indexes.filter(index=>judged[index]?.lookupStatus==='SUCCESS'&&
+      judged[index].decision==='검토'&&judged[index].locationReviewGaps?.nearbyUnlocated);
+    if(!reviewIndexes.length)return;
+    const bounded=new Map();
+    for(const {registered,box} of evidence.unlocatedStores.values()){
+      if(!box)continue;
+      if(!bounded.has(box))bounded.set(box,[]);
+      bounded.get(box).push({customerCode:registered.customerCode,address:registered.address,canResolve:true});
+    }
+    const candidates=new Map();
+    const reviews=new Map();
+    for(const index of reviewIndexes){
+      const {stores}=MapPeriodUi.areaLocationCoverage(judged[index],{...coverage,missingStores:bounded});
+      reviews.set(index,stores);
+      for(const store of stores)candidates.set(store.customerCode,store);
+    }
+    if(!candidates.size)return;
+    const {verifiedLocations}=await confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current)??{};
+    if(!current()||!verifiedLocations)return;
+    const vetted={...verifiedLocations,bounded,evidence:{...evidence,locationIndex:verifiedLocations.index,
+      locationRows:verifiedLocations.index.valid,dispatchFacts:new Map()}};
+    const updated=new Map();
+    for(const [index,stores] of reviews){
+      if(stores.some(store=>vetted.codes.has(store.customerCode))){
+        const {locationReviewGaps,...row}=judged[index];
+        updated.set(index,{...judgeNewAreaPoint(row,row,batch,vetted),
+          resolvedAddress:row.resolvedAddress,lookupState:row.lookupState});
+      }
+    }
+    return updated;
   }
 
   function areaLocationState({coordinateSource:source,userSelectedLocation}){
