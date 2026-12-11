@@ -1,0 +1,88 @@
+/* A single overlay anchored to the verified store location. */
+.approvedShellCandidate.franchise-mode #map .franchiseStorePin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-direction: column;
+  gap: 1px;
+  width: max-content;
+  height: auto;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  color: var(--fa-pin);
+  cursor: pointer;
+}
+.franchise-mode #map .franchisePinLabel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1px 5px;
+  box-sizing: border-box;
+  max-width: 106px;
+  padding: 3px 6px;
+  border: 1px solid var(--fa-pin);
+  border-radius: 7px;
+  background: white;
+  box-shadow: 0 1px 4px #15263d33;
+  color: var(--fa-pin);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 15px;
+  letter-spacing: -.25px;
+}
+.franchise-mode #map .franchisePinLabel:has(.franchisePinBranch) { max-width: 146px; }
+.franchise-mode #map .franchisePinBrand,
+.franchise-mode #map .franchisePinBranch {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.franchise-mode #map .franchisePinBrand:only-child,
+.franchise-mode #map .franchisePinBrand:nth-last-child(2):has(+ .franchisePinBranch),
+.franchise-mode #map .franchisePinBranch { grid-column: 1/-1; }
+.franchise-mode #map .franchisePinBranch {
+  font-weight: 500;
+  color: #203449;
+}
+.franchise-mode #map .franchisePinCount {
+  padding: 0 4px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: var(--fa-pin);
+}
+.franchise-mode #map .franchisePinSwatches {
+  display: flex;
+  border: 1px solid #fff;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.franchise-mode #map .franchisePinSwatches > span { width: 5px; height: 12px; }
+.franchise-mode #map .franchisePinDot {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  background: var(--fa-pin);
+  border: 2px solid white;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #15263d66;
+}
+.franchise-mode #map .franchiseStorePin:is(:hover,:focus-visible,.selected) .franchisePinLabel {
+  color: #fff;
+  background: var(--fa-pin);
+  border-color: #fff;
+  box-shadow: 0 0 0 1px var(--fa-pin), 0 2px 6px #15263d52;
+}
+.franchise-mode #map .franchiseStorePin:is(:hover,:focus-visible,.selected) .franchisePinBranch { color: #fff; }
+.franchise-mode #map .franchiseStorePin:is(:hover,:focus-visible,.selected) .franchisePinCount {
+  background: white;
+  color: var(--fa-pin);
+}
+.franchise-mode #map .franchiseStorePin.selected .franchisePinDot {
+  box-shadow: 0 0 0 2px var(--fa-pin), 0 0 0 6px #ffffffd9;
+}
