@@ -198,7 +198,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
   let jobs;
   if(durable){
     const secret=opsmapScheduleConfig(env).secret;
-    jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,measure:()=>measureMemory(child?.pid),
+    jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,
+      measure:(_pid,options)=>measureMemory(child?.pid,options),
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
       readNationalCompletion:nationalJob?readNationalCompletion:undefined,
       allowPublicationRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_20261211_PUBLICATION_RECOVERY_APPROVED==='1'&&
