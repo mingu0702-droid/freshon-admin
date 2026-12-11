@@ -5021,7 +5021,8 @@
         input.value+=(input.value&&!input.value.endsWith('\n')?'\n':'')+cell(row.address)+'\t'+cell(row.customerName);
         input.dispatchEvent(new Event('input',{bubbles:true}));
       }
-      newAreaSelectedPoints.set(row.address,{address:row.address,lat:row.lat,lng:row.lng,coordinateSource:row.coordinateSource});
+      newAreaSelectedPoints.set(row.address,{address:row.address,lat:row.lat,lng:row.lng,
+        coordinateSource:row.coordinateSource,sourceVersion:newAreaSourceVersion()});
       const open=$('#sourceBatch');
       if(open)open.click();else {const tool=$('#newAreaBatchTool');tool.hidden=false;tool.open=true;}
     };
@@ -6320,7 +6321,8 @@
   const newAreaFixedVersion=()=>JSON.stringify([baseVehicleMeta?.version,baseVehicleMeta?.checkedAt,
     baseVehicleMeta?.sourceObservationDate,baseVehicleMeta?.sourceObservedAt,baseVehicleMeta?.stale,baseVehicleMeta?.lastError]);
   const newAreaBatchStale=()=>Boolean(newAreaBatch&&
-    (newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
+    (state.mode!=='BASE_60D'||newAreaBatch.input!==$('#newAreaBatchInput').value||
+      newAreaBatch.sourceVersion!==newAreaSourceVersion()||newAreaBatch.periodKey!==state.rangeStart+'|'+state.rangeEnd||
       (newAreaBatch.fixedVersion!==undefined&&newAreaBatch.fixedVersion!==newAreaFixedVersion())));
   const canExportNewArea=()=>!newAreaBusy&&!newAreaBatchStale()&&state.newAreaResults.length>0&&
     (!newAreaBatch||newAreaBatch.rows.every((_row,index)=>Boolean(newAreaBatch.judged[index])));
@@ -6464,7 +6466,8 @@
       ['O','X'].includes(row.decision)?row.decision:'review';
   }
   function updateNewAreaBatchSummary(inputCount){
-    const rows=newAreaBatch?.judged||[], stale=newAreaBatchStale();
+    const stale=newAreaBatchStale();
+    const rows=stale?[]:newAreaBatch?.judged||[];
     const total=inputCount??newAreaBatch?.rows.length??0;
     const counts={all:total,O:0,X:0,review:0};
     let completed=0, undeliverable=false;
@@ -6576,7 +6579,8 @@
     batchController=null;
     if(newAreaBatch)newAreaBatch.interrupted=true;
     setNewAreaBusy(false);
-    renderNewAreaBatchRows();
+    if(newAreaBatchStale())$('#newAreaBatchResults').replaceChildren();
+    else renderNewAreaBatchRows();
     publishNewAreaResults();
     const results=state.newAreaResults;
     const total=newAreaBatch?.rows.length??0;
@@ -6633,9 +6637,9 @@
 
   function newAreaSourceVersion() {
     return JSON.stringify([snapshotMeta?.sourceGeneration,snapshotMeta?.preservation?.version,snapshotMeta?.version,
-      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'',
+      snapshotMeta?.generatedAt,customerRegistrySource,customerRegistry?.currentVersion()||'',areaCoordinateRevision,
         ...(usesNightDispatchOperating()?[recentOperationsReport?.version,recentOperationsReport?.startDate,
-          recentOperationsReport?.endDate,recentOperationsReport?.staleWindow,recentOperationsState,areaCoordinateRevision]:[])]);
+          recentOperationsReport?.endDate,recentOperationsReport?.staleWindow,recentOperationsState]:[])]);
   }
 
   function reviewNewAreaPosition(row,index,dialog) {
@@ -6880,9 +6884,9 @@
   }
 
   function publishNewAreaResults() {
-    state.newAreaResults = newAreaBusy?[]:newAreaBatch?.judged.filter(Boolean)||[];
+    state.newAreaResults = newAreaBusy||newAreaBatchStale()?[]:newAreaBatch?.judged.filter(Boolean)||[];
     const region=$('#newAreaResultRegion');
-    if(region)region.hidden=!state.newAreaResults.length;
+    if(region)region.hidden=!state.newAreaResults.length&&(!newAreaBatchStale()||!$('#newAreaBatchResults').children.length);
     const empty=!canExportNewArea();
     for(const id of ['#exportNewAreaCsv','#exportNewAreaExcel','#copyAreaDecision','#copyAreaMatching','#copyLogisticsResults']) {
       const control=$(id);
@@ -6933,7 +6937,10 @@
     const ownsInput=()=>requestId===newAreaRequestId&&!signal.aborted&&state.mode==='BASE_60D'&&newAreaWorkflow===workflow&&$(inputId).value===input;
     const inputIsCurrent = () => ownsInput()&&periodKey===state.rangeStart+'|'+state.rangeEnd;
     const current = () => inputIsCurrent() && !newAreaBatchStale();
-    const selectedPoints=new Map(newAreaSelectedPoints);
+    const selectedPoints=new Map();
+    for(const [address,point] of newAreaSelectedPoints){
+      if(point.sourceVersion===owner.sourceVersion)selectedPoints.set(address,point);
+    }
     if(onlyIndex!==null)selectedPoints.delete(rows[onlyIndex].address);
     const batch = {requestId,signal,customers:new Map(),queries:new Map(),blocked:null,selectedPoints};
     const exactMatches=new Map(),targetedLogistics=new Map();
@@ -7060,7 +7067,7 @@
         progressStage='등록 주소와 최근 배차 확인 중';showProgress();
         if(!recentOperationsReport)await refreshRecentOperations();
         if(!ownsInput())return;
-        if(!retry){
+        if(!retry&&owner.fixedVersion===undefined){
           periodKey=owner.periodKey=state.rangeStart+'|'+state.rangeEnd;
           owner.sourceVersion=newAreaSourceVersion();
         }
@@ -7243,7 +7250,8 @@
         } else if(restart){
           await runNewArea(inputId,statusId,resultId,false,null,false,true);
         } else {
-          renderNewAreaBatchRows();publishNewAreaResults();
+          list.replaceChildren();
+          publishNewAreaResults();
           status.textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
         }
       }
@@ -7471,15 +7479,20 @@
     return {detailHeadings,detailRows};
   }
 
+  function newAreaOutputSelection() {
+    if(!canExportNewArea())return null;
+    const owner=newAreaBatch,results=state.newAreaResults,workflow=newAreaWorkflow,date=$('#newAreaApplyDate').value;
+    return {owner,workflow,date,rows:newAreaExportRows(),
+      current:()=>owner===newAreaBatch&&results===state.newAreaResults&&workflow===newAreaWorkflow&&
+        date===$('#newAreaApplyDate').value&&canExportNewArea()};
+  }
+
   async function exportNewArea(format) {
-    if (!canExportNewArea())return;
-    const workflow=newAreaWorkflow;
+    const selection=newAreaOutputSelection();
+    if(!selection)return;
+    const {owner,workflow,date,rows:results,current}=selection;
     if(workflow==='area'&&!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
     if(workflow==='logistics'&&format!=='xlsx')return;
-    const batch=state.newAreaResults,owner=newAreaBatch;
-    const results=newAreaExportRows(), date=$('#newAreaApplyDate').value;
-    const current=()=>state.newAreaResults===batch&&owner===newAreaBatch&&workflow===newAreaWorkflow&&
-      canExportNewArea()&&$('#newAreaApplyDate').value===date;
     const records=workflow==='logistics'?logisticsExport(results):{
       detailHeadings:MapPeriodUi.areaExportHeadings, detailRows:MapPeriodUi.areaExportRows(results,date)
     };
@@ -7675,7 +7688,15 @@
       scroller.scrollTop=0;scroller.scrollLeft=0;
     });
     for(const event of ['map-fixed-master-ready','map-customer-registry-updated','map-coordinate-updated']){
-      window.addEventListener(event,()=>{if(newAreaBatch&&!newAreaBusy)updateNewAreaBatchSummary();});
+      window.addEventListener(event,()=>{
+        if(!newAreaBatch||!newAreaBatchStale())return;
+        if(newAreaBusy){
+          // Initial source preparation may legitimately install the first evidence.
+          if(newAreaBatch.fixedVersion===undefined)return;
+          cancelNewAreaWork();
+          $('#newAreaBatchStatus').textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
+        }else publishNewAreaResults();
+      });
     }
     $('#newAreaApplyDate').onchange=()=>{
       for(const entry of $('#newAreaBatchResults').children){
@@ -7694,20 +7715,26 @@
     $("#exportNewAreaCsv").onclick = () => exportNewArea("csv");
     $("#exportNewAreaExcel").onclick = () => exportNewArea("xlsx");
     for(const [id,kind] of [['#copyAreaDecision','decision'],['#copyAreaMatching','matching']])$(id).onclick=async()=>{
-      if(!canExportNewArea())return;
-      if(!$('#newAreaApplyDate').value){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
-      try{await navigator.clipboard.writeText(MapPeriodUi.areaTsv(newAreaExportRows(),$('#newAreaApplyDate').value,kind));$('#newAreaBatchStatus').textContent=`${state.newAreaResults.length}행 · ${kind==='decision'?'BV:BY 4열':'BJ:BK 2열'} 복사 완료`;}
-      catch{$('#newAreaBatchStatus').textContent='클립보드 권한을 확인해 주세요. 결과 Excel 내보내기도 사용할 수 있습니다.';}
+      const selection=newAreaOutputSelection();
+      if(!selection)return;
+      const {date,rows,current}=selection;
+      if(!date){$('#newAreaBatchStatus').textContent='적용일을 선택해 주세요.';return;}
+      try{
+        await navigator.clipboard.writeText(MapPeriodUi.areaTsv(rows,date,kind));
+        if(current())$('#newAreaBatchStatus').textContent=`${rows.length}행 · ${kind==='decision'?'BV:BY 4열':'BJ:BK 2열'} 복사 완료`;
+      }catch{
+        if(current())$('#newAreaBatchStatus').textContent='클립보드 권한을 확인해 주세요. 결과 Excel 내보내기도 사용할 수 있습니다.';
+      }
     };
     $('#copyLogisticsResults').onclick=async()=>{
-      if(newAreaWorkflow!=='logistics'||!canExportNewArea())return;
-      const owner=newAreaBatch;
-      const rows=newAreaExportRows();
+      const selection=newAreaOutputSelection();
+      if(selection?.workflow!=='logistics')return;
+      const {rows,current}=selection;
       try{
         await navigator.clipboard.writeText(logisticsEngine.logisticsClipboardText(rows));
-        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent=`${rows.length}행 · 6열 복사 완료`;
+        if(current())$('#newAreaBatchStatus').textContent=`${rows.length}행 · 6열 복사 완료`;
       }catch{
-        if(owner===newAreaBatch)$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
+        if(current())$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
       }
     };
     $("#todayStatusTool")?.addEventListener("toggle", (event) => { if (event.target.open) loadTodayStatus(); });

@@ -29,7 +29,7 @@ const exposure = `
     publishNationwide(rows,version){customerRegistrySource='STAGE_FRESHON_NATIONAL_REGISTRY';window.registryVersion=version;
       generalRegistryRows=new Map(rows.map(row=>[row.customerCode,row]));},
     confirmFullNationwide(version,generation,codes){newAreaFullRegistry={version,generation,codes:new Set(codes)};},
-    setJudge:fn=>judgeNewAreaRow=fn, cancelNewAreaWork, setCharterLoader:fn=>loadLogisticsCharterEstimator=fn, confirmLogisticsStoreLocations,
+    setJudge:fn=>judgeNewAreaRow=fn, cancelNewAreaWork, newAreaOutputSelection, coordinateChanged(){areaCoordinateRevision++;}, setCharterLoader:fn=>loadLogisticsCharterEstimator=fn, confirmLogisticsStoreLocations,
     setLogisticsLocationLookup:fn=>stageBatchAddressEvidence=fn};
 })();`;
 export const newAreaTestRuntime = source.slice(0,source.indexOf('\n  initVehicles();')) + exposure;
@@ -694,6 +694,61 @@ test('a logistics row waiting on tariffs remains incomplete and resumes without 
   finishTariffs(null);
   await first;
   assert.equal(f.state.newAreaResults.length,2);
+});
+
+
+test('same-generation coordinate refresh discards interrupted area rows and blocks output until a fresh run',async()=>{
+  const f=fixture();f.setup([near]);f.generation('a'.repeat(64));
+  const addresses=['경기도 화성시 합성로 1','경기도 화성시 합성로 2'];
+  f.node('#newAreaBatchInput').value=addresses.join('\n');
+  let late;
+  const result=(row,version)=>({...row,decision:'O',lookupStatus:'SUCCESS',reason:version,nearby:[]});
+  f.setJudge(row=>row.address===addresses[0]?Promise.resolve(result(row,'old')):
+    new Promise(resolve=>{late=()=>resolve(result(row,'old'));}));
+  const run=(retry=false)=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults',retry);
+  const original=run().catch(error=>{throw error;});
+  await new Promise(setImmediate);
+  f.coordinateChanged();
+  f.cancelNewAreaWork();
+  assert.equal(f.state.newAreaResults.length,0);
+  assert.equal(f.newAreaOutputSelection(),null);
+  await run(true);
+  assert.equal(f.state.newAreaResults.length,0);
+  f.setJudge(async row=>result(row,'fresh'));
+  await run();
+  const output=f.newAreaOutputSelection();
+  assert.deepEqual(Array.from(output.rows,row=>row.reason),['fresh','fresh']);
+  late();
+  await original;
+  assert.equal(output.current(),true);
+  f.coordinateChanged();
+  assert.equal(output.current(),false);
+  assert.equal(f.newAreaOutputSelection(),null);
+});
+
+test('version change while pricing rebuilds the draft, retaining logistics blank and duplicate positions',async()=>{
+  const f=fixture();f.setup([near]);f.startLogistics(logisticsReview);
+  const address='경기도 화성시 합성로 1';
+  f.node('#newAreaBatchInput').value=address+'\n\n'+address;
+  const calls=[];
+  f.setJudge(async row=>{calls.push(row.address);return f.judgeNewAreaPoint(row,near);});
+  let finishTariffs;
+  f.setCharterLoader(()=>new Promise(resolve=>{finishTariffs=resolve;}));
+  const run=()=>f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
+  const old=run();
+  await new Promise(setImmediate);
+  assert.equal(f.node('#newAreaProgressStage').textContent,'용차비 단가 확인 중');
+  f.generation('b'.repeat(64));
+  f.cancelNewAreaWork();
+  f.setCharterLoader(async()=>null);
+  await run();
+  const output=f.newAreaOutputSelection();
+  assert.deepEqual(Array.from(output.rows,row=>row.address),[address,'',address]);
+  assert.equal(output.rows[1].blankInput,true);
+  assert.deepEqual(calls,[address,address,address,address]);
+  finishTariffs(null);
+  await old;
+  assert.equal(output.current(),true);
 });
 
 test('approved production batch resolves only distinct address misses through the protected proxy',async()=>{
