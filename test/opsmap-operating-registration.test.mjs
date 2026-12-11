@@ -260,3 +260,19 @@ test('malformed protected address responses fail every pending plan with a safe 
   assert.equal(requests,1);
   assert(settled.every(item=>item.reason?.code==='GEOCODER_FAILED'));
 });
+
+test('logistics registration setup packs 292 groups and bounds UTF-8 body bytes',()=>{
+  const context={TextEncoder};
+  runInNewContext(mapRuntimeFunctions(['logisticsRegistrationChunks']),context);
+  const groups=Array.from({length:292},(_,index)=>['서울 종로구 합성로 '+index]);
+  const normal=context.logisticsRegistrationChunks(groups,queries=>queries);
+  assert.deepEqual(Array.from(normal,chunk=>chunk.length),[100,100,92]);
+  assert.deepEqual(Array.from(normal).flatMap(chunk=>Array.from(chunk,item=>item.item)),groups);
+  const long=Array.from({length:100},(_,index)=>Array.from({length:6},(_,part)=>'가'.repeat(190)+index+'-'+part));
+  const bounded=context.logisticsRegistrationChunks(long,queries=>queries);
+  assert(bounded.length>1);
+  for(const chunk of bounded){
+    assert(new TextEncoder().encode(JSON.stringify({groups:chunk.map(row=>row.queries)})).length<=120*1024);
+  }
+  assert.deepEqual(Array.from(bounded).flatMap(chunk=>Array.from(chunk,item=>item.item)),long);
+});

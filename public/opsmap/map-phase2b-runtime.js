@@ -5861,6 +5861,25 @@
     return {...evidence,status:'OFFICIAL',state:'OFFICIAL_VERIFIED',point};
   }
 
+  function logisticsRegistrationChunks(items,queriesFor) {
+    const chunks=[], encoder=new TextEncoder();
+    // The protected endpoint accepts up to 100 groups and a 128 KiB JSON body.
+    let entries=[], bytes=encoder.encode('{"groups":[]}').length;
+    for(const item of items){
+      const queries=queriesFor(item);
+      const needed=encoder.encode(JSON.stringify(queries)).length+1;
+      if(entries.length===100||entries.length&&bytes+needed>120*1024){
+        chunks.push(entries);
+        entries=[];
+        bytes=encoder.encode('{"groups":[]}').length;
+      }
+      entries.push({item,queries});
+      bytes+=needed;
+    }
+    if(entries.length)chunks.push(entries);
+    return chunks;
+  }
+
   function areaProviderInput(row,evidence) {
     const address=NewAreaRequests.decisionAddressInput(row.address);
     const queries=[...new Set([address,evidence?.officialRoad,evidence?.officialLot]
@@ -7158,13 +7177,12 @@
         if(customerRegistry?.operatingOnly?.()&&pending.length){
           progressStage='등록 주소 확인 중';showProgress();
           try {
-            for(let start=0;start<pending.length;start+=30){
-              const chunk=pending.slice(start,start+30);
-              const groups=chunk.map(index=>[...new Set([rows[index].address,
-                ...NewAreaRequests.addressQueries(rows[index].address,Phase2bUi.addressVariants)])].slice(0,6));
-              const matches=await lookupTargetedCustomers(groups,signal,'logistics-targeted-'+requestId);
+            const chunks=logisticsRegistrationChunks(pending,index=>[...new Set([rows[index].address,
+              ...NewAreaRequests.addressQueries(rows[index].address,Phase2bUi.addressVariants)])].slice(0,6));
+            for(const chunk of chunks){
+              const matches=await lookupTargetedCustomers(chunk.map(({queries})=>queries),signal,'logistics-targeted-'+requestId);
               if(!current())return;
-              chunk.forEach((index,i)=>targetedLogistics.set(index,matches[i]));
+              chunk.forEach(({item:index},i)=>targetedLogistics.set(index,matches[i]));
             }
           } catch {
             if(current())loadError='등록 주소 조회에 실패했습니다. 다시 조회해 주세요.';
@@ -7211,11 +7229,10 @@
             return group.length?[[index,group,result]]:[];
           });
           try{
-            for(let start=0;start<aliases.length;start+=30){
-              const chunk=aliases.slice(start,start+30);
-              const matches=await lookupTargetedCustomers(chunk.map(([,group])=>group),signal,'logistics-targeted-'+requestId);
+            for(const chunk of logisticsRegistrationChunks(aliases,([,group])=>group)){
+              const matches=await lookupTargetedCustomers(chunk.map(({queries})=>queries),signal,'logistics-targeted-'+requestId);
               if(!current())return;
-              chunk.forEach(([index,,result],i)=>{
+              chunk.forEach(({item:[index,,result]},i)=>{
                 const previous=targetedLogistics.get(index), next=matches[i];
                 const verified=new Map([...(previous?.rows??[]),...next.rows].map(row=>[row.customerCode,row]));
                 const merged={complete:next.complete&&previous?.complete!==false,rows:[...verified.values()]};
