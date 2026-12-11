@@ -95,7 +95,18 @@ test('national → Gyeonggi → Namyangju → store and back; no stale district 
   storeList.children[0].click();
   assert.equal(selected,'S1');assert.equal(panel.dataset.collapsed,'true');
   head.children[2].click();head.children[0].click();
+  // Brand switch after inspecting a formerly selected storefront at street scale.
+  let jumps=0;
+  stores[2].lat=37;stores[2].lng=127;
+  map.getBounds=()=>({contain:()=>false});map.jump=()=>{jumps++;};
+  brands.children[1].children[2].click();
+  assert.equal(jumps,1);
+  map.getBounds=()=>({contain:()=>true});
+  brands.children[1].children[2].click();
+  assert.equal(jumps,1);
   actions.children[1].click();assert.equal(view.codes.size,0);
+  assert.equal(jumps,1);
+  delete map.getBounds;
   actions.children[0].click();assert.equal(view.codes.size,2);
   state.latest=new Map([['S8','2026-12-12']]);redraw();
   assert.deepEqual([...view.codes.keys()],['S8']);

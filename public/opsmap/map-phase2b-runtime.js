@@ -2470,7 +2470,7 @@
       const hit=mapMarkerRows.get(target)||source,hitKey=markerPinKey(hit);
       if(event.detail>1&&(hit.representative||hit.overviewRoutes||hit.clusterCount&&hit.clusterKind!=='location'))return;
       ++cameraSelection;
-      const preserveCamera=state.mode==='BASE_60D'&&(state.virtual?.searchTemporary||hit.nearbyVehicle);
+      const preserveCamera=!franchiseView&&state.mode==='BASE_60D'&&(state.virtual?.searchTemporary||hit.nearbyVehicle);
       if(preserveCamera)mapCamera?.releaseFocus();
       const pinOffset=preserveCamera?null:mapCamera?.capturePinOffset?.(markerPosition(hit),target.querySelector('.franchisePinDot,.pin')||target)||{x:0,y:0};
       if(markerShowsDetail(hit)){
@@ -2517,6 +2517,8 @@
     if(!row||!hasVerifiedStageStorePoint(row))return false;
     jumpToMapRegion(row,Math.min(2,state.map.getLevel()));
     selectStore(row,null,false);
+    focusMapPoint(row,{pinOffset:{x:0,y:0}});
+    renderStops(allStores,{viewportOnly:true});
     return true;
   }
 
@@ -2893,6 +2895,11 @@
   }
 
   function showTemporaryMapOverlays(map) {
+    if(temporaryDistance){
+      temporaryDistance.line?.setMap(map);
+      temporaryDistance.label.setMap(map);
+      temporaryDistance.comparison?.setMap(map);
+    }
     searchTemporaryRadius?.setMap(map);
     for(const {overlay,boundaries} of temporaryPins.values()){
       overlay.setMap(map);
@@ -3473,8 +3480,8 @@
       const active = button.dataset.searchCode === row.customerCode;
       button.classList.toggle("selected", active); button.setAttribute("aria-pressed", String(active));
     });
-    if (!trace) renderRunList();
-    if (state.mode === "BASE_60D") {
+    if (!trace&&!franchiseView) renderRunList();
+    if (!franchiseView&&state.mode === "BASE_60D") {
       if (!trace) renderPeriodStoreList();
       $$("[data-period-store]").forEach(button => { const active = button.dataset.periodStore === row.customerCode; button.classList.toggle("selected", active); button.setAttribute("aria-pressed", String(active)); });
       if (element?.classList.contains("marker")) scrollSelectedInside('#periodStoreList','.periodStore.selected');
@@ -3523,7 +3530,7 @@
     const orderCard = routeMode && row.order ? `<div class="stat"><strong>${esc(row.order)}</strong><span>착순</span></div>` : "";
     const statusCard = row.status ? `<div class="stat"><strong>${row.status === "COMPLETED" ? "완료" : "잔여"}</strong><span>상태</span></div>` : "";
     $("#detailSection").classList.add("open");
-    $("#detailSection").toggleAttribute('data-temporary-inspection',!routeMode&&Boolean(state.virtual));
+    $("#detailSection").toggleAttribute('data-temporary-inspection',!franchiseView&&!routeMode&&Boolean(state.virtual));
     $("#detail").className = "detailCard";
     if($("#detail").contains($("#staffAuxContent")))$("#detailSection").append($("#staffAuxContent"));
     $("#detail").innerHTML = `<div class="detailHead"><button id="detailClose" class="detailClose" aria-label="닫기">×</button><div class="code">${esc(row.customerCode || "신규 주소")}</div><div class="storeName">${esc(row.customerName || "선택 위치")}</div></div>
@@ -3532,7 +3539,7 @@
 
         ${usesRecentOperations()&&!row.virtual?'<dl class="dotDetailFacts"><dt>최근 운영 확인일</dt><dd id="detailRecentOperationDate"></dd><dt>확인 근거</dt><dd id="detailRecentOperationEvidence"></dd></dl>':''}
         ${navigationPointActions(row)}
-        ${!routeMode&&state.virtual?temporaryDistanceActions():''}
+        ${!franchiseView&&!routeMode&&state.virtual?temporaryDistanceActions():''}
         <div class="staffActions"><button id="staffNotes" aria-expanded="false" aria-controls="staffAuxContent">출입배송정보 ▸</button><button id="staffHistory" aria-expanded="false" aria-controls="staffAuxContent">최근 배송기사이력 ▸</button></div>
         ${!routeMode && row.history?.length ? `<div class="periodRecent">최근배송 ${esc(row.lastDeliveryDate)} · ${row.visitCount===null?'전체 기간 횟수 미확인':(row.visitCount??row.history.length)+'회 이력'}</div>` : ""}
         <div class="mobileActions"><button id="mobileMapView" class="primary">매장 위치 중심으로 보기</button><button id="mobileRouteView" class="ghost">${esc(vehicleLabel(vehicle) || "선택 호차")} 운행동선</button></div>
@@ -3565,8 +3572,8 @@
       showMobileMap(); activateSheet("runs");
     });
     if(!unlocated&&!trace&&!keepView)focusMapPoint(row,{zoom:focus});
-    if(!routeMode&&state.virtual&&!unlocated)measureTemporaryDistance(state.virtual,row);
-    if(!routeMode&&state.virtual)bindTemporaryDistanceActions();
+    if(!franchiseView&&!routeMode&&state.virtual&&!unlocated)measureTemporaryDistance(state.virtual,row);
+    if(!franchiseView&&!routeMode&&state.virtual)bindTemporaryDistanceActions();
     trace?.mark('detail');
     if (!skipEnrich && row.customerCode&&!row.initialSearchRow) {
       if (trace) afterSearchPaint(()=>{if(state.selected===row)void enrichStoreDetail(row,element);});
@@ -5248,7 +5255,7 @@
   }
 
   function measureTemporaryDistance(point,store,showComparison=false) {
-    if(!state.map||point!==state.virtual||!store?.customerCode||store.virtual)return;
+    if(franchiseView||!state.map||point!==state.virtual||!store?.customerCode||store.virtual)return;
     const km=Phase2bUi.distanceKm(point,store);
     if(!Number.isFinite(km))return;
     clearTemporaryDistance();
@@ -8072,6 +8079,17 @@
     }
     return true;
   }
+  const franchiseStyles=new Map();
+  function loadFranchiseStyle(name){
+    if(!franchiseStyles.has(name))franchiseStyles.set(name,new Promise((resolve,reject)=>{
+      const link=document.createElement('link');
+      link.rel='stylesheet';link.href=name+'?v=20261212-analysis1';
+      link.onload=()=>resolve();
+      link.onerror=()=>{link.remove();franchiseStyles.delete(name);reject(Error('FRANCHISE_STYLE'));};
+      document.head.append(link);
+    }));
+    return franchiseStyles.get(name);
+  }
   async function openFranchiseView(){
     const tab=$('#modeFranchise'),status=$('#franchiseLoadStatus');
     if(!usesNightDispatchOperating()||document.body.dataset.mapStaffState!=='authenticated')return;
@@ -8095,17 +8113,17 @@
     try{
       const dataReady=state.mode==='BASE_60D'&&generalMap&&dateReady?null:initializeGeneral();
       // The same module and region catalogue are also shared among overlapping clicks.
-      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261212-sejong'),
+      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261212-analysis1'),
         fetch('assets/franchise-boundaries-v1/regions.json',{cache:'force-cache'}).then(response=>{
           if(!response.ok)throw new Error('FRANCHISE_REGION_INDEX');
           return response.json();
-        })]).catch(error=>{franchiseLoading=null;throw error;});
+        }),loadFranchiseStyle('franchise-analysis.css'),loadFranchiseStyle('franchise-pins.css')]).catch(error=>{franchiseLoading=null;throw error;});
       const [map,[module,index]]=await Promise.all([initMap(),franchiseLoading,dataReady]);
       if(owner!==franchiseRequest||!franchiseView)return;
       if(!map)throw new Error('FRANCHISE_MAP_UNAVAILABLE');
       if(!franchiseLayer)franchiseLayer=module.mountFranchiseLayer({host:$('#map'),
         regions:module.createFranchiseRegions(index),maps:kakao.maps,
-        selectStoreByCode:selectFranchiseStoreByCode,clearSelection:clearFranchiseSelection,
+        move:moveMapForDrill,selectStoreByCode:selectFranchiseStoreByCode,clearSelection:clearFranchiseSelection,
         redraw:()=>renderStops(allStores,{viewportOnly:true})});
       mapCamera?.relayout();
       franchiseLayer.open(map);

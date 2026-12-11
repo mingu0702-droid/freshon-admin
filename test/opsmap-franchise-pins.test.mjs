@@ -65,11 +65,13 @@ test('the list opens only an eligible verified customer in the current 90-day sc
     storesByCode:new Map(['A','B','C','D'].map(key=>[key,key==='A'?a:row(key,127.002)])),
     recentOperationsReport:{complete:true,latest:new Set(['A','B','C'])},
     franchiseLayer:{contains:key=>key!=='B'},hasVerifiedStageStorePoint:item=>item.customerCode!=='C',
+    allStores:[a],focusMapPoint:(item,{pinOffset})=>calls.push([item,pinOffset.x,pinOffset.y]),
+    renderStops:(items,opts)=>calls.push([items.length,opts.viewportOnly]),
     jumpToMapRegion:(item,zoom)=>calls.push([item,zoom]),selectStore:(item,el,zoom)=>calls.push([item,el,zoom]),
   });
   for(const code of ['B','C','D'])assert.equal(select(code),false);
   assert.equal(select('A'),true);
-  assert.deepEqual(calls,[[a,2],[a,null,false]]);
+  assert.deepEqual(calls,[[a,2],[a,null,false],[a,0,0],[1,true]]);
   state.mode='DATE_ROUTE';
   assert.equal(select('A'),false);
 });

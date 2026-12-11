@@ -139,7 +139,7 @@ function button(text,action,className='') {
   return node;
 }
 
-export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,clearSelection}) {
+export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,clearSelection,move=action=>action()}) {
   let on=false, selectedBrands=null, province='', district='', listing=null;
   let context,dataset,summary,rendered,viewChange=0,storeScale=false,activeStore='';
   const panel=el('section','fa-panel');
@@ -197,8 +197,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     collapse.title=collapse.getAttribute('aria-label');
     if(on&&context?.map){
       const map=context.map,center=map.getCenter();
-      map.relayout();
-      map.setCenter(center);
+      move(()=>{map.relayout();map.setCenter(center);});
       redraw();
     }
   }
@@ -209,6 +208,24 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     listing=summary=null;
     clearSelection?.();
     redraw();
+    // The previous detail can leave a street-scale camera on a different brand.
+    if(district&&summary?.codes.size&&context.map.getBounds){
+      const map=context.map, extent=map.getBounds();
+      let bounds,first,n=0;
+      for(const code of summary.codes.keys()){
+        const row=dataset.byCode.get(code);
+        if(!row||!Number.isFinite(+row.lat)||!Number.isFinite(+row.lng))continue;
+        const point=new maps.LatLng(+row.lat,+row.lng);
+        if(extent.contain(point)){n=0;break;}
+        if(!first){first=point;bounds=new maps.LatLngBounds(point,point);}
+        else bounds.extend(point);
+        n++;
+      }
+      if(n){
+        move(()=>n===1?map.jump(first,Math.min(4,map.getLevel()),{animate:false}):map.setBounds(bounds,50,48,30,48));
+        redraw();
+      }
+    }
     if(focusBrand)[...brandList.querySelectorAll('input')].find(node=>node.value===focusBrand)?.focus({preventScroll:true});
   }
   function drawBrands(){
@@ -360,7 +377,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     if(!Number.isFinite(south))return;
     const bounds=new maps.LatLngBounds(new maps.LatLng(south,west),new maps.LatLng(north,east));
     const top=Math.max(0,toolbar.getBoundingClientRect().bottom-host.getBoundingClientRect().top);
-    context.map.setBounds(bounds,top+14,18,18,18);
+    move(()=>context.map.setBounds(bounds,top+14,18,18,18));
   }
   async function goTo(nextProvince,nextDistrict='',owner=context?.map){
     const change=++viewChange;
@@ -464,6 +481,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     const visible=on&&next.eligible;
     panel.hidden=toolbar.hidden=!visible;
     if(!visible||!next.latest){
+      if(visible&&dataset)clearSelection?.();
       clearShapes();
       if(visible){
         dataset=summary=null;
@@ -474,6 +492,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       return visible?{pins:false}:null;
     }
     if(dataset?.rows!==next.rows||dataset?.latest!==next.latest){
+      if(dataset)clearSelection?.();
       const entries=franchiseBusinesses(next.rows,next.latest,regions,next.isLocated);
       dataset={rows:next.rows,latest:next.latest,entries,byCode:new Map(next.rows.map(row=>[row.customerCode,row]))};
       summary=null;
@@ -497,6 +516,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     return {pins:false};
   }
   function refreshCoordinates(){
+    clearSelection?.();
     dataset=summary=null;
     if(on&&context?.eligible)redraw();
   }

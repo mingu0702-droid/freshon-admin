@@ -523,3 +523,11 @@
     background: #fff;
   }
 }
+
+@media(max-width:760px){
+  .approvedShellCandidate.franchise-mode .maparea > #detailSection.open {
+    top:auto!important;
+    bottom:0!important;
+    max-height:40dvh!important;
+  }
+}
