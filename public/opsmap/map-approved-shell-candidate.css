@@ -117,14 +117,14 @@
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable th:nth-child(5){width:7%}
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable th:nth-child(6){width:8%}
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable th:nth-child(7){width:12%}
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):first-child{width:36%;text-align:left}
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(2){width:13%}
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(3),
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(6){width:12%}
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(4){width:14%}
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(5){width:13%}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):first-child{width:31%;text-align:left}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(2){width:12%}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(3){width:9%}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(4){width:12%}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(5){width:11%}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable th:nth-child(6){width:25%}
 #areaBatchWorkspace[data-workflow="area"] .areaBatchTable :is(th,td):nth-child(6),
-#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):last-child{text-align:right}
+#areaBatchWorkspace[data-workflow="logistics"] .areaBatchTable :is(th,td):last-child{text-align:left}
 .areaBatchTable tbody tr:last-child td{border-bottom:0}
 .areaBatchTable tr:nth-child(even){background:#fbfcff}
 .areaBatchTable .judgeCard{padding:4px 6px;color:var(--blue);font-size:12px;min-height:28px;margin:0}

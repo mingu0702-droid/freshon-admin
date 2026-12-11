@@ -136,7 +136,7 @@ export function createCharterRateEstimator(payload) {
         if(!area||areas.some(place=>place.province!==area.province||place.area!==area.area))
           return missing('주소의 행정구역 확인 필요');
         const rule=regionalRates.get([regional,area.province,area.area].join('/'));
-        if(!rule||!won(rule.amount)||rule.amount===0)return missing(regionalLabels[regional]+'센터 적용 단가 없음');
+        if(!rule||!won(rule.amount)||rule.amount===0)return missing(regionalLabels[regional]+'센터 단가 원장에 '+area.province+' / '+area.area+' 적용 단가 없음');
         return {...meta,amount:rule.amount,reason:null,center:regional,rateRegion:rule.province+'/'+rule.area,
           basis:regionalLabels[regional]+' 용차단가 / '+rule.area+' / '+rule.amount.toLocaleString('ko-KR')+'원 ('+rule.cell+')'};
       }
@@ -148,7 +148,15 @@ export function createCharterRateEstimator(payload) {
         fallbackArea && rates.get(rateKey(place.province, fallbackArea));
       const base = rankRates(candidates, day);
       const ton = rankRates(snapshot.tonRules, day);
-      if (!base || !ton) return missing('적용 중인 기본운임 또는 1톤 착지 단가 확인 필요');
+      if(!base){
+        const sourceRules=candidates||exact;
+        const until=sourceRules?.map(rule=>rule.end).filter(Boolean).sort().at(-1);
+        const label=place.province+' / '+place.area;
+        return missing(!sourceRules?.length?'오산센터 단가 원장에 '+label+' 기본운임 없음':
+          sourceRules.every(rule=>rule.end&&rule.end<day)&&until
+            ?label+' 기본운임 적용 종료 ('+until+')':label+' 현재 적용 기본운임 확인 필요');
+      }
+      if(!ton)return missing('현재 적용 1톤 착지 단가 확인 필요');
       const stops = Math.max(0, 1 - ton.included) * ton.perStop;
       const zone = zoneAllowance(snapshot.zones, place, day, stops);
       if (!zone || ![base.amount, ton.amount, stops, zone.amount].every(won)) return missing('주소별 권역수당 확인 필요');

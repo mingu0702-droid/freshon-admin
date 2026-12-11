@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../public/opsmap/phase2b-ui-helpers.js';
 import '../public/opsmap/map-period-ui.js';
-import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,logisticsUnlocatedStore,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
+import {applyLogisticsCharterRate,createLogisticsTerritoryIndex,logisticsOperatingCenter,logisticsUnlocatedStore,logisticsResultCells,reviewLogisticsRow,selectLogisticsCandidate} from '../public/opsmap/logistics-review.mjs';
 
 const version='a'.repeat(64);
 const addressed={address:'경기도 수원시 장안구 수성로 1',lookupStatus:'SUCCESS',lookupState:'STORED_VERIFIED',
@@ -41,7 +41,7 @@ test('territory uses recent dispatch and current assigned weekdays; nearby fallb
   assert.equal(review(addressed,[current],args,{territoryCenterFor:()=>null}).logisticsCenter,null);
   const result=review(addressed,[current,other],args,{territoryCenterFor:()=>null});
   assert.equal(result.logisticsCenter,'osan');
-  assert.equal(applyLogisticsCharterRate(result,null).logisticsEstimateAmount,0);
+  assert.equal(applyLogisticsCharterRate(result,null).logisticsAdditionalCharterCost,0);
 });
 
 test('500, 999, 1000, 1001, 4999, 5000 and 5001 metres use unrounded distance',()=>{
@@ -51,7 +51,7 @@ test('500, 999, 1000, 1001, 4999, 5000 and 5001 metres use unrounded distance',(
     assert.equal(result.logisticsBand,band,meters+' m');
     assert.equal(result.logisticsCandidates.length,band==='FAR'?0:1);
     const priced=applyLogisticsCharterRate(result,()=>price(100000));
-    assert.equal(priced.logisticsEstimateAmount,100000);
+    assert.equal(priced.logisticsCharterUnitRate,100000);
   }
 });
 
@@ -66,8 +66,9 @@ test('within 1 km all routes contribute once per Monday–Saturday day, includin
     [['101',['월','수','금']],['102',['화','목','토']]]);
   assert.equal(result.logisticsRouteStores.length,3);
   assert.equal(selectLogisticsCandidate(result,'osan:102').logisticsWeek.requiredTrips,0);
-  const priced=applyLogisticsCharterRate(result,()=>assert.fail('six verified days do not incur cost'));
-  assert.equal(priced.logisticsEstimateAmount,0);
+  const priced=applyLogisticsCharterRate(result,()=>price(120000));
+  assert.equal(priced.logisticsAdditionalCharterCost,0);
+  assert.equal(priced.logisticsCharterUnitRate,120000);
 });
 
 test('five, four, and three known days keep the same per-trip rate and separate missing weekdays',()=>{
@@ -77,7 +78,7 @@ test('five, four, and three known days keep the same per-trip rate and separate 
       [assignment('S10001','101',three('101')),assignment('S10002','102',second)]);
     assert.deepEqual(result.logisticsWeek.missingDays,missing);
     const priced=applyLogisticsCharterRate(result,()=>price(120000));
-    assert.equal(priced.logisticsEstimateAmount,120000);
+    assert.equal(priced.logisticsCharterUnitRate,120000);
     assert.equal(priced.logisticsWeek.requiredTrips,missing.length);
     assert.equal(Object.hasOwn(priced,'logisticsWeeklyEstimateAmount'),false);
   }
@@ -88,7 +89,7 @@ test('a route beyond 1 km cannot fill a missing day or turn a confirmed per-trip
     [assignment('S10001','101',{...three('101'),Tue:'101',Thu:'101'}),assignment('S10002','102',{Sat:'102'})]);
   assert.deepEqual(result.logisticsWeek.missingDays,['토']);
   assert.deepEqual(result.logisticsCandidates.map(c=>c.vehicle),['101']);
-  assert.equal(applyLogisticsCharterRate(result,()=>price(170000)).logisticsEstimateAmount,170000);
+  assert.equal(applyLogisticsCharterRate(result,()=>price(170000)).logisticsCharterUnitRate,170000);
 });
 
 test('every route between 1 and 5 km quotes the per-trip rate',()=>{
@@ -97,10 +98,10 @@ test('every route between 1 and 5 km quotes the per-trip rate',()=>{
     [assignment('S10001','101',all),assignment('S10002','102',{Sat:'102'})]);
   assert.equal(result.logisticsWeek.requiredTrips,0);
   const quoted=applyLogisticsCharterRate(result,()=>price(120000));
-  assert.equal(quoted.logisticsEstimateAmount,120000);
+  assert.equal(quoted.logisticsCharterUnitRate,120000);
   const alternative=selectLogisticsCandidate(result,'osan:102');
   assert.equal(alternative.logisticsWeek.requiredTrips,5);
-  assert.equal(applyLogisticsCharterRate(alternative,()=>price(120000)).logisticsEstimateAmount,120000);
+  assert.equal(applyLogisticsCharterRate(alternative,()=>price(120000)).logisticsCharterUnitRate,120000);
 });
 
 test('a verified territory registration controls the center regardless of the nearest store',()=>{
@@ -135,20 +136,20 @@ test('missing weekdays, an unverified rate, or an incomplete 90-day view never s
   const partial=review(addressed,[nearby],[assignment('S10001','101',{Mon:'101',Tue:''})]);
   assert.match(partial.reviewReason,/일부 요일 배정 미확인/);
   assert.equal(partial.logisticsWeek.requiredTrips,null);
-  assert.equal(applyLogisticsCharterRate(partial,null).logisticsEstimateAmount,null);
+  assert.equal(applyLogisticsCharterRate(partial,null).logisticsCharterUnitRate,null);
   const valid=review(addressed,[nearby],[assignment('S10001','101',three('101'))]);
   for(const candidate of [null,{...price(120000),amount:'120000'},{...price(120000),version:''},price(0)]){
     assert.equal(applyLogisticsCharterRate(valid,()=>candidate).logisticsCharterRateUnconfirmed,true);
   }
   const lastVerified=applyLogisticsCharterRate(valid,()=>({...price(120000),stale:true}));
-  assert.equal(lastVerified.logisticsEstimateAmount,120000);
+  assert.equal(lastVerified.logisticsCharterUnitRate,120000);
   assert.equal(lastVerified.charterRate.stale,true);
   const noLocal=review(addressed,[],[],{locationCoverageComplete:false,localCoverage:{dispatchComplete:false}});
   assert.equal(noLocal.reviewStatus,'REVIEW');
   assert.match(noLocal.reviewReason,/90일.*5km/);
   const reference=applyLogisticsCharterRate(noLocal,()=>price(120000));
-  assert.equal(reference.logisticsEstimateAmount,null);
-  assert.equal(reference.logisticsReferenceAmount,120000);
+  assert.equal(reference.logisticsAdditionalCharterCost,null);
+  assert.equal(reference.logisticsCharterUnitRate,120000);
 });
 
 test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support',()=>{
@@ -157,14 +158,14 @@ test('unconfirmed assignments within 1 km prevent claiming only 1–5 km support
   assert.equal(result.logisticsBand,'WITHIN_5KM');
   assert.equal(result.reviewStatus,'REVIEW');
   assert.match(result.reviewReason,/1km 이내.*기준호차 자료 확인 필요/);
-  assert.equal(applyLogisticsCharterRate(result,null).logisticsEstimateAmount,null);
+  assert.equal(applyLogisticsCharterRate(result,null).logisticsCharterUnitRate,null);
   const reference=applyLogisticsCharterRate(result,()=>price(120000));
-  assert.equal(reference.logisticsReferenceAmount,120000);
+  assert.equal(reference.logisticsCharterUnitRate,120000);
   const sourceUnavailable=review(addressed,[],[],{source:null});
   assert.equal(sourceUnavailable.logisticsCenter,'osan');
-  assert.equal(applyLogisticsCharterRate(sourceUnavailable,()=>price(120000)).logisticsReferenceAmount,120000);
+  assert.equal(applyLogisticsCharterRate(sourceUnavailable,()=>price(120000)).logisticsCharterUnitRate,120000);
   const noCenter=review(addressed,[],[],{territoryCenterFor:()=>null});
-  assert.equal(applyLogisticsCharterRate(noCenter,()=>assert.fail('unknown center cannot quote')).logisticsReferenceAmount,null);
+  assert.equal(applyLogisticsCharterRate(noCenter,()=>assert.fail('unknown center cannot quote')).logisticsCharterUnitRate,null);
 });
 
 test('a nearby unlocated store prevents confirming a shortfall but cannot undo six verified workdays',()=>{
@@ -175,13 +176,13 @@ test('a nearby unlocated store prevents confirming a shortfall but cannot undo s
   assert.deepEqual(partial.logisticsWeek.uncoveredDays,['화','목','토']);
   assert.match(partial.reviewReason,/운영 매장 위치 확인 필요/);
   const rated=applyLogisticsCharterRate(partial,()=>price(240000));
-  assert.equal(rated.logisticsEstimateAmount,null);
-  assert.equal(rated.logisticsReferenceAmount,240000);
+  assert.equal(rated.logisticsAdditionalCharterCost,null);
+  assert.equal(rated.logisticsCharterUnitRate,240000);
   assert.equal(Object.hasOwn(rated,'logisticsTentativeWeeklyAmount'),false);
   const all={...three('101'),Tue:'101',Thu:'101',Sat:'101'};
   const confirmed=review(addressed,[nearby],[assignment('S10001','101',all)],options);
   assert.equal(confirmed.reviewStatus,'READY');
-  assert.equal(applyLogisticsCharterRate(confirmed,null).logisticsEstimateAmount,0);
+  assert.equal(applyLogisticsCharterRate(confirmed,null).logisticsAdditionalCharterCost,0);
 });
 
 test('unlocated comparison only counts recently dispatched eligible customers, once across intersecting envelopes',()=>{
@@ -220,7 +221,7 @@ test('verified and explicit Jeju addresses receive the terminal exception before
     assert.equal(result.logisticsOutside,false);
     assert.equal(result.logisticsSelected,'');
     assert.deepEqual(result.logisticsCandidates,[]);
-    assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('Jeju has no automatic rate')).logisticsEstimateAmount,null);
+    assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('Jeju has no automatic rate')).logisticsCharterUnitRate,null);
   }
 });
 
@@ -233,10 +234,10 @@ test('an exact registered code uses its own verified address for pricing',()=>{
   assert.equal(exact.logisticsExactRegisteredAddress,ownAddress);
   const estimator=(address,center)=>{assert.equal(address,ownAddress);assert.equal(center,'osan');
     return {amount:150000,version,verifiedAt:'2026-12-05T01:20:00+09:00'};};
-  assert.equal(applyLogisticsCharterRate(exact,estimator).logisticsEstimateAmount,150000);
+  assert.equal(applyLogisticsCharterRate(exact,estimator).logisticsCharterUnitRate,150000);
   const wrong=reviewLogisticsRow({...row,originalAddress:'B4686'},all);
   assert.equal(wrong.logisticsExactRegisteredAddress,'');
-  assert.equal(applyLogisticsCharterRate(wrong,()=>assert.fail('another store must not supply the quote')).logisticsEstimateAmount,null);
+  assert.equal(applyLogisticsCharterRate(wrong,()=>assert.fail('another store must not supply the quote')).logisticsCharterUnitRate,null);
 });
 
 test('an exact operating address keeps the verified store schedule with or without map coordinates',()=>{
@@ -259,7 +260,7 @@ test('an exact operating address keeps the verified store schedule with or witho
   assert.deepEqual(route.routeWeekdays,['월','화','수','목','금']);
   assert.deepEqual(route.weekdayRoutes,[...route.routeWeekdays.map(day=>({day,vehicle:'124'})),{day:'토',vehicle:'125'}]);
   assert.deepEqual([route.lat,route.lng,route.distanceMeters],[null,null,null]);
-  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('verified six-trip store must not quote')).logisticsEstimateAmount,0);
+  assert.equal(applyLogisticsCharterRate(result,()=>price(120000)).logisticsAdditionalCharterCost,0);
 
   const located=store(matched.customerCode,0,{address,customerName:matched.customerName});
   const checked=reviewLogisticsRow({...addressed,address,customerCode:matched.customerCode,logisticsExactStore:matched},
@@ -283,6 +284,40 @@ test('a nearby Saturday route counts in the weekly union without changing the ot
   assert.equal(result.logisticsWeek.frequency,'주 6회');
 });
 
+test('a regional rate is independent of pin and delivery assignment, including verified municipality prefixes',()=>{
+  const pending={address:'용인시 기흥구 가상로 10',lookupState:'CANDIDATE_REVIEW',lookupStatus:'DEFERRED',
+    candidates:[{address:'경기 용인시 기흥구 가상로 10'}]};
+  const result=applyLogisticsCharterRate(review(pending,[],[]),(address,center)=>{
+    assert.match(address,/(?:경기|경기도) 용인시 기흥구/);
+    assert.equal(center,'osan');
+    return {...price(160000),rateRegion:'경기/용인'};
+  });
+  assert.equal(result.reviewStatus,'REVIEW');
+  assert.equal(result.logisticsWeek,null);
+  assert.equal(result.logisticsSelected,'');
+  assert.equal(result.logisticsAdditionalCharterCost,null);
+  assert.equal(result.logisticsRateReference,true);
+  assert.match(logisticsResultCells(result)[5],/검토필요.*160,000원 \(권역 참고\)/);
+  const mismatch=review({...pending,candidates:[{address:'경기 용인시 처인구 가상로 10'}]},[],[]);
+  assert.equal(applyLogisticsCharterRate(mismatch,()=>assert.fail('district mismatch')).logisticsCharterUnitRate,null);
+  const ambiguous=review({...pending,address:'고성군 가상로 10'},[],[]);
+  assert.equal(applyLogisticsCharterRate(ambiguous,()=>assert.fail('ambiguous municipality')).logisticsCharterUnitRate,null);
+  const zoneMismatch=review({...pending,address:'인천 중구 가상로 10',
+    candidates:[{address:'인천 중구 가상로 10 (운서동)'}]},[],[]);
+  assert.equal(applyLogisticsCharterRate(zoneMismatch,address=>price(address.includes('운서동')?240000:180000)).logisticsCharterUnitRate,null);
+});
+
+test('the nearest route breaks a tie after the number of verified days, while the same address overrides both',()=>{
+  const near=store('S10001',200), wide=store('S10002',400), other=store('S10003',500);
+  const fixed=[assignment(near.customerCode,'101',three('101')),
+    assignment(wide.customerCode,'102',{Tue:'102',Wed:'102',Thu:'102',Sat:'102'}),
+    assignment(other.customerCode,'103',{Tue:'103',Wed:'103',Thu:'103',Sat:'103'})];
+  assert.equal(review(addressed,[near,wide,other],fixed).logisticsSelected,'osan:102');
+  const exact=review({...addressed,logisticsExactStore:{...near,center:'osan'}},[near,wide,other],fixed);
+  assert.equal(exact.logisticsSelected,'osan:101');
+  assert.equal(exact.logisticsWeek.frequency,'주 6회');
+});
+
 test('conflicting matched addresses cannot select or price a nearby reference',()=>{
   const address=addressed.address;
   const match={customerCode:'S10001',customerName:'등록 매장',address,center:'osan'};
@@ -294,7 +329,7 @@ test('conflicting matched addresses cannot select or price a nearby reference',(
   assert.match(result.reviewReason,/등록 매장 또는 주소 변경/);
   assert.deepEqual(result.logisticsCandidates,[]);
   assert.equal(selectLogisticsCandidate(result,'osan:124').logisticsSelected,'');
-  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('address conflict cannot use a rate')).logisticsEstimateAmount,null);
+  assert.equal(applyLogisticsCharterRate(result,()=>assert.fail('address conflict cannot use a rate')).logisticsCharterUnitRate,null);
 });
 
 test('an exact address with incomplete or mismatched fixed data exposes only verified fields',()=>{

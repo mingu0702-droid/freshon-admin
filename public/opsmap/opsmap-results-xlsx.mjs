@@ -1,16 +1,14 @@
+import {logisticsResultHeadings} from './logistics-review.mjs?v=20261211-common-logistics-results';
+
 const workbookTypes = {
   logistics: {
     title: '순증물류비검토',
-    headings: ['주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '용차비용'],
-    widths: [46, 15, 14, 17, 18, 23],
-    detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 40, 20, 18, 32, 65, 47, 16, 16, 24, 16],
-    summaryRow: row => [row[1], row[3], row[4], row[5], row[6],
-      (Number.isSafeInteger(row[9]) && row[9] >= 0) ||
-      (typeof row[9] === 'string' && /^(?:미확인|검토 필요|단가 미확인|참고 [\d,]+원\/회)$/.test(row[9])) ? row[9] : ''],
+    headings: logisticsResultHeadings,
+    widths: [46, 15, 14, 17, 18, 55],
+    detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 53, 20, 18, 32, 65, 58, 16, 16, 24, 16],
+    summaryRow: row => [row[1], row[3], row[4], row[5], row[6], row[9]],
     centerColumns: [2, 3, 4, 5],
-    detailCenterColumns: [1, 4, 5, 6, 7, 12],
-    summaryStatus: 6,
-    detailStatus: 10
+    detailCenterColumns: [1, 4, 5, 6, 7, 12]
   },
   area: {
     title: '신규권역판정',
@@ -121,11 +119,7 @@ function writeSheet(sheet, options) {
       distances.forEach(([column, format]) =>
         sheet.range(firstRow, column, lastRow, column).style('numberFormat', format));
     }
-    if (logistics) {
-      sheet.range(firstRow, statusColumn, lastRow, statusColumn).style('numberFormat', '#,##0');
-      if (detail) sheet.range(firstRow, 9, lastRow, 9).style('numberFormat', '#,##0" m"');
-      else sheet.range(firstRow, statusColumn, lastRow, statusColumn).style('horizontalAlignment', 'right');
-    }
+    if (logistics && detail) sheet.range(firstRow, 9, lastRow, 9).style('numberFormat', '#,##0" m"');
   }
   sheet.freezePanes('A' + firstRow);
   sheet.range(headerRow, 1, lastRow, columns).autoFilter();

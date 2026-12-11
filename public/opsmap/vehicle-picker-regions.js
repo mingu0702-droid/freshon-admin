@@ -20,12 +20,15 @@ export const addressRegionParts = (() => {
     ['경남 경상남도', '창원시 진주시 통영시 사천시 김해시 밀양시 거제시 양산시 의령군 함안군 창녕군 고성군 남해군 하동군 산청군 함양군 거창군 합천군'],
     ['제주 제주도 제주특별자치도', '제주시 서귀포시'],
   ];
-  const byProvince = new Map();
+  const byProvince = new Map(), unambiguousMunicipalityProvince = new Map();
   for (const [provinces, names] of municipalities) {
     const aliases = provinces.split(' ');
     const canonical = aliases.at(-1);
     const allowed = new Set(names.split(' '));
     provinceAliases.set(canonical, aliases);
+    for (const name of allowed) {
+      unambiguousMunicipalityProvince.set(name,unambiguousMunicipalityProvince.has(name)?null:canonical);
+    }
     for (const province of aliases) byProvince.set(province, { canonical, allowed });
   }
   const combined = '전남광주통합특별시';
@@ -41,8 +44,12 @@ export const addressRegionParts = (() => {
     화성시: '만세구 효행구 병점구 동탄구'
   }).map(([city, names]) => [city, new Set(names.split(' '))]));
 
-  return function addressRegionParts(address) {
-    const [province, ...parts] = String(address || '').normalize('NFKC').trim().split(/\s+/);
+  return function addressRegionParts(address,{inferProvince=false}={}) {
+    let [province, ...parts] = String(address || '').normalize('NFKC').trim().split(/\s+/);
+    if(inferProvince&&!byProvince.has(province)&&!sejongAliases.includes(province)){
+      const inferred=unambiguousMunicipalityProvince.get(province);
+      if(inferred){parts.unshift(province);province=inferred;}
+    }
     const nestedGwangju = province === combined && parts[0] === '광주광역시';
     const [municipality, second, rest] = nestedGwangju ? parts.slice(1) : parts;
     if (sejongAliases.includes(province) && municipality) return {municipality: '세종시', region: sejong};

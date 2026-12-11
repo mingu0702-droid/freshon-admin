@@ -13,7 +13,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsCostDisplay,logisticsWorkCells,logisticsExport,logisticsCost,logisticsExactMatch,
+  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
     logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
@@ -54,45 +54,31 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   vm.runInContext(newAreaTestRuntime,ctx);
   return {...window.test,node,externalCalls:()=>calls,window};
 }
-test('outside logistics keeps the verified cycle without asserting a frequency or assuming another center rate',()=>{
-  const f=fixture();
-  for(const [center,centerLabel] of [['osan','오산센터'],['yeongnam','영남센터'],['honam','호남센터']]){
-    const route={key:center+':101',center,centerLabel,vehicle:'101',frequency:'주 3회',cycle:'월수금'};
-    const row={logisticsCandidates:[route],logisticsSelected:route.key,reviewStatus:'OUTSIDE',logisticsBand:'EXCLUDED',
-      logisticsOutside:true,logisticsCenter:center,logisticsWeek:{cycle:'월수금'},logisticsEstimateAmount:null};
-    assert.deepEqual(Array.from(f.logisticsWorkCells(row)),[centerLabel,'배송외권역','','월수금']);
-    assert.equal(f.logisticsCostDisplay(row),'미확인');
-    assert.equal(f.logisticsCostDisplay({...row,logisticsCharterRateUnconfirmed:true}),'단가 미확인');
-    assert.equal(f.logisticsCostDisplay({...row,reviewStatus:'REVIEW',logisticsReferenceAmount:250000}),'참고 250,000원/회');
-  }
-});
-
-test('logistics only shows six result cells and keeps Jeju exclusion separate from the closed address details',()=>{
-  const f=fixture();
-  const route={key:'osan:101',centerLabel:'오산센터',vehicle:'101',frequency:'주 3회',cycle:'월수금'};
-  const row={address:' 경기도 화성시 합성로 2 '.trim(),logisticsCandidates:[route],logisticsSelected:route.key,
-    reviewStatus:'READY',logisticsBand:'WITHIN_1KM',logisticsCenter:'osan',logisticsWeek:{frequency:'주 3회',cycle:'월수금'},
-    nearestStore:'상세에만 표시',nearestDistanceMeters:420,logisticsEstimateAmount:250000,logisticsWeeklyEstimateAmount:750000};
+test('logistics renders and exports the same six cells with a single route and tariff in the remarks',()=>{
+  const f=fixture(); f.startLogistics(logisticsReview);
+  const route={key:'osan:101',centerLabel:'오산센터',vehicle:'101',frequency:'주 3회',cycle:'월수금',weekdays:['월','수','금']};
+  const row={address:'경기도 화성시 합성로 2',logisticsCandidates:[route],logisticsSelected:route.key,
+    reviewStatus:'REVIEW',logisticsBand:'WITHIN_5KM',logisticsCenter:'osan',logisticsWeek:{frequency:'주 3회',cycle:'월수금'},
+    nearestStore:'상세에만 표시',nearestDistanceMeters:1420,logisticsCharterUnitRate:250000};
+  const cells=logisticsReview.logisticsResultCells(row);
+  assert.deepEqual(cells,[row.address,'오산센터','101','주 3회','월수금','인근호차 · 검토필요 · 회당 용차단가 250,000원']);
   const html=f.logisticsRow(row);
   assert.equal((html.match(/<td>/g)||[]).length,6);
   assert.match(html,/<details class="areaLogisticsDetails"><summary>경기도 화성시 합성로 2<\/summary>/);
-  assert.match(html,/상세에만 표시.*\n.*직선거리 420m/u);
-  assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>101<\/td><td>주 3회<\/td><td>월수금<\/td>\s*<td>250,000<\/td>/u);
-  assert.doesNotMatch(html,/주간 예상 용차비|잠정 주간 용차비|750,000/u);
-  const sheet=f.logisticsExport([row]);
-  assert.equal(sheet.detailRows[0][9],250000);
-  assert.doesNotMatch(sheet.detailRows[0].join(' '),/주간 예상 용차비|잠정 주간 용차비|750,000/u);
-  assert.doesNotMatch(html,/data-logistics-estimate/u);
+  assert.match(html,/상세에만 표시.*\n.*직선거리 1,420m/u);
+  assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>101<\/td><td>주 3회<\/td><td>월수금<\/td><td>인근호차 · 검토필요 · 회당 용차단가 250,000원<\/td>/u);
+  const excluded={...row,logisticsBand:'EXCLUDED',logisticsOutside:true,logisticsCharterUnitRate:null};
   const jeju={...row,address:'제주특별자치도 제주시 법원로 1',logisticsJejuExcluded:true,reviewStatus:'UNDELIVERABLE'};
-  assert.deepEqual(Array.from(f.logisticsWorkCells(jeju)),['','배송불가','','']);
-  assert.equal(f.logisticsCost(jeju),'');
-  const detail=Array.from(f.logisticsExport([jeju]).detailRows[0]);
-  assert.equal(detail.length,19);
-  assert.deepEqual(detail.slice(3,10),['','배송불가','','','','','']);
-  assert.equal(detail[14],'제주도 배송 제외');
-  const rejected=f.logisticsRow(jeju);
-  assert.match(rejected,/<\/details><\/td><td><\/td><td>배송불가<\/td><td><\/td><td><\/td>\s*<td><\/td>/u);
-  assert.doesNotMatch(rejected,/250,000|750,000|상세에만 표시|직선거리 420m/u);
+  const blank={address:'',blankInput:true};
+  const input=[row,blank,row,excluded,jeju];
+  assert.equal(logisticsReview.logisticsClipboardText(input).split('\r\n')[1],'\t\t\t\t\t');
+  const detail=f.logisticsExport(input).detailRows;
+  for(const [index,r] of input.entries()){
+    assert.equal(detail[index].length,19);
+    assert.deepEqual([1,3,4,5,6,9].map(col=>detail[index][col]),logisticsReview.logisticsResultCells(r));
+  }
+  assert.match(detail[3][9],/배송외권역.*용차단가 미확인/);
+  assert.deepEqual([detail[4][4],detail[4][9],detail[4][14]],['','배송불가','제주도 배송 제외']);
 });
 
 test('logistics reuses terminal coordinate checks for the same evidence and separates lookup and address failures',async()=>{
@@ -162,7 +148,7 @@ test('first logistics lookup waits for the active dispatch roster before joining
   await processing;
   const [result]=f.state.newAreaResults;
   assert.equal(result.logisticsSelected,'osan:124');
-  assert.deepEqual(Array.from(f.logisticsWorkCells(result)),['오산센터','124','주 6회','월~토']);
+  assert.deepEqual(logisticsReview.logisticsResultCells(result).slice(1,5),['오산센터','124','주 6회','월~토']);
   assert.equal(f.externalCalls(),0);
 });
 
