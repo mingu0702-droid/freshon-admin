@@ -3036,6 +3036,8 @@
   function clearActualRoute() {
     $('#map')?.removeAttribute('data-actual-route-audit');
     if(!actualRouteLayer)return;
+    for(const [line,onClick] of actualRouteLayer.listeners)kakao.maps.event.removeListener(line,'click',onClick);
+    for(const badge of actualRouteLayer.badges)badge.onclick=null;
     actualRouteLayer.items.forEach(item=>item.setMap(null));
     actualRouteLayer.info?.close();
     actualRouteLayer=null;
@@ -3074,7 +3076,7 @@
     if(points.length<2)return;
     const path=points.map(({row})=>new kakao.maps.LatLng(row.lat,row.lng));
     const info=new kakao.maps.InfoWindow({removable:true,zIndex:20});
-    const items=[];
+    const items=[],listeners=[],badges=[];
     const open=(indices,position)=>{
       info.setContent('<div style="padding:8px;font-size:12px"><b>실제 완료 시각 순 직선 동선</b>'+indices.map(index=>{
         const {row,at}=points[index];
@@ -3084,7 +3086,9 @@
     };
     for(let i=1;i<path.length;i++){
       const line=new kakao.maps.Polyline({map:state.map,path:[path[i-1],path[i]],strokeWeight:5,strokeColor:'#087985',strokeOpacity:.9,strokeStyle:'solid',zIndex:3});
-      kakao.maps.event.addListener(line,'click',event=>open([i-1,i],event?.latLng||path[i]));
+      const onClick=event=>open([i-1,i],event?.latLng||path[i]);
+      kakao.maps.event.addListener(line,'click',onClick);
+      listeners.push([line,onClick]);
       items.push(line);
     }
     for(const index of [0,path.length-1]){
@@ -3092,9 +3096,10 @@
       badge.type='button';badge.textContent=index?'종료':'시작';
       badge.style.cssText='border:1px solid #fff;border-radius:5px;background:'+(index?'#9f1239':'#06626d')+';color:#fff;padding:3px 6px';
       badge.onclick=()=>open([index],path[index]);
+      badges.push(badge);
       items.push(new kakao.maps.CustomOverlay({map:state.map,position:path[index],content:badge,yAnchor:1.8,zIndex:9,clickable:true}));
     }
-    actualRouteLayer={key,items,info};
+    actualRouteLayer={key,items,info,listeners,badges};
     auditActualRoute(points,items.slice(0,-2),items.slice(-2));
   }
 
