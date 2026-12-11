@@ -131,14 +131,14 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     if (revoked.has(key) || !session || time >= session.expiresAt || time >= session.idleExpiresAt) { sessions.delete(key); return null; }
     return { key, ...session };
   }
-  async function readSession(req,touch=false,parallelContents=false){
+  async function readSession(req,touch=false,parallelContents=false,onTiming){
     const config=configuration(),key=sessionKey(req,config),revision=fingerprint;
     if(!config.ready||!key||revoked.has(key)||req.get('origin')&&req.get('origin')!==config.origin||req.get('sec-fetch-site')&&!['same-origin','none'].includes(req.get('sec-fetch-site')))return null;
     if(sessionStore){
       const parallelValidation=(req.method==='POST'&&['/api/map-phase2b/private/stage-address-evidence',
         '/api/map-phase2b/private/address-lookup','/api/map-phase2b/private/customer-search/targeted'].includes(req.path))||
         (req.method==='GET'&&/^\/api\/map-phase2b\/private\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search)$/.test(req.path));
-      const saved=await sessionStore.get(key,revision,{parallelValidation,parallelContents});
+      const saved=await sessionStore.get(key,revision,{parallelValidation,parallelContents,onTiming});
       if(revoked.has(key)||configuration().secret!==config.secret||fingerprint!==revision)return null;
       if(saved)sessions.set(key,saved);else sessions.delete(key);
     }
@@ -152,7 +152,9 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     // Only the explicit same-origin activity check below renews the idle lease.
     const parallelContents=req.method==='GET'&&['/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
       '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps'].includes(req.path);
-    let session;try{session=await readSession(req,false,parallelContents);}catch(error){return storeUnavailable(res,error);}
+    const onTiming=req.method==='POST'&&req.path==='/api/map-phase2b/private/address-lookup'
+      ?(phase,ms)=>addStaffTiming(res,phase,ms):undefined;
+    let session;try{session=await readSession(req,false,parallelContents,onTiming);}catch(error){return storeUnavailable(res,error);}
     addStaffTiming(res, 'session', performance.now() - started);
     if (!session) return res.status(401).json({ error: 'STAFF_LOGIN_REQUIRED' });
     res.locals.sensitiveAuthenticated = true;

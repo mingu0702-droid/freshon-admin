@@ -167,3 +167,52 @@ test('production checks for an already committed replacement after a lost respon
   failProof=true;
   assert.deepEqual(await writer.get(next,fp),session);
 });
+
+test('address contents decode overlaps repository proof without authorizing a stale or private proof failure',async()=>{
+  const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'fixture',
+    OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43)};
+  const writer=createProductionStaffSessionStore({env,fetchImpl:g.fetch});
+  const key='b'.repeat(64),fp='c'.repeat(64),entry={expiresAt:Date.now()+60_000,idleExpiresAt:Date.now()+30_000};
+  await writer.set(key,entry,fp);
+  let permission,decoded;
+  const reader=createProductionStaffSessionStore({env,fetchImpl:async(url,options)=>{
+    if(!url.includes('/contents/')){
+      if(permission&&!await permission.promise)return Response.json({private:true,permissions:{push:false}});
+      return g.fetch(url,options);
+    }
+    const response=await g.fetch(url,options);
+    return {status:response.status,ok:response.ok,async json(){
+      const content=await response.json();
+      decoded?.resolve();
+      return content;
+    }};
+  }});
+  for(const canRead of [true,false]){
+    permission=Promise.withResolvers();
+    decoded=Promise.withResolvers();
+    const timings=new Map();
+    let settled=false;
+    const pending=reader.get(key,fp,{parallelValidation:true,onTiming:(phase,ms)=>timings.set(phase,ms)});
+    const observed=pending.then(value=>({value}),error=>({error})).finally(()=>{settled=true;});
+    try {
+      await decoded.promise;
+      assert.equal(settled,false);
+    } finally {
+      permission.resolve(canRead);
+    }
+    const result=await observed;
+    if(canRead){
+      assert.deepEqual(result.value,entry);
+      assert.deepEqual([...timings.keys()].sort(),['sessionContentsDecode','sessionContentsHeaders',
+        'sessionDurableRoundTrip','sessionIdentityWriteBarrier','sessionRepoProof']);
+      assert([...timings.values()].every(value=>Number.isFinite(value)&&value>=0));
+    }else{
+      assert.equal(result.error.storePhase,'repository-proof');
+    }
+  }
+  permission=null;
+  await writer.delete(key);
+  const reads=g.requests.length;
+  assert.equal(await reader.get(key,fp,{parallelValidation:true}),null);
+  assert.equal(g.requests.length-reads,2);
+});
