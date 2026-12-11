@@ -569,3 +569,28 @@ test('a line label stays on the visible part of a segment when its midpoint leav
   assert.deepEqual(lineLabelPoint({x:50,y:70},{x:550,y:70},box),{x:125,y:70});
   assert.equal(lineLabelPoint({x:50,y:120},{x:550,y:120},box),null);
 });
+
+test('temporary address evidence does not change published map totals or remove comparison evidence',()=>{
+  const start=runtime.indexOf('  function newAreaLocations()');
+  const end=runtime.indexOf('  function newAreaEvidence()',start);
+  const rows=['osan','osan','yeongnam','honam'].map((center,i)=>({center,customerCode:'S'+i,customerName:'fixture',pin:i===0}));
+  const ctx={newAreaRegistryRows:()=>rows,newAreaSourceVersion:()=>1,snapshotMeta:{sourceGeneration:'one'},
+    newAreaFullRegistry:null,newAreaLocationsMemo:null,stageRegistrationOnly:()=>true,usesNightDispatchOperating:()=>true,
+    nightOperatingRows:x=>x,registrationCenter:s=>s.center,hasVerifiedStageStorePoint:r=>r.pin,
+    MapPeriodUi:{areaMissingLocationEnvelope:()=>null,spatialIndex:valid=>({valid,byCode:new Map(valid.map(row=>[row.customerCode,row]))})},
+    newAreaLocality:null,recentOperationsState:'ready',recentOperationsReport:{latest:new Set(rows.map(r=>r.customerCode)),complete:true},archiveView:false};
+  const run=vm.runInNewContext(runtime.slice(start,end)+';newAreaLocations',ctx);
+  const cold=run();
+  assert.equal(cold.totals.verifiedCoordinates,1);
+  ctx.newAreaLocality={verifiedBuilding:r=>({...r,proof:true})};ctx.newAreaLocationsMemo=null;
+  const ready=run();
+  assert.equal(ready.totals.verifiedCoordinates,1);
+  assert.equal(ready.totals.compared,4);
+  assert.equal(ready.locationIndex.byCode.size,4);
+  assert.equal(ready.centers.osan.verifiedCoordinates,1);
+  assert.equal(ready.centers.yeongnam.verifiedCoordinates,0);
+  assert.equal(ready.centers.honam.compared,1);
+  assert.equal(rows.some(r=>!!r.proof),false);
+  rows[1].pin=true;ctx.newAreaLocationsMemo=null;
+  assert.equal(run().totals.verifiedCoordinates,2);
+});

@@ -6242,8 +6242,10 @@
       totals.registered++;
       const registered=store.customerCode===code&&store.customerName
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
-      const point=current?(hasVerifiedStageStorePoint(registered)?registered:operating?newAreaLocality?.verifiedBuilding(registered):null):
+      const mapPoint=current?(hasVerifiedStageStorePoint(registered)?registered:null):
         newAreaCoordinate(registered,{fixedOnly:true});
+      // Lazily loaded building evidence is for comparison, not a published map pin.
+      const point=mapPoint||(operating&&current?newAreaLocality?.verifiedBuilding(registered):null);
       if(!point){
         const box=operating&&current&&(newAreaLocality?newAreaLocality.forStore(registered):MapPeriodUi.areaMissingLocationEnvelope(registered.address));
         if(box)missingEnvelopes.set(box,(missingEnvelopes.get(box)||0)+1);
@@ -6251,9 +6253,11 @@
         if(operating&&current)unlocatedStores.set(code,{registered,box});
         continue;
       }
-      counts.verifiedCoordinates++;
+      if(mapPoint){
+        counts.verifiedCoordinates++;
+        totals.verifiedCoordinates++;
+      }
       counts.compared++;
-      totals.verifiedCoordinates++;
       totals.compared++;
       locationRows.push(point);
     }
