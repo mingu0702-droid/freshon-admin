@@ -1396,8 +1396,7 @@
     if (coordinateByCode.size||rosterCoordinateRequest) return;
     const owner=rosterCoordinateRequest={};
     void hybridUiReady.then(adapter=>adapter?.readGeneral({masterOnly:true})).then(payload=>payload||
-      fetchJson('/api/map-phase2b/preview/snapshot',{channel:'daily-coordinates',timeout:15000,
-        ...(primaryStartup&&{headers:{'x-map-snapshot-purpose':'dated'}})})).then(payload=>{
+      fetchJson('/api/map-phase2b/preview/snapshot',{channel:'daily-coordinates',timeout:15000})).then(payload=>{
       if (owner!==rosterCoordinateRequest||!rosterAuthorized||!Array.isArray(payload.data)||payload.meta?.complete===false) return;
       for (const row of payload.data) if (row.customerCode) coordinateByCode.set(String(row.customerCode),row);
       const saved=dailyRosters.get(state.selectedDate);
@@ -5792,6 +5791,24 @@
       return {status:'ADDRESS_NOT_MATCHED',state:'SOURCE_NOT_COVERED'};
     }
     try{
+      const queries=NewAreaRequests.addressQueries(query,Phase2bUi.addressVariants);
+      if(primaryStartup&&completeAddressRegion(query)&&queries.length===1&&
+          window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&!NewAreaRequests.temporaryPoint(query)){
+        const generation=snapshotMeta?.sourceGeneration??null;
+        const combined=await NewAreaRequests.stageAddress(query,generation,{signal,external:'resolve'});
+        if(combined?.customerCodes?.length&&currentStageSearchCustomers(combined.customerCodes).length!==combined.customerCodes.length)
+          return {status:'STORED_COORDINATE_UNVERIFIED'};
+        if(combined?.state==='EXTERNAL_VERIFIED'||combined?.external){
+          const {documents,resolution}=combined.external??{};
+          const point=interactiveProviderPoint({rows:documents,resolution},true);
+          if(point?.candidates)return {status:'OFFICIAL_ADDRESS_AMBIGUOUS',points:point.candidates};
+          if(point)return {status:'OFFICIAL',state:'EXTERNAL_VERIFIED',point};
+          // The protected request already consulted the provider for this input.
+          return {...combined,status:combined.status==='ADDRESS_NOT_MATCHED'?'EXTERNAL_ADDRESS_REVIEW':combined.status};
+        }
+        if(combined&&combined.state!=='LOOKUP_BLOCKED')return combined;
+        if(combined?.state==='LOOKUP_BLOCKED')return {...combined,status:'EXTERNAL_ADDRESS_REVIEW'};
+      }
       const saved=(await stageBatchAddressEvidence([row],signal,requestId))[0];
       if(!saved&&!signal.aborted)return {status:'INVALID_ADDRESS'};
       if(saved?.customerCodes?.length&&currentStageSearchCustomers(saved.customerCodes).length!==saved.customerCodes.length){
@@ -5906,7 +5923,7 @@
       ADDRESS_NOT_MATCHED:'현재 연결된 자료에서 주소 위치를 찾지 못했습니다.',ADDRESS_AMBIGUOUS:'주소에 연결된 저장 위치가 여러 곳입니다',
       INVALID_ADDRESS:'주소 입력 확인 필요',OFFICIAL_COORDINATE_UNVERIFIED:'공식 주소 확인 · 좌표 검증 필요',
       OFFICIAL_ADDRESS_INDEX_UNAVAILABLE:'공식 주소 자료를 사용할 수 없습니다',OFFICIAL_ADDRESS_UNAVAILABLE:'공식 주소 조회 실패',
-      STORED_REGISTRY_UNAVAILABLE:'저장 매장 자료 복원 중 · 다시 조회해 주세요',
+      STORED_REGISTRY_UNAVAILABLE:'저장 매장 자료 복원 중 · 다시 조회해 주세요',EXTERNAL_ADDRESS_REVIEW:'외부 주소 위치 확인 필요',
       REQUEST_TIMEOUT:'저장 주소 조회 시간 초과',STAGE_BATCH_UNAVAILABLE:'저장 주소 자료 조회 실패'};
     const candidates=['ADDRESS_AMBIGUOUS','OFFICIAL_ADDRESS_AMBIGUOUS'].includes(status)?evidence.points?.map(point=>({
       ...point,coordinateSource:point.coordinateSource||(status==='ADDRESS_AMBIGUOUS'?'STAGE_PRESERVED_COORDINATE':'OFFICIAL_PUBLIC_BUILDING')

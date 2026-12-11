@@ -504,8 +504,9 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const bundled=prepared?.bundledAddress, independent=readOfficialIndex?.();
         const official=bundled||independent?{lookup(query){
           const primary=bundled?.lookup(query);
-          if(primary&&(!primary.kind||primary.kind==='EXACT'||primary.kind==='CHOOSE'))return primary;
-          return independent?.lookup(query)??primary;
+          const scoped=value=>scopeAddressSnapshot&&value?.coordinateKind==='STORED'?null:value;
+          if(scoped(primary)&&(!primary.kind||primary.kind==='EXACT'||primary.kind==='CHOOSE'))return primary;
+          return scoped(independent?.lookup(query))??scoped(primary);
         }}:null;
         const retained=scopeAddressSnapshot?scopeAddressSnapshot(saved,master):saved;
         const snapshotReady=Array.isArray(retained?.rows);
@@ -534,6 +535,11 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         };
         const eligibleForExternal=externalAddressMisses.has(data[0].status)||data[0].externalEligible===true;
         delete data[0].externalEligible;
+        const basisChanged=()=>{
+          if((scopeAddressSnapshot||currentLookup)&&masterReady&&readReadyAddressMaster&&
+              readReadyAddressMaster()?.ref?.version!==master.ref.version)return true;
+          return !currentLookup&&validation.active()!==prepared;
+        };
         if(currentLookup&&masterReady&&data[0].customerCodes?.length){
           const targets=targetedRegisteredCustomers({groups:data[0].customerCodes.map(code=>[code])},
             master,currentRows,master.ref.version,{singleLookup:true});
@@ -549,7 +555,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           const assertCurrent=()=>{
             if(res.destroyed||res.writableEnded)throw Object.assign(Error('STAGE_ADDRESS_CANCELLED'),{code:'STAGE_ADDRESS_CANCELLED',status:499});
             if(!isSessionCurrent(req,sessionKey))throw Object.assign(Error('GEOCODE_SESSION_EXPIRED'),{code:'GEOCODE_SESSION_EXPIRED',status:401});
-            if(currentLookup?readReadyAddressMaster?.()?.ref?.version!==master?.ref?.version:validation.active()!==prepared)
+            if(basisChanged())
               throw Object.assign(Error('STAGE_BATCH_GENERATION_CHANGED'),{code:'STAGE_BATCH_GENERATION_CHANGED',status:409});
           };
           assertCurrent();
@@ -566,7 +572,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
             const {documents,resolution}=externalResult.data;
             const masterVersion=master?.ref?.version;
             if(resolution?.kind==='EXACT'&&documents?.length===1&&masterVersion&&
-                (!readReadyAddressMaster||readReadyAddressMaster()?.ref?.version===masterVersion)){
+                (!readReadyAddressMaster||readReadyAddressMaster()?.ref?.version===masterVersion)&&!basisChanged()){
               const document=documents[0];
               const aliases=[...new Set([document.road_address?.address_name,document.address?.address_name||document.address_name].filter(Boolean))];
               const aliasStarted=performance.now();
@@ -589,7 +595,7 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
         const respond=()=>{
           if(res.destroyed||res.writableEnded)return;
           if(!isSessionCurrent(req,res.locals.staffSession?.key)){failureCode='STAFF_LOGIN_REQUIRED';return res.status(401).json({error:failureCode});}
-          if(currentLookup?masterReady&&readReadyAddressMaster?.()?.ref?.version!==master.ref.version:validation.active()!==prepared){
+          if(basisChanged()){
             failureCode=validation.addressGenerationError(generation,validation.active())||'STAGE_BATCH_GENERATION_CHANGED';
             return res.status(409).json({error:failureCode});
           }
