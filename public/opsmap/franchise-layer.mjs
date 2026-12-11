@@ -59,7 +59,9 @@ export function createFranchiseRegions(rows) {
         district:parents.has(hits[0].label)?null:hits[0]};
       if (hits.length>1) break;
     }
-    return {province,district:province?.label==='세종특별자치시'?province:null};
+    // SGIS gives Sejong's only district its own label. Use the catalogue entry, never a province as a district.
+    const district=province?.label==='세종특별자치시'?regions.get('세종특별자치시 세종시')??null:null;
+    return {province,district};
   }
   return {identify};
 }

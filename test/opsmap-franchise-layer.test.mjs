@@ -76,3 +76,14 @@ test('coarse layer reads one verified province, shares its in-flight read and re
   assert.equal(loadCoarseMapBoundaries('경기도'),cached);
   assert.deepEqual(requests,['national.json','province-2.json','province-2.json']);
 });
+
+test('Sejong addresses without a district resolve to the actual SGIS child key',()=>{
+  const p='세종특별자치시', d=p+' 세종시';
+  const region=createFranchiseRegions([[p],[d]]);
+  for(const address of [p+' 도움로 1',d+' 도움로 1']){
+    const found=region.identify(address);
+    assert.equal(found.province?.label,p);
+    assert.equal(found.district?.label,d);
+  }
+  assert.equal(createFranchiseRegions([[p]]).identify(p+' 도움로 1').district,null);
+});
