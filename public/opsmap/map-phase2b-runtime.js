@@ -5879,16 +5879,10 @@
       place:usePlace?(aliases[0]||address):null};
   }
 
-  function preloadAreaAddresses(inputs,signal,requestId,record) {
-    const plans=new Map();
-    const key=input=>JSON.stringify(areaProviderPlan(input));
-    for(const input of inputs){
-      const plan=areaProviderPlan(input);
-      if(plan.addresses.length||plan.place)plans.set(key(input),plan);
-    }
+  function areaAddressChunks(plans) {
     const batches=[];
     let chunk=[];
-    for(const plan of plans.values()){
+    for(const plan of plans){
       if(chunk.length===12||new TextEncoder().encode(JSON.stringify({areaBatch:[...chunk,plan]})).length>3800){
         batches.push(chunk);
         chunk=[];
@@ -5896,43 +5890,121 @@
       chunk.push(plan);
     }
     if(chunk.length)batches.push(chunk);
-    const replies=new Map();
-    // Resolve only rows that lacked locally verified address evidence. The server
-    // owns provider pacing and retains results for this HTTP request only.
-    const completion=(async()=>{
-      for(const [i,areaBatch] of batches.entries()){
+    return batches;
+  }
+
+  function areaAddressTransport(signal,requestId,record,enabled=()=>true) {
+    let sequence=0, stopped=null;
+    return async function read(plans,deliver) {
+      for(const chunk of areaAddressChunks(plans)){
+        if(signal.aborted||!enabled())stopped??={error:'STAGE_ADDRESS_CANCELLED'};
+        if(stopped){
+          for(const plan of chunk)deliver(plan,stopped);
+          continue;
+        }
         const start=performance.now();
-        let result,error;
+        let result;
         try{
           result=await fetchJson('/api/map-phase2b/private/address-lookup',{
-            channel:'new-area-provider:'+requestId+':'+i,method:'POST',signal,timeout:25000,
-            headers:{'Content-Type':'application/json'},body:JSON.stringify({areaBatch})
+            channel:'new-area-provider:'+requestId+':'+sequence++,method:'POST',signal,timeout:25000,
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({areaBatch:chunk})
           });
-          if(result?.ok!==true||!Array.isArray(result.rows)||result.rows.length!==areaBatch.length)
+          if(result?.ok!==true||!Array.isArray(result.rows)||result.rows.length!==chunk.length)
             throw Object.assign(Error('GEOCODER_FAILED'),{code:'GEOCODER_FAILED'});
-        }catch(cause){error=cause;}
-        record(performance.now()-start,result?.requests??0);
-        areaBatch.forEach((plan,j)=>replies.set(JSON.stringify(plan),error?{error:error.code||'GEOCODER_FAILED',status:error.status}:result.rows[j]));
-        if(error){
-          for(const pending of batches.slice(i+1).flat())replies.set(JSON.stringify(pending),{error:error.code||'GEOCODER_FAILED',status:error.status});
+        }catch(error){
+          stopped={error:error.code||'GEOCODER_FAILED',status:error.status,providerHttp:error.providerHttp};
         }
-        if(signal.aborted||error)break;
+        record(performance.now()-start,result?.requests??0);
+        chunk.forEach((plan,index)=>deliver(plan,stopped??result.rows[index]));
+        if(result?.rows)stopped??=result.rows.find(row=>row?.error&&(
+          [401,403,429].includes(row.status)||[401,403,429].includes(row.providerHttp)||
+          NewAreaRequests.stopsExternal({code:row.error})||row.error==='GEOCODE_RETRY_COOLDOWN'))??null;
       }
-    })();
+    };
+  }
+
+  function areaProviderResult(result) {
+    if(!result)return null;
+    if(result.error)throw Object.assign(Error(result.error),{code:result.error,status:result.status,providerHttp:result.providerHttp});
+    if(result.data?.status==='ZERO_RESULT'){
+      const failures={MULTIPLE_CANDIDATES:'GEOCODER_MULTIPLE_CANDIDATES',TRUNCATED:'GEOCODER_RESULT_TRUNCATED',
+        ADDRESS_OR_COORDINATE_MISMATCH:'GEOCODER_ADDRESS_MISMATCH',INVALID_RESPONSE:'GEOCODER_INVALID_RESPONSE'};
+      const code=failures[result.data.resolution?.kind];
+      if(code)throw Object.assign(Error(code),{code,status:200});
+      return null;
+    }
+    return interactiveProviderPoint({rows:result.data?.documents,resolution:result.data?.resolution},result.mode==='address');
+  }
+
+  function preloadAreaAddresses(inputs,signal,requestId,record) {
+    const plans=new Map();
+    const key=input=>JSON.stringify(areaProviderPlan(input));
+    for(const input of inputs){
+      const plan=areaProviderPlan(input);
+      if(plan.addresses.length||plan.place)plans.set(key(input),plan);
+    }
+    const replies=new Map();
+    const read=areaAddressTransport(signal,requestId,record);
+    const completion=read(plans.values(),(plan,result)=>replies.set(JSON.stringify(plan),result));
     return async(address,queries)=>{
       await completion;
       if(signal.aborted)throw signal.reason;
-      const result=replies.get(key({address,queries}));
-      if(!result)return null;
-      if(result.error)throw Object.assign(Error(result.error),{code:result.error,status:result.status,providerHttp:result.providerHttp});
-      if(result.data?.status==='ZERO_RESULT'){
-        const failures={MULTIPLE_CANDIDATES:'GEOCODER_MULTIPLE_CANDIDATES',TRUNCATED:'GEOCODER_RESULT_TRUNCATED',
-          ADDRESS_OR_COORDINATE_MISMATCH:'GEOCODER_ADDRESS_MISMATCH',INVALID_RESPONSE:'GEOCODER_INVALID_RESPONSE'};
-        const code=failures[result.data.resolution?.kind];
-        if(code)throw Object.assign(Error(code),{code,status:200});
-        return null;
+      return areaProviderResult(replies.get(key({address,queries})));
+    };
+  }
+
+  function preloadLogisticsAddresses(inputs,signal,requestId,record,enabled) {
+    const key=input=>JSON.stringify(areaProviderPlan(input));
+    const pending=new Map(), replies=new Map();
+    const read=areaAddressTransport(signal,requestId,record,enabled);
+    for(const input of inputs){
+      const plan=areaProviderPlan(input), id=key(input);
+      if(pending.has(id))continue;
+      let resolve;
+      const promise=new Promise(done=>{resolve=done;});
+      const remaining=plan.addresses.map(address=>({addresses:[address],place:null}));
+      if(plan.place)remaining.push({addresses:[],place:plan.place});
+      pending.set(id,{remaining,promise,resolve});
+    }
+    // Each fallback wave advances only after a proven empty address reply.
+    // Responses, including empty ones, are shared only inside this batch.
+    const lookupKey=plan=>(plan.place?'place:':'address:')+
+      (plan.place||plan.addresses[0]).normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    void (async()=>{
+      let waiting=[...pending.values()];
+      while(waiting.length){
+        const groups=new Map(), next=[];
+        for(const job of waiting){
+          const plan=job.remaining.shift();
+          if(!plan){job.resolve(null);continue;}
+          const id=lookupKey(plan);
+          if(!groups.has(id))groups.set(id,{plan,jobs:[]});
+          groups.get(id).jobs.push(job);
+        }
+        function distribute(plan,result){
+          const id=lookupKey(plan);
+          replies.set(id,result);
+          for(const job of groups.get(id).jobs){
+            // Address-only plans return null for a conclusive zero result.
+            if(!result&&job.remaining.length)next.push(job);
+            else job.resolve(result);
+          }
+        }
+        const queries=[];
+        for(const [id,{plan}] of groups){
+          if(replies.has(id))distribute(plan,replies.get(id));
+          else queries.push(plan);
+        }
+        await read(queries,distribute);
+        waiting=next;
       }
-      return interactiveProviderPoint({rows:result.data?.documents,resolution:result.data?.resolution},result.mode==='address');
+    })().catch(()=>{
+      for(const job of pending.values())job.resolve({error:'GEOCODER_FAILED'});
+    });
+    return async(address,queries)=>{
+      const result=await pending.get(key({address,queries}))?.promise;
+      if(signal.aborted)throw signal.reason;
+      return areaProviderResult(result);
     };
   }
 
@@ -7166,16 +7238,20 @@
           const singleAddress=requested.length===1&&(retry||allowProvider||rows.length===1);
           const enabled=()=>current()&&(window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true||singleAddress)&&
             window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.kakaoGeocoder?.serverProxy===true;
-          if(current()&&enabled()&&!logistics&&requested.length>1&&window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true){
+          if(enabled()&&requested.length>1&&window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true){
             const inputs=results.flatMap((result,i)=>{
-              const input=areaProviderInput(rows[requested[i]],result);
+              const index=requested[i];
+              if(logistics&&exactMatches.get(index)?.customerCode)return [];
+              const input=areaProviderInput(rows[index],result);
               return input?[input]:[];
             });
-            batch.lookupAddress=preloadAreaAddresses(inputs,signal,requestId,(elapsed,calls)=>{
+            const record=(elapsed,calls)=>{
               externalAddressMs+=elapsed;
               externalAddressRequests++;
               externalProviderRequests+=calls;
-            });
+            };
+            batch.lookupAddress=logistics?preloadLogisticsAddresses(inputs,signal,requestId,record,enabled):
+              preloadAreaAddresses(inputs,signal,requestId,record);
           }else if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
             serial:window.KAKAO_MAP_CONFIG?.supportsPipelinedAddressLookup!==true,
             lookup:async(address,rowSignal,queries,assertExternalCurrent)=>{
