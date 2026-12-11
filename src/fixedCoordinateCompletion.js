@@ -45,7 +45,7 @@ export async function completeFixedCoordinatesFromCatalog(options, catalog) {
     const address = addressOf(row);
     if (row.registered !== false && !protectedPoint(row,manualCodes) && needsCoordinate(row) && validAddress(address)) {
       addresses.add(address);
-      customers.push({customerCode:row.customerCode || row.code,address});
+      customers.push({customerCode:row.customerCode || row.code,address,postalCode:row.postalCode});
     }
   }
   return completeFixedCoordinates({...options,index:await catalog.resolveMany([...addresses],customers)});

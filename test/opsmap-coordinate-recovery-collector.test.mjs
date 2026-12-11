@@ -204,6 +204,60 @@ test('coordinate worker is preempted for official work and guarded by measured c
   assert.equal((await blocked)[0].state,'DEFERRED_MEMORY');
 });
 
+
+test('approved building supplement reopens only its checked addresses and preserves existing locations',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'opsmap-official-supplement-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const file=join(folder,'opsmap-coordinate-recovery-official-index.json');
+  const asset=JSON.stringify({schema:'opsmap-official-address-index-v1',source:OFFICIAL_BUILDING_SOURCE,
+    date:'2026-09-01',datasetSha256:sha,rows:[{addressSha256:syncSha256(officialAddressKey(address)),
+      buildingSha256:sha,lat:37.1,lng:127}]});
+  await writeFile(file,asset,{mode:0o400});
+  const catalog=await openApprovedCoordinateCatalog({officialCoordinateIndex:{file,sha256:syncSha256(asset)}});
+  const busan='부산 진구 당감서로 56', gwangju='전남광주 광산구 소촌로152번길 5';
+  const rows=[
+    {...body('S80001','yeongnam',busan),postalCode:'47145'},
+    {...body('S80002','honam',gwangju),postalCode:'62383'},
+    {...body('S80003','yeongnam',busan),postalCode:'47146'},
+    body('S80004','osan','경기도 오산시 경기대로 999'),
+    body('S80005','yeongnam',busan),
+    body('S80006','yeongnam',busan)
+  ];
+  const scoped=rows.slice(0,5);
+  const input={ref:{version:syncDigest(rows),dispatchVersion:sha},rows};
+  let snapshot={version:null,ledger:empty,checkpoint:null},reviews=0,commits=0;
+  const state={read:()=>snapshot,commit({version,ledger,checkpoint}){
+    assert.equal(version,snapshot.version);
+    snapshot={version:String(++commits),ledger,checkpoint};
+  }};
+  const run=currentCatalog=>runPublishedCoordinateRecovery({state,national:{read:()=>input},
+    history:{scanCoordinateHistory:async()=>({version:sha}),readDay:async()=>[],readCoordinateScope:async()=>null},
+    wms:{coordinateEvidenceVersion:async()=>null},baselineVersion:sha,
+    readBaselinePoints:()=>({S80005:[coordinateAddressHash(busan),true,35.18,129.04]}),
+    catalog:currentCatalog,evidenceVersion:sha,now:()=>at,
+    reviewMissingAddress:()=>{reviews++;assert.fail('existing failure must not trigger a provider retry');},
+    readOperating:async()=>({complete:true,verifiedScopes:270,endDate:date,version:sha,
+      rows:scoped.map(({customerCode})=>[customerCode,date])})});
+  await run({canResolve:()=>false,resolveMany:()=>assert.fail('no catalog hit')});
+  const {jobs}=snapshot.checkpoint;
+  assert.equal(jobs.S80001.status,'PENDING_OFFICIAL_COVERAGE');
+  assert.equal(jobs.S80002.status,'PENDING_OFFICIAL_COVERAGE');
+  assert.equal(jobs.S80003.status,'PENDING_OFFICIAL_COVERAGE');
+  const after=await run(catalog);
+  assert.equal(after.result.todayRecovered,2);
+  assert.deepEqual(Object.keys(snapshot.ledger.records).sort(),['S80001','S80002']);
+  assert.deepEqual(['S80003','S80004'].map(code=>snapshot.checkpoint.jobs[code]),
+    ['S80003','S80004'].map(code=>jobs[code]));
+  const results=['S80001','S80002'].map(code=>snapshot.ledger.records[code].at(-1).point);
+  assert.deepEqual(results.map(point=>[point.lat,point.lng,point.coordinateSource]),
+    [[35.165506,129.03701,'BUILDING_VERIFIED'],[35.159339,126.792319,'BUILDING_VERIFIED']]);
+  assert.deepEqual(results.map(point=>point.addressHash),[coordinateAddressHash(busan),coordinateAddressHash(gwangju)]);
+  const saved=snapshot.ledger.sha256;
+  assert.equal((await run(catalog)).result.todayRecovered,2);
+  assert.equal(snapshot.ledger.sha256,saved);
+  assert.equal(reviews,0);
+});
+
 test('an exact private catalog filters misses before the 750-entry seed and later keeps 50-item batches',async t=>{
   const secretDir=await mkdtemp(join(tmpdir(),'opsmap-private-catalog-'));
   t.after(()=>rm(secretDir,{recursive:true,force:true}));

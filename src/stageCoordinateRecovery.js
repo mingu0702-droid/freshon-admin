@@ -11,6 +11,7 @@ import {boundedRead,privateCoverageDirectory} from './shadowCoverage/coverageFil
 import {createOfficialAddressLookup} from './opsmapOfficialAddressLookup.js';
 import {openPublicAddressCatalog} from './opsmapPublicAddressCatalog.js';
 import {deterministicFreshonSearchAddress} from './freshonLogisticsAddress.js';
+import {withOfficialBuildingSupplement} from './opsmapCoordinateOfficialBuildingSupplement.js';
 
 const oneDay=86_400_000, kst=9*3600_000;
 const dayAt=at=>new Date(at).toISOString().slice(0,10);
@@ -55,7 +56,7 @@ export function confirmedRecoveryStops({official,freshon}, date){
 export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd()}={}){
   const settings=source?.officialCoordinateIndex??source;
   if(!path.isAbsolute(settings?.file||'')||!syncHash(settings?.sha256))throw Error('COORDINATE_CATALOG_CONFIG');
-  if(!source.officialCoordinateIndex)return openPublicAddressCatalog(settings,{appRoot});
+  if(!source.officialCoordinateIndex)return withOfficialBuildingSupplement(await openPublicAddressCatalog(settings,{appRoot}));
   // Render's mounted file may resolve through a managed symlink. Only this
   // exact mount name has that allowance and its complete bytes remain pinned.
   let file=settings.file;
@@ -72,7 +73,7 @@ export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(
     const point=index.resolve(address)??(query&&query!==address ? index.resolve(query) : null);
     return point&&{...point,sourceDataset,customerAddressHash:coordinateAddressHash(address)};
   }
-  return {canResolve:address=>Boolean(resolve(address)),resolveMany:async()=>({resolve})};
+  return withOfficialBuildingSupplement({canResolve:address=>Boolean(resolve(address)),resolveMany:async()=>({resolve})});
 }
 
 export async function runPublishedCoordinateRecovery({
