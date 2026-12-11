@@ -10,7 +10,7 @@ import {mountProductionMapApi} from './opsmap-abc/productionMapIntegration.js';
 import {callHub as hubRead} from './opsmap-abc/phase2bHubReadClient.js';
 import {createFixedVehicleCache} from './opsmap-abc/fixedVehicleCache.js';
 import {createSnapshotTransfer,sendSnapshotTransfer} from './opsmapTransferVersion.js';
-import {createMapStartupReader,mountMapStartup} from './opsmapMapStartup.js';
+import {createMapStartupReader,mountMapStartup,scheduledPublicationFailed} from './opsmapMapStartup.js';
 import {createOperatingRegistrationView} from './opsmapOperatingRegistrationView.js';
 import {opsmapArchiveSite,PRIMARY_ORIGIN} from './stageScope.js';
 import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
@@ -598,7 +598,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     return center==='yeongnam'||center==='honam';
   }
   const readDatedStaffHistory=readNightOperating&&(async(query,{budget})=>{
-    const scope=await readNightOperating.latestCustomerScope(query).catch(()=>null);
+    const scope=await readNightOperating.latestCustomerScope({...query,includeVersion:true}).catch(()=>null);
     budget.check();
     return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal});
   });
@@ -643,6 +643,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   // This endpoint checks the durable staff session before and after its read.
   // Mount it ahead of the legacy page gates so those checks are not repeated.
   if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
+    scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
     recovery:exactStageService?snapshotRecovery:undefined,
     restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
     readSnapshot,readRegistry:readStaffRegistry,readOperating:readNightOperating,operatingOnly:primary,

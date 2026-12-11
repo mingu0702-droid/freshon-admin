@@ -38,7 +38,7 @@
   let allVehiclesSelected = false;
   let generalAllStores = true;
   let generalMap = true;
-  let recentOperationsState = 'loading', recentOperationsReport = null;
+  let recentOperationsState = 'loading', recentOperationsReport = null, recentOperationsReadFailed = false;
   let recentOperationsFlight = null, recentOperationsNextRead = 0, recentOperationsSelection = null;
   let recentOperationsSearchCode = '';
   const emptyFranchisePins=[];
@@ -60,7 +60,7 @@
     closeFranchiseView({restore:false});franchiseLayer?.reset();
     showNetworkPlus=false;networkPlusPreviousView=networkPlusCache=null;
     recentOperationsState='loading';recentOperationsSearchCode='';
-    recentOperationsReport=recentOperationsFlight=recentOperationsSelection=null;recentOperationsNextRead=0;
+    recentOperationsReport=recentOperationsFlight=recentOperationsSelection=null;recentOperationsNextRead=0;recentOperationsReadFailed=false;
     newAreaLocalityLoad?.controller.abort();newAreaLocalityLoad=newAreaLocality=null;
     syncRecentOperationsUi();
     liveAddressLocations?.clear();
@@ -519,6 +519,7 @@
       if(!recentOperationsReport)return recentOperationsState==='loading'?'야간 확정배차 확인 중':'야간 확정배차 확인 필요';
       const {startDate,endDate}=recentOperationsReport;
       const date='배차 기준 기간 '+startDate.replaceAll('-','.')+' ~ '+endDate.replaceAll('-','.');
+      if(recentOperationsReadFailed)return date+' · 배차 갱신 실패 · 마지막 정상 게시본 표시 중';
       return recentOperationsState==='stale'||recentOperationsReport.staleWindow||!recentOperationsReport.complete
         ?date+' · 최신 야간 확정배차 확인 필요':date;
     }
@@ -575,18 +576,20 @@
           const next=dispatchOnly?window.MapRecentOperations.readNightDispatchOperations(value):
             window.MapRecentOperations.readRecentOperations(value);
           if(dispatchOnly&&previous?.complete&&(!next.complete||next.endDate<previous.endDate)){
+            recentOperationsReadFailed=false;
             recentOperationsState='stale';
             recentOperationsNextRead=Date.now()+60_000;
             return;
           }
           recentOperationsReport=next;
         }
-        recentOperationsState = 'ready';
+        recentOperationsReadFailed=false;recentOperationsState = 'ready';
         recentOperationsNextRead = Date.now() + (dispatchOnly?60000:300000);
       })
       .catch(error => {
         if (recentOperationsFlight !== flight) return;
         if (error?.status === 401 || error?.status === 403) recentOperationsReport = null;
+        recentOperationsReadFailed=Boolean(recentOperationsReport);
         recentOperationsState = recentOperationsReport ? 'stale' : 'error';
         recentOperationsNextRead = Date.now() + Math.max(60000, error?.retryAfterMs || 0);
       })
@@ -806,19 +809,26 @@
       const known=primaryStartupVersion;
       const dateWasReady=dateReady;
       try{
-        let version;
+        let version, retained=false, failedPublication=false;
         const scopedRequest=primaryStartup;
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
           headers:{...(known&&{'X-Opsmap-Known-Startup':known}),...(scopedRequest&&{'X-Opsmap-Operating-Startup':'1'})},
-          onHeaders:headers=>{version=headers.get('X-Opsmap-Startup-Version');},
+          onHeaders:headers=>{
+            version=headers.get('X-Opsmap-Startup-Version');
+            retained=headers.get('X-Opsmap-Startup-Retained')==='1';
+            failedPublication=headers.get('X-Opsmap-Scheduled-Failed')==='1';
+          },
           prefetch:!known&&!full?window.MapStaffEntry?.takeInitialSnapshot:undefined
         });
         if(!current())return {ok:false,skipped:true};
         if(!reply.ok||!/^[a-f0-9]{64}$/.test(version||''))throw Error('OPSMAP_STARTUP_VERSION');
         if(reply.notModified){
           if(!known||version!==known)throw Error('OPSMAP_STARTUP_VERSION');
-          if(dateWasReady)return {ok:true,changed:false};
+          if(dateWasReady){
+            window.MapDataSync?.setRefreshFailed?.(retained,failedPublication);
+            return {ok:true,changed:false};
+          }
         }else{
           const {snapshot,registry,fixed,operating}=reply.data||{};
           const scope=reply.meta?.scope;
@@ -846,6 +856,7 @@
             ?{scope,dispatchVersion:report?.version,version:registry.version,generation:snapshot.meta.sourceGeneration,codes:new Set(registry.rows.map(row=>row.customerCode))}:null;
           if(report){
             recentOperationsReport=report;
+            if(!retained)recentOperationsReadFailed=false;
             recentOperationsState='ready';
             recentOperationsNextRead=Date.now()+60000;
           }else if(primaryStartup&&!recentOperationsReport)refreshRecentOperations();
@@ -878,6 +889,7 @@
         dateReady=true;initialNameIndex=null;
         setPeriodViewState(allStores.length?'ready':'empty');
         window.MapDataSync?.setChecking?.(false);
+        window.MapDataSync?.setRefreshFailed?.(retained,failedPublication);
         performance.mark('opsmap-verified-startup');
         window.dispatchEvent(new Event('map-fixed-master-ready'));
         window.dispatchEvent(new CustomEvent('map-customer-registry-updated',{detail:{
@@ -891,6 +903,7 @@
         return {ok:true,changed:!reply.notModified};
       }catch(error){
         if(!current()||isSilentRequestError(error))return {ok:false,skipped:true};
+        if(dateWasReady&&![401,403].includes(error.status))window.MapDataSync?.setRefreshFailed?.(true);
         if(!dateWasReady){
           if(primaryStartup){
             setPeriodViewState('not-ready');

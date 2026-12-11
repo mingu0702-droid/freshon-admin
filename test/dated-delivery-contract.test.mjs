@@ -196,3 +196,26 @@ test('the opt-in status-record read retries only transient failures and excludes
   assert.deepEqual(archivedDatedDispatch(day,{center:'osan',vehicle:'105'}).chronology,[deliveryTaskId(1)]);
   assert.equal(JSON.stringify(day).includes('gpsPosition'),false);
 });
+
+test('staff history exposes an internal roster revision only when the dispatch scope is versioned and current',async()=>{
+  let now=Date.parse(at('17:00')),fail=false;
+  const read=createStageDatedDeliveryReader({env,now:()=>now,fetchImpl:async()=>{
+    if(fail)throw Error('fixture read failure');
+    return page([task(1000,'101')]);
+  }});
+  const query={customerCode:'S1000',startDate:date,endDate:date};
+  const scope={date,center:'osan',version:'a'.repeat(64)};
+  const first=await read.readStaffHistory({...query,scope});
+  assert.match(first.version,/^[a-f0-9]{64}$/);
+  assert.equal((await read.readStaffHistory({...query,scope})).version,first.version);
+  const changedScope=await read.readStaffHistory({...query,scope:{...scope,version:'b'.repeat(64)}});
+  assert.notEqual(changedScope.version,first.version);
+  assert.deepEqual(changedScope.data,first.data);
+  assert.equal((await read.readStaffHistory({...query,scope:{date,center:'osan'}})).version,null);
+  now+=61_000;
+  await read.readContract(date,'osan',null);
+  assert.notEqual((await read.readStaffHistory({...query,scope})).version,first.version);
+  now+=61_000;fail=true;
+  await read.readContract(date,'osan',null);
+  assert.equal((await read.readStaffHistory({...query,scope})).version,null);
+});

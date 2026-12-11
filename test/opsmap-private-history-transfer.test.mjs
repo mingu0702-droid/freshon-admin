@@ -14,11 +14,13 @@ test('staff history revalidation is exact, compressed, and still requires a curr
   app.disable('etag');
   app.use(compression());
   const sessions=new Set(['fixture-employee-a','fixture-employee-b']);
+  let credentialVersion='credential-1', ledgerVersion='history-1';
   const requireStaff=(req,res,next)=>{
     res.set('Cache-Control','private, no-store');
     const key=req.get('Cookie');
     if (!sessions.has(key)) return res.status(401).json({error:'STAFF_LOGIN_REQUIRED'});
     res.locals.staffSession={key};
+    res.locals.staffCredentialVersion=credentialVersion;
     return next();
   };
   mountMapStaffEntryGate(app,requireStaff);
@@ -34,17 +36,18 @@ test('staff history revalidation is exact, compressed, and still requires a curr
   app.get('/api/map-phase2b/private/driver-history', (req,res)=>{
     reads++;
     if (revokeAfterRead) sessions.delete(req.get('Cookie'));
-    sendStaffHistoryTransfer(req,res,payload,[req.query.customerCode,req.query.startDate,req.query.endDate]);
+    res.locals.sendVerifiedHistory(()=>sendStaffHistoryTransfer(req,res,payload,
+      [req.query.customerCode,req.query.startDate,req.query.endDate],ledgerVersion));
   });
   const server=app.listen(0,'127.0.0.1');
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   await new Promise(resolve=>server.once('listening',resolve));
 
-  const url=code=>'http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/driver-history?customerCode='+code+'&startDate=2026-01-01&endDate=2026-03-31';
-  const request=({key='fixture-employee-a',version,code='C1000'}={})=>new Promise((resolve,reject)=>{
+  const url=(code,endDate)=>'http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/driver-history?customerCode='+code+'&startDate=2026-01-01&endDate='+endDate;
+  const request=({key='fixture-employee-a',version,code='C1000',endDate='2026-03-31'}={})=>new Promise((resolve,reject)=>{
     const headers={'Accept-Encoding':'gzip',Cookie:key};
     if (version) headers['X-Opsmap-Known-History']=version;
-    http.get(url(code),{headers},response=>{
+    http.get(url(code,endDate),{headers},response=>{
       const chunks=[];
       response.on('data',chunk=>chunks.push(chunk));
       response.on('error',reject);
@@ -67,11 +70,24 @@ test('staff history revalidation is exact, compressed, and still requires a curr
   assert.equal(reads,2);
   t.diagnostic(JSON.stringify({syntheticHistoryRows:data.length,gzipFullBodyBytes:first.body.length,sameRepeatBodyBytes:repeat.body.length}));
 
-  for (const input of [{key:'fixture-employee-b'},{code:'C1001'}]) {
+  for (const input of [{key:'fixture-employee-b'},{code:'C1001'},{endDate:'2026-03-30'}]) {
     const unrelated=await request({...input,version});
     assert.notEqual(unrelated.headers['x-opsmap-history-version'],version);
     assert.equal(unrelated.headers['content-encoding'],'gzip');
   }
+  ledgerVersion='history-2';
+  const newerLedger=await request({version});
+  assert.notEqual(newerLedger.headers['x-opsmap-history-version'],version);
+  assert.equal(newerLedger.headers['content-encoding'],'gzip');
+  credentialVersion='credential-2';
+  const changedPermission=await request({version:newerLedger.headers['x-opsmap-history-version']});
+  assert.notEqual(changedPermission.headers['x-opsmap-history-version'],newerLedger.headers['x-opsmap-history-version']);
+  assert.equal(changedPermission.headers['content-encoding'],'gzip');
+  ledgerVersion=null;
+  const unversioned=await request({version});
+  assert.equal(unversioned.headers['x-opsmap-history-version'],undefined);
+  assert.equal(unversioned.headers['content-encoding'],'gzip');
+  ledgerVersion='history-2';
   payload={...payload,meta:{complete:true,revision:'updated'}};
   const current=await request({version});
   assert.notEqual(current.headers['x-opsmap-history-version'],version);
@@ -86,6 +102,7 @@ test('staff history revalidation is exact, compressed, and still requires a curr
   revokeAfterRead=true;
   const revoked=await request({version:current.headers['x-opsmap-history-version']});
   assert.equal(revoked.status,401);
+  assert.equal(revoked.headers['x-opsmap-history-version'],undefined);
   assert.deepEqual(JSON.parse(revoked.body),{error:'STAFF_LOGIN_REQUIRED'});
   const denied=await request({version});
   assert.equal(denied.status,401);

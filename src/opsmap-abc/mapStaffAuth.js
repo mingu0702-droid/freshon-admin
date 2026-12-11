@@ -159,6 +159,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     if (!session) return res.status(401).json({ error: 'STAFF_LOGIN_REQUIRED' });
     res.locals.sensitiveAuthenticated = true;
     res.locals.staffSession = session;
+    res.locals.staffCredentialVersion = fingerprint;
     res.set('X-Staff-Expires-At', String(session.expiresAt));
     res.set('X-Staff-Idle-Expires-At', String(session.idleExpiresAt));
     next();

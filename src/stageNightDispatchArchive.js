@@ -357,7 +357,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   };
   // Select which dated Delivery roster to read. The FreshOn archive never supplies
   // the history rows, driver identity, or a proof of Delivery completeness.
-  read.latestCustomerScope=async({customerCode,startDate,endDate})=>{
+  read.latestCustomerScope=async({customerCode,startDate,endDate,includeVersion=false})=>{
     const window=await read();
     const latest=window.rows.find(([code])=>code===customerCode)?.[1];
     if(!latest||latest<startDate)return null;
@@ -366,7 +366,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     for(let at=Date.parse(end);at>=Date.parse(start);at-=dayMs){
       const date=new Date(at).toISOString().slice(0,10);
       const centers=[...scopes.get(date)??[]].filter(([,source])=>source.codes.includes(customerCode));
-      if(centers.length===1)return {date,center:centers[0][0]};
+      if(centers.length===1)return {date,center:centers[0][0],...(includeVersion&&{version:window.version})};
       if(centers.length>1)return null;
     }
     return null;
