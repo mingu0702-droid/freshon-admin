@@ -173,6 +173,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     return;
   }
   let child, starting=false, jobTimer, jobFlight, jobWake=false, dailyQueueRevision=0, acceptingOfficial=0;
+  let queueReadFailures=0;
   const writerConfigured=env.OPSMAP_STAGE_SYNC_WRITE_TOKEN ||
     env.OPSMAP_STAGE_SYNC_USE_SNAPSHOT_WRITER==='1'&&env.OPSMAP_SNAPSHOT_STORE_TOKEN;
   const durable=!independent&&fixedJob&&env.OPSMAP_STAGE_SYNC_DURABLE_DISABLED!=='1'&&
@@ -203,6 +204,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
       allowPublicationRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_20261211_PUBLICATION_RECOVERY_APPROVED==='1'&&
         env.OPSMAP_GITHUB_WRITE_COORDINATION_REF==='stage/opsmap-write-coordination',
       allowDeliveryCheckpointRecovery:splitRecent.includes('recent-delivery'),recoverInterruptedJobs:Boolean(requiredDailyJobs),
+      requireCoherentPublication:Boolean(requiredDailyJobs),
       async execute({receipt,kind,signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery}) {
         const scope=kind==='fixed'?await readFixedScope():null;
         const registryScope=kind==='national'&&scopedRegistry?await readNationalScope():null;
@@ -226,16 +228,19 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
           if(revision===dailyQueueRevision)observeDailyQueue?.(state);
         }});
         if(!nightWms||!wmsPublish||!daily.done)return daily;
-        return jobs.drain(undefined,{night:true});
+        const night=await jobs.drain(undefined,{night:true});
+        return daily.publicationBlocked?{...night,publicationBlocked:true}:night;
       })();
       try{
         const result=await jobFlight;
+        queueReadFailures=0;
         if(!result.done)scheduleJobs(Math.max(250,result.nextAt-now()));
-        else if(!jobWake&&!acceptingOfficial)coordinateRecovery?.request();
+        else if(!jobWake&&!acceptingOfficial&&!result.publicationBlocked)coordinateRecovery?.request();
       }catch(error){
         const code=/^(?:OPSMAP_JOBS|FIXED_STORE)_[A-Z_]{1,60}$/.test(error?.code||'')?error.code:null;
-        log(JSON.stringify({component:'opsmap-stage-jobs',state:'CHECKPOINT_UNAVAILABLE',code}));
-        scheduleJobs(60_000);
+        const retry=!requiredDailyJobs||(code!=='OPSMAP_JOBS_INTEGRITY'&&error?.fixedDiagnostic?.retryable!==false&&++queueReadFailures<=3);
+        log(JSON.stringify({component:'opsmap-stage-jobs',state:retry?'CHECKPOINT_UNAVAILABLE':'CHECKPOINT_RECOVERY_STOPPED',code}));
+        if(retry)scheduleJobs(code==='FIXED_STORE_CONFLICT'?1000:60_000);
       }finally{
         jobFlight=null;
         if(jobWake){jobWake=false;scheduleJobs(0);}
@@ -251,6 +256,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     try {runId=await jobs.accept(receipt,['wms-night'],{night:true});}
     catch{return res.status(503).json({error:'WMS_NIGHT_QUEUE_UNCONFIRMED'});}
     finally{acceptingOfficial--;}
+    queueReadFailures=0;
     if(jobFlight)jobWake=true;
     else scheduleJobs(0);
     return res.status(202).json({state:'WMS_NIGHT_ACCEPTED',runId});
@@ -289,6 +295,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
         dailyQueueRevision++;
         observeDailyQueue({expiresAt:accepted.expiresAt,pending:true});
       }
+      queueReadFailures=0;
       if(jobFlight)jobWake=true;
       else scheduleJobs(0);
       return res.status(202).json({state:'ACCEPTED',runId:receipt.runId,

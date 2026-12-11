@@ -530,3 +530,60 @@ test('December 11 storage recovery preserves the original receipt and only resum
   assert.deepEqual(inspect().jobs.map(j=>[j.kind,j.state,j.attempts]),
     [['recent','PUBLISHED',1],['fixed','PUBLISHED',2],['national','PUBLISHED',3],['postal','PUBLISHED',1],['wms','PUBLISHED',1]]);
 });
+
+test('a lost fixed worker resumes before its dependents without repeating successful jobs',async()=>{
+  let clock=start;
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  const calls=[];
+  const newManager=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>clock,
+    measure:async()=>memory(260),log(){},recoverInterruptedJobs:true,requireCoherentPublication:true,
+    async execute({kind,workerRecovery}){
+      calls.push([kind,workerRecovery]);
+      if(kind==='fixed'&&!workerRecovery)return {state:'FAILED',error:'OPSMAP_JOBS_WORKER_LOST'};
+      return {state:'PUBLISHED'};
+    }});
+  const manager=newManager();
+  await manager.accept(receipt,['fixed','national','wms','postal']);
+  await manager.drain();
+  await manager.drain();
+  assert.equal((await manager.drain()).nextAt,start+60_000);
+  clock+=60_000;
+  const restarted=newManager();
+  for(let step=0;step<3;step++)await restarted.drain();
+  assert.deepEqual(await restarted.drain(),{done:true});
+  assert.deepEqual(calls,[['fixed',false],['wms',false],['fixed',true],['national',false],['postal',false]]);
+  assert.deepEqual(inspect().jobs.map(job=>job.attempts),[2,1,1,1]);
+});
+
+test('a terminal fixed-scope failure skips dependents and keeps unrelated work',async()=>{
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  const calls=[];
+  const scheduler=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>start,
+    measure:async()=>memory(260),log(){},requireCoherentPublication:true,
+    async execute({kind}){
+      calls.push(kind);
+      return kind==='fixed'?{state:'FAILED',error:'FIXED_STORE_INVALID'}:{state:'PUBLISHED'};
+    }});
+  await scheduler.accept(receipt,['fixed','national','wms','postal']);
+  for(let step=0;step<4;step++)await scheduler.drain();
+  assert.deepEqual(await scheduler.drain(),{done:true,publicationBlocked:true});
+  assert.deepEqual(calls,['fixed','wms']);
+  assert.deepEqual(inspect().jobs.map(job=>[job.state,job.error]),[
+    ['FAILED','FIXED_STORE_INVALID'],['SKIPPED','NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE'],
+    ['PUBLISHED',null],['SKIPPED','POSTAL_REGISTRY_DEPENDENCY_UNAVAILABLE']
+  ]);
+});
+test('fixed field repair can still run before its held national and postal dependents',async()=>{
+  const {store}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json'),calls=[];
+  const scheduler=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>start,
+    measure:async()=>memory(260),log(){},recoverInterruptedJobs:true,requireCoherentPublication:true,
+    async execute({kind,workerRecovery}){
+      calls.push(kind);
+      return kind==='fixed'&&!workerRecovery?
+        {state:'FAILED',error:'FIXED_MASTER_EXCEL_FIELD'}:{state:'VERIFIED_NOOP'};
+    }});
+  await scheduler.accept(receipt,['fixed','national','wms','postal']);
+  for(let step=0;step<5;step++)await scheduler.drain();
+  assert.deepEqual(await scheduler.drain(),{done:true});
+  assert.deepEqual(calls,['fixed','wms','fixed','national','postal']);
+});

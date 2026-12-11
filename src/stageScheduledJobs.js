@@ -22,6 +22,8 @@ const registryStorageIncidentDate='2026-12-10';
 export const publicationStorageIncidentDate='2026-12-11';
 const fixedStorageFailure='FIXED_STORE_INVALID';
 const fixedStorageDependency='NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE';
+const postalStorageDependency='POSTAL_REGISTRY_DEPENDENCY_UNAVAILABLE';
+const verifiedPublication=new Set(['PUBLISHED','VERIFIED_NOOP','ALREADY_VERIFIED']);
 const publicationRecoveryWindow=(date,at)=>date===publicationStorageIncidentDate&&
   at>=Date.parse(date+'T06:00:00+09:00')&&at<Date.parse(date+'T20:00:00+09:00');
 export const isPublicationCheckpointRetry=(date,at,reason)=>publicationRecoveryWindow(date,at)&&
@@ -136,7 +138,7 @@ export async function stageSyncMemoryEvents() {
 }
 
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
-  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false}={}) {
+  log=console.log,intervalMs=heartbeatMs,namespace='jobs',readNationalCompletion,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false,requireCoherentPublication=false}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
@@ -282,6 +284,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       record.jobs.every(job=>finished.has(job.state))?national:null;
     const fixed=record.jobs.find(job=>job.kind==='fixed');
     const canRecoverPublication=allowPublicationRecovery&&!night&&namespace==='primary-jobs'&&publicationRecoveryWindow(date,now());
+    const coherent=requireCoherentPublication&&!night&&!canRecoverPublication;
+    const publicationBlocked=()=>coherent&&[fixed,national].some(job=>job&&!verifiedPublication.has(job.state));
+    const done=()=>({done:true,...(publicationBlocked()&&{publicationBlocked:true})});
     const needsNationalRecovery=national?.state==='FAILED'&&national.attempts===1&&national.error===fixedStorageDependency;
     let publicationRecovery;
     if(canRecoverPublication&&record.jobs.every(job=>finished.has(job.state))){
@@ -301,7 +306,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         await write(record,sha,night);
         output(record.receipt.runId,'wms-night','SKIPPED',{error:'WMS_NIGHT_WINDOW_MISSED'});
       }
-      return {done:true};
+      return done();
     }
     if(night){
       const starts=stageWmsNightWindow(record.receipt).dueAt;
@@ -322,7 +327,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const recovery=incidentComplete&&national?.state==='FAILED'&&national.attempts===1&&
       national.error==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'?national:null;
     const fixedFieldRecovery=!night&&namespace==='primary-jobs'&&recoverInterruptedJobs&&
-      record.jobs.every(job=>finished.has(job.state))&&record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
+      record.jobs.every(job=>finished.has(job.state)||coherent&&job.state==='PENDING'&&['national','postal'].includes(job.kind))&&
+      record.jobs.find(job=>job.kind==='fixed'&&job.state==='FAILED'&&
         (job.attempts===1&&job.error==='FIXED_MASTER_EXCEL_FIELD'||
          date===fixedCustomerIncidentDate&&job.attempts===2&&job.error==='FIXED_MASTER_EXCEL_HTTP'));
     // The follow-up needs its own verified publish, not just a readback of the morning receipt.
@@ -333,10 +339,34 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         ?national:null;
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
-    // Postal publication binds to the exact registration version produced by national.
-    const readyPlan=pending.some(job=>job.kind==='national')?pending.filter(job=>job.kind!=='postal'):pending;
+    function dependency(job) {
+      if(job.kind==='national'&&coherent&&fixed)return [fixed,fixedStorageDependency];
+      if(job.kind==='postal'&&national)return [national,postalStorageDependency];
+      return [];
+    }
+    const readyPlan=pending.filter(job=>{
+      const [upstream]=dependency(job);
+      return !upstream||(coherent?verifiedPublication.has(upstream.state):upstream.state!=='PENDING');
+    });
     const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup))||checkpointRecovery||storageRecovery||publicationRecovery;
-    if(!next)return readyPlan.length?{nextAt:Math.min(...readyPlan.map(job=>job.retryAt))}:{done:true};
+    if(!next){
+      if(readyPlan.length)return {nextAt:Math.min(...readyPlan.map(job=>job.retryAt??now()))};
+      // Only finalize dependents after eligible upstream recovery and independent jobs have run.
+      const blocked=new Map();
+      for(const job of pending){
+        const [upstream,reason]=dependency(job);
+        if(coherent&&upstream&&finished.has(upstream.state)&&!verifiedPublication.has(upstream.state))
+          blocked.set(job,reason);
+      }
+      // The plan is signed, but need not be ordered by dependency.
+      if(blocked.size){
+        for(const [job,reason] of blocked)Object.assign(job,{state:'SKIPPED',error:reason,finishedAt:now(),retryAt:null});
+        await write(record,sha,night);
+        for(const [job,reason] of blocked)output(record.receipt.runId,job.kind,'SKIPPED',{error:reason});
+        return {nextAt:now()};
+      }
+      return done();
+    }
     const memory=await measure();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
@@ -373,7 +403,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     if(date!==kstDay(now()))return {done:true};
     let reservation,expiresAt;
     try {reservation=await reserve(date,night,value=>{expiresAt=value;});}
-    catch(problem) {if(problem.code==='FIXED_STORE_CONFLICT')return {nextAt:now()+1000};throw problem;}
+    catch(problem) {if(problem.code==='FIXED_STORE_CONFLICT'&&!requireCoherentPublication)return {nextAt:now()+1000};throw problem;}
     if(expiresAt)observeQueue?.({expiresAt,pending:!reservation.done});
     if(!reservation.lease)return reservation;
     const {receipt,lease,memory,nationalRetry,postalRebind,checkpointOnly,workerRecovery}=reservation;
@@ -476,7 +506,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     try{
       await mutate(record=>{
         const job=record.jobs.find(value=>value.kind===lease.kind);
-        const retryAt=checkpointOnly?null:nextAttempt(job,failure,record.expiresAt);
+        const retryAt=!checkpointOnly&&['FAILED','INTERRUPTED'].includes(state)?
+          nextAttempt(job,failure,record.expiresAt):null;
         completion={state:retryAt?'PENDING':state,error:failure,finishedAt:now(),memory:memorySummary,retryAt};
         Object.assign(job,completion);
         record.lease=null;
