@@ -287,16 +287,23 @@
       }
       return addressBox;
     }
-    function verifiedBuilding(row) {
-      if(row.coordinateStatus!=='MISSING'||!matchesRegistryAddress(row))return null;
-      const locator=parsed(row.address);
+    function officialBuilding(locator) {
       if(!['road','lot'].includes(locator?.part.kind))return null;
       const point=data.points[locator.key];
       if(!Array.isArray(point)||point.length!==2||!point.every(Number.isFinite)||point[0]<33||point[0]>39.5||point[1]<124||point[1]>132)return null;
-      return {...row,lat:point[0],lng:point[1],coordinateSource:'OFFICIAL_PUBLIC_BUILDING',coordinateEvidence:'BUILDING_LOCATION',
-        coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'};
+      return {lat:point[0],lng:point[1],coordinateSource:'OFFICIAL_PUBLIC_BUILDING',coordinateEvidence:'BUILDING_LOCATION'};
     }
-    return {forStore,verifiedBuilding};
+    function verifiedQueryBuilding(address) {
+      const locator=parsed(address);
+      const point=locator&&data.addressPostcodes?.[locator.key]&&officialBuilding(locator);
+      return point?{address,...point}:null;
+    }
+    function verifiedBuilding(row) {
+      if(row.coordinateStatus!=='MISSING'||!matchesRegistryAddress(row))return null;
+      const point=officialBuilding(parsed(row.address));
+      return point?{...row,...point,coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'}:null;
+    }
+    return {forStore,verifiedBuilding,verifiedQueryBuilding};
   }
   function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0,
       missingStores, center, recovered}, radiusKm=0.5) {

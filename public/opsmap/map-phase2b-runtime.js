@@ -5761,6 +5761,20 @@
       return saved;
     }catch(error){return {error:error.code||error.message,httpStatus:error.status};}
   }
+  function preferVerifiedDecisionBuilding(row,evidence) {
+    if(!newAreaLocality||row.inputAmbiguous||evidence?.error||
+        !(NewAreaRequests.canSupplementDecisionAddress(evidence)||evidence?.status==='ADDRESS_AMBIGUOUS'))return evidence;
+    const queries=[...new Set([row.address,evidence?.officialRoad,evidence?.officialLot]
+      .filter(Boolean).flatMap(text=>NewAreaRequests.decisionAddressQueries(text,Phase2bUi.addressVariants)))];
+    const points=new Map();
+    for(const query of queries){
+      const point=newAreaLocality.verifiedQueryBuilding(query);
+      if(point)points.set(point.lat+','+point.lng,point);
+    }
+    if(points.size!==1)return evidence;
+    return {...evidence,status:'OFFICIAL',state:'OFFICIAL_VERIFIED',point:points.values().next().value};
+  }
+
   async function judgeStoredBatchAreaRow(row,evidence,batch){
     const address=NewAreaRequests.decisionAddressInput(row.address);
     const addressQueries=[...new Set([address,evidence?.officialRoad,evidence?.officialLot]
@@ -6880,6 +6894,7 @@
           if(inputIsCurrent()&&!current()){restart=true;return;}
         }
         if(!current())return;
+        for(const [index,rowIndex] of requested.entries())results[index]=preferVerifiedDecisionBuilding(rows[rowIndex],results[index]);
         if(logistics&&customerRegistry?.operatingOnly?.()){
           const aliases=requested.flatMap((index,i)=>{
             const result=results[i];

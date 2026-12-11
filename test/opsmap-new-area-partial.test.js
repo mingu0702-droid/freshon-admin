@@ -95,6 +95,19 @@ test('decision address variants retain the input and permit independent checks o
   }
 });
 
+test('public building points for a requested address require an exact postal identity',()=>{
+  const address='경기도 수원시 영통구 합성로 124';
+  const key='경기도수원시영통구합성로124';
+  const base={schema:'opsmap-area-locality-v1',counties:{},legal:{},postcodes:{},
+    points:{[key]:[37.25,127.02]}};
+  assert.equal(MapPeriodUi.prepareAreaLocalityEvidence(base).verifiedQueryBuilding(address),null);
+  const evidence=MapPeriodUi.prepareAreaLocalityEvidence({...base,addressPostcodes:{[key]:'16499'}});
+  const point=evidence.verifiedQueryBuilding(address);
+  assert.equal(point.lat,37.25);
+  assert.equal(point.coordinateSource,'OFFICIAL_PUBLIC_BUILDING');
+  assert.equal(evidence.verifiedQueryBuilding(address.replace('124','125')),null);
+});
+
 test('logistics reuses terminal coordinate checks for the same evidence and separates lookup and address failures',async()=>{
   const f=fixture();
   const hash='a'.repeat(64);
