@@ -5916,7 +5916,7 @@
         }
         record(performance.now()-start,result?.requests??0);
         chunk.forEach((plan,index)=>deliver(plan,stopped??result.rows[index]));
-        if(result?.rows)stopped??=result.rows.find(row=>row?.error&&(
+        if(!stopped)stopped=result.rows.find(row=>row?.error&&(
           [401,403,429].includes(row.status)||[401,403,429].includes(row.providerHttp)||
           NewAreaRequests.stopsExternal({code:row.error})||row.error==='GEOCODE_RETRY_COOLDOWN'))??null;
       }

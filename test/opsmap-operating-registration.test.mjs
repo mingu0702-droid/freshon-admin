@@ -244,3 +244,19 @@ test('logistics stops later protected chunks and fallback after a quota rejectio
   assert.equal(requests,1);
   assert(results.every(result=>result.reason?.code==='GEOCODE_DAILY_LIMIT'));
 });
+
+test('malformed protected address responses fail every pending plan with a safe error',async()=>{
+  let requests=0;
+  const context={performance,TextEncoder,window:{KAKAO_MAP_CONFIG:{allowExternalPlaceLookup:true}},unifiedAddressQuery:()=>true,
+    fetchJson:async()=>{requests++;return {ok:true,requests:0,rows:{invalid:true}};}};
+  runInNewContext(mapRuntimeFunctions(['areaProviderPlan','areaAddressChunks','areaAddressTransport',
+    'areaProviderResult','preloadLogisticsAddresses']),context);
+  const inputs=Array.from({length:13},(_,index)=>{
+    const address='서울 종로구 합성로 '+index;
+    return {address,queries:[address]};
+  });
+  const lookup=context.preloadLogisticsAddresses(inputs,new AbortController().signal,1,()=>{},()=>true);
+  const settled=await Promise.allSettled(inputs.map(({address,queries})=>lookup(address,queries)));
+  assert.equal(requests,1);
+  assert(settled.every(item=>item.reason?.code==='GEOCODER_FAILED'));
+});
