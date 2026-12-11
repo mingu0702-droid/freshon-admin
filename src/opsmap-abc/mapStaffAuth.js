@@ -137,7 +137,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     if(sessionStore){
       const parallelValidation=(req.method==='POST'&&['/api/map-phase2b/private/stage-address-evidence',
         '/api/map-phase2b/private/address-lookup','/api/map-phase2b/private/customer-search/targeted'].includes(req.path))||
-        (req.method==='GET'&&/^\/api\/map-phase2b\/private\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search)$/.test(req.path));
+        (req.method==='GET'&&/^\/api\/map-phase2b\/private\/shadow-coverage\/postal\/(?:view|geometry|bootstrap|point|search|dispatch-density)$/.test(req.path));
       const saved=await sessionStore.get(key,revision,{parallelValidation,parallelContents,onTiming});
       if(revoked.has(key)||configuration().secret!==config.secret||fingerprint!==revision)return null;
       if(saved)sessions.set(key,saved);else sessions.delete(key);

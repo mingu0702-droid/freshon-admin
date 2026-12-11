@@ -2244,6 +2244,10 @@
 
   function clearSelection({preserveSearch=false,fast=false}={}) {
     const hadRecentSearchPoint = usesRecentOperations() && Boolean(recentOperationsSearchCode);
+    const hadSharedStorePin=state.mode==='BASE_60D'&&state.selected?.customerCode&&state.overlays.some(overlay=>{
+      const row=mapMarkerRows.get(overlay.getContent?.());
+      return row?.customerCode===state.selected.customerCode&&row.clusterRows?.length>1;
+    });
     recentOperationsSearchCode = '';
     clearSearchSelectedOverlay();
     addressFocusRequest=null;
@@ -2269,7 +2273,7 @@
     $("#detail").textContent = "검색하거나 핀을 선택하면 점포정보가 표시됩니다.";
     if (state.mode === "BASE_60D"&&!fast) renderPeriodStoreList();
     if (temporarySelection && state.mode === "BASE_60D") { state.fitRequested = false; renderStops(state.currentRows); }
-    else if (hadRecentSearchPoint) { state.fitRequested = false; renderStops(state.currentRows, { viewportOnly:true }); }
+    else if (hadRecentSearchPoint||hadSharedStorePin) { state.fitRequested = false; renderStops(state.currentRows, { viewportOnly:true }); }
   }
 
   function closeMapDetail(){
@@ -2409,6 +2413,19 @@
     return markerPinKey(row)===markerPinKey(state.selected);
   }
 
+  function showSelectedStoreAtSharedLocation(pins){
+    const selected=state.selected;
+    if(!selected?.customerCode)return;
+    const index=pins.findIndex(row=>row.clusterKind==='location'&&row.lat===selected.lat&&row.lng===selected.lng&&
+      row.memberCodes?.includes(selected.customerCode));
+    if(index<0)return;
+    // Give the single visible pin the selected member's identity and route,
+    // while keeping the group's store picker available at the same coordinate.
+    const {clusterRows}=pins[index];
+    const member=clusterRows.find(row=>row.customerCode===selected.customerCode);
+    if(member)pins[index]={...member,clusterRows};
+  }
+
   function markerIsSelected(row){
     if(state.selected)return markerShowsDetail(row);
     return Boolean(activeMapPinKey&&(markerPinKey(row)===activeMapPinKey||
@@ -2457,6 +2474,9 @@
       if(preserveCamera)mapCamera?.releaseFocus();
       const pinOffset=preserveCamera?null:mapCamera?.capturePinOffset?.(markerPosition(hit),target.querySelector('.franchisePinDot,.pin')||target)||{x:0,y:0};
       if(markerShowsDetail(hit)){
+        if(state.mode==='BASE_60D'&&hit.clusterRows?.length>1&&!clusterPanel){
+          showStoreChoices(hit.clusterRows,'같은 위치 매장',hitKey,pinOffset);return;
+        }
         clearSelection();
         if(pinOffset)focusMapPoint(hit,{pinOffset});
         return;
@@ -2912,6 +2932,7 @@
       pins=franchise.pins?detailedMarkerRows(mapViewport,null,assignmentMode,activeIndex,false,franchise.codes):[];
     }else if(detailedStores){
       pins=detailedMarkerRows(mapViewport,selectedExtra,assignmentMode,activeIndex,Boolean(areaIndex));
+      if(base&&selectedCode)showSelectedStoreAtSharedLocation(pins);
     }else if(vehicleOverview){
       const overview=activeIndex.overview ||= representativeRows(valid);
       readyOverview=overview.representatives.length>0;

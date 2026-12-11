@@ -103,26 +103,34 @@ export function projectConfirmedPostalDensity(window, assignments, { days, cente
     observedDates.add(date);
     observedScopeDays++;
     for(const code of codes) {
-      const member=assignments.get(code);
-      if(member?.center!==centerKey) {unlocated++;continue;}
-      let area=areas.get(member.area);
-      if(!area) {
-        const areaKm2=areaSize(member.area);
-        if(!Number.isFinite(areaKm2)||areaKm2<=0) {unlocated++;continue;}
-        area={areaKm2,dispatchCount:0,density:0,members:new Map(),lastDispatchDay:null};
-        areas.set(member.area,area);
+      // Only reuse a verified match within this one projection. A historical
+      // dispatch at a different center must still count as unlocated.
+      let match=active.get(code);
+      if(!match) {
+        const member=assignments.get(code);
+        if(member?.center!==centerKey) {unlocated++;continue;}
+        let area=areas.get(member.area);
+        if(!area) {
+          const areaKm2=areaSize(member.area);
+          if(!Number.isFinite(areaKm2)||areaKm2<=0) {unlocated++;continue;}
+          area={areaKm2,dispatchCount:0,density:0,members:new Map(),lastDispatchDay:null};
+          areas.set(member.area,area);
+        }
+        const stats={lastDispatchDay:date,dispatchCount:0};
+        area.members.set(code,stats);
+        match={centerKey,area,stats};
+        active.set(code,match);
       }
+      if(match.centerKey!==centerKey){unlocated++;continue;}
+      const {area,stats}=match;
       area.dispatchCount++;
       located++;
-      const memberStats=area.members.get(code);
-      if(memberStats){
-        memberStats.dispatchCount++;
-        if(date>memberStats.lastDispatchDay)memberStats.lastDispatchDay=date;
-      }else area.members.set(code,{lastDispatchDay:date,dispatchCount:1});
-      if(date>(active.get(code)||''))active.set(code,date);
+      stats.dispatchCount++;
+      if(date>stats.lastDispatchDay)stats.lastDispatchDay=date;
       if(date>(area.lastDispatchDay||''))area.lastDispatchDay=date;
     }
   }
+  for(const [code,match] of active)active.set(code,match.stats.lastDispatchDay);
   const densities=[];
   for(const area of areas.values()) {
     area.density=area.dispatchCount/area.areaKm2;

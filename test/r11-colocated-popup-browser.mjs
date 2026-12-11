@@ -18,7 +18,8 @@ const policy=fs.readFileSync(path.join(root,'map-view-policy.js'),'utf8');
 const out=fs.mkdtempSync(path.join(os.tmpdir(),'opsmap-r11-camera-'));
 const fixture=`
 const $=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
-const baseVehicleStatus='READY',periodBasis='vehicle';
+const baseVehicleStatus='READY',periodBasis='vehicle',showNetworkPlus=false;
+const isNetworkPlus=()=>false;
 const clearTemporaryRadius=()=>{},cancelViewportRender=()=>{},detachedMarkers=new Map(),usesRecentOperations=()=>false,usesNightDispatchOperating=()=>false,scheduleTemporaryRemoveButtons=()=>{};
 let recentOperationsSearchCode='',searchNeighborhood=null,lastMarkerViewport=null,areaViewportIndex=null;
 let clusterPanel=null,drilledBaseVehicle='',activeMapPinKey='',markerEntries=new Map(),indexedRows=null,pointIndex=null;
@@ -33,14 +34,24 @@ const vehicleChecks=()=>$$('#vehicleList input');
 function setSelectedVehicles(values,options){window.filterWrites.push({values,options});vehicleChecks().forEach(item=>item.checked=values.includes(item.value));}
 function refreshVehicleUi(run){window.filterRefresh.push(run);$('#mobileBaseVehicle').value=vehicleChecks().find(item=>item.checked)?.value||'';}
 function loadBaseMap(){window.loads++;}
-function renderStops(){}
+function renderStops(){
+ if(!window.detailedLocations)return;
+ state.overlays.forEach(overlay=>overlay.setMap(null));
+ const pins=MapViewPolicy.exactLocations(state.currentRows);
+ showSelectedStoreAtSharedLocation(pins);
+ state.overlays=pins.map((row,i)=>{
+  const node=markerElement(row,null,'store');node.dataset.fixturePin=i;
+  const overlay=new Overlay(row,node,markerLayer(row,markerIsSelected(row),false));
+  overlay.setMap(state.map);return overlay;
+ });
+}
 function selectStore(row,element,focus){
  closeClusterPanel();
  activeMapPinKey=element?markerPinKey(row):'';
  state.selected=row;window.selection={code:row.customerCode,id:row.deliveryId,focus};
  $('#detail').innerHTML='<button id="detailClose" aria-label="닫기">×</button><div class="detailBody">'+row.customerCode+'</div>';
  $('#detailClose').onclick=closeMapDetail;$('#detailSection').classList.add('open');
- refreshMapPinSelection();
+ refreshMapPinSelection();renderStops();
 }
 function selectVehicleStatus(){window.markerAction='dated';}function showNearbyReference(){window.markerAction='virtual';}
 function focusMapPoint(row,{pinOffset}={}){window.lastPinFocus={key:markerPinKey(row),body:Boolean(pinOffset)};}
@@ -76,12 +87,14 @@ const mapCamera=MapViewPolicy.createCamera({map:state.map,element:$('#map')});
 ${cluster}${clear}${position}${marker}${update}
 window.harness={
  seed(rows,kind,config={}){
+  window.detailedLocations=false;
   clearSelection();clearMap();window.selection=null;window.markerAction=null;window.lastPinFocus=null;
   window.filterWrites=[];window.filterRefresh=[];window.loads=0;drilledBaseVehicle='';
   state.mode=config.dated?'DATE_ROUTE':'BASE_60D';state.virtual=config.temporary?{searchTemporary:true}:null;
   state.currentRows=rows;state.map.moves=[];state.map.level=config.level??11;
   state.map.setCenter(new Coord(rows[0].lat,rows[0].lng));
   vehicleChecks().forEach(input=>input.checked=input.value===config.filter);
+  if(kind==='detailed'){window.detailedLocations=true;renderStops();return;}
   let pins;
   if(kind==='route'||kind==='nearby'){
    const row={...rows[0],customerCode:'',clusterRows:rows,representative:kind==='route',nearbyVehicle:kind==='nearby',storeCount:rows.length};
@@ -111,6 +124,7 @@ window.harness={
  centerOn(index){const row=state.currentRows[index];state.map.setCenter(new Coord(row.lat,row.lng));},
  userGesture(){mapCamera.userGesture();window.lastPinFocus=null;},
  repaint(){
+  if(window.detailedLocations){state.map.level++;renderStops();return;}
   const rows=state.overlays.map(overlay=>mapMarkerRows.get(overlay.getContent()));
   state.overlays.forEach(overlay=>overlay.setMap(null));
   state.map.level++;
@@ -194,6 +208,27 @@ try{
   await chooser.selectOption('S00001');
   assertCase('manual movement revokes deferred card recentering',(await stats()).lastPinFocus===null);
   await page.screenshot({path:path.join(out,width===390?'mobile.png':'desktop.png')});
+  await seed(rows.slice(0,2),'detailed',{level:5});
+  const selectionPin=page.locator('#map .marker[aria-pressed="true"]');
+  await page.evaluate(()=>harness.selectFromSearch('S00001'));
+  assertCase('search highlights the exact selected store and its route at a shared position',
+   await page.locator('#map .marker').count()===1 &&
+   await selectionPin.count()===1 &&
+   await selectionPin.getAttribute('data-customer-code')==='S00001' &&
+   await selectionPin.getAttribute('data-pin-label')==='122');
+  await click();
+  assertCase('the highlighted store still opens both same-position choices',
+   await chooser.isVisible() && await clusterOptions.count()===2 && await chooser.inputValue()==='S00001');
+  await chooser.selectOption('S00000');
+  assertCase('switching the store moves the sole emphasis to its route',
+   await selectionPin.count()===1 && await selectionPin.getAttribute('data-customer-code')==='S00000' &&
+   await selectionPin.getAttribute('data-pin-label')==='101');
+  await page.evaluate(()=>harness.repaint());
+  assertCase('exact-location zoom redraw retains one selected store pin',
+   await page.locator('#map .marker').count()===1 && await selectionPin.getAttribute('data-customer-code')==='S00000');
+  await page.getByRole('button',{name:'닫기',exact:true}).click();
+  assertCase('closing the card clears the emphasis and restores the same-location group',
+   await selectionPin.count()===0 && await page.locator('#map .marker[data-cluster-kind="location"]').count()===1);
   await seed(rows,'adjacent',{level:5});
   await click(1);
   assertCase('adjacent pin remains reachable under an overlapping group', (await stats()).selection.code==='S00002');

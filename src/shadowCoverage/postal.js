@@ -666,7 +666,8 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         if(confirmedVersion!==window.version){confirmedScopes.clear();confirmedVersion=window.version;}
         const joinAt=performance.now();
         const {areas,tones,active,verifiedNoDelivery,...report}=operationScope(confirmedScopes,key,()=>{
-          const projection=projectConfirmedPostalDensity(window,assignments,{days,center,areaSize:id=>findArea(opened.areas,id)?.areaKm2});
+          const projection=projectConfirmedPostalDensity(window,assignments,{days,center,
+            areaSize:id=>opened.scope.groups.get(id)?.place.areaKm2??findArea(opened.areas,id)?.areaKm2});
           const verifiedNoDelivery=[];
           // A dispatch absence cannot certify that no delivery took place.
           if(opened.release.asOf===projection.period.end&&opened.release.periods[days].start===projection.period.start){
@@ -759,6 +760,19 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
           bounds=expanded;selectedTiles=tiles;badges=extraBadges;
         }
       }
+      // One exact national viewport per verified release and scope. Never
+      // cache the response, current age, permissions, or dispatch metadata.
+      const saved=overview&&scope.nationalTones;
+      let tones;
+      if(saved&&saved.overview===overview&&saved.release===release&&saved.box.every((n,i)=>n===box[i])){
+        tones=saved.tones;
+      }else{
+        tones=[];
+        for(const [id,group] of scope.groups){
+          if((group.status!=='UNKNOWN'||group.registered>0)&&intersects(group.place.box,bounds))tones.push([id,group.status]);
+        }
+        if(overview)scope.nationalTones=tones.length<=10000?{overview,release,box:box.slice(),tones}:null;
+      }
       const data = {
         generation: release.generation, boundary: boundarySha256, assignmentReview:reviewSha256, source: manifest.source, tier,
         ...(bounds!==box?{coveredBox:bounds}:{}),
@@ -771,9 +785,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         densityHighAt: POSTAL_DENSITY_HIGH, completeness: scope.completeness, summary: scope.summary,
         ...(overview ? { overview:overview.proof } : {}),
         tiles: selectedTiles.map(({ id, rawBytes, vertices }) => overview ? [id,rawBytes,vertices] : [id,rawBytes]),
-        tones: [...scope.groups].filter(([, group]) =>
-          (group.status !== 'UNKNOWN' || group.registered > 0) && intersects(group.place.box, bounds))
-          .map(([id, group]) => [id, group.status]),
+        tones,
         candidates: scope.candidates.slice(0, 24).map(([id]) => detail(opened, id)),
         badges: badges.slice(0,180).map(([id, group]) => [id, group.place.location, group.newActive, group.newUnknown, group.held]),
       };

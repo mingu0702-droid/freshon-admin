@@ -40,6 +40,7 @@ if (tabs && workspace && period && daily) {
     workspace.inert = previous.inert;
     document.body.classList.remove('shadow-coverage-open');
     tab.setAttribute('aria-pressed', 'false');
+    tab.classList.remove('active');
     const scroll = previous.scroll;
     requestAnimationFrame(() => {
       if (active || !window.MapStaffEntry?.session()) return;
@@ -224,6 +225,7 @@ if (tabs && workspace && period && daily) {
     workspace.inert = true;
     document.body.classList.add('shadow-coverage-open');
     tab.setAttribute('aria-pressed', 'true');
+    tab.classList.add('active');
     window.scrollTo(0, 0);
     panel.open();
   };
