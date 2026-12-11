@@ -1,4 +1,4 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261204-area-camera';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261212-density';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
 import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';
@@ -164,7 +164,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       center:baseScope().center,area:selectedArea?.id,refresh});
   }
   const operationsParameters = generation => ({days:range(),center:baseScope().center,generation});
-  const operationsKey=generation=>JSON.stringify([layer(),operationsParameters(generation)]);
+  const operationsKey=(generation,endpoint=layer())=>JSON.stringify([endpoint,operationsParameters(generation)]);
   const operationFigures = ({registered,observed,orders,dispatch,completed}) =>
     ['권역 게시본 등록 '+fmt.format(registered)+'곳','운영 근거 확인 '+fmt.format(observed)+'곳',
       '주문확정 '+fmt.format(orders)+'곳 · 배차확정 '+fmt.format(dispatch)+'곳 · 배송완료 '+fmt.format(completed)+'곳'];
@@ -174,8 +174,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     operationsPending = null;
   }
 
-  async function readOperations(generation, signal) {
-    const endpoint=layer(),params=operationsParameters(generation),key=operationsKey(generation);
+  async function readOperations(generation, signal, endpoint=layer()) {
+    const params=operationsParameters(generation),key=operationsKey(generation,endpoint);
     signal.throwIfAborted();
     const cached=operationsCache.get(key);
     if(cached?.until>Date.now())return cached.data;
@@ -185,7 +185,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const known=endpoint==='dispatch-density'&&cached?.data?.version;
       pending.work = read(endpoint,params,timeout(controller.signal),known?{'X-Map-Postal-Density-Version':known}:undefined).then(reply => {
         controller.signal.throwIfAborted();
-        const data=reply.notModified&&known===reply.version?cached.data:reply;
+        if(reply.notModified&&(!known||known!==reply.version))throw Error('POSTAL_DENSITY_VERSION');
+        const data=reply.notModified?cached.data:reply;
         if(data!==cached?.data&&endpoint==='dispatch-density'&&data.version)
           data.paintTones=data.tones.map(([id,tone])=>[id,densityNames[tone]?'DENSITY_'+tone:tone]);
         operationsCache.delete(key);
@@ -200,6 +201,22 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const data = await operationsPending.work;
     signal.throwIfAborted();
     return data;
+  }
+
+  // Dispatch density depends on the publication, period and center, not the
+  // viewport. The bridge only supplies a hint. The protected view must agree
+  // before the result can paint, and stale requests never own the next frame.
+  function startDensity(generation, signal) {
+    const endpoint='dispatch-density';
+    const key=operationsKey(generation,endpoint);
+    const work=readOperations(generation,signal,endpoint).then(data=>({data}),error=>{
+      if(active&&!signal.aborted&&(error.status===401||error.status===403)){
+        reset();
+        message('직원 인증을 다시 확인해 주세요.');
+      }
+      return {error};
+    });
+    return {key,work};
   }
 
   function showOperations(data) {
@@ -600,6 +617,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const saved = force ? null : exact?.until>at ? exact : [...viewCache.values()].find(entry=>
         entry.scopeKey===scopeKey&&entry.until>at&&entry.data.tier===tier&&entry.indexed===Boolean(world)&&contains(entry.bounds,box));
       const cached = saved?.data;
+      const hint=cached?.generation||view?.generation||window.MapUiLocalBridge?.searchSnapshotGeneration?.();
+      const preload=dispatchDensity()||(!preferredLayer&&window.KAKAO_MAP_CONFIG?.shadowCoverageFormat==='postal');
+      let density=preload&&/^[a-f0-9]{64}$/.test(hint||'')?startDensity(hint,controller.signal):null;
       const regional=tier==='regional';
       const frame = !cached && (first && !geometry.hasOverview() || detailed || regional)
         ? await viewportFrame(tier==='national'?requested:{...requested,viewport:'1',descriptor:'1',
@@ -623,12 +643,18 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       }
       const sameRelease = view?.generation === data.generation && view?.boundary === data.boundary &&
         view?.assignmentReview === data.assignmentReview;
+      const densityKey=operationsKey(data.generation);
+      if(density&&density.key!==densityKey){
+        if(operationsPending?.key===density.key)cancelOperations();
+        density=null;
+      }
+      if(dispatchDensity()&&!density&&(!view||sameRelease))density=startDensity(data.generation,controller.signal);
       const slices=await ((frame?.bytes&&geometry.acceptBootstrap(data,frame.bytes,frame.duration))||geometry.read(data,signal));
       if (!active || viewportRead !== controller) return;
       if(key!==viewportIdentity(map.viewport(),scopeIdentity())){scheduleView();return;}
-      if (view && !sameRelease) clearPublishedView({ keepMap:true });
-      const densityKey=operationsKey(data.generation);
-      const operations=latest()?operationsCache.get(densityKey)?.data??null:null;
+      if (view && !sameRelease) {clearPublishedView({ keepMap:true });density=null;}
+      const entry=latest()?operationsCache.get(densityKey):null;
+      const operations=entry&&!entry.revalidate?entry.data:null;
       const operationsChanged=operationsDisplayed!==operations;
       operationsDisplayed=operations;
       const same = sameRelease && view?.period.days === data.period.days && view.center === params.center && view.layer===layer();
@@ -647,7 +673,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       if (latest() && (operationsChanged || !same)) showOperations(operations);
       showMapEvidence();
       const paint=report=>map.show(latest()?{...view,tones:report?.paintTones??report?.tones??noPostalItems,badges:noPostalItems,
-        paintVersion:report?.version}:view,slices);
+        paintVersion:report?.version,awaitingDensity:!report}:view,slices);
       paint(operations);
       if (!same && selectedArea) areaCard({ id:selectedArea.id });
       else if (latest() && selectedArea && (operationsChanged || !find('postalOperationsDetail').firstChild)) void showOperationsArea(selectedArea);
@@ -662,10 +688,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       message(operations?'':dispatchDensity()?'확정배차 밀도를 불러오는 중입니다.':'운영 근거를 불러오는 중입니다.');
       // Boundary paint and map interactions do not wait for the protected density
       // read. A newly selected viewport still owns the final thematic layer.
-      const loaded=await readOperations(data.generation,controller.signal).catch(error=>{
-        if(error.status===401||error.status===403||error.code==='POSTAL_GENERATION_MISMATCH')throw error;
-        return null;
-      });
+      const {data:loaded,error}=await (density?.work||readOperations(data.generation,controller.signal)
+        .then(data=>({data}),error=>({error})));
+      if(error&&(error.status===401||error.status===403||error.code==='POSTAL_GENERATION_MISMATCH'))throw error;
       if(!active||viewportRead!==controller||viewKey!==key||scopeIdentity()!==scopeKey)return;
       if(loaded&&loaded!==operationsDisplayed){
         operationsDisplayed=loaded;
@@ -832,7 +857,15 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     detailRead = searchRead = recentOperationRead = operationsDetailRead = null;
     view = viewKey = null;
     cancelOperations();
-    if (!keepMap) operationsCache.clear();
+    if (!keepMap && !retainSelection) operationsCache.clear();
+    else if(!keepMap) {
+      // A registry notification invalidates the visible report. Retain only a
+      // versioned report for conditional verification, never for stale paint.
+      for(const [key,entry] of operationsCache) {
+        if(entry.data?.version){entry.until=0;entry.revalidate=true;}
+        else operationsCache.delete(key);
+      }
+    }
     operationsDisplayed = null;
     viewCache.clear();
     searchNeedsRefresh = retainSelection && Boolean(submittedSearch);

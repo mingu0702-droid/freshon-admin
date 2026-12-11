@@ -155,13 +155,16 @@ export function createPostalGeometryReader(api) {
           else missing.push(tile);
         }
         if (found.size === view.tiles.length) break;
-        if (missing.length && pending.size < 2) {
+        let first=0;
+        while (first<missing.length && pending.size < 2) {
           let length = 0;
           const list = [];
-          for (const tile of missing) {
+          while(first<missing.length) {
+            const tile=missing[first];
             if (list.length === 24 || length + tile[1] > POSTAL_VIEWPORT_TILE_BYTES) break;
             list.push(tile);
             length += tile[1];
+            first++;
           }
           if (!list.length) throw Error('POSTAL_GEOMETRY_BUDGET');
           waiting.add(startBatch(version,list,length));
@@ -169,9 +172,11 @@ export function createPostalGeometryReader(api) {
         const work = waiting.size ? [...waiting].map(entry => entry.work) :
           [...pending].map(entry => entry.work.catch(() => null));
         if (!work.length) throw Error('POSTAL_GEOMETRY_INVALID');
-        const tiles = await Promise.race(work);
+        // Both bounded slots can carry tiles. Retain both completions even
+        // if the second batch evicted a tile before the first read resumes.
+        const results = waiting.size ? await Promise.all(work) : [await Promise.race(work)];
         signal.throwIfAborted();
-        if (tiles) for (const [id,item] of tiles) if (ids.has(id)) found.set(id,item);
+        for(const tiles of results)if(tiles)for(const [id,item] of tiles)if(ids.has(id))found.set(id,item);
       }
       return view.tiles.map(([id]) => found.get(id).zones);
     },
@@ -222,7 +227,7 @@ export function createPostalMap(host, maps, { idle, select }) {
   let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout, insetCallout;
   const stores=new Map();
   let selectedStore;
-  let frame, projectedVersion, outlinePixels, selectionAnchor, active = true;
+  let frame, projectedVersion, outlinePixels, selectionAnchor, interimPoints, active = true;
   let totalDraws = 0;
   const projected = new Map();
 
@@ -345,7 +350,14 @@ export function createPostalMap(host, maps, { idle, select }) {
       outlinePixels = pixelWidth * pixelHeight <= maxCachedPixels ? pixels : null;
       outline = rasterOutline(ctx,pixels);
     }
-    const verticesAt = world ? null : new Map();
+    // The neutral boundary and its thematic repaint use exactly the same
+    // SDK projection until the camera changes. Reuse that single scratch map
+    // once, then release it. Never approximate a shifted/zoomed projection.
+    const camera=[scene.version,scene.tier,level,anchor.getLat(),anchor.getLng(),width,height,dpr,origin.x,origin.y].join(':');
+    const reuse = interimPoints?.camera===camera && interimPoints.points.deref();
+    const verticesAt = world ? null : reuse || new Map();
+    interimPoints = verticesAt&&scene.awaitingDensity&&typeof WeakRef==='function'
+      ? {camera,points:new WeakRef(verticesAt)} : null;
     let shown = 0, scopedShown = 0, vertices = 0;
     let vertexX, vertexY;
     function vertex(lng, lat) {
@@ -571,7 +583,8 @@ export function createPostalMap(host, maps, { idle, select }) {
       const tileKey = [view.tier,view.overview,...view.tiles.map(([id]) => id),paint].join(':');
       if (projectedVersion !== version) clearProjected();
       projectedVersion = version;
-      scene = { version, tileKey, tier:view.tier, overview:view.overview, tones:scene?.rawTones === view.tones ? scene.tones : new Map(view.tones), rawTones:view.tones, paint, badges:view.badges, geometry };
+      scene = { version, tileKey, tier:view.tier, overview:view.overview, awaitingDensity:view.awaitingDensity,
+        tones:scene?.rawTones === view.tones ? scene.tones : new Map(view.tones), rawTones:view.tones, paint, badges:view.badges, geometry };
       schedule();
     },
     select(area) { selected = area; updateSelection(); },
@@ -581,6 +594,7 @@ export function createPostalMap(host, maps, { idle, select }) {
       ctx.clearRect(0, 0, surface.width, surface.height);
       surface.width = surface.height = 1;
       outlinePixels = null;
+      interimPoints = null;
       clearProjected(keepOverview && scene?.overview ? rendered?.key : undefined);
       if (!projected.size) projectedVersion = undefined;
       selected = scene = rendered = null;

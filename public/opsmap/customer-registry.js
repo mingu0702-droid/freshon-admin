@@ -263,8 +263,13 @@
         const previousAddress = row.address || row.customerAddress || row.basicAddress || '';
         const previousHash = row.currentAddressHash || row.customerRegistryAddressHash || '';
         const changed = !!previousHash && previousHash !== record.addressHash || !!previousAddress && normalize(previousAddress) !== normalize(record.basicAddress);
-        const evidenceHash = [row.coordinateAddressHash, row.raw?.coordinateAddressHash, row.originalAddressHash,
-          row.raw?.originalAddressHash, row.addressHash, row.raw?.addressHash].find(hash) || '';
+        // Rebuilding the operating map spreads the previous rendered row below
+        // a fresh snapshot. Its nested raw hash cannot certify the snapshot point.
+        const staleProjection = operatingOnly && record.nationalRegistry && hash(row.originalAddressHash) &&
+          row.originalAddressHash !== record.addressHash && row.raw?.coordinateAddressHash === record.addressHash;
+        const evidenceHash = [row.coordinateAddressHash, staleProjection && row.originalAddressHash,
+          row.raw?.coordinateAddressHash, row.originalAddressHash, row.raw?.originalAddressHash,
+          row.addressHash, row.raw?.addressHash].find(hash) || '';
         const holdCoordinates = (evidenceHash && evidenceHash !== record.addressHash) ||
           (changed && (automatic(row) || evidenceHash !== record.addressHash));
         if (holdCoordinates) {

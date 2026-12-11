@@ -94,7 +94,7 @@ if (tabs && workspace && period && daily) {
         style.href = new URL('./postal-coverage.css?v=20261204-area-camera',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261204-area-camera');
+      return import('./postal-coverage-panel.mjs?v=20261212-density');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;

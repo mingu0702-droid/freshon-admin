@@ -340,3 +340,28 @@ test('reconnect keeps location eligibility fixed; logout purges scopes and block
   assert.equal(api.locationRows(rows.slice(1), {}, {limit: 1}).length, 0);
   authenticated = false; assert.equal(api.locationRows(rows).length, 0); assert.equal(api.summary().locationScopes, 0);
 });
+
+test('an operating refresh cannot bind old snapshot coordinates to a prior rendered registration hash', async () => {
+  const {api}=load();
+  const code='S990001', current=sha('합성시 합성로 10'), previous=sha('합성시 이전로 1');
+  const snapshot={customerCode:code,lat:36,lng:127,originalAddressHash:previous,
+    coordinateSource:'VERIFIED_STORE_POINT',coordinateStatus:'CONFIRMED'};
+  const install=async (id,point)=>api.installVerifiedComplete(page([active(code,{
+    centerGroup:'osan',nationalRegistry:true,...(point?{verifiedLocation:point}:{})
+  })],{version:sha(id),scope:'OPERATING',nextCursor:null,total:1}),()=>true,{scope:'OPERATING'});
+  const point={lat:36.5,lng:127.1,addressHash:current,kind:'BUILDING'};
+  await install('first',point);
+  const [first]=api.merge([snapshot]);
+  assert.equal(first.lat,point.lat);
+  const refreshed={raw:first,currentAddressHash:first.currentAddressHash,address:first.address,...snapshot};
+  const [second]=api.merge([refreshed]);
+  assert.equal(second.lat,point.lat);
+  assert.equal(second.originalAddressHash,current);
+  assert.equal(second.coordinateSource,'STAGE_REGISTERED_OFFICIAL');
+  await install('withdrawn',null);
+  const [missing]=api.merge([refreshed]);
+  assert.equal(missing.lat,null);
+  assert.equal(missing.coordinateStatus,'CONFLICT');
+  assert.equal(missing.coordinateEvidence.originalAddressHash,previous);
+  assert.equal(snapshot.lat,36);
+});
