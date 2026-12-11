@@ -368,9 +368,13 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       return done();
     }
     const memory=await measure();
+    // A delayed sample must not reserve a fresh lease after the run has expired.
+    const dailyDeadline=coherent&&next!==checkpointRecovery&&next!==storageRecovery&&next!==publicationRecovery
+      ?record.expiresAt:Infinity;
+    if(now()>=dailyDeadline)return done();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
-      return {nextAt:now()+60_000};
+      return {nextAt:Math.min(now()+60_000,dailyDeadline)};
     }
     const checkpointOnly=next===checkpointRecovery;
     const isPublicationRecovery=next===publicationRecovery;

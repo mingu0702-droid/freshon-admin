@@ -587,3 +587,46 @@ test('fixed field repair can still run before its held national and postal depen
   assert.deepEqual(await scheduler.drain(),{done:true});
   assert.deepEqual(calls,['fixed','wms','fixed','national','postal']);
 });
+test('a competing collector cannot start held dependents or duplicate the fixed lease',async()=>{
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  const options={store,secret,namespace:'primary-jobs',now:()=>start,requireCoherentPublication:true,
+    measure:async()=>memory(250),log(){}};
+  const calls=[];
+  let reportEntered, release;
+  const entered=new Promise(resolve=>{reportEntered=resolve;});
+  const wait=new Promise(resolve=>{release=resolve;});
+  const execute=async({kind})=>{
+    calls.push(kind);
+    if(kind==='fixed'){reportEntered();await wait;}
+    return {state:'PUBLISHED'};
+  };
+  const a=createStageScheduledJobs({...options,execute});
+  const b=createStageScheduledJobs({...options,execute});
+  await a.accept(receipt,['postal','national','fixed']);
+  const fixed=a.drain();
+  await entered;
+  assert.ok((await b.drain()).nextAt>start);
+  assert.deepEqual(calls,['fixed']);
+  release();
+  await fixed;
+  await b.drain();
+  await a.drain();
+  assert.deepEqual(await b.drain(),{done:true});
+  assert.deepEqual(calls,['fixed','national','postal']);
+  assert.deepEqual(inspect().jobs.map(job=>job.attempts),[1,1,1]);
+});
+
+test('a delayed memory read cannot reserve an expired daily job or wake beyond the deadline',async()=>{
+  const {store,inspect}=fixture('fixed-master-daily-v1/primary-jobs-2026-11-24.json');
+  let clock=start, expireWhileMeasuring=false;
+  const schedule=createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>clock,requireCoherentPublication:true,
+    async measure(){if(expireWhileMeasuring)clock=inspect().expiresAt;return memory(390);},
+    log(){},async execute(){assert.fail('expired receipt started a source job');}});
+  await schedule.accept(receipt,['fixed','national','postal']);
+  clock=inspect().expiresAt-30_000;
+  assert.equal((await schedule.drain()).nextAt,inspect().expiresAt);
+  expireWhileMeasuring=true;
+  assert.deepEqual(await schedule.drain(),{done:true,publicationBlocked:true});
+  assert.equal(inspect().lease,null);
+  assert.ok(inspect().jobs.every(job=>job.attempts===undefined));
+});
