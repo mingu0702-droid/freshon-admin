@@ -12,6 +12,7 @@ import {mountCurrentCustomerDetailRoute} from './currentCustomerDetailRoute.js';
 import {validatePeriod,selectPeriodStores,compactPeriodStores,readStaffDriverHistory} from './mapPeriod.js';
 import {mapReadFailure} from './mapReadFailure.js';
 import {historyDeadline} from './readDeadline.js';
+import {sendStaffHistoryTransfer} from './staffHistoryTransfer.js';
 import {createStageReadModel,stageReadModelPending} from './stageReadModel.js';
 import {publicResponse,publicCustomerDetail,publicMapValue,securityAudit} from './phase2bSecurity.js';
 import {callHub as verifiedHubRead,hubRequestProfile} from './phase2bHubReadClient.js';
@@ -275,8 +276,10 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
 
 app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
   res.set('Cache-Control','private, no-store');
-  const sendHistory = payload => res.locals.staffReadResponseGuard === true
-    ? res.json(payload) : mapStaff.requireStaff(req, res, () => res.json(payload));
+  const sendHistory = payload => {
+    const respond=()=>sendStaffHistoryTransfer(req,res,payload,[customerCode,startDate,endDate]);
+    return res.locals.staffReadResponseGuard === true ? respond() : mapStaff.requireStaff(req,res,respond);
+  };
   if (!previewEnabled()) return res.status(404).json({ error: "PREVIEW_DISABLED" });
   const customerCode = normalizeCell(req.query.customerCode).toUpperCase();
   if (!/^[A-Z]\d{3,}$/.test(customerCode)) return res.status(400).json({ error: "INVALID_CUSTOMER_CODE" });
