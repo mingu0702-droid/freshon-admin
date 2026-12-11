@@ -186,7 +186,7 @@
         try {
           if (!toggleBoundaries) {
             loadingBoundaries = true;
-            const module = await import('./map-legal-boundaries.mjs?v=20261212-rollout-boundaries');
+            const module = await import('./map-legal-boundaries.mjs?v=20261212-content-cache');
             toggleBoundaries = module.mountMapBoundaries({buttons,statuses});
           }
           if (owner === boundarySession) toggleBoundaries();

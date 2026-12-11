@@ -89,10 +89,12 @@ export function buildLegalBoundaryRelease({geojson,codes,sourceDate,sourceSha256
       shards.push({file,box,bytes:size(body)});
     }
   }
-  const manifest=json({...header,state:'VERIFIED',source:'국토교통부 전국법정구역(읍면동)정보표준데이터',
+  const release=createHash('sha256').update(JSON.stringify([...files].map(([file,body])=>
+    [file,createHash('sha256').update(body).digest('hex')]))).digest('hex');
+  const manifest=json({...header,state:'VERIFIED',release,source:'국토교통부 전국법정구역(읍면동)정보표준데이터',
     sourceUrl,license:'KOGL-1',sourceSha256,shards});
   if (shards.length>500 || size(manifest)>96*1024) throw invalid('OVERSIZED_RELEASE');
-  return {manifest,files,regions:seen.size};
+  return {manifest,files,release,regions:seen.size};
 }
 
 async function sha256File(file) {
@@ -107,11 +109,13 @@ async function main() {
       !/^[a-f\d]{64}$/.test(expectedSha??'')) throw invalid('ARGUMENTS');
   if (await sha256File(originalZip)!==expectedSha) throw invalid('ZIP_SHA256');
   const [geometry,codes]=await Promise.all([readFile(geometryPath),readFile(codesPath)]);
-  const {manifest,files,regions}=buildLegalBoundaryRelease({geojson:JSON.parse(geometry.toString('utf8')),codes:JSON.parse(codes.toString('utf8')),
+  const {manifest,files,release,regions}=buildLegalBoundaryRelease({geojson:JSON.parse(geometry.toString('utf8')),codes:JSON.parse(codes.toString('utf8')),
     sourceDate,sourceSha256:expectedSha,codeField});
   // The target must be new. The manifest is published only once all its referenced files exist.
   await mkdir(destination);
-  for (const [file,body] of files) await writeFile(join(destination,file),body,{flag:'wx'});
+  const releaseDir=join(destination,release);
+  await mkdir(releaseDir);
+  for (const [file,body] of files) await writeFile(join(releaseDir,file),body,{flag:'wx'});
   const provenance={geometrySha256:createHash('sha256').update(geometry).digest('hex'),
     activeCodesSha256:createHash('sha256').update(codes).digest('hex')};
   await writeFile(join(destination,'manifest.json'),json({...JSON.parse(manifest),...provenance}),{flag:'wx'});

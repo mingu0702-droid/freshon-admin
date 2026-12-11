@@ -12,9 +12,11 @@ const viewportLimit = 12;
 const viewportByteLimit = 3 * 1024 * 1024;
 const shardByteLimit = 2 * 1024 * 1024;
 const cacheLimit = 12;
+const contentAddressed = /^[a-f0-9]{64}\//;
 
 async function readJson(filename,signal,limit) {
   const response = await fetch(new URL(filename,assetRoot),{signal,credentials:'same-origin'});
+  if (response.status===404 && filename!=='manifest.json') throw Error('LEGAL_BOUNDARY_SHARD_MISSING');
   if (!response.ok || !response.body) throw Error('LEGAL_BOUNDARY_UNAVAILABLE');
   const reader=response.body.getReader();
   const decode=new TextDecoder('utf-8',{fatal:true});
@@ -28,6 +30,7 @@ async function readJson(filename,signal,limit) {
       if (bytes>limit) throw Error('LEGAL_BOUNDARY_SIZE');
       chunks.push(decode.decode(chunk.value,{stream:true}));
     }
+    if (contentAddressed.test(filename) && bytes!==limit) throw Error('LEGAL_BOUNDARY_SIZE');
     chunks.push(decode.decode());
     return JSON.parse(chunks.join(''));
   } finally {
@@ -41,8 +44,9 @@ function readManifest(value) {
   if (value.state === 'UNAVAILABLE' && value.shards.length === 0) return value;
   if (value.state !== 'VERIFIED' || !/^\d{4}-\d{2}-\d{2}$/.test(value.sourceDate ?? '') ||
       !/^[a-f0-9]{64}$/.test(value.sourceSha256 ?? '') ||
+      value.release!==undefined && (typeof value.release!=='string' || !/^[a-f0-9]{64}$/.test(value.release)) ||
       !value.shards.length || new Set(value.shards.map(shard=>shard?.file)).size !== value.shards.length ||
-      value.shards.some(shard=>!validBox(shard?.box)||!/^emd-[a-z0-9-]{1,48}\.json$/.test(shard.file ?? '') ||
+      value.shards.some(shard=>!validBox(shard?.box)||(value.release ? !/^emd-\d{5}-\d+\.json$/.test(shard.file??'') : !/^emd-[a-z0-9-]{1,48}\.json$/.test(shard.file??'')) ||
         !Number.isSafeInteger(shard.bytes) || shard.bytes<1 || shard.bytes>shardByteLimit)) {
     throw Error('LEGAL_BOUNDARY_MANIFEST');
   }
@@ -84,8 +88,14 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     importCoarse=()=>import('./map-boundary-assets.mjs')}) {
   let enabled=false, active=null, manifest=null, boundsCache=new WeakMap();
   const overlays=new Map(), cache=new Map();
-  let cachedBytes=0;
+  let cachedBytes=0, manifestReadAt=0;
   const detach=lines=>lines.forEach(line=>line.setMap(null));
+  function clearLegacyCache() {
+    for (const [file,entry] of cache) if (!contentAddressed.test(file)) {
+      cache.delete(file);
+      cachedBytes-=entry.bytes;
+    }
+  }
   function viewport() {
     const bounds=map.getBounds(), sw=bounds.getSouthWest(), ne=bounds.getNorthEast();
     return [sw.getLng(),sw.getLat(),ne.getLng(),ne.getLat()];
@@ -122,17 +132,23 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
   }
   async function detail(box,signal) {
     if (!manifest) report('LOADING');
-    const saved=manifest??readManifest(await fetchJson('manifest.json',signal,96*1024));
-    if (signal.aborted) return true;
-    manifest=saved;
-    if (manifest.state==='UNAVAILABLE') return false;
-    const shards=manifest.shards.filter(shard=>intersects(shard.box,box));
+    if (!manifest || Date.now()-manifestReadAt>=120000) {
+      const saved=readManifest(await fetchJson('manifest.json',signal,96*1024));
+      if (signal.aborted) return true;
+      if (manifest && (manifest.sourceSha256!==saved.sourceSha256 || manifest.release!==saved.release)) clearLegacyCache();
+      manifest=saved;
+      manifestReadAt=Date.now();
+    }
+    const publication=manifest;
+    if (publication.state==='UNAVAILABLE') return false;
+    const shards=publication.shards.filter(shard=>intersects(shard.box,box))
+      .map(shard=>publication.release?{...shard,file:publication.release+'/'+shard.file}:shard);
     if (shards.length>viewportLimit || shards.reduce((total,shard)=>total+shard.bytes,0)>viewportByteLimit) return 'TOO_WIDE';
     const visible=new Map();
     // A small batch overlaps local reads while the manifest bounds the entire viewport.
     for (let index=0;index<shards.length;index+=3) {
       const loaded=await Promise.all(shards.slice(index,index+3).map(async shard=>({
-        shard,rows:cache.get(shard.file)?.rows??readShard(await fetchJson(shard.file,signal,shard.bytes),manifest,shard)
+        shard,rows:cache.get(shard.file)?.rows??readShard(await fetchJson(shard.file,signal,shard.bytes),publication,shard)
       })));
       if (signal.aborted) return true;
       for (const {shard,rows} of loaded) {
@@ -144,12 +160,13 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
           cache.delete(old);
           cachedBytes-=entry.bytes;
         }
-        for (const row of rows) if (intersects(row.box,box)) visible.set('LEGAL:'+row.code,row);
+        for (const row of rows) if (intersects(row.box,box)) visible.set(row.code,{row,file:shard.file});
       }
     }
     if (!visible.size) return false;
-    render(visible,row=>row.rings.map(ring=>ring.map(([lng,lat])=>new maps.LatLng(lat,lng))));
-    report('READY',{sourceDate:manifest.sourceDate});
+    const current=new Map([...visible].map(([code,{row,file}])=>['LEGAL:'+publication.sourceSha256+':'+file+':'+code,row]));
+    render(current,row=>row.rings.map(ring=>ring.map(([lng,lat])=>new maps.LatLng(lat,lng))));
+    report('READY',{sourceDate:publication.sourceDate});
     return true;
   }
   async function refresh() {
@@ -159,7 +176,13 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     const {signal}=controller;
     try {
       const box=viewport(), level=map.getLevel();
-      const detailResult=level<=6?await detail(box,signal).catch(()=>false):false;
+      const detailResult=level<=6?await detail(box,signal).catch(async error=>{
+        if (error.message!=='LEGAL_BOUNDARY_SHARD_MISSING' || signal.aborted) return false;
+        // A deployment can remove a previous shard while the tab is open.
+        manifest=null;
+        clearLegacyCache();
+        return detail(box,signal).catch(()=>false);
+      }):false;
       if (detailResult===true || signal.aborted) return;
       await coarse(box,level,signal,detailResult);
     } catch {

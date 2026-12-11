@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -16,6 +17,8 @@ test('only public boundary files get reuse and mutable legal shards always reval
     await fs.writeFile(dest,value);
   };
   const geo=JSON.stringify({rows:Array(250).fill([127.0,37.5])});
+  const hashed=createHash('sha256').update(geo).digest('hex')+'/emd-11680-1.json';
+  await write('legal-boundaries/v1/'+hashed,geo);
   await Promise.all([write('assets/franchise-boundaries-v1/national.json',geo),
     write('legal-boundaries/v1/manifest.json',geo),write('legal-boundaries/v1/emd-11680-1.json',geo)]);
   const app=express(),router=express.Router();
@@ -34,6 +37,10 @@ test('only public boundary files get reuse and mutable legal shards always reval
     assert.match(coarse.headers.get('vary'),/Accept-Encoding/i);
     assert.equal(coarse.headers.get('content-encoding'),'gzip');
     assert.equal(await coarse.text(),geo);
+    const immutable=await fetch(base+'/legal-boundaries/v1/'+hashed);
+    assert.equal(immutable.status,200);
+    assert.equal(immutable.headers.get('cache-control'),'public, max-age=31536000, immutable');
+    assert.equal(await immutable.text(),geo);
     for(const route of ['manifest.json','emd-11680-1.json']){
       const url=base+'/legal-boundaries/v1/'+route;
       const response=await fetch(url);
