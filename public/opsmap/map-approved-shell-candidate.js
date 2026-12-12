@@ -180,8 +180,10 @@
   controls.append(centers,$('#networkPlusToggle'),mapReset);mapTop.append(readout,controls);maparea.append(mapTop);
   const boundaryToggle=$('#legalBoundaryToggle'),boundaryStatus=$('#legalBoundaryStatus');
   if(boundaryToggle&&boundaryStatus){
-    controls.append(boundaryToggle);
-    readout.append(boundaryStatus);
+    const boundaryTools=document.createElement('div');
+    boundaryTools.className='legal-boundary-tools';
+    boundaryTools.append(boundaryToggle,boundaryStatus);
+    readout.append(boundaryTools);
   }
   const toolbarSize=new ResizeObserver(([entry])=>maparea.style.setProperty('--map-toolbar-height',`${entry.contentRect.height}px`));
   toolbarSize.observe(mapTop);

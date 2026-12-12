@@ -2962,7 +2962,7 @@
     const indexMode=franchiseView?'FRANCHISE':networkPlus?'NETWORK_PLUS':assignmentMode;
     state.currentRows = rows;
     if (!state.map) return;
-    const franchise=franchiseView?(franchiseLayer?.prepare({eligible:base,map:state.map,rows:allStores,
+    const franchise=franchiseView?(franchiseLayer?.prepare({eligible:base,map:state.map,rows:allStores,asOf:recentOperationsReport?.endDate,version:recentOperationsReport?.version,
       latest:dateReady&&recentOperationsReport?.complete?recentOperationsReport.latest:null,
       isLocated:hasVerifiedStageStorePoint,notice:recentOperationsNotice()})??{pins:false}):null;
     const renderRows=franchise?(franchise.pins?allStores:emptyFranchisePins):rows;
@@ -3545,6 +3545,7 @@
         <div class="mobileActions"><button id="mobileMapView" class="primary">매장 위치 중심으로 보기</button><button id="mobileRouteView" class="ghost">${esc(vehicleLabel(vehicle) || "선택 호차")} 운행동선</button></div>
         <div id="nearWrap"></div>
       </div>`;
+    if(franchiseView)franchiseLayer?.decorateDetail?.($('#detail'),row);
     refreshRecentOperationDetail();
     refreshCoordinateEvidence(row);
     refreshSelectedDriverContact();
@@ -8083,7 +8084,7 @@
   function loadFranchiseStyle(name){
     if(!franchiseStyles.has(name))franchiseStyles.set(name,new Promise((resolve,reject)=>{
       const link=document.createElement('link');
-      link.rel='stylesheet';link.href=name+'?v=20261212-analysis2';
+      link.rel='stylesheet';link.href=name+'?v=20261213-mapped';
       link.onload=()=>resolve();
       link.onerror=()=>{link.remove();franchiseStyles.delete(name);reject(Error('FRANCHISE_STYLE'));};
       document.head.append(link);
@@ -8113,7 +8114,7 @@
     try{
       const dataReady=state.mode==='BASE_60D'&&generalMap&&dateReady?null:initializeGeneral();
       // The same module and region catalogue are also shared among overlapping clicks.
-      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261212-analysis2'),
+      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-mapped'),
         fetch('assets/franchise-boundaries-v1/regions.json',{cache:'force-cache'}).then(response=>{
           if(!response.ok)throw new Error('FRANCHISE_REGION_INDEX');
           return response.json();

@@ -539,3 +539,21 @@
 .franchise-mode #franchisePanel[data-country=true] .fa-count { grid-template-columns:1fr; }
 .franchise-mode #franchisePanel[data-country=true] .fa-count > button:last-child { font-size:14px; font-weight:700; color:var(--fa-text); }
 .franchise-mode .fa-crumbs .fa-unassigned { color:var(--fa-muted); font-weight:500; font-size:11px; }
+.franchise-mode .fa-panel .fa-export{order:0;white-space:nowrap;border:1px solid #c5d5e6;padding:7px 9px;font-size:12px;font-weight:650;color:#174b83}
+.franchise-mode .fa-panel .fa-collapse{order:1}
+.franchise-mode .fa-panel[data-collapsed=true] .fa-export{display:none}
+.franchise-mode .fa-business{margin-left:auto;font-size:13px;max-width:100%}
+.franchise-mode .fa-business summary{font-weight:650;color:#22538d;padding:6px}
+.franchise-mode .fa-business[open]{flex-basis:100%;margin-top:4px;border-top:1px solid #e1eaf3}
+.franchise-mode .fa-business div{background:#f3f7fc;border-radius:8px;padding:10px;line-height:1.55;max-height:15vh;overflow:auto}
+.franchise-mode .fa-business p{margin:5px 0 0}
+.franchise-mode #detail .detailHead .code{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:14px;color:#19487c;margin-right:24px}
+.franchise-mode #detail .code b{font-variant-numeric:tabular-nums;letter-spacing:.02em;color:#152d48}
+.franchise-mode #detail .code strong{padding:4px 7px;border-radius:5px;background:#e9f2ff}
+.franchise-mode #detail .storeName{font-size:18px;line-height:1.4;overflow-wrap:anywhere;margin-top:6px}
+.franchise-mode #detail .fa-copy{font-size:12px;background:white;border:1px solid #c1cfe0;color:#22446c;border-radius:5px;padding:5px 7px}
+.franchise-mode #detail .fa-detail-stats{display:grid;grid-template-columns:1fr auto;align-items:center;gap:7px;padding:12px;background:#f2f6fb;border-radius:8px;font-size:13px;color:#243d60;margin:10px 0}
+.franchise-mode #detail .fa-detail-stats strong{grid-column:1/-1}
+.franchise-mode #detail .fa-detail-stats .fa-copy{justify-self:start}
+.franchise-mode #detail #detailBaseVehicle{font-weight:750;color:#19487c}
+.franchise-mode #detail .dotDetailFacts dd{overflow-wrap:anywhere}

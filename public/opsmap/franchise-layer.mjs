@@ -152,7 +152,99 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   const back=button('목록',()=>{listing=null;drawBrands();},'fa-back');
   back.setAttribute('aria-label','브랜드 목록으로 돌아가기');
   const collapse=button('',()=>setCollapsed(panel.dataset.collapsed!=='true'),'fa-collapse');
-  head.append(back,heading,collapse);
+  let dismiss;
+  const exportButton=button('Excel 다운로드',async()=>{
+    if(!dataset||exportButton.disabled)return;
+    const owner=dataset, snapshot={selection:selectedBrands,province,district};
+    exportButton.disabled=true;
+    try{
+      const module=await import('./franchise-excel.mjs');
+      if(on&&owner===dataset&&snapshot.selection===selectedBrands&&snapshot.province===province&&snapshot.district===district)
+        dismiss=module.openFranchiseExcel(exportButton,{...snapshot,entries:owner.all,asOf:context.asOf,
+          validate:async scope=>{
+            if(!active(owner))throw Error('STALE');
+            const items=scope==='check'?[]:owner.all.filter(e=>(scope==='all'||!snapshot.selection||snapshot.selection.has(e.brand))&&
+              (scope!=='current'||inScope(e,snapshot.province,snapshot.district)));
+            await ensureStats(owner,items,true);
+          },
+          allRows:owner.rows.filter(row=>owner.latest.has(row.customerCode))});
+    }catch{exportButton.textContent='Excel 다시 열기';}
+    finally{exportButton.disabled=false;}
+  },'fa-export');
+  head.append(back,heading,collapse,exportButton);
+  const analysis=el('details','fa-business');
+  const caption=el('summary','','운영 실적');
+  const body=el('div');
+  analysis.append(caption,body);
+  analysis.addEventListener('toggle',()=>{if(analysis.open)drawAnalysis();});
+  function active(owner){
+    return on&&dataset===owner&&document.body.dataset.mapStaffState==='authenticated';
+  }
+  async function ensureStats(owner,items,check=false){
+    if(!owner?.version||!active(owner))throw Error('STALE');
+    const missing=items.filter(e=>!e.stats);
+    if(!missing.length&&!check)return;
+    const wanted=new Set(missing.map(e=>e.code));
+    owner.sorted??=[...owner.latest.keys()].sort();
+    const bits=new Uint8Array(Math.ceil(owner.sorted.length/8));
+    owner.sorted.forEach((code,i)=>{if(wanted.has(code))bits[i>>3]|=1<<(i%8);});
+    const r=await fetch('/api/map-phase2b/private/recent-operations?operating=dispatch-days',{
+      credentials:'same-origin',cache:'no-store',headers:{'X-Opsmap-Known-Operating':owner.version,
+        'X-Opsmap-Selection':btoa(String.fromCharCode(...bits))},signal:AbortSignal.timeout(15000)
+    });
+    if(!r.ok)throw Error('unavailable');
+    const data=await r.json();
+    if(data.version!==owner.version||data.endDate!==owner.asOf||!active(owner))throw Error('changed');
+    const counts=new Map(data.rows);
+    if(counts.size!==wanted.size||data.rows.length!==counts.size||missing.some(e=>!counts.has(e.code)))throw Error('scope');
+    for(const entry of missing){
+      const [dispatch30,dispatch60,dispatch90,months]=counts.get(entry.code);
+      entry.stats={dispatch30,dispatch60,dispatch90,months};
+    }
+  }
+  async function drawAnalysis(){
+    const owner=dataset,current=summary;
+    if(!owner||!current||!analysis.open)return;
+    const cohort=owner.all.filter(e=>inScope(e,province,district)&&(!selectedBrands||selectedBrands.has(e.brand)));
+    body.replaceChildren(el('b','','운영 전체 '+format(cohort.length)+' · 지도 표시 '+format(current.total)));
+    const centers=new Map(), routes=new Set();
+    for(const {row} of cohort){
+      const center=({osan:'오산',yeongnam:'영남',honam:'호남'})[row.baseVehicleGroup||row.raw?.centerGroup||row.centerGroup]||'기타';
+      centers.set(center,1+(centers.get(center)||0));
+      if(row.baseVehicleState==='VERIFIED_MASTER'&&row.baseVehicleSource==='FIXED_DISPATCH_PRIMARY'&&row.baseVehicle)routes.add(center+'/'+row.baseVehicle);
+    }
+    if(cohort.length)body.append(el('p','',sorted(centers).map(([name,n])=>name+' '+format(n)).join(' · ')+' / 기준호차 '+routes.size+'개'));
+    const grouped=new Map();
+    for(const e of cohort){
+      const label=e.district?.label??e.province?.label??'권역 미분류';
+      grouped.set(label,1+(grouped.get(label)||0));
+    }
+    body.append(el('p','','상위 권역 · '+(sorted(grouped).slice(0,3).map(([name,n])=>name+' '+format(n)).join(' / ')||'–')));
+    if(!cohort.length)return;
+    const counts=el('p','','확정배차 확인 중…');body.append(counts);
+    await ensureStats(owner,cohort).catch(()=>{});
+    if(dataset!==owner||current!==summary)return;
+    counts.textContent=cohort.every(e=>e.stats)?'90일 확정배차 · '+number.format(cohort.reduce((n,e)=>n+e.stats.dispatch90,0))+'회 (매장별 하루 1회)':'배차 횟수 자료 미연결';
+  }
+  function decorateDetail(card,row){
+    const owner=dataset,item=owner?.all.find(e=>e.code===row.customerCode);
+    if(!item||!on)return;
+    const code=card.querySelector('.detailHead .code');
+    if(!code)return;
+    const copy=(label,get)=>button(label,async event=>{
+      const target=event.currentTarget;
+      try{await navigator.clipboard.writeText(get());target.textContent='복사됨';}
+      catch{target.textContent='직접 복사';}
+    },'fa-copy');
+    code.replaceChildren(el('strong','',item.brand),el('b','',item.code),copy('코드 복사',()=>item.code));
+    const block=el('section','fa-detail-stats');
+    const count=el('b','','확인 중…');
+    block.append(el('strong','','최근 90일 · 확정배차'),el('span','','최근 배차 '+item.latest),count);
+    if(row.address)block.append(copy('주소 복사',()=>card.querySelector('#detailBasicAddress')?.textContent||row.address));
+    card.querySelector('.staffActions')?.before(block);
+    void ensureStats(owner,[item]).catch(()=>{}).then(()=>{if(owner===dataset&&block.isConnected)
+      count.textContent=item.stats?item.stats.dispatch90+'일 배차':'배차일수 확인 불가';});
+  }
   const searchBox=el('label','fa-search');
   const search=el('input');
   search.type='search';
@@ -162,7 +254,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   const actions=el('div','fa-actions');
   const all=button('전체 선택',()=>chooseBrands(null));
   const none=button('선택 해제',()=>chooseBrands(new Set()));
-  actions.append(all,none);
+  actions.append(all,none,analysis);
   const columns=el('div','fa-list-heading');
   columns.append(el('span','','브랜드'),el('span','','권역'),el('span','','전국'));
   const brandList=el('div','fa-brand-list');
@@ -174,7 +266,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   trail.setAttribute('aria-label','조회 권역');
   const metrics=el('div','fa-metrics');
   metrics.setAttribute('role','status');
-  const values=['선택 브랜드','사업장','좌표 미확인','화면 핀'].map(label=>{
+  const values=['선택 브랜드','지도 사업장','분포 권역','화면 핀'].map(label=>{
     const cell=el('span','',label+' ');
     const value=el('strong','','–');
     cell.append(value);
@@ -297,7 +389,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       entry.setAttribute('aria-pressed',String(activeStore===item.code));
       entry.disabled=!item.located;
       entry.append(el('strong','',row.customerName),
-        el('small','',[item.code,row.address,!item.located&&'좌표 미확인'].filter(Boolean).join(' · ')));
+        el('small','',[item.code,row.address].filter(Boolean).join(' · ')));
       return entry;
     }));
   }
@@ -319,11 +411,12 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     if(district)trail.append(el('span','',districtName(district)));
     trail.lastElementChild.setAttribute('aria-current','location');
     const unknown=summary.areas.get('권역 미확인')?.total??0;
-    if(unknown)trail.append(el('small','fa-unassigned','권역 미확인 '+format(unknown)));
+
     values[0].textContent=number.format(summary.active.length);
     values[1].textContent=format(summary.total);
-    values[1].title='최근 90일 공식 확정배차 사업장'+(unknown?' · 권역 미확인 '+format(unknown):'');
-    values[2].textContent=format(summary.missing);
+    values[1].title='최근 90일 공식 확정배차 사업장'+(unknown?' · 행정구역별 집계 제외 '+format(unknown):'');
+    values[2].textContent=number.format([...summary.areas.values()].filter(a=>a.region&&a.total).length)+'개';
+    void drawAnalysis();
     values[3].textContent='0';
     scale.replaceChildren();
     if(summary.palette.size){
@@ -348,9 +441,9 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   }
   function setVisibleStores({count,markerCount,selectedCode}){
     if(!on||!summary)return;
-    const shown=storeScale?number.format(markerCount):'0';
+    const shown=storeScale?number.format(markerCount):values[3].textContent;
     if(values[3].textContent!==shown)values[3].textContent=shown;
-    values[3].title='화면 내 사업장 '+format(storeScale?count:0)+' · 같은 위치는 하나로 표시';
+    values[3].title=storeScale?'화면 내 사업장 '+format(count)+' · 같은 위치는 하나로 표시':'분포 권역에 포함된 지도 사업장';
     markSelection(selectedCode);
   }
   function handleSelection(event){markSelection(event.detail?.customerCode??'');}
@@ -415,7 +508,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       row.append(el('span','',province?districtName(name):name),el('strong','',format(n)));
       return row;
     }));
-    jump.textContent='권역 '+number.format(byName.size);
+    jump.textContent='권역 이동';
   }
   function placeLabels({map,labels}){
     if(!labels.length||!window.MapViewPolicy?.placeOverlayLabels)return;
@@ -483,6 +576,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     const visible=on&&next.eligible;
     panel.hidden=toolbar.hidden=!visible;
     if(!visible||!next.latest){
+      dismiss?.();dismiss=null;
       if(visible&&dataset)clearSelection?.();
       clearShapes();
       if(visible){
@@ -493,10 +587,14 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       }
       return visible?{pins:false}:null;
     }
-    if(dataset?.rows!==next.rows||dataset?.latest!==next.latest){
+    if(dataset?.rows!==next.rows||dataset?.latest!==next.latest||dataset?.version!==next.version||dataset?.asOf!==next.asOf){
+      dismiss?.();dismiss=null;
       if(dataset)clearSelection?.();
       const entries=franchiseBusinesses(next.rows,next.latest,regions,next.isLocated);
-      dataset={rows:next.rows,latest:next.latest,entries,byCode:new Map(next.rows.map(row=>[row.customerCode,row]))};
+      const byCode=new Map();
+      for(const row of next.rows)if(!byCode.has(row.customerCode)&&!row.virtual&&!row.deliveryOnly&&!row.raw?.deliveryOnly&&row.customerRegistryStatus!=='DELETED')byCode.set(row.customerCode,row);
+      const all=entries.map(e=>({...e,row:byCode.get(e.code),latest:next.latest.get(e.code)}));
+      dataset={rows:next.rows,latest:next.latest,entries:all.filter(e=>e.located),all,byCode,version:next.version,asOf:next.asOf};
       summary=null;
     }
     if(!summary){
@@ -505,6 +603,10 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       drawSummary();
     }
     storeScale=Boolean(district)||next.map.getLevel()<=6;
+    const captionNode=values[3].parentElement?.firstChild;
+    const label=storeScale?'화면 핀 ':'권역 합계 ';
+    if(captionNode&&captionNode.textContent!==label)captionNode.textContent=label;
+    if(!storeScale)values[3].textContent=format(summary.total-(summary.areas.get('권역 미확인')?.total??0));
     panel.dataset.storeScale=String(storeScale);
     toolbar.title=next.notice??'';
     areas.hidden=storeScale;
@@ -529,6 +631,8 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     viewChange++;
     panel.hidden=toolbar.hidden=true;
     clearShapes();
+    dismiss?.();dismiss=null;
+    analysis.open=false;body.replaceChildren();
     context=dataset=summary=listing=null;
     province=district=activeStore='';
     areas.open=false;
@@ -556,7 +660,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       selectedBrands=null;
       setCollapsed(false);
     },
-    prepare,setVisibleStores,
+    prepare,setVisibleStores,decorateDetail,
     contains:code=>Boolean(on&&summary?.codes.has(code))
   };
 }

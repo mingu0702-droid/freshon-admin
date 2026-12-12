@@ -1071,9 +1071,57 @@ export function createRecentOperationsReader({readSeed,store,now=Date.now}={}) {
   return read;
 }
 
+// Count a customer once per official day, including customers transferred across centers.
+export function dispatchDayCounts(window) {
+  const {version,endDate,batches}=window;
+  const days=new Map(), totals=new Map();
+  for(const {date,centerKey,codes} of batches){
+    const age=(Date.parse(endDate)-Date.parse(date))/86400000;
+    if(!Number.isInteger(age)||age<0||age>=90)throw Error('INVALID_DAY');
+    if(!days.has(date))days.set(date,{centers:new Set(),codes:new Set()});
+    const day=days.get(date);
+    if(day.centers.has(centerKey)||!['osan','yeongnam','honam'].includes(centerKey))throw Error('INVALID_CENTER');
+    day.centers.add(centerKey);
+    for(const code of codes)day.codes.add(code);
+  }
+  if(days.size!==90||batches.length!==270)throw Error('INCOMPLETE');
+  for(const [date,day] of days){
+    const age=(Date.parse(endDate)-Date.parse(date))/86400000;
+    for(const code of day.codes){
+      const counts=totals.get(code)??[0,0,0,{}];
+      const month=date.slice(0,7);
+      counts[3][month]=(counts[3][month]||0)+1;
+      if(age<30)counts[0]++;
+      if(age<60)counts[1]++;
+      counts[2]++;
+      totals.set(code,counts);
+    }
+  }
+  return {version,endDate,rows:[...totals]};
+}
+
 export function mountRecentOperations(app,{requireStaff,read,readOperating,now=Date.now}) {
+  let dispatchCache;
   app.get(RECENT_OPERATIONS_ROUTE,requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie');
+    if(req.query.operating==='dispatch-days'&&Object.keys(req.query).length===1){
+      try{
+        const version=req.get('X-Opsmap-Known-Operating');
+        if(!version||!(await readOperating(version)).notModified)
+          return res.status(409).json({error:'DISPATCH_VERSION_CHANGED'});
+        if(dispatchCache?.version!==version){
+          const window=await readOperating.confirmedWindow();
+          if(window.version!==version)return res.status(409).json({error:'DISPATCH_VERSION_CHANGED'});
+          const data=dispatchDayCounts(window);
+          data.rows.sort(([a],[b])=>a<b?-1:a>b?1:0);
+          dispatchCache=data;
+        }
+        const bits=Buffer.from(req.get('X-Opsmap-Selection')||'','base64');
+        if(bits.length!==Math.ceil(dispatchCache.rows.length/8))return res.status(400).json({error:'DISPATCH_SELECTION'});
+        const result={...dispatchCache,rows:dispatchCache.rows.filter((_,i)=>bits[i>>3]&(1<<(i%8)))};
+        return requireStaff(req,res,()=>res.json(result));
+      }catch{return res.status(503).json({error:'DISPATCH_DAYS_UNAVAILABLE'});}
+    }
     if(req.query.operating==='1'&&Object.keys(req.query).length===1){
       if(!readOperating)return res.status(503).json({error:'NIGHT_DISPATCH_OPERATING_UNAVAILABLE'});
       try {

@@ -120,7 +120,7 @@
 #postalObserved { color: #285899; font-weight: 650; }
 #postalEvidence { font-size: 12px; }
 .postal-coverage #postalUnmatched { margin-top: 6px; min-height: 28px; }
-.postal-area-active #postalOverview { display: none; }
+.postal-area-active #postalDataStatus:not([open]) #postalOverview { display: none; }
 .postal-region-head { display: flex; align-items: flex-start; gap: 5px; margin-bottom: 6px; }
 .postal-region-head > div { flex: 1; min-width: 0; }
 .postal-region-head h2 { font-size: 15px; }
@@ -172,3 +172,20 @@
   .postal-coverage .postal-region-head button { min-height: 32px; }
   .postal-dispatch-callout { display: none; }
 }
+
+/* Dispatch density · postcode roster */
+.postal-coverage #postalOperatingRoster{background:#f3f6fa;padding:9px}
+#postalOperatingRoster summary{font-size:14px;line-height:1.5;font-weight:700;color:#243955;cursor:pointer}
+#postalOperatingRoster ul{display:grid;gap:8px;padding:8px 1px 1px;max-height:min(42dvh,460px);scrollbar-gutter:stable}
+#postalOperatingRoster li{background:white;border:1px solid #d5dfec;border-radius:9px;padding:9px;color:#22344d;line-height:1.45}
+#postalOperatingRoster li:has([aria-pressed=true]){border-color:#2262ba;box-shadow:inset 3px 0 #2262ba;background:#f7faff}
+#postalOperatingRoster .postal-roster-store{display:block;min-height:0;padding:0 0 7px;border:0;border-bottom:1px solid #e4eaf3;background:none;color:#132b49;border-radius:0;font-size:15px;line-height:1.4}
+#postalOperatingRoster .postal-roster-store:is(:hover,[aria-pressed=true]){color:#164eaa}
+#postalOperatingRoster .postal-store-fields{cursor:pointer;gap:7px 10px;padding:8px 0 0;font-variant-numeric:tabular-nums}
+#postalOperatingRoster .postal-store-fields dt{font-size:11px;line-height:1.35;color:#526581}
+#postalOperatingRoster .postal-store-fields dd{font-size:13px;line-height:1.5;margin:0}
+#postalOperatingRoster .postal-store-fields div:nth-child(-n+2) dd{color:#125496;font-size:14px;font-weight:750}
+#postalOperatingRoster .postal-store-more{margin-top:10px;width:100%;font-size:13px;min-height:34px}
+.postal-coverage .postal-store-detail-inset{width:min(266px,calc(100% - 20px))}
+.postal-store-detail-inset .postal-store-fields{font-size:12px;padding:9px;gap:8px}
+.postal-store-detail-inset .postal-store-fields dd{font-size:13px}

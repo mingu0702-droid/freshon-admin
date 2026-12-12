@@ -73,6 +73,18 @@ function readShard(value,manifest,shard) {
   return value.rows;
 }
 
+// Name only the polygon containing the map centre. Never infer a boundary from a nearby address.
+function insideBoundary(x,y,rings) {
+  let inside=false;
+  for(const ring of rings) {
+    for(let i=0,j=ring.length-1;i<ring.length;j=i++) {
+      const [u,v]=ring[i], [a,b]=ring[j];
+      if((v>y)!==(b>y) && x<(a-u)*(y-v)/(b-v)+u)inside=!inside;
+    }
+  }
+  return inside;
+}
+
 function coarseBox(parts) {
   const bounds=[Infinity,Infinity,-Infinity,-Infinity];
   for (const polygon of parts) for (const ring of polygon) for (const [lng,lat] of ring) {
@@ -127,8 +139,10 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     if (signal.aborted) return;
     const kind=provinceOnly?'PROVINCE':'DISTRICT';
     render(new Map(rows.map(row=>[kind+':'+row[0],row])),([,,parts])=>coarseBoundaryPath(parts,maps));
+    const centre=map.getCenter?.();
+    const name=centre&&rows.find(([,,parts])=>parts.some(rings=>insideBoundary(centre.getLng(),centre.getLat(),rings)))?.[0];
     report(detailResult==='TOO_WIDE'?'DETAIL_ZOOM_IN':
-      level<=6?(rows.length?kind+'_FALLBACK':'DETAIL_OUTSIDE_SCOPE'):(rows.length?kind:'OUTSIDE_SCOPE'));
+      level<=6?(rows.length?kind+'_FALLBACK':'DETAIL_OUTSIDE_SCOPE'):(rows.length?kind:'OUTSIDE_SCOPE'),{name});
   }
   async function detail(box,signal) {
     if (!manifest) report('LOADING');
@@ -166,7 +180,18 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     if (!visible.size) return false;
     const current=new Map([...visible].map(([code,{row,file}])=>['LEGAL:'+publication.sourceSha256+':'+file+':'+code,row]));
     render(current,row=>row.rings.map(ring=>ring.map(([lng,lat])=>new maps.LatLng(lat,lng))));
-    report('READY',{sourceDate:publication.sourceDate});
+    const centre=map.getCenter?.();
+    const selected=centre&&[...visible.values()].find(({row})=>{
+      const x=centre.getLng(),y=centre.getLat();
+      return intersects(row.box,[x,y,x,y])&&insideBoundary(x,y,row.rings);
+    });
+    let name;
+    if(selected){
+      const labels=await import('./map-legal-names.mjs?v=20261209').catch(()=>null);
+      if(signal.aborted)return true;
+      if(labels?.sourceSha256===publication.sourceSha256) name=labels?.names?.[selected.row.code];
+    }
+    report('READY',{sourceDate:publication.sourceDate,name});
     return true;
   }
   async function refresh() {
@@ -234,7 +259,7 @@ export function mountMapBoundaries(controls) {
   function report(value,meta) {
     const text=value==='READY'&&meta?.sourceDate?labels.READY+' · '+meta.sourceDate:labels[value]??'';
     for (const status of controls.statuses) {
-      status.textContent=text;
+      status.textContent=meta?.name?'지도 중심 · '+meta.name+'  /  '+text:text;
       status.hidden=!text;
     }
   }
@@ -242,6 +267,7 @@ export function mountMapBoundaries(controls) {
     for (const button of controls.buttons) {
       button.setAttribute('aria-pressed',String(enabled));
       button.classList.toggle('on',enabled);
+      button.textContent=enabled?'법정경계 켜짐':'법정경계';
     }
   }
   function reset() {

@@ -320,7 +320,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     panel.replaceChildren(card());
     const roster=find('postalOperatingRoster'), list=roster.querySelector('ul');
     roster.hidden=false;
-    roster.querySelector('summary').textContent='권역 내 운영 매장'+(members.length?' '+quantity(members.length):'');
+    roster.querySelector('summary').textContent=data.area+' · 권역 내 운영 매장 '+quantity(members.length);
+    list.setAttribute('aria-label',data.area+' 운영 매장 목록');
     const open=row=>{if(!openStore?.(row))message('이 매장의 상세 위치를 열 수 없습니다.');};
     const items=new Map();
     const moreButton=row=>Object.assign(node('button','매장 상세 열기'),{type:'button',className:'postal-store-more',onclick:()=>open(row)});
@@ -334,6 +335,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const {item,button,more}=items.get(row.code);
       button.setAttribute('aria-pressed','true');more.hidden=false;
       if(focus){
+        roster.open=true;
         const bounds=list.getBoundingClientRect(),selected=item.getBoundingClientRect();
         if(selected.top<bounds.top)list.scrollTop+=selected.top-bounds.top;
         else if(selected.bottom>bounds.bottom)list.scrollTop+=selected.bottom-bounds.bottom;
@@ -350,7 +352,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       button.type='button';button.className='postal-roster-store';
       button.setAttribute('aria-pressed','false');button.onclick=()=>selectStore(row,{focus:true});
       more.hidden=true;
-      item.append(button,storeFields(row,period.days),more);
+      const fields=storeFields(row,period.days);
+      fields.addEventListener('click',()=>{if(!window.getSelection()?.toString())button.click();});
+      item.append(button,fields,more);
       items.set(row.code,{item,button,more});
       return item;
     });
