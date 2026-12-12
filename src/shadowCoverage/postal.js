@@ -688,11 +688,32 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
           operatingStores:selected.members.size,lastDispatchDay:selected.lastDispatchDay}:null;
         const addressPoint=location||centerPoint;
         const distanceTo=addressPoint?dispatchDistanceFrom(addressPoint):null;
+        // Same confirmed window and matching center as the density projection.
+        // Only count the missing prefix for stores in this postcode, never re-read the ledger.
+        const prior=new Map();
+        if(selected && days<90){
+          const start90=datesFor(window.endDate,90)[0];
+          for(const {date,centerKey,codes} of window.batches){
+            if(date<start90 || date>=report.period.start || (center!=='all' && centerKey!==center))continue;
+            for(const code of codes)if(selected.members.has(code) && assignments.get(code)?.center===centerKey)
+              prior.set(code,(prior.get(code)||0)+1);
+          }
+        }
         const members=selected?[...selected.members].map(([code,stats])=>{
           const point=points.get(code);
-          return {code,...point,...stats,distanceMeters:point&&distanceTo?Math.round(distanceTo(point)):null};
+          const distance=point&&distanceTo?distanceTo(point):null;
+          return {code,...point,...stats,center:assignments.get(code)?.center,
+            dispatchCount90:stats.dispatchCount+(prior.get(code)||0),
+            within500:distance==null?null:distance<=500,
+            distanceMeters:distance==null?null:Math.round(distance)};
         }).sort((a,b)=>b.lastDispatchDay.localeCompare(a.lastDispatchDay)||a.code.localeCompare(b.code)):[];
         const {postalCustomerName,readPostalFixedRows}=await import('./postalDetails.js');
+        // Enrich only from the already resident ledger. Never block a postcode on a new archive fetch.
+        const observed=readOperations?.observed?.(members.map(row=>row.code),window.endDate);
+        for(const row of members){
+          const evidence=observed?.get(row.code);
+          if(evidence?.lastDelivery)row.lastConfirmedDelivery=evidence.lastDelivery;
+        }
         const fixed=await readPostalFixedRows(readFixed,members.map(row=>({...row,name:postalCustomerName(row)})),{primaryOnly:true});
         return {...meta,area:postalText(area),counts,members:fixed.rows,fixedSource:fixed.source,location:addressPoint,
           noDeliveryVerified:verifiedNoDelivery.some(row=>row.id===postalText(area)),

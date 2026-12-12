@@ -8084,7 +8084,7 @@
   function loadFranchiseStyle(name){
     if(!franchiseStyles.has(name))franchiseStyles.set(name,new Promise((resolve,reject)=>{
       const link=document.createElement('link');
-      link.rel='stylesheet';link.href=name+'?v=20261213-mapped';
+      link.rel='stylesheet';link.href=name+'?v=20261213-evidence2';
       link.onload=()=>resolve();
       link.onerror=()=>{link.remove();franchiseStyles.delete(name);reject(Error('FRANCHISE_STYLE'));};
       document.head.append(link);
@@ -8114,7 +8114,7 @@
     try{
       const dataReady=state.mode==='BASE_60D'&&generalMap&&dateReady?null:initializeGeneral();
       // The same module and region catalogue are also shared among overlapping clicks.
-      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-mapped'),
+      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-evidence2'),
         fetch('assets/franchise-boundaries-v1/regions.json',{cache:'force-cache'}).then(response=>{
           if(!response.ok)throw new Error('FRANCHISE_REGION_INDEX');
           return response.json();

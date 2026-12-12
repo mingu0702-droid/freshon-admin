@@ -28,3 +28,16 @@ test('current, selected nationwide and full franchise exports retain missing poi
   assert.equal(read('current',[3,6]).SheetNames.length,2);
   assert.throws(()=>read('current',[]));
 });
+
+test('verified dispatch days and partial order/delivery evidence use separate bases and retain missing data',()=>{
+  const stats={dispatch90:31,dispatch30:10,dispatch60:20,months:{'2026-11':21,'2026-12':10},orderDays90:2,
+    delivered90:1,lastOrder:'2026-12-03',lastDelivery:'2026-12-04',orderMonths:{'2026-12':2},deliveryMonths:{'2026-12':1}};
+  const wb=XLSX.read(buildFranchiseExcel({...context,entries:[{...a,stats},{...b,stats:{dispatch90:1,months:{'2026-11':1}}}]},'all'));
+  const [summary,area,detail,,months]=wb.SheetNames.map(name=>wb.Sheets[name]);
+  assert.equal(summary.L5.v,32);assert.equal(summary.T5.v,2);assert.equal(summary.U5.v,1);
+  assert.equal(area.I5.v,1);assert.equal(area.N5.v,32);
+  assert.equal(detail.K5.v,stats.lastDelivery);assert.equal(detail.U5.v,stats.lastOrder);assert.equal(detail.Y5,undefined);
+  assert.equal(detail.N6,undefined);assert.equal(detail.Z6,undefined);
+  assert.equal(months.F7.v,22);assert.equal(months.F8.v,10);assert.equal(months.E7,undefined);
+  assert.equal(months.E8.v,2);assert.equal(months.N8.v,1);
+});

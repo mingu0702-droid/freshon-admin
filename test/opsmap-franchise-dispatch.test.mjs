@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dispatchDayCounts,mountRecentOperations} from '../src/stageRecentOperations.js';
+import {withObservedDays,dispatchDayCounts,mountRecentOperations} from '../src/stageRecentOperations.js';
 const endDate='2026-12-12';
+test('partial evidence deduplicates by day and ignores dispatch-only, out-of-window and unselected codes',()=>{
+ const rows=[['S1',[1,1,1,{}]]];
+ const day={date:endDate,source:'freshon_orders',rows:[{customerCode:'S1',evidence:'order_confirmed'}]};
+ const delivery={date:endDate,source:'delivery_admin',rows:[{customerCode:'S1',evidence:'delivery_completed'}]};
+ const result=withObservedDays(rows,{days:[day,day,delivery,{...delivery,date:'2026-08-01'},{...day,date:'2026-12-13'},
+  {...delivery,date:'2026-12-03',rows:[{customerCode:'S1',evidence:'dispatch_confirmed'}]}]},endDate);
+ assert.deepEqual(result[0][1][4],{orderDays90:1,lastOrder:endDate,orderMonths:{'2026-12':1},deliveryMonths:{'2026-12':1},
+ delivered90:1,delivered60:1,delivered30:1,lastDelivery:endDate});
+ assert.equal(rows[0][1].length,4);
+});
 const batches=Array.from({length:90},(_,i)=>['osan','honam','yeongnam'].map(centerKey=>({date:new Date(Date.parse(endDate)-i*86400000).toISOString().slice(0,10),centerKey,codes:i%2?['S1']:['S2','S1']}))).flat();
 test('count code once a day across centers, exact periods, fail closed on gaps',()=>{
  const source={version:'v1',endDate,batches};

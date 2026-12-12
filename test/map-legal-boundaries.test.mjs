@@ -63,7 +63,14 @@ test('OFF has zero map work; ON selects coarse zoom levels and approved viewport
   assert.equal(f.states.at(-1).meta.sourceDate,verified.sourceDate);
   assert.deepEqual(names(f).slice(-2),['manifest.json','emd-11680.json']);
   assert.equal(f.overlays.filter(p=>p.map).length,1);
-  assert.equal(f.overlays.at(-1).options.strokeWeight,1);
+  assert.deepEqual(f.overlays.map(o=>o.options.strokeWeight),[4,3,2]);
+  assert.deepEqual(f.overlays.map(o=>o.options.strokeColor),['#181c21','#282f37','#343d47']);
+  for(const {options} of f.overlays){
+    assert.ok(options.strokeOpacity>=.75);
+    assert.equal(options.clickable,false);
+    assert.equal(options.zIndex,0);
+    assert.ok(!('fillColor' in options));
+  }
   f.view(5);await flush();
   assert.equal(names(f).filter(name=>name==='emd-11680.json').length,1);
   f.layer.setEnabled(false);
@@ -81,6 +88,8 @@ test('unavailable or administrative detailed data uses explicitly identified dis
     f.layer.setEnabled(true);
     await flush();
     assert.equal(f.states.at(-1).status,'DISTRICT_FALLBACK');
+    assert.equal(f.overlays.at(-1).options.strokeWeight,3);
+    assert.equal(f.states.at(-1).meta.kind,'DISTRICT');
     assert.ok(!names(f).includes('emd-11680.json'));
   }
   const invalid=fixture({rows:[{...row,code:'1168069'}]});

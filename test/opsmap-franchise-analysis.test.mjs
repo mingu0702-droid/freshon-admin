@@ -86,6 +86,7 @@ test('national → Gyeonggi → Namyangju → store and back; no stale district 
   assert.equal(trail.lastElementChild.textContent,'남양주시');
   assert.equal(metrics.children[2].lastElementChild.textContent,'1개');
   assert.equal(metrics.children[1].lastElementChild.textContent,'1곳');
+  assert.equal(metrics.children[4].lastElementChild.textContent,'2곳');
   const check=brands.children[1].children[0];check.checked=true;check.onchange();
   assert.deepEqual([...view.codes.keys()],['S1','S3']);
   layer.setVisibleStores({count:2,markerCount:1,selectedCode:''});

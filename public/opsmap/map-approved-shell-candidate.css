@@ -398,7 +398,24 @@
   }
 }
 
-.approvedShellCandidate .legal-boundary-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:100%}
-.approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle{pointer-events:auto;position:static;min-height:40px;padding:6px 12px;font-size:13px;font-weight:650;border-radius:9px;background:#fff;color:#2d4059;border:1px solid #ccd8e6;box-shadow:0 2px 5px #21375814}
-.approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle[aria-pressed=true]{color:#13488e;background:#ecf4ff;border-color:#6a9bd7}
-.approvedShellCandidate .legal-boundary-tools #legalBoundaryStatus:not([hidden]){max-width:min(330px,100%);line-height:1.45;font-weight:600}
+.approvedShellCandidate .legal-boundary-tools{display:flex;align-items:center;gap:6px;max-width:100%;min-width:0;pointer-events:none}
+.approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle{
+  pointer-events:auto;position:static;min-height:40px;padding:6px 12px;flex:none;
+  font-size:13px;font-weight:650;border-radius:9px;background:#fff;color:#2d4059;
+  border:1px solid #bac8d9;box-shadow:0 2px 5px #21375814
+}
+.approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle[aria-pressed=true],
+.approvedShellCandidate #mobileBoundaryToggle[aria-pressed=true]{color:#fff;background:#243449;border-color:#243449}
+.approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle:focus-visible{outline:3px solid #2458bf;outline-offset:2px}
+.approvedShellCandidate .legal-boundary-tools #legalBoundaryStatus:not([hidden]),
+.approvedShellCandidate #mobileBoundaryStatus:not([hidden]){
+  line-height:1.4;white-space:pre-line;overflow-wrap:anywhere;min-width:0;color:#48596d;background:white;
+  font-size:11px;padding:6px 10px;border-radius:8px;border:1px solid #d5dfe9;
+  border-inline-start:var(--boundary-line-width,0px) solid var(--boundary-line-color,transparent);
+}
+.approvedShellCandidate .legal-boundary-tools #legalBoundaryStatus:not([hidden]){max-width:320px;box-shadow:0 2px 6px #21375812}
+.approvedShellCandidate :is(#legalBoundaryStatus,#mobileBoundaryStatus)::first-line{font-size:13px;font-weight:700;color:#1b2b3e}
+@media(max-width:900px){
+  .approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle{min-height:44px}
+  .approvedShellCandidate #mobileBoundaryStatus:not([hidden]){margin:4px 10px}
+}

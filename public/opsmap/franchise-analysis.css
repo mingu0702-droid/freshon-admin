@@ -553,6 +553,11 @@
 .franchise-mode #detail .storeName{font-size:18px;line-height:1.4;overflow-wrap:anywhere;margin-top:6px}
 .franchise-mode #detail .fa-copy{font-size:12px;background:white;border:1px solid #c1cfe0;color:#22446c;border-radius:5px;padding:5px 7px}
 .franchise-mode #detail .fa-detail-stats{display:grid;grid-template-columns:1fr auto;align-items:center;gap:7px;padding:12px;background:#f2f6fb;border-radius:8px;font-size:13px;color:#243d60;margin:10px 0}
+.franchise-mode .fa-summary .fa-metrics > span:last-child{order:-1;border:0;padding-left:0;margin-right:8px}
+@media(max-width:700px){
+  .franchise-mode .fa-summary .fa-metrics{display:grid;grid-template-columns:repeat(3,1fr);row-gap:4px}
+  .franchise-mode .fa-summary .fa-metrics > span{display:grid;border:0;padding:0;font-size:11px}
+}
 .franchise-mode #detail .fa-detail-stats strong{grid-column:1/-1}
 .franchise-mode #detail .fa-detail-stats .fa-copy{justify-self:start}
 .franchise-mode #detail #detailBaseVehicle{font-weight:750;color:#19487c}

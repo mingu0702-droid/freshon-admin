@@ -18,6 +18,15 @@ const order=(a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'ko');
 const uniq=(items,key)=>new Set(items.map(key).filter(Boolean)).size;
 const count=(items,key)=>items.filter(key).length;
 const sum=(items,key)=>items.length&&items.every(i=>Number.isFinite(i.stats?.[key]))?items.reduce((s,i)=>s+i.stats[key],0):null;
+// Archived evidence is partial. An absent event does not establish a verified zero.
+function confirmedDays(items,key,month){
+  let total=0;
+  for(const {stats} of items){
+    const n=month?stats?.[key]?.[month]:stats?.[key];
+    if(Number.isSafeInteger(n)&&n>0)total+=n;
+  }
+  return total||null;
+}
 const ratio=(x,y)=>Number.isFinite(x)&&y?x/y:null;
 const district=e=>e.district?.label||'미분류';
 const province=e=>e.province?.label||'미분류';
@@ -63,30 +72,31 @@ function tables({records:r,asOf,totals,routeCounts},sheets){
   const total90=sum(r,'amount90');
   const summary=(items)=>[items.length,...centerCounts(items),count(items,other),uniq(items,route),sum(items,'amount30'),sum(items,'amount60'),sum(items,'amount90'),
     sum(items,'dispatch90'),ratio(sum(items,'amount90'),items.length),sum(items,'newCount'),ratio(sum(items,'amount90'),total90),
-    count(items,e=>e.located),count(items,e=>e.district)];
-  if(sheets.includes(1))add(1,'순위|브랜드명|전체 사업장|오산|영남|호남|기타·미분류|담당 기준호차 수|30일 발주금액|60일 발주금액|90일 발주금액|90일 확정배차 일수|사업장당 90일 평균발주금액|신규 편입|선택 범위 발주금액 비중|지도 표시 가능|시군구 분류 가능',
-    byBrand.map(([k,items],i)=>[i+1,k,...summary(items)]),'좌표 유무와 관계없이 선택 범위의 고객코드를 한 번씩 집계합니다.', [null,'합계',...summary(r)]);
+    count(items,e=>e.located),count(items,e=>e.district),sum(items,'dispatch30'),sum(items,'dispatch60'),
+    confirmedDays(items,'orderDays90'),confirmedDays(items,'delivered90'),count(items,e=>e.stats?.orderDays90>0)||null,count(items,e=>e.stats?.delivered90>0)||null];
+  if(sheets.includes(1))add(1,'순위|브랜드명|전체 사업장|오산|영남|호남|기타·미분류|담당 기준호차 수|30일 발주금액|60일 발주금액|90일 발주금액|90일 확정배차 일수|사업장당 90일 평균발주금액|신규 편입|선택 범위 발주금액 비중|지도 표시 가능|시군구 분류 가능|30일 확정배차 일수|60일 확정배차 일수|발주 확인 일수 합계(부분)|배송완료 확인 일수 합계(부분)|발주 확인 매장 수(부분)|배송완료 확인 매장 수(부분)',
+    byBrand.map(([k,items],i)=>[i+1,k,...summary(items)]),'선택 범위 고객코드 기준 · 발주 및 배송완료는 보관된 일자만 합산 · 미확인 금액은 공란', [null,'합계',...summary(r)]);
   if(sheets.includes(2)){
     const areas=[];
     for(const [p,prov] of group(r,e=>e.province||'미분류')){
       for(const [d,items] of [['시도 소계',prov],...group(prov,e=>e.district||'미분류')]){
         for(const [brand,part] of [...group(items,e=>e.brand)].sort(order)){
           areas.push([brand,p,d,part.length,[...new Set(part.map(x=>x.center))].join(', '),uniq(part,route),sum(part,'amount30'),sum(part,'amount90'),
-            sum(part,'delivered90'),ratio(part.length,items.length),ratio(part.length,totals.get(brand)),count(part,e=>e.located),d==='시도 소계'?'광역':'상세']);
+            confirmedDays(part,'delivered90'),ratio(part.length,items.length),ratio(part.length,totals.get(brand)),count(part,e=>e.located),d==='시도 소계'?'광역':'상세',sum(part,'dispatch90'),confirmedDays(part,'orderDays90')]);
         }
       }
     }
-    add(2,'브랜드명|시도|시군구|사업장 수|담당 센터|기준호차 수|30일 발주금액|90일 발주금액|90일 배송 횟수|권역 내 선택 브랜드 비중|브랜드 전국 대비 비중|지도 표시 가능|집계 단위',
+    add(2,'브랜드명|시도|시군구|사업장 수|담당 센터|기준호차 수|30일 발주금액|90일 발주금액|배송완료 확인 일수(부분)|권역 내 선택 브랜드 비중|브랜드 전국 대비 비중|지도 표시 가능|집계 단위|90일 확정배차 일수|발주 확인 일수(부분)',
       areas,'광역과 상세는 같은 사업장입니다. 필터에서 한 단위만 선택하세요. 전국 대비 비중은 해당 브랜드 전국 기준입니다.',
-      ['상세 합계',null,null,r.length,null,uniq(r,route),sum(r,'amount30'),total90,sum(r,'delivered90'),null,null,count(r,e=>e.located)]);
+      ['상세 합계',null,null,r.length,null,uniq(r,route),sum(r,'amount30'),total90,confirmedDays(r,'delivered90'),null,null,count(r,e=>e.located),null,sum(r,'dispatch90'),confirmedDays(r,'orderDays90')]);
   }
-  if(sheets.includes(3))add(3,'브랜드명|매장명|고객코드|운영 상태|신규 편입|담당 센터|기준호차|현재 담당 기사|배송요일|최근 실제 배송호차|최근 배송일|30일 배송 횟수|60일 배송 횟수|90일 배송 횟수|시도|시군구|법정 읍면동|우편번호|기본주소|상세주소|최근 발주일|최근 발주금액|30일 발주금액|60일 발주금액|90일 발주금액|90일 발주일수|발주일 평균금액|달력 일평균금액|전월 대비 증감액|전월 대비 증감률|최근 확정배차일|90일 확정배차 일수|지도 표시 가능|30일 확정배차 일수|60일 확정배차 일수',
+  if(sheets.includes(3))add(3,'브랜드명|매장명|고객코드|운영 상태|신규 편입|담당 센터|기준호차|현재 담당 기사|배송요일|최근 실제 배송호차|최근 배송완료 확인일|30일 배송완료 확인 일수(부분)|60일 배송완료 확인 일수(부분)|90일 배송완료 확인 일수(부분)|시도|시군구|법정 읍면동|우편번호|기본주소|상세주소|최근 발주 확인일|최근 발주금액|30일 발주금액|60일 발주금액|90일 발주금액|90일 발주 확인 일수(부분)|발주일 평균금액|달력 일평균금액|전월 대비 증감액|전월 대비 증감률|최근 확정배차일|90일 확정배차 일수|지도 표시 가능|30일 확정배차 일수|60일 확정배차 일수',
     byBrand.flatMap(([,items])=>items.map(e=>{
       const s=e.stats||{};
       return [e.brand,e.name,e.code,'90일 확정배차',s.entryType,e.center,e.vehicle,e.driver,e.days,s.lastDeliveredVehicle,s.lastDelivery,s.delivered30,s.delivered60,s.delivered90,
         e.province||'미분류',e.district||'미분류',e.legal,e.postal,e.address,e.detail,s.lastOrder,s.lastAmount,s.amount30,s.amount60,s.amount90,s.orderDays90,
-        ratio(s.amount90,s.orderDays90),ratio(s.amount90,90),s.delta,s.deltaRate,e.latest,s.dispatch90,e.located?'예':'아니요',s.dispatch30,s.dispatch60];
-    })),'최근 확정배차일과 배송 완료일은 각각 다른 근거입니다. 발주금액은 매출액과 다릅니다.');
+        s.orderCoverageComplete===true?ratio(s.amount90,s.orderDays90):null,ratio(s.amount90,90),s.delta,s.deltaRate,e.latest,s.dispatch90,e.located?'예':'아니요',s.dispatch30,s.dispatch60];
+    })),'발주 확인일은 주문이 확인된 조회 기준일이며 주문 생성일과 다를 수 있습니다. 배송완료는 보관분 기준이며 공란은 0이 아닙니다.');
   if(sheets.includes(4)){
     const rows=[];
     for(const [key,items] of group(r,e=>JSON.stringify([e.center,e.vehicle]))){
@@ -108,11 +118,11 @@ function tables({records:r,asOf,totals,routeCounts},sheets){
         const counts=count(items,e=>e.latest?.startsWith(month));
         const verified=items.every(e=>e.stats?.months);
         const days=e=>e.stats.months[month]||0;
-        monthly.push([month,brand,verified?count(items,days):null,null,null,verified?items.reduce((n,e)=>n+days(e),0):null,null,null,null,null,null,month+'-01'<start?'일부 기간':last>asOf?'기준일 누적':'기간 내',counts]);
+        monthly.push([month,brand,verified?count(items,days):null,null,confirmedDays(items,'orderMonths',month),verified?items.reduce((n,e)=>n+days(e),0):null,null,null,null,null,null,month+'-01'<start?'일부 기간':last>asOf?'기준일 누적':'기간 내',counts,confirmedDays(items,'deliveryMonths',month)]);
       }
     }
-    add(5,'기준월|브랜드명|현재 범위 내 월 배차 사업장 수|총발주금액|발주일수|확정배차 일수 합계|사업장당 평균발주금액|전월 대비 증감액|전월 대비 증감률|신규 편입|운영 범위 이탈|달력 범위|최종 확정배차월 기준 사업장 수',
-      monthly,'현재 선택 사업장 기준입니다. 배차일수는 매장별 하루 한 번이며 마지막 열은 최종 배차월 기준입니다.');
+    add(5,'기준월|브랜드명|현재 범위 내 월 배차 사업장 수|총발주금액|발주 확인 일수(부분)|확정배차 일수 합계|사업장당 평균발주금액|전월 대비 증감액|전월 대비 증감률|신규 편입|운영 범위 이탈|달력 범위|최종 확정배차월 기준 사업장 수|배송완료 확인 일수(부분)',
+      monthly,'현재 선택 사업장 기준 · 일수는 매장별 하루 한 번 · 발주와 배송완료는 보관된 일자만 반영');
   }
   if(sheets.includes(6))add(6,'브랜드명|고객코드|매장명|담당 센터|기준호차|주소|구분|최초 확인 배송일|최근 배송일|편입일|이탈일|최근 발주금액|90일 발주금액',
     r.filter(e=>e.stats?.entryType&&e.stats?.entryDate).map(e=>[e.brand,e.code,e.name,e.center,e.vehicle,e.address,e.stats.entryType,e.stats.firstDelivery,e.stats.lastDelivery,e.stats.entryDate,null,e.stats.lastAmount,e.stats.amount90]),

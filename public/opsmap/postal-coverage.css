@@ -176,6 +176,7 @@
 /* Dispatch density · postcode roster */
 .postal-coverage #postalOperatingRoster{background:#f3f6fa;padding:9px}
 #postalOperatingRoster summary{font-size:14px;line-height:1.5;font-weight:700;color:#243955;cursor:pointer}
+#postalOperatingRoster .postal-roster-origin{font-size:12px;line-height:1.45;margin:4px 0;color:#425979}
 #postalOperatingRoster ul{display:grid;gap:8px;padding:8px 1px 1px;max-height:min(42dvh,460px);scrollbar-gutter:stable}
 #postalOperatingRoster li{background:white;border:1px solid #d5dfec;border-radius:9px;padding:9px;color:#22344d;line-height:1.45}
 #postalOperatingRoster li:has([aria-pressed=true]){border-color:#2262ba;box-shadow:inset 3px 0 #2262ba;background:#f7faff}
@@ -184,7 +185,7 @@
 #postalOperatingRoster .postal-store-fields{cursor:pointer;gap:7px 10px;padding:8px 0 0;font-variant-numeric:tabular-nums}
 #postalOperatingRoster .postal-store-fields dt{font-size:11px;line-height:1.35;color:#526581}
 #postalOperatingRoster .postal-store-fields dd{font-size:13px;line-height:1.5;margin:0}
-#postalOperatingRoster .postal-store-fields div:nth-child(-n+2) dd{color:#125496;font-size:14px;font-weight:750}
+#postalOperatingRoster .postal-store-fields div:is(:first-child,:nth-child(3)) dd{color:#125496;font-size:14px;font-weight:750}
 #postalOperatingRoster .postal-store-more{margin-top:10px;width:100%;font-size:13px;min-height:34px}
 .postal-coverage .postal-store-detail-inset{width:min(266px,calc(100% - 20px))}
 .postal-store-detail-inset .postal-store-fields{font-size:12px;padding:9px;gap:8px}

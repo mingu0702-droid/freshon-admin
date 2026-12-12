@@ -96,6 +96,13 @@ function coarseBox(parts) {
   return bounds;
 }
 
+// Kakao levels are inverse zoom. Style the layer actually drawn, including fallback.
+const lineStyles = {
+  PROVINCE:{strokeWeight:4,strokeColor:'#181c21',strokeOpacity:.95},
+  DISTRICT:{strokeWeight:3,strokeColor:'#282f37',strokeOpacity:.88},
+  LEGAL:{strokeWeight:2,strokeColor:'#343d47',strokeOpacity:.78}
+};
+
 export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJson,
     importCoarse=()=>import('./map-boundary-assets.mjs')}) {
   let enabled=false, active=null, manifest=null, boundsCache=new WeakMap();
@@ -112,14 +119,14 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     const bounds=map.getBounds(), sw=bounds.getSouthWest(), ne=bounds.getNorthEast();
     return [sw.getLng(),sw.getLat(),ne.getLng(),ne.getLat()];
   }
-  function render(next,paths) {
+  function render(next,paths,kind) {
     for (const [key,lines] of overlays) if (!next.has(key)) {
       detach(lines);
       overlays.delete(key);
     }
     for (const [key,row] of next) if (!overlays.has(key)) {
       overlays.set(key,paths(row).map(path=>new maps.Polyline({
-        map,path,strokeWeight:1,strokeColor:'#67758c',strokeOpacity:.62,strokeStyle:'solid',zIndex:0
+        map,path,...lineStyles[kind],strokeStyle:'solid',clickable:false,zIndex:0
       })));
     }
   }
@@ -138,11 +145,11 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     const rows=provinceOnly?provinces:(await Promise.all(provinces.map(([name])=>loadCoarseMapBoundaries(name)))).flat().filter(inBox);
     if (signal.aborted) return;
     const kind=provinceOnly?'PROVINCE':'DISTRICT';
-    render(new Map(rows.map(row=>[kind+':'+row[0],row])),([,,parts])=>coarseBoundaryPath(parts,maps));
+    render(new Map(rows.map(row=>[kind+':'+row[0],row])),([,,parts])=>coarseBoundaryPath(parts,maps),kind);
     const centre=map.getCenter?.();
     const name=centre&&rows.find(([,,parts])=>parts.some(rings=>insideBoundary(centre.getLng(),centre.getLat(),rings)))?.[0];
     report(detailResult==='TOO_WIDE'?'DETAIL_ZOOM_IN':
-      level<=6?(rows.length?kind+'_FALLBACK':'DETAIL_OUTSIDE_SCOPE'):(rows.length?kind:'OUTSIDE_SCOPE'),{name});
+      level<=6?(rows.length?kind+'_FALLBACK':'DETAIL_OUTSIDE_SCOPE'):(rows.length?kind:'OUTSIDE_SCOPE'),{name,kind});
   }
   async function detail(box,signal) {
     if (!manifest) report('LOADING');
@@ -179,7 +186,7 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     }
     if (!visible.size) return false;
     const current=new Map([...visible].map(([code,{row,file}])=>['LEGAL:'+publication.sourceSha256+':'+file+':'+code,row]));
-    render(current,row=>row.rings.map(ring=>ring.map(([lng,lat])=>new maps.LatLng(lat,lng))));
+    render(current,row=>row.rings.map(ring=>ring.map(([lng,lat])=>new maps.LatLng(lat,lng))),'LEGAL');
     const centre=map.getCenter?.();
     const selected=centre&&[...visible.values()].find(({row})=>{
       const x=centre.getLng(),y=centre.getLat();
@@ -191,7 +198,7 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
       if(signal.aborted)return true;
       if(labels?.sourceSha256===publication.sourceSha256) name=labels?.names?.[selected.row.code];
     }
-    report('READY',{sourceDate:publication.sourceDate,name});
+    report('READY',{sourceDate:publication.sourceDate,name,kind:'LEGAL'});
     return true;
   }
   async function refresh() {
@@ -249,7 +256,7 @@ const labels={
   LOADING:'법정동 경계를 불러오는 중입니다.',
   UNAVAILABLE:'경계 자료를 불러올 수 없습니다.',
   OUTSIDE_SCOPE:'현재 화면에 확인된 법정동 경계가 없습니다.',
-  READY:'국토교통부 법정동 경계'
+  READY:'법정 읍면동 · 국토교통부'
 };
 
 export function mountMapBoundaries(controls) {
@@ -259,7 +266,10 @@ export function mountMapBoundaries(controls) {
   function report(value,meta) {
     const text=value==='READY'&&meta?.sourceDate?labels.READY+' · '+meta.sourceDate:labels[value]??'';
     for (const status of controls.statuses) {
-      status.textContent=meta?.name?'지도 중심 · '+meta.name+'  /  '+text:text;
+      const stroke=lineStyles[meta?.kind];
+      status.style?.setProperty('--boundary-line-width',stroke?stroke.strokeWeight+'px':'0px');
+      status.style?.setProperty('--boundary-line-color',stroke?.strokeColor??'transparent');
+      status.textContent=meta?.name?'지도 중심 · '+meta.name+'\n'+text:text;
       status.hidden=!text;
     }
   }
@@ -267,7 +277,8 @@ export function mountMapBoundaries(controls) {
     for (const button of controls.buttons) {
       button.setAttribute('aria-pressed',String(enabled));
       button.classList.toggle('on',enabled);
-      button.textContent=enabled?'법정경계 켜짐':'법정경계';
+      button.textContent='법정경계';
+      button.title=enabled?'법정경계 끄기':'법정경계 켜기';
     }
   }
   function reset() {

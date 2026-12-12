@@ -93,8 +93,8 @@ try {
       data={registry,version:'a'.repeat(64),period:dispatchPeriod,publishedThrough:'2026-11-25',observedDays:4,summary,
         ...(area?{area,location,counts:area===postalCode?{dispatchCount:4,areaKm2:.02,density:200,tone:'HIGH',operatingStores:1,lastDispatchDay:'2026-11-25'}:null,
           members:[{code:'S123',name:'검증 매장',lat:location[0],lng:location[1],lastDispatchDay:'2026-11-25',
-            baseVehicle:'106',fixedWeekdays:['월','수'],fixedWeekdayState:'VERIFIED',distanceMeters:12,dispatchCount:4}],
-          nearby:{nearby500:1,nearest:12,radius:0}}:
+            baseVehicle:'106',fixedWeekdays:['월','수'],fixedWeekdayState:'VERIFIED',distanceMeters:12,dispatchCount:days===90?4:2,dispatchCount90:4,center:"osan",within500:true}],
+          nearby:{nearby500:3,nearest:12,radius:0}}:
           {tones:[[6241,'HIGH']],verifiedNoDelivery:[]})};
     } else if (endpoint === 'search') {
       searchReads++;
@@ -226,6 +226,9 @@ try {
     await page.locator('#coverageDays').selectOption(value);
     await page.locator('#postalOperationsSummary').getByText(new RegExp('^'+value+'일 · .*2026-11-25$')).waitFor();
     await page.locator('#postalOperationsDetail').getByText('500m 내 운영 매장',{exact:true}).waitFor();
+    await page.locator('#postalOperationsDetail').getByText(/이 우편번호 1곳 · 다른 우편번호 2곳/).waitFor();
+    await page.locator('#postalOperatingRoster').getByText('4회',{exact:true}).waitFor();
+    if(value!=='90')await page.locator('#postalOperatingRoster').getByText('2회',{exact:true}).waitFor();
     assert.deepEqual(dispatchReads.findLast(([,area])=>area),[Number(value),postalCode,'d'.repeat(64)]);
   }
   await page.evaluate(() => {
@@ -240,7 +243,7 @@ try {
   const store=roster.getByRole('button',{name:'검증 매장'});
   await store.waitFor();
   assert.equal(await roster.evaluate(node=>node.open),true);
-  for(const field of ['S123','106호','월 수','2026-11-25','12m','4회'])await roster.getByText(field,{exact:true}).waitFor();
+  for(const field of ['오산','반경 내','S123','106호','월 수','2026-11-25','12m','4회'])await roster.getByText(field,{exact:true}).waitFor();
   assert.equal(await page.locator('.postal-operating-pin').count(),1);
   const routePin=page.locator('.postal-operating-pin[data-vehicle="106"]');
   assert.equal(await routePin.locator('.pin').textContent(),'106');

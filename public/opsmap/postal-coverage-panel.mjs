@@ -268,20 +268,29 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     target.textContent=basis+date+' 기준 · '+days+'일 중 '+observed+'일 '+(dispatchDensity()?'배차 근거 확인':'자료 확인');
   }
 
-  function storeFields(row,days) {
+  function storeFields(row,days,compact=false) {
     const vehicle=/^\d+$/.test(row.baseVehicle||'')?row.baseVehicle+'호':row.baseVehicle;
     const weekdays=row.fixedWeekdays?.length
       ? row.fixedWeekdays.join(' ') + (row.fixedWeekdayState==='PARTIAL'?' (일부)':'')
       : row.fixedWeekdayState==='NO_DELIVERY'?'고정 배송 없음':'미확인';
     const fields=node('dl','');fields.className='postal-store-fields';
-    for(const [label,value] of [
+    const dispatch90=row.dispatchCount90??(days===90?row.dispatchCount:null);
+    const identity=[
       ['고객코드',row.code],
+      ['담당 센터',centerNames[row.center]||'미확인'],
       ['기준호차',vehicle||(row.fixedState==='UNASSIGNED'?'미배정':'미확인')],
       ['배송요일',weekdays],
-      ['최근 배차일',row.lastDispatchDay||'미확인'],
-      ['직선거리',distanceText(row.distanceMeters)],
-      [days+'일 확정배차',Number.isInteger(row.dispatchCount)?fmt.format(row.dispatchCount)+'회':'미확인'],
-    ]){
+    ];
+    const distance=['직선거리',row.distanceMeters===500&&row.within500===false?'500m 초과':distanceText(row.distanceMeters)];
+    for(const [label,value] of (compact?[...identity.slice(0,2),distance,['우편번호',selectedArea?.id]]:[
+      ...identity,
+      ['최근 확정배차일',row.lastDispatchDay||'미확인'],
+      ...(row.lastConfirmedDelivery?[['최근 배송완료 확인일',row.lastConfirmedDelivery]]:[]),
+      ['90일 확정배차',Number.isInteger(dispatch90)?fmt.format(dispatch90)+'회':'미확인'],
+      distance,
+      ...(typeof row.within500==='boolean'?[['500m 반경',row.within500?'반경 내':'반경 밖']]:[]),
+      ...(days!==90&&Number.isInteger(row.dispatchCount)?[[days+'일 확정배차',fmt.format(row.dispatchCount)+'회']]:[]),
+    ])){
       const field=node('div','');
       field.append(node('dt',label),node('dd',value));
       fields.append(field);
@@ -301,6 +310,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       ['최근접 운영 매장',distanceText(nearby?.nearest)],
       ['최근 배차일',counts?.lastDispatchDay||'미확인'],
     ];
+    const origin=selectedPoint?(selectedLabel?'검색 위치':'선택 지점'):'구역 대표점';
+    const inside=members.every(row=>typeof row.within500==='boolean')?members.filter(row=>row.within500).length:null;
     const dismiss=()=>areaCard(null);
     const card=(popup=false)=>{
       const card=node('div','');card.className=popup?'postal-dispatch-card postal-dispatch-callout':'postal-dispatch-card';
@@ -310,11 +321,17 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       heading.append(title,close);
       if(selectedLabel&&!popup)heading.append(node('p',selectedLabel));
       card.append(heading);
-      if(popup){const caption=node('p','배송 판단 참고');caption.className='postal-dispatch-caption';card.append(caption);}
+      if(popup){
+        const caption=node('p','권역 내 운영 매장 '+quantity(members.length)+' · 밀도 '+label);
+        caption.className='postal-dispatch-caption';card.append(caption);return card;
+      }
       const metrics=node('dl','');metrics.className='postal-dispatch-metrics';
-      for(const [key,value] of (popup?rows.slice(0,3):rows))metrics.append(node('dt',key),node('dd',value));
+      for(const [key,value] of rows)metrics.append(node('dt',key),node('dd',value));
       card.append(metrics);
-      if(!popup&&data.summary.missingScopeDays)card.append(node('p','일부 날짜의 배차 자료를 확인하지 못했습니다.'));
+      const split=inside!=null&&nearby?.nearby500>=inside
+        ?'이 우편번호 '+quantity(inside)+' · 다른 우편번호 '+quantity(nearby.nearby500-inside):'다른 우편번호 포함';
+      card.append(node('p',origin+' 기준 500m 이내 · '+split));
+      if(data.summary.missingScopeDays)card.append(node('p','일부 날짜의 배차 자료를 확인하지 못했습니다.'));
       return card;
     };
     panel.replaceChildren(card());
@@ -322,6 +339,11 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     roster.hidden=false;
     roster.querySelector('summary').textContent=data.area+' · 권역 내 운영 매장 '+quantity(members.length);
     list.setAttribute('aria-label',data.area+' 운영 매장 목록');
+    let note=roster.querySelector('.postal-roster-origin');
+    if(!note){
+      note=node('p','');note.className='postal-roster-origin';list.before(note);
+    }
+    note.textContent='해당 우편번호 소속만 표시 · '+origin+' 기준 직선거리';
     const open=row=>{if(!openStore?.(row))message('이 매장의 상세 위치를 열 수 없습니다.');};
     const items=new Map();
     const moreButton=row=>Object.assign(node('button','매장 상세 열기'),{type:'button',className:'postal-store-more',onclick:()=>open(row)});
@@ -344,7 +366,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const heading=node('div','');heading.className='postal-dispatch-head';
       const close=node('button','×');close.type='button';close.setAttribute('aria-label','매장 선택 해제');close.onclick=()=>selectStore(null);
       heading.append(node('h2',row.name||row.code),close);
-      popup.append(heading,storeFields(row,period.days),moreButton(row));
+      popup.append(heading,storeFields(row,period.days,true),moreButton(row));
       map?.callout(null,popup,{inset:true});
     };
     const entries=members.map(row=>{
@@ -371,6 +393,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     panel.hidden=!area;
     const roster=find('postalOperatingRoster'), list=roster.querySelector('ul');
     roster.hidden=true;
+    roster.querySelector('.postal-roster-origin')?.remove();
     list.replaceChildren();
     map?.operatingStores([]);
     map?.callout();

@@ -1068,6 +1068,7 @@ export function createRecentOperationsReader({readSeed,store,now=Date.now}={}) {
     return result;
   };
   read.ledger=loadLedger;
+  loadLedger.observed=(codes,endDate)=>observedByCode(codes,saved,endDate);
   return read;
 }
 
@@ -1100,6 +1101,35 @@ export function dispatchDayCounts(window) {
   return {version,endDate,rows:[...totals]};
 }
 
+// Partial evidence only. One observation per code/day/kind, regardless of center.
+export function withObservedDays(rows,ledger,endDate){
+  if(!rows.length||!ledger?.days?.length)return rows;
+  const selected=observedByCode(rows.map(([code])=>code),ledger,endDate);
+  return rows.map(([code,counts])=>[code,[...counts,selected.get(code)]]);
+}
+function observedByCode(codes,ledger,endDate){
+  if(!codes.length||!ledger?.days?.length)return new Map();
+  const first=datesFor(endDate,90)[0], selected=new Map(codes.map(code=>[code,{}]));
+  for(const {date,source,rows:items} of [...ledger.days].sort((a,b)=>a.date.localeCompare(b.date))){
+    if(date<first||date>endDate||!['freshon_orders','delivery_admin'].includes(source))continue;
+    const delivery=source==='delivery_admin',last=delivery?'lastDelivery':'lastOrder';
+    const key=delivery?'delivered90':'orderDays90',months=delivery?'deliveryMonths':'orderMonths';
+    const age=(Date.parse(endDate)-Date.parse(date))/86400000;
+    for(const {customerCode,evidence} of items){
+      if(evidence!==(delivery?'delivery_completed':'order_confirmed'))continue;
+      const stat=selected.get(customerCode);
+      if(!stat||stat[last]===date)continue;
+      stat[last]=date;
+      stat[key]=(stat[key]||0)+1;
+      const bucket=stat[months]??={},month=date.slice(0,7);
+      bucket[month]=(bucket[month]||0)+1;
+      if(delivery&&age<60)stat.delivered60=(stat.delivered60||0)+1;
+      if(delivery&&age<30)stat.delivered30=(stat.delivered30||0)+1;
+    }
+  }
+  return selected;
+}
+
 export function mountRecentOperations(app,{requireStaff,read,readOperating,now=Date.now}) {
   let dispatchCache;
   app.get(RECENT_OPERATIONS_ROUTE,requireStaff,async(req,res)=>{
@@ -1119,6 +1149,11 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,now=D
         const bits=Buffer.from(req.get('X-Opsmap-Selection')||'','base64');
         if(bits.length!==Math.ceil(dispatchCache.rows.length/8))return res.status(400).json({error:'DISPATCH_SELECTION'});
         const result={...dispatchCache,rows:dispatchCache.rows.filter((_,i)=>bits[i>>3]&(1<<(i%8)))};
+        if(result.rows.length&&read?.ledger){
+          const ledger=await read.ledger().catch(()=>null);
+          result.rows=withObservedDays(result.rows,ledger,result.endDate);
+          if(!(await readOperating(version)).notModified)return res.status(409).json({error:'DISPATCH_VERSION_CHANGED'});
+        }
         return requireStaff(req,res,()=>res.json(result));
       }catch{return res.status(503).json({error:'DISPATCH_DAYS_UNAVAILABLE'});}
     }
