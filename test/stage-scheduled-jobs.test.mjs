@@ -85,6 +85,21 @@ test('the signed incident reopens only national once after the completed product
   assert.deepEqual(verifyStageScheduledTask({...intent,taskProof:signStageScheduledTask(original,'national',secret,true)},secret,()=>time),original);
 });
 
+test('open dispatch pending preserves independent work and defers postal without retrying verified jobs',async()=>{
+  const {store,inspect}=fixture(),calls=[];
+  const error='NATIONAL_REGISTRY_DISPATCH_DAY_PENDING';
+  const jobs=createStageScheduledJobs({store,secret,requireCoherentPublication:true,now:()=>start,measure:async()=>memory(200),log(){},
+    async execute({kind}){
+      calls.push(kind);
+      return kind==='national'?{state:'SOURCE_UNAVAILABLE',error}:{state:'PUBLISHED'};
+    }});
+  await jobs.accept(receipt,['fixed','national','postal','wms','recent-orders','recent-delivery']);
+  for(let step=0;step<8;step++)if((await jobs.drain()).done)break;
+  assert.deepEqual(calls,['fixed','national','wms','recent-orders','recent-delivery']);
+  const postal=inspect().jobs.find(j=>j.kind==='postal');
+  assert.equal(postal.state,'SKIPPED');
+  assert.equal(postal.error,error);
+});
 test('observed national source count drift delays its postal dependency while WMS proceeds',async()=>{
   const {store,inspect}=fixture(),calls=[];
   let time=start;

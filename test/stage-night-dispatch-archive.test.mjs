@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {PRIMARY_ORIGIN,PRIMARY_SERVICE,STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
-import {collectStageNightDispatch,collectStageNightDispatchRun,collectTodayNightDispatch,createStageNightDispatchArchive,
+import {dispatchDayPending,collectStageNightDispatch,collectStageNightDispatchRun,collectTodayNightDispatch,createStageNightDispatchArchive,
   createNightDispatchOperatingReader,nightDispatchCenters,nightDispatchOperations} from '../src/stageNightDispatchArchive.js';
 import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
 import {readNightDispatchOperations} from '../public/opsmap/recent-operations.mjs';
@@ -14,6 +14,32 @@ const hash='a'.repeat(64),signedSha='b'.repeat(40);
 const result=(centerKey,rows,dateOverride=date)=>({date:dateOverride,centerKey,
   observedAt:'2026-11-26T21:05:00.000Z',sourceSha256:hash,state:rows.length?'VERIFIED':'ZERO_VERIFIED',detail:rows.length,rows});
 const row=(customerCode,vehicles)=>({customerCode,vehicles});
+test('Sunday: no inferred closure, one bounded pending-only check, publish all or none',async()=>{
+  const day='2026-12-13', events=[], calls={}, writes=[];
+  const archive={readDay:async()=>[],saveDay:async(_,data)=>{writes.push(data);return data;}};
+  const read=async(d,c)=>{
+    calls[c]=(calls[c]||0)+1;
+    if(c==='honam'&&calls[c]===1)return null;
+    if(c==='yeongnam'&&calls[c]===1)return result(c,[row('S100',['미배정'])],d);
+    return result(c,[row('S100',['303'])],d);
+  };
+  await collectTodayNightDispatch({date:day,archive,read,recheckMs:1,onCenter:e=>events.push(e)});
+  assert.deepEqual(calls,{osan:1,yeongnam:2,honam:2});
+  assert.equal(writes.length,1);
+  assert.equal(events.filter(e=>e.reason==='CONFIRMED_ON_RECHECK').length,2);
+  await collectTodayNightDispatch({date:day,archive,read:async()=>null,recheckMs:1});
+  assert.equal(writes.length,1);
+  await assert.rejects(dispatchDayPending({readDay:async()=>{throw Error('READ');}},day),/READ/);
+});
+test('only defer on a missing open day and complete prior 270, never substitute partial data',async()=>{
+ const date='2026-12-13',now=()=>Date.parse(date+'T06:14:00+09:00');
+ const scopes=d=>nightDispatchCenters.map(c=>result(c,[],d));
+ const archive={readOperatingBaseline:async()=>datesFor('2026-11-25',90).flatMap(scopes),
+ readDay:async d=>d===date?[]:scopes(d)};
+ assert.equal(await dispatchDayPending(archive,date,now),true);
+ assert.equal(await dispatchDayPending({...archive,readDay:async d=>d===date?scopes(d).slice(0,1):scopes(d)},date,now),false);
+ assert.equal(await dispatchDayPending({...archive,readDay:async d=>d>='2026-12-12'?[]:scopes(d)},date,now),false);
+});
 const centerResult=result('osan',[row('S100',['101','102']),row('S200',['미배정'])]);
 
 test('today requires confirmed delivery assignments from all centers before publishing and retries without duplicate writes',async()=>{

@@ -415,30 +415,51 @@ export async function collectStageNightDispatch({date,archive,read,onCenter=()=>
 
 // A shipping date that is still open needs positive confirmed evidence from
 // every center. An empty result can mean that publication has not happened yet.
-export async function collectTodayNightDispatch({date,archive,read,onCenter=()=>{}}){
+export async function dispatchDayPending(archive,date,now=Date.now){
+  if((await archive.readDay(date)).length)return false;
+  const last=await createNightDispatchOperatingReader({archive,now})();
+  return last.complete&&last.verifiedScopes===270&&last.endDate===new Date(Date.parse(date)-dayMs).toISOString().slice(0,10);
+}
+
+export async function collectTodayNightDispatch({date,archive,read,onCenter=()=>{},recheckMs=0}){
   if(!isDay(date)||date<=nightDispatchBaselineEnd)throw fail('ARCHIVE_SCOPE');
   const previous=await archive.readDay(date);
   const complete=scope=>scope.state==='VERIFIED'&&scope.rows.some(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정'));
   const seen=new Map(previous.filter(complete).map(scope=>[scope.centerKey,scope]));
-  const additions=[];
-  for(const centerKey of nightDispatchCenters){
-    if(seen.has(centerKey))continue;
+  const additions=[],pending=[],late=new Set();
+  async function inspect(centerKey,second=false){
     try {
       const raw=await read(date,centerKey);
       if(raw?.centerKey===centerKey&&raw.state==='VERIFIED'){
         const scope=normalizeScope(raw,date);
-        if(complete(scope)){additions.push(scope);seen.set(centerKey,scope);continue;}
+        if(complete(scope)){
+          additions.push(scope);seen.set(centerKey,scope);
+          if(second)late.add(centerKey);
+          return;
+        }
       }
-      onCenter({date,centerKey,state:'SOURCE_UNCONFIRMED'});
-    }catch(error){logUnavailable(onCenter,date,error,'SOURCE_UNAVAILABLE');}
+      if(!second&&(!raw||raw.centerKey===centerKey))pending.push(centerKey);
+      onCenter({date,centerKey,state:'SOURCE_UNCONFIRMED',reason:raw?.state==='VERIFIED'?'UNASSIGNED':'EMPTY_PENDING'});
+    }catch(error){
+      if(!second&&/^FRESHON_NIGHT_DISPATCH_(TRANSPORT|TIMEOUT)$/.test(error?.code))pending.push(centerKey);
+      logUnavailable(value=>onCenter({...value,centerKey}),date,error,'SOURCE_UNAVAILABLE');
+    }
   }
-  if(seen.size!==nightDispatchCenters.length||previous.some(scope=>!complete(scope)))return;
+  for(const key of nightDispatchCenters)if(!seen.has(key))await inspect(key);
+  if(pending.length&&recheckMs>0&&read.hasCapacity?.()!==false){
+    await new Promise(resolve=>setTimeout(resolve,Math.min(recheckMs,15000)));
+    for(const key of pending)if(read.hasCapacity?.()!==false)await inspect(key,true);
+  }
+  if(seen.size!==nightDispatchCenters.length||previous.some(scope=>!complete(scope))){
+    for(const scope of additions)onCenter({date,centerKey:scope.centerKey,state:'CONFIRMED_PENDING_PEERS',customers:scope.rows.length});
+    return;
+  }
   const saved=additions.length?await archive.saveDay(date,additions):previous;
   if(saved.length!==nightDispatchCenters.length||!saved.every(complete))throw fail('ARCHIVE_READBACK');
   for(const {centerKey,rows,detail,state} of saved){
     const vehicles=new Set(rows.flatMap(([,assigned])=>assigned.filter(vehicle=>vehicle!=='미배정')));
     onCenter({date,centerKey,state:additions.some(scope=>scope.centerKey===centerKey)?'VERIFIED':'ALREADY_ARCHIVED',
-      kind:state,customers:rows.length,vehicles:vehicles.size,detail});
+      kind:state,customers:rows.length,vehicles:vehicles.size,detail,...(late.has(centerKey)?{reason:'CONFIRMED_ON_RECHECK'}:{})});
   }
 }
 
@@ -507,6 +528,6 @@ export async function collectStageNightDispatchRun({date,archive,read,onCenter=(
 
 function logUnavailable(onCenter,date,error,state='ARCHIVE_UNAVAILABLE'){
   const code=error?.code??error?.message;
-  onCenter({date,state,error:/^(?:NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(code??'')?code:'NIGHT_DISPATCH_UNAVAILABLE'});
+  onCenter({date,state,error:/^(?:FRESHON_NIGHT_DISPATCH|NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(code??'')?code:'NIGHT_DISPATCH_UNAVAILABLE'});
 }
 

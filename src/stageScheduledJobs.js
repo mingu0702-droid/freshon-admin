@@ -393,7 +393,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       for(const job of pending){
         const [upstream,reason]=dependency(job);
         if(coherent&&upstream&&finished.has(upstream.state)&&!verifiedPublication.has(upstream.state))
-          blocked.set(job,reason);
+          blocked.set(job,upstream.error==='NATIONAL_REGISTRY_DISPATCH_DAY_PENDING'?upstream.error:reason);
       }
       // The plan is signed, but need not be ordered by dependency.
       if(blocked.size){

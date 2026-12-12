@@ -281,6 +281,12 @@ async function runScheduled(job,settingsFile){
           return await publishStageDispatchRegistryAfterFixed({env,receipt});
         }
         if(opsmapArchiveSite(env)==='primary'&&env.OPSMAP_STAGE_NATIONAL_REGISTRY_INCREMENTAL_APPROVED==='1'){
+          if(job.scheduledKind==='national'&&!job.nationalRetry&&!job.workerRecovery){
+            const {createStageNightDispatchArchive,dispatchDayPending}=await import('../src/stageNightDispatchArchive.js');
+            if(await dispatchDayPending(createStageNightDispatchArchive({env}),receipt.date)){
+              return {state:'SOURCE_UNAVAILABLE',error:'NATIONAL_REGISTRY_DISPATCH_DAY_PENDING'};
+            }
+          }
           const value=await syncStageNationalRegistry({
             store:createStageNationalRegistryStorage({env,write:true}),receipt,nationalRetry:job.nationalRetry===true,
             workerRecovery:job.workerRecovery===true,includeCodes:false,release,onPhase:memory,
@@ -445,17 +451,17 @@ async function runScheduled(job,settingsFile){
               if(new URL(config.freshonBaseUrl).origin!==origin)throw Error('NIGHT_DISPATCH_AUTH_SCOPE');
               const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
               const {createStageFreshonNightDispatchReader}=await import('../src/stageFreshonNightDispatch.js');
-              const read=createStageFreshonNightDispatchReader({login:({signal})=>
+              const makeReader=()=>createStageFreshonNightDispatchReader({login:({signal})=>
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
               if(nightly&&receipt.date>date){
-                try {await collectTodayNightDispatch({date:receipt.date,archive,read,onCenter:noteNightDispatch});}
+                try {await collectTodayNightDispatch({date:receipt.date,archive,read:makeReader(),recheckMs:12000,onCenter:noteNightDispatch});}
                 catch(error) {
                   noteNightDispatch({date:receipt.date,state:'ARCHIVE_UNAVAILABLE',error:
                     /^(?:NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(error.code??'')?error.code:'NIGHT_DISPATCH_UNAVAILABLE'});
                 }
               }
-              const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read,durableScopes:Boolean(nightly),
+              const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read:makeReader(),durableScopes:Boolean(nightly),
                 onCenter:value=>{
                   noteNightDispatch(value);
                   if(nightly&&value.date===date&&['ARCHIVE_UNAVAILABLE','SOURCE_UNAVAILABLE','CHECKPOINT_UNAVAILABLE'].includes(value.state)&&
