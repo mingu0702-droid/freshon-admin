@@ -98,6 +98,56 @@ export function createDispatchPostalEvidenceReader({env=process.env,appRoot=proc
   };
 }
 
+// The immutable geographic asset is sealed to the archive. National registration
+// publishes an overlay on top of that archive. A postal membership is transferable
+// only if the exact source premises and point evidence are unchanged.
+export function createDispatchOverlapPostcodeReader({readArchive,readHead,readAsset}) {
+  let cached;
+  const project=async (scope,current)=>{
+    const ref=current?.ref;
+    if(!ref?.baseVersion)return readAsset(scope);
+    if(!hash.test(ref.baseVersion)||ref.version!==scope.registry||ref.baseVersion===ref.version||
+        !hash.test(ref.dispatchVersion))throw unavailable();
+    const base=await readArchive();
+    if(base?.ref?.version!==ref.baseVersion||!Array.isArray(base.rows)||base.rows.length!==base.ref.count)
+      throw changed();
+    const result=await readAsset({...scope,registry:ref.baseVersion});
+    if(result?.registryVersion!==ref.baseVersion||!(result.postcodes instanceof Map))throw unavailable();
+    if(cached?.rows===current.rows&&cached.base===base.rows&&cached.source===result.postcodes&&
+       cached.generation===scope.generation&&cached.value.registryVersion===ref.version)return cached.value;
+
+    const previous=new Map(base.rows.map(r=>[r.customerCode,r]));
+    if(previous.size!==base.rows.length)throw unavailable();
+    const postcodes=new Map();
+    for(const row of current.rows) {
+      if(row.centerGroup!==center||row.lifecycle!=='ACTIVE'||!row.basicAddress.trim())continue;
+      const old=previous.get(row.customerCode),postal=result.postcodes.get(row.customerCode);
+      if(!validPostal(postal)||old?.lifecycle!=='ACTIVE'||old.centerGroup!==center||
+         !hash.test(row.addressHash)||row.addressHash!==old.addressHash)continue;
+      const a=old.verifiedLocation,b=row.verifiedLocation;
+      if(a||b){
+        if(a?.addressHash!==old.addressHash||b?.addressHash!==row.addressHash||
+           a.lat!==b.lat||a.lng!==b.lng||a.kind!==b.kind)continue;
+      }
+      postcodes.set(row.customerCode,postal);
+    }
+    const value={registryVersion:ref.version,postcodes};
+    cached={rows:current.rows,base:base.rows,source:result.postcodes,generation:scope.generation,value};
+    return value;
+  };
+  // Check both versions after ALL parallel reads, even if the cached roster
+  // fell back to the base during a failed overlay restore or first cutover.
+  project.verifyPublication=async({ref,rows})=>{
+    const {current,operating}=await readHead();
+    if(!ref.baseVersion){
+      if(operating||current?.version!==ref.version||current.count!==rows.length)throw changed();
+    }else if(current?.version!==ref.baseVersion||operating?.version!==ref.version||
+        operating.baseVersion!==ref.baseVersion||operating.dispatchVersion!==ref.dispatchVersion||
+        operating.count!==rows.length)throw changed();
+  };
+  return project;
+}
+
 export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerationFor=publication=>publication?.postalGeneration,readRegistry,readFixed,readPostcodes,
   readPostalEvidence,readDedicatedCodes}) {
   let saved,lastFixed;
@@ -117,10 +167,12 @@ export function createOpsmapDispatchOverlapsReader({getPublication,postalGenerat
     const previousFixed=lastFixed;
     const [fixed,postal,evidence,dayDedicatedCodes]=await Promise.all([
       measureWms(timing,'overlapFixed',()=>readFixed?.([...registryCodes],previousFixed?.transferVersion)),
-      measureWms(timing,'overlapPostcodes',()=>readPostcodes?.({registry:registryVersion,generation:postalGeneration})),
+      measureWms(timing,'overlapPostcodes',()=>readPostcodes?.({registry:registryVersion,generation:postalGeneration},registry)),
       measureWms(timing,'overlapPostalEvidence',()=>readPostalEvidence?.(registry)),
       daily
     ]);
+    if(readPostcodes?.verifyPublication)
+      await measureWms(timing,'overlapHead',()=>readPostcodes.verifyPublication(registry));
     if(getPublication()!==publication)throw changed();
     if(postal?.registryVersion!==registryVersion||!(postal?.postcodes instanceof Map)||
         evidence&&evidence.registry!==registryVersion)throw unavailable();
