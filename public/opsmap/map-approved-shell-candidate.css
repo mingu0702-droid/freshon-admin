@@ -420,34 +420,27 @@
   .approvedShellCandidate #mobileBoundaryStatus:not([hidden]){margin:4px 10px}
 }
 
-/* Mouse-only, local to the store lookup. Keep the shortcuts together. */
+/* Mouse-only, local to the store lookup. */
 #autoClearCard,#autoClearHint[hidden]{display:none}
 @media (any-hover:hover) and (any-pointer:fine) {
-  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #autoClearCard{
-    display:inline-flex;align-items:center;flex:none;margin-left:auto;gap:9px;
-    padding:4px 6px;border:1px solid #d6e0ee;border-radius:10px;background:#fff;
+  .customerBlock #autoClearCard{
+    display:flex;align-items:center;justify-content:space-between;gap:3px;box-sizing:border-box;width:100%;margin:0 0 8px;
+    padding:3px 4px;border:1px solid #d6e0ee;border-radius:10px;background:#fff;
     font-size:12px;color:#425370;white-space:nowrap;font-variant-numeric:tabular-nums
   }
-  #approvedSiteHeader #autoClearCard button{
+  .customerBlock #autoClearCard button{
     display:flex;align-items:center;justify-content:center;gap:5px;min-height:28px;
-    padding:4px 8px;font-size:12px;font-weight:600;line-height:18px;
+    padding:4px 5px;min-width:0;font-size:12px;font-weight:600;line-height:18px;
     border:0;border-radius:6px;background:#f0f5ff;color:#215bce
   }
   #autoClearToggle:before{content:"";width:7px;height:7px;border-radius:50%;background:#078854}
-  #approvedSiteHeader #autoClearCard #autoClearToggle[aria-pressed=false],
-  #approvedSiteHeader #autoClearCard button:disabled{color:#69788d;background:#f3f5f8;opacity:1}
+  .customerBlock #autoClearCard #autoClearToggle[aria-pressed=false],
+  .customerBlock #autoClearCard button:disabled{color:#69788d;background:#f3f5f8;opacity:1}
   #autoClearToggle[aria-pressed=false]:before{background:#8491a3}
-  #autoClearCount{padding-right:9px;border-right:1px solid #dde4ee}
+  #autoClearCount{font-size:11px;letter-spacing:-.2px}
   #autoClearUndo span{font-size:17px}
-  #approvedSiteHeader #autoClearCard button:enabled:hover{box-shadow:inset 0 0 0 1px #9cbbf8}
-  #approvedSiteHeader #autoClearCard button:focus-visible{outline:2px solid #2862e9}
-  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #autoClearCard + #approvedShortcuts{margin-left:0}
-}
-@media (max-width:1500px) and (min-width:901px) {
-  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #autoClearCard{order:1;margin-left:auto}
-  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) > nav:not(.headerLinks){flex:1 1 50%}
-  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #approvedShortcuts{order:2}
-  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #staffLogout{order:3}
+  .customerBlock #autoClearCard button:enabled:hover{box-shadow:inset 0 0 0 1px #9cbbf8}
+  .customerBlock #autoClearCard button:focus-visible{outline:2px solid #2862e9}
 }
 #autoClearHint{margin-top:7px;color:#2059cf;font-size:12px;font-weight:600;line-height:18px}
 #autoClearHint:not([hidden]) + #searchState{display:none}

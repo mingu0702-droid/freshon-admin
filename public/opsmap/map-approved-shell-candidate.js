@@ -42,7 +42,7 @@
   const hint=document.createElement('div');hint.id='autoClearHint';hint.hidden=true;
   hint.setAttribute('role','status');hint.setAttribute('aria-live','polite');
   searchState.before(hint);
-  shortcuts.before(actions);
+  searchField.before(actions);
   bridge.bindCodeReentry(query,inputWrap,actions,hint);
   const fixedNotice=document.createElement('p');fixedNotice.id='fixedMasterNotice';fixedNotice.setAttribute('role','status');searchState.after(fixedNotice);
   const address=$('.addressBlock');address.classList.add('compatibilityHidden');address.hidden=true;address.inert=true;address.setAttribute('aria-hidden','true');
