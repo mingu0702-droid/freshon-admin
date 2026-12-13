@@ -493,13 +493,80 @@ export function createPostalMap(host, maps, { idle, select }) {
   function schedule() {
     if (active && frame === undefined) frame = requestAnimationFrame(render);
   }
-  overlay.onAdd = function () { this.getPanels().overlayLayer.prepend(surface,selection); };
-  overlay.onRemove = () => { surface.remove(); selection.remove(); };
+  // Kakao hides its marker pane during zoom. Keep our non-interactive
+  // surface in the same moving coordinate space, immediately below that pane.
+  let pane;
+  overlay.onAdd = function () {
+    const markers = this.getPanels().overlayLayer;
+    if (!markers.parentElement || !markers.before) {
+      markers.prepend(surface, selection);
+      return;
+    }
+    pane = document.createElement('div');
+    pane.style.cssText = 'position:absolute;left:0;top:0;z-index:1;pointer-events:none';
+    markers.before(pane);
+    pane.append(surface, selection);
+  };
+  overlay.onRemove = () => { surface.remove(); selection.remove(); pane?.remove(); pane=null; };
   overlay.draw = () => {
     translate();
     if (rendered && rendered.level !== base.getLevel()) schedule();
   };
   overlay.setMap(base);
+
+  // Keep the geographic point under the pointer fixed. Do not stretch the
+  // last bitmap through the SDK's animated marker blackout on desktop wheels.
+  let wheelFrame, wheelDelta = 0, lastStep = -Infinity;
+  // Local frame cadence, only during interaction. No retained samples,
+  // telemetry requests or idle polling.
+  let sampleFrame, sampleEnd, sampleStart, previous, intervals, longest, slow;
+  function sample(t) {
+    if (previous!==undefined) {
+      intervals++;
+      longest=Math.max(longest,t-previous);
+      if(t-previous>=50) slow++;
+    } else sampleStart=t;
+    previous=t;
+    if(t<sampleEnd) {sampleFrame=requestAnimationFrame(sample); return;}
+    sampleFrame=undefined;
+    host.dataset.postalMotion=JSON.stringify({intervals,ms:Math.round(t-sampleStart),maxGap:Math.round(longest),slow});
+  }
+  function motion() {
+    sampleEnd=performance.now()+400;
+    if(sampleFrame!==undefined)return;
+    previous=undefined;
+    intervals=longest=slow=0;
+    sampleFrame=requestAnimationFrame(sample);
+  }
+  maps.event.addListener(base,'drag',motion);
+  function wheel(event) {
+    if (!active || !scene || !rendered || !event.deltaY || event.ctrlKey ||
+        event.metaKey || event.defaultPrevented || !event.cancelable ||
+        event.target.closest?.('input,select,textarea,button,[role="dialog"],.postal-store-detail')) return;
+    const projection=base.getProjection?.();
+    if (!projection?.coordsFromContainerPoint || !maps.Point) return;
+    event.preventDefault();
+    event.stopPropagation();
+    motion();
+    const delta=event.deltaY*(event.deltaMode===1?32:event.deltaMode===2?100:1);
+    if (Math.sign(delta)!==Math.sign(wheelDelta) || event.timeStamp-lastStep>180) wheelDelta=0;
+    wheelDelta+=delta;
+    lastStep=event.timeStamp;
+    if (wheelFrame!==undefined || Math.abs(wheelDelta)<36) return;
+    const {clientX,clientY}=event;
+    wheelFrame=requestAnimationFrame(()=>{
+      wheelFrame=undefined;
+      const direction=Math.sign(wheelDelta);
+      wheelDelta=0;
+      if (!active || !scene || !rendered || !direction) return;
+      const rect=host.getBoundingClientRect();
+      const point=new maps.Point(clientX-rect.left,clientY-rect.top);
+      const anchor=base.getProjection().coordsFromContainerPoint(point);
+      const next=Math.max(1,Math.min(14,base.getLevel()+direction));
+      if (next!==base.getLevel()) base.setLevel(next,{anchor,animate:false});
+    });
+  }
+  host.addEventListener?.('wheel',wheel,{capture:true,passive:false});
 
   function previewArea(lat,lng) {
     if (scene?.tier !== 'detail' || !rendered || scene.awaitingDensity ||
@@ -661,6 +728,11 @@ export function createPostalMap(host, maps, { idle, select }) {
     },
     select(area) { selected = area; updateSelection(); },
     clear(keepOverview = false) {
+      cancelAnimationFrame(sampleFrame);
+      sampleFrame=undefined;
+      cancelAnimationFrame(wheelFrame);
+      wheelFrame=undefined;
+      wheelDelta=0;
       cancelAnimationFrame(frame);
       frame = undefined;
       swap(newSurface());
@@ -682,6 +754,8 @@ export function createPostalMap(host, maps, { idle, select }) {
     },
     destroy() {
       active = false;
+      host.removeEventListener?.('wheel',wheel,true);
+      maps.event.removeListener(base,'drag',motion);
       this.clear();
       maps.event.removeListener(base, 'click', click);
       maps.event.removeListener(base, 'idle', settled);
