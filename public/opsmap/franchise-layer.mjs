@@ -211,17 +211,17 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     if(!job){
       const controller=new AbortController();
       job={key,owner,controller,countsOnly};
-      job.promise=readStats(owner,missing,wanted,key,countsOnly,controller.signal).finally(()=>{
+      job.promise=readStats(owner,missing,wanted,key,countsOnly,controller.signal,channel).finally(()=>{
         for(const [id,pending] of consumers)if(pending===job)consumers.delete(id);
       });
     }
     consumers.set(channel,job);
     return job.promise;
   }
-  async function readStats(owner,missing,wanted,key,countsOnly,signal){
+  async function readStats(owner,missing,wanted,key,countsOnly,signal,channel){
     const r=await fetch('/api/map-phase2b/private/recent-operations?operating=dispatch-days',{
       credentials:'same-origin',cache:'no-store',headers:{'X-Opsmap-Known-Operating':owner.version,
-        'X-Opsmap-Selection':key,...(countsOnly?{'X-Opsmap-Projection':'days-only'}:{})},signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])
+        'X-Opsmap-Selection':key,...(countsOnly?{'X-Opsmap-Projection':'days-only'}:{})},signal:AbortSignal.any([signal,AbortSignal.timeout(channel==='excel'&&wanted.size?30000:15000)])
     });
     if(!r.ok)throw Error('unavailable');
     const data=await r.json();signal.throwIfAborted();

@@ -8114,7 +8114,7 @@
     try{
       const dataReady=state.mode==='BASE_60D'&&generalMap&&dateReady?null:initializeGeneral();
       // The same module and region catalogue are also shared among overlapping clicks.
-      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-perf1'),
+      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-perf2'),
         fetch('assets/franchise-boundaries-v1/regions.json',{cache:'force-cache'}).then(response=>{
           if(!response.ok)throw new Error('FRANCHISE_REGION_INDEX');
           return response.json();

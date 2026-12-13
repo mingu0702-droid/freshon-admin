@@ -463,6 +463,9 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
         envelope.days.length!==(outcome.state==='VERIFIED'?1:0)||evidence&&dayKey(evidence)!==dayKey(scope))throw rejected();
     return {outcome,evidence};
   }
+  // Only the authenticated read-only projection may offer a prior ledger.
+  // Bind reuse to all encrypted bytes as well as the cleartext version.
+  const verifiedPacks=new WeakMap();
   return {
     async readCompact({metadataOnly=false}={}) {
       if(!write&&!withSha){
@@ -472,10 +475,16 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
       const {value,sha}=await client.read(currentFile);
       return {sha,ledger:value?await compactRecentOperations(value,key,metadataOnly):null};
     },
-    async read() {
+    async read(prior) {
       if (!write && !withSha) {
         const value=await client.readRaw(currentFile,maxPackedBytes+1024);
-        return value&&{ledger:await openRecentOperations(value,key)};
+        if(!value)return null;
+        if(typeof value.packed!=='string'||!hash.test(value.version||''))throw rejected();
+        const fingerprint=value.version+':'+sha256(value.packed);
+        if(prior&&verifiedPacks.get(prior)===fingerprint)return {ledger:prior};
+        const ledger=await openRecentOperations(value,key);
+        verifiedPacks.set(ledger,fingerprint);
+        return {ledger};
       }
       const {value,sha}=await client.read(currentFile);
       return {sha,ledger:value?await openRecentOperations(value,key):null};
@@ -1035,7 +1044,7 @@ export function createRecentOperationsReader({readSeed,store,now=Date.now}={}) {
   async function loadLedger() {
     if (now()>=checked) {
       reading ??= (async()=>{
-        const current=await store?.read().catch(()=>null);
+        const current=await store?.read(saved).catch(()=>null);
         if (current?.ledger && current.ledger.endDate<=latestClosedDay(now()) &&
             (!saved || current.ledger.endDate>=saved.endDate) && current.ledger!==saved) {
           saved=current.ledger;
@@ -1148,6 +1157,8 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,readW
     res.set('Cache-Control','private, no-store').vary('Cookie');
     if(req.query.operating==='dispatch-days'&&Object.keys(req.query).length===1){
       try{
+        const started=performance.now(),times=[];
+        function mark(label,since){times.push(label+';dur='+(performance.now()-since).toFixed(1));}
         const version=req.get('X-Opsmap-Known-Operating');
         if(!version||!(await readOperating(version)).notModified)
           return res.status(409).json({error:'DISPATCH_VERSION_CHANGED'});
@@ -1161,6 +1172,7 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,readW
           osanCodes=new Set(newest.find(b=>b.centerKey==='osan')?.codes);
           dispatchCache=data;
         }
+        mark('scope',started);
         const bits=Buffer.from(req.get('X-Opsmap-Selection')||'','base64');
         if(bits.length!==Math.ceil(dispatchCache.rows.length/8))return res.status(400).json({error:'DISPATCH_SELECTION'});
         const result={...dispatchCache,rows:dispatchCache.rows.filter((_,i)=>bits[i>>3]&(1<<(i%8)))};
@@ -1170,11 +1182,13 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,readW
           const outgoing=readOperating.outgoingDayCodes?.(version),today=latestCodes,osan=osanCodes;
           const projection=dispatchCache;
           const wantWms=readWmsExport&&result.rows.some(([code])=>osan.has(code));
+          const loadStart=performance.now();
           const [ledger,day]=await Promise.all([
-            read?.ledger?read.ledger().catch(()=>null):null,
-            wantWms?readDay(result.endDate):null
+            read?.ledger?read.ledger().catch(()=>null).finally(()=>mark('observations',loadStart)):null,
+            wantWms?readDay(result.endDate).finally(()=>mark('wms',loadStart)):null
           ]);
           if(req.aborted||res.destroyed)return;
+          const joinStart=performance.now();
           if(ledger?.days?.length){
             let cache=observations.get(ledger);
             if(cache?.projection!==projection){
@@ -1198,9 +1212,14 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,readW
             const byCode=new Map(matched);
             result.rows=result.rows.map(row=>byCode.has(row[0])?[row[0],byCode.get(row[0])]:row);
           }
+          mark('join',joinStart);
           if(!(await readOperating(version)).notModified)return res.status(409).json({error:'DISPATCH_VERSION_CHANGED'});
         }
-        return requireStaff(req,res,()=>res.json(result));
+        return requireStaff(req,res,()=>{
+          mark('report',started);
+          res.append?.('Server-Timing',times.join(', '));
+          return res.json(result);
+        });
       }catch{return res.status(503).json({error:'DISPATCH_DAYS_UNAVAILABLE'});}
     }
     if(req.query.operating==='1'&&Object.keys(req.query).length===1){

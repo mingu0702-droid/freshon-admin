@@ -50,7 +50,15 @@ async function read(endpoint, params, signal, headers) {
 
 async function viewportFrame(params, signal, known) {
   const started = performance.now();
-  const response = await request('bootstrap',params,signal,known ? {'X-Map-Postal-Known':known} : undefined);
+  // Keep the header deadline. A verified response that has started gets a
+  // separate, bounded transfer window. Camera changes abort both immediately.
+  const controller=new AbortController();
+  const combined=AbortSignal.any([signal,controller.signal]);
+  let timer=setTimeout(()=>controller.abort(),16000);
+  try{
+  const response = await request('bootstrap',params,combined,known ? {'X-Map-Postal-Known':known} : undefined);
+  clearTimeout(timer);
+  timer=setTimeout(()=>controller.abort(),6000);
   const headersMs = performance.now() - started;
   if (response.status === 404) return null;
   if (!response.ok) return reply(response);
@@ -64,6 +72,7 @@ async function viewportFrame(params, signal, known) {
   signal.throwIfAborted();
   return { ...frame, duration:headersMs+bodyMs, headersMs, bodyMs, frameDecodeMs:performance.now()-decodeStart,
     serverTileReadMs:tileRead ? Number(tileRead[1]) : undefined };
+  } finally {clearTimeout(timer);}
 }
 
 export function createCoveragePanel({ workspace, header, openStore }) {
@@ -654,7 +663,6 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     bootstrapScope = firstScope;
     if (!view) message('우편번호 경계를 불러오는 중입니다.');
     try {
-      const signal = timeout(controller.signal);
       const tier=postalTilesLevel(box), detailed=tier==='detail';
       const requested = { ...params, level, ...(world ? { indexed:'1' } : {}),
         ...(detailed?{buffered:'1'}:{}),
@@ -671,9 +679,10 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const regional=tier==='regional';
       const frame = !cached && (first && !geometry.hasOverview() || detailed || regional)
         ? await viewportFrame({...requested,...(tier!=='national'?{viewport:'1',descriptor:'1'}:{}),
-          ...(typeof DecompressionStream==='function'?{packed:'1'}:{})},signal,
+          ...(typeof DecompressionStream==='function'?{packed:'1'}:{})},controller.signal,
           geometry.knownTiles(tier==='national'?view?.overview:view?.boundary))
         : null;
+      const signal=timeout(controller.signal);
       const data = cached || frame?.view || await read('view',requested,signal);
       if (!active || viewportRead !== controller) return;
       if(!preferredLayer){
