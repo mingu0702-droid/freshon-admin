@@ -1,9 +1,8 @@
 import {createCipheriv,createDecipheriv,createHash,hkdfSync,randomBytes} from 'node:crypto';
 import {open} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
-import {customerRegistryAddressHash} from '../customerRegistry.js';
 import {opsmapArchiveSite} from '../stageScope.js';
-import {isCurrentPostalPoint} from './postalCurrentRegistration.js';
+import {isCurrentPostalPoint,legacyPostalMatch} from './postalCurrentRegistration.js';
 import {stagePostalReadToken} from './stagePostalAssets.js';
 import {createStageCurrentPostalRefreshStore} from './postalCurrentRegistrationStore.js';
 
@@ -57,7 +56,11 @@ export function verifyCurrentPostalRegistration(bytes,sha256,key) {
 // Asset and roster caches belong to one exact registry version.
 export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
   readRegistryVersion=async()=> (await readRegistry())?.ref?.version}) {
-  let cached;
+  let cached,reading;
+  function readShared(){
+    // Coalesce only overlapping reads. Every later request must see the current publication.
+    return reading??=Promise.resolve().then(readRegistry).finally(()=>{reading=null;});
+  }
   async function load(version){
     if(cached?.version!==version){
       const entry={version};
@@ -72,11 +75,13 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
     }
     return cached;
   }
-  async function buildIndex(before,asset,{hasArea,hasLegacyCode,readLegacy}){
+  async function buildIndex(before,asset,{hasArea,hasLegacyCode,readLegacy,timing}){
+    let mark=performance.now();
+    const lap=key=>{if(timing)timing[key]=performance.now()-mark;mark=performance.now();};
     if(!Array.isArray(before.rows)||before.rows.length>maxRows)throw invalid();
-    const byCode=new Map(before.rows.map(row=>[row.customerCode,row]));
-    if(byCode.size!==before.rows.length)throw invalid();
-    const byCenter={all:new Map(),osan:new Map(),yeongnam:new Map(),honam:new Map()};
+    const byCode=new Map();
+    // Keep one compact sequence, not four postcode rosters, on a density-only view.
+    const members=[],ids=[];
     const dispatchDensityAssignments=new Map(), dispatchPoints=new Map();
     const addDispatchPoint=(code,area,center,name,lat,lng)=>{
       dispatchDensityAssignments.set(code,{area,center});
@@ -89,19 +94,25 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
     };
     const add=(code,name,center,id,supplement)=>{
       const currentCenter=centers.has(center)?center:null;
-      const match={code,name,center:currentCenter};
-      for(const group of ['all',...(currentCenter?[currentCenter]:[])]){
-        const list=byCenter[group].get(id)||[];
-        list.push(match);
-        byCenter[group].set(id,list);
-        if(supplement)additional[group]++;
-      }
+      members.push({code,name,center:currentCenter});
+      ids.push(id);
+      if(supplement){additional.all++;if(currentCenter)additional[currentCenter]++;}
     };
-    for(const row of byCode.values())if(row.lifecycle==='ACTIVE')countScope(row.centerGroup);
+    for(const row of before.rows){
+      byCode.set(row.customerCode,row);
+      if(row.lifecycle==='ACTIVE')countScope(row.centerGroup);
+    }
+    if(byCode.size!==before.rows.length)throw invalid();
+    lap('postal_by_code');
     const legacy=readLegacy?await readLegacy():[];
+    lap('postal_catalog');
     const seenLegacy=new Set();
     let processed=0;
-    const yieldForIO=()=>new Promise(resolve=>setImmediate(resolve));
+    let yielded=0;
+    const yieldForIO=()=>new Promise(resolve=>{
+      const start=performance.now();
+      setImmediate(()=>{yielded+=performance.now()-start;resolve();});
+    });
     for(const {code,name,address,center,id,lat,lng} of legacy){
       if(++processed%512===0)await yieldForIO();
       if(!identity.test(code)||seenLegacy.has(code))throw invalid();
@@ -109,18 +120,20 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
       const current=byCode.get(code);
       if(!current)countScope(center);
       if(id==null||!hasArea(id)||!address)continue;
-      if(current&&(current.lifecycle!=='ACTIVE'||current.addressHash!==customerRegistryAddressHash(address)||
-          centers.has(current.centerGroup)&&current.centerGroup!==center))continue;
+      if(current&&(current.lifecycle!=='ACTIVE'||centers.has(current.centerGroup)&&current.centerGroup!==center))continue;
+      const match=current&&legacyPostalMatch(current,address);
+      if(match==='MISMATCH')continue;
       add(code,current?.customerName||name,current?.centerGroup||center,id,false);
       const point=current?.verifiedLocation;
       const legacyPoint=Number.isFinite(lat)&&lat>=33&&lat<=39.5&&Number.isFinite(lng)&&lng>=124&&lng<=132;
       // The verified legacy point is still tied to the exact active address above.
       // A current, conflicting coordinate must never be replaced by that point.
       if(current?.centerGroup===center&&centers.has(center)&&legacyPoint&&
-          (!point||isCurrentPostalPoint(current)&&point.lat===lat&&point.lng===lng)) {
+          (!point||match==='POINT'&&point.lat===lat&&point.lng===lng)) {
         addDispatchPoint(code,id,center,current.customerName||name,lat,lng);
       }
     }
+    lap('postal_legacy_join');
     for(const [code,id] of asset.rows){
       if(++processed%512===0)await yieldForIO();
       const row=byCode.get(code);
@@ -131,14 +144,34 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
         addDispatchPoint(code,id,row.centerGroup,row.customerName,lat,lng);
       }
     }
-    return {byCenter,scope,additional,dispatchDensityAssignments,dispatchPoints};
+    lap('postal_supplement');
+    if(timing)timing.postal_join_yield=yielded;
+    return {members,ids,scope,additional,dispatchDensityAssignments,dispatchPoints};
   }
-  async function openRegistration(registry) {
-    const before=await readRegistry();
+  function roster(index,center){
+    const byCenter=index.byCenter??=Object.create(null);
+    if(byCenter[center])return byCenter[center];
+    const groups=new Map();
+    for(let i=0;i<index.members.length;i++){
+      const match=index.members[i];
+      if(center!=='all'&&match.center!==center)continue;
+      const id=index.ids[i];
+      let group=groups.get(id);
+      if(!group)groups.set(id,group=[]);
+      group.push(match);
+    }
+    return byCenter[center]=groups;
+  }
+  async function openRegistration(registry,timing) {
+    const at=performance.now();
+    const before=await readShared();
+    const loadedAt=performance.now();
+    if(timing)timing.postal_archive=loadedAt-at;
     const version=before?.ref?.version;
     if(!digest.test(version||'')||registry!==undefined&&registry!==version)throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     const entry=await load(version);
     const asset=await entry.asset;
+    if(timing)timing.postal_binding=performance.now()-loadedAt;
     return {entry,before,version,asset};
   }
   async function verifiedIndex({registry,boundary,release,hasArea,hasLegacyCode,readLegacy,timing},prepared) {
@@ -148,20 +181,22 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
       throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     }
     const start=performance.now();
-    entry.index??=buildIndex(before,asset,{hasArea,hasLegacyCode,readLegacy}).catch(error=>{
+    entry.index??=buildIndex(before,asset,{hasArea,hasLegacyCode,readLegacy,timing}).catch(error=>{
       entry.index=null;
       throw error;
     });
     const index=await entry.index;
     if(timing)timing.postal_registry_index=performance.now()-start;
+    const validating=performance.now();
     if(await readRegistryVersion()!==version)throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
+    if(timing)timing.postal_head=performance.now()-validating;
     return {index,version};
   }
   const read=async({center='all',area,offset=0,...source})=>{
     if(!['all',...centers].includes(center)||!Number.isSafeInteger(offset)||offset<0||offset>maxRows||
         (area===undefined?offset!==0:!isPostalId(area)))throw Error('POSTAL_QUERY_INVALID');
     const {index,version}=await verifiedIndex(source);
-    const groups=index.byCenter[center];
+    const groups=roster(index,center);
     if(area===undefined){
       const counts=[...groups].map(([id,rows])=>[id,rows.length]);
       return {registry:version,registeredScope:index.scope[center],additionalRegistered:index.additional[center],
@@ -173,7 +208,7 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
   };
   read.dispatchPostcodes=async source=>{
     const {index,version}=await verifiedIndex(source);
-    index.osanPostcodes??=new Map([...index.byCenter.osan].flatMap(([id,members])=>
+    index.osanPostcodes??=new Map([...roster(index,'osan')].flatMap(([id,members])=>
       members.map(({code})=>[code,String(id).padStart(5,'0')])));
     return {registryVersion:version,postcodes:index.osanPostcodes};
   };
@@ -184,8 +219,8 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
   read.dispatchDensityAssignments=source=>density(source);
   // Start the private asset read in parallel with the geometry. Only the
   // verified join below can expose results, after the last registry check.
-  read.prepareDensity=async registry=>{
-    const prepared=await openRegistration(registry);
+  read.prepareDensity=async (registry,timing)=>{
+    const prepared=await openRegistration(registry,timing);
     return source=>density(source,prepared);
   };
   return read;

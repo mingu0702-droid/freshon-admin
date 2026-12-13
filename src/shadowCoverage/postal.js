@@ -109,13 +109,13 @@ function readArea(buffer, offset) {
     box: Array.from({ length: 4 }, (_, i) => buffer.readInt32LE(offset + 20 + i * 4) / 1e6),
   };
 }
-function findArea(areas, id, checkOnly=false) {
+function findArea(areas, id) {
   let lo = 0, hi = areas.length / POSTAL_AREA_BYTES;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     const offset = mid * POSTAL_AREA_BYTES;
     const candidate = areas.readUInt32LE(offset);
-    if (candidate === id) return checkOnly || readArea(areas, offset);
+    if (candidate === id) return readArea(areas, offset);
     if (candidate < id) lo = mid + 1;
     else hi = mid;
   }
@@ -572,13 +572,23 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       newActive: row?.newActive || 0, newUnknown: row?.newUnknown || 0, newZero: row?.newZero || 0, held: row?.held || 0 };
   }
 
+  let earlyCatalog;
+  function openCatalog(publication) {
+    const {index,readCatalog}=publication;
+    const key=index.sha256+':'+index.catalog.sha256;
+    if(earlyCatalog?.key===key)return earlyCatalog.work;
+    const work=Promise.resolve().then(()=>readCatalog());
+    earlyCatalog={key,work};
+    work.catch(()=>{if(earlyCatalog?.work===work)earlyCatalog=null;});
+    return work;
+  }
   async function catalogData(opened) {
     if (!opened.catalogSearch) {
       // Lazy load of the already approved, digest-verified registry. The prepared postal release only contains IDs.
       opened.catalogSearch = activeIndex().then(async ({ index, folder, readCatalog }) => {
         if (index.sha256 !== opened.release.generation) throw Error('POSTAL_GENERATION_MISMATCH');
         let catalog;
-        if (readCatalog) catalog = await readCatalog();
+        if (readCatalog) catalog = await openCatalog({index,readCatalog});
         else {
           const root = await privateCoverageDirectory(folder, appRoot);
           const ref = index.catalog;
@@ -601,17 +611,37 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       releaseSha256, appRoot, readFixed, now });
   }
 
-  function currentRegistrationSource(opened) {
+  function currentRegistrationSource(view) {
+    // ready() returns a shallow scope copy. Share catalog and area lookup only
+    // with the exact underlying, digest-verified publication.
+    const opened=assignments&&assignments.release===view.release&&assignments.areas===view.areas?assignments:view;
+    // Only constructed by a registration consumer. One bit per five-digit postcode
+    // for this verified geometry instead of a binary search per customer.
+    const hasArea=id=>{
+      if(!Number.isInteger(id)||id<0||id>99999)return false;
+      if(!opened.areaBits){
+        const bits=new Uint8Array(12500);
+        for(let i=0;i<opened.areas.length;i+=POSTAL_AREA_BYTES){
+          const code=opened.areas.readUInt32LE(i);
+          if(code<100000)bits[code>>3]|=1<<(code&7);
+        }
+        opened.areaBits=bits;
+      }
+      return Boolean(opened.areaBits[id>>3]&(1<<(id&7)));
+    };
     return {boundary:boundarySha256,release:releaseSha256,
-      hasArea:id=>Boolean(findArea(opened.areas,id,true)),hasLegacyCode:code=>opened.codes.get(code)?.registered===true,
+      hasArea,hasLegacyCode:code=>opened.codes.get(code)?.registered===true,
       readLegacy:async()=>{
         const {stores}=await catalogData(opened);
-        return stores.flatMap(row=>{
-          const assignment=opened.codes.get(row.code);
-          return assignment?.registered?[{code:row.code,name:row.name,address:row.address,
-            center:centers[assignment.center],id:assignment.reviewArea===undefined?assignment.area:null,
-            lat:row.lat,lng:row.lng}]:[];
-        });
+        // The index builder consumes these once. Avoid an additional catalog-sized array.
+        return (function*(){
+          for(const row of stores){
+            const assignment=opened.codes.get(row.code);
+            if(assignment?.registered)yield {code:row.code,name:row.name,address:row.address,
+              center:centers[assignment.center],id:assignment.reviewArea===undefined?assignment.area:null,
+              lat:row.lat,lng:row.lng};
+          }
+        })();
       }};
   }
 
@@ -661,9 +691,15 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         const parallel=Boolean(assetSource&&readPublication&&generation&&
           generation===assetSource.config.generation&&readCurrentRegistration.prepareDensity);
         // Do not prefetch on a stale hint or on a non-production source.
-        if(parallel&&(await activeIndex()).index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
+        const publication=parallel?await activeIndex():null;
+        if(parallel&&publication.index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
         const open=ready(days,center,generation,timing);
-        const registration=parallel?readCurrentRegistration.prepareDensity(registry):null;
+        const registration=parallel?readCurrentRegistration.prepareDensity(registry,timing):null;
+        // Only a density request may hydrate the already authenticated catalog.
+        // Keep the publication and release checks before consuming any catalog rows.
+        if(!confirmedVersion&&publication?.readCatalog&&sha.test(publication.index.catalog?.sha256||"")){
+          void openCatalog(publication);
+        }
         const [opened,window,{registryVersion,assignments,points}]=await Promise.all([
           open,
           parallel?readConfirmedDispatch():open.then(()=>readConfirmedDispatch()),
@@ -678,10 +714,12 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         if((await activeIndex()).index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
         if(timing)timing.postal_density_source=Math.max(0,performance.now()-checkedAt-
           (timing.postal_source||0)-(timing.postal_scope||0));
-        const key=hash(JSON.stringify([window.version,generation,registryVersion,days,center]));
+        const key=hash(JSON.stringify([window.version,window.endDate,generation,registryVersion,
+          boundarySha256,releaseSha256,reviewSha256,days,center]));
         if(known===key&&area===undefined)return {notModified:true,version:key};
         if(confirmedVersion!==window.version){confirmedScopes.clear();confirmedVersion=window.version;}
         const joinAt=performance.now();
+        if(timing&&confirmedScopes.has(key))timing.postal_density_hit=0;
         const {areas,tones,active,verifiedNoDelivery,...report}=operationScope(confirmedScopes,key,()=>{
           const projection=projectConfirmedPostalDensity(window,assignments,{days,center,
             areaSize:id=>opened.scope.groups.get(id)?.place.areaKm2??findArea(opened.areas,id)?.areaKm2});

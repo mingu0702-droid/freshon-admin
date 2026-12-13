@@ -6,10 +6,19 @@ const centers = new Set(['osan','yeongnam','honam']);
 const kinds = new Set(['BUILDING','ADDRESS']);
 const within = (box,lat,lng) => lng>=box[0] && lng<=box[2] && lat>=box[1] && lat<=box[3];
 
-export function isCurrentPostalPoint(row) {
+// The legacy and current address may be literally identical. In that case
+// share one SHA calculation, never a comparison against an unchecked string.
+export function legacyPostalMatch(row,address) {
+  const hash=customerRegistryAddressHash(address);
+  if(hash!==row.addressHash)return 'MISMATCH';
+  if(!row.verifiedLocation)return 'ADDRESS';
+  return checkedPoint(row,address===row.basicAddress?hash:undefined)?'POINT':'CONFLICT';
+}
+export function isCurrentPostalPoint(row) {return checkedPoint(row);}
+function checkedPoint(row,exactHash) {
   const {verifiedLocation:point,basicAddress,addressHash} = row;
   return Boolean(point && kinds.has(point.kind) && typeof basicAddress==='string' && basicAddress.trim() &&
-    addressHash===customerRegistryAddressHash(basicAddress) && point.addressHash===addressHash &&
+    addressHash===(exactHash??customerRegistryAddressHash(basicAddress)) && point.addressHash===addressHash &&
     Number.isFinite(point.lat) && Number.isFinite(point.lng) && within([124,33,132,39.5],point.lat,point.lng));
 }
 

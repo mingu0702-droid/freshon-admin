@@ -194,3 +194,35 @@ test('same-runtime reads can recover when a newer pin appears after a temporary 
   await assert.rejects(()=>read({...args,registry:old}),/REGISTRATION_CHANGED/);
   assert.equal(calls,3);
 });
+
+test('density shares one cold read and one join with the roster, but rechecks the head',async()=>{
+  let reads=0,joins=0,head=binding.registry;
+  const rows=[makeRow('S1',126.5),makeRow('S2',126.6,{centerGroup:'honam'})];
+  const read=createCurrentPostalRegistrationReader({
+    readRegistry:async()=>{reads++;return {ref:{version:binding.registry},rows};},
+    readRegistryVersion:async()=>head, readAsset:async()=>checked()
+  });
+  const source={...args,readLegacy:async()=>{joins++;return [];}};
+  const [a,b,r]=await Promise.all([read.dispatchDensityAssignments(source),
+    read.dispatchDensityAssignments(source),read({...source,center:'honam',area:11111})]);
+  assert.equal(a.assignments,b.assignments);
+  assert.equal(reads,1);
+  assert.equal(joins,1);
+  assert.deepEqual(r.members.map(x=>x.code),['S2']);
+  assert.deepEqual([...(await read.dispatchPostcodes(source)).postcodes],[['S1','11111']]);
+  head='e'.repeat(64);
+  await assert.rejects(read.dispatchDensityAssignments(source),/REGISTRATION_CHANGED/);
+  assert.equal(joins,1);
+});
+
+test('reusing an exact address proof rejects drift and keeps normalized variants',async()=>{
+  const rows=[makeRow('S1',126.5),makeRow('S2',126.5),makeRow('S3',126.5)];
+  const legacy=rows.map(row=>({code:row.customerCode,address:row.basicAddress,id:11111,
+    lat:37.5,lng:126.5,center:'osan'}));
+  legacy[1].address='  '+legacy[1].address.toLowerCase()+' ';
+  rows[2].basicAddress+=' changed';
+  const read=createCurrentPostalRegistrationReader({readRegistry:async()=>({ref:{version:binding.registry},rows}),
+    readAsset:async()=>checked(new Map())});
+  const {assignments}=await read.dispatchDensityAssignments({...args,readLegacy:async()=>legacy.values()});
+  assert.deepEqual([...assignments.keys()],['S1','S2']);
+});
