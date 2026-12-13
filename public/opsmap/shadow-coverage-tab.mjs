@@ -151,10 +151,10 @@ if (tabs && workspace && period && daily) {
         const style = document.createElement('link');
         style.rel = 'stylesheet';
         style.dataset.postalCoverage = '1';
-        style.href = new URL('./postal-coverage.css?v=20261214-clusters2',import.meta.url);
+        style.href = new URL('./postal-coverage.css?v=20261214-clusters3',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261214-clusters2');
+      return import('./postal-coverage-panel.mjs?v=20261214-clusters3');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;

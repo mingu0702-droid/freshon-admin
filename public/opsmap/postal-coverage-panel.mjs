@@ -1,4 +1,4 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261214-clusters2';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261214-clusters3';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
 import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';

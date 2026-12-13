@@ -1,4 +1,4 @@
-import { postalClusters } from './postal-clusters.mjs?v=20261214-clusters2';
+import { postalClusters } from './postal-clusters.mjs?v=20261214-clusters3';
 import { decodePostalOverview, decodePostalTile, intersects, postalText, postalTilePosition, postalTilesLevel, POSTAL_VIEWPORT_TILE_BYTES } from './postal-geometry.mjs?v=20261204-viewport';
 
 const viewportCacheLimit = 16 * 1024 * 1024;
@@ -232,7 +232,7 @@ function operatingPins(base, host, maps) {
     entry.kind=kind;
     anchor.style.zIndex=current?'3':kind==='route'?'2':'1';
     pin.setAttribute('aria-pressed',String(current));
-    pin.dataset.code=kind==='cluster'?'':row.code;
+    pin.dataset.code=kind==='cluster'&&!current?'':row.code;
     const key=JSON.stringify([kind,rows.map(r=>[r.code,r.name,r.baseVehicle]),current?row.code:null]);
     if(entry.key===key)return;
     entry.key=key;
@@ -243,8 +243,6 @@ function operatingPins(base, host, maps) {
     pin.className='postal-operating-pin';
     pin.replaceChildren();
     delete pin.dataset.vehicle;
-    const color=vehicle&&globalThis.Phase2bUi?.vehicleColor(vehicle)||'#203a59';
-    pin.style.setProperty('--route-color',color);
     if(vehicle)pin.dataset.vehicle=vehicle;
     pin.classList.add('postal-route-badge');
     const ordered=current?[row.baseVehicle||'',...routes.filter(n=>n!==(row.baseVehicle||''))]:routes;
@@ -797,6 +795,9 @@ export function createPostalMap(host, maps, { idle, select }) {
     centerSearch(location,{right=0,bottom=0}={}){
       cancelCenter();
       if(!location)return;
+      // A browser can scroll a focused overlay inside a clipped Kakao pane.
+      // Reset only the map viewport on a new search, never the roster.
+      host.scrollTop=host.scrollLeft=0;
       const origin=new maps.LatLng(...location);
       // A first search can coincide with the SDK's initial bounds and resize.
       // Check the projected anchor briefly, stopping on any new interaction.

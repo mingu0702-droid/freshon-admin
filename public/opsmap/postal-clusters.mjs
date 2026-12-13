@@ -4,15 +4,14 @@ export function postalClusters(points, level, selectedCode) {
   const cells = new Map(), result = [];
   const radius = level >= 6 ? 68 : level >= 5 ? 60 : level >= 4 ? 48 : 38;
   const cell = 80;
-  let selected;
+  // Seed the group at the chosen store, instead of splitting off a
+  // second label that would obscure its neighbour at this scale.
+  const index=selectedCode?points.findIndex(p=>p.rows.some(r=>r.code===selectedCode)):-1;
+  if(index>0)points=[points[index],...points.slice(0,index),...points.slice(index+1)];
   // Retain a stable order across pans. Never merge two clusters through
   // an intermediate member: every member must be near its own anchor.
   for (const point of points) {
     const {x, y, rows} = point;
-    if (selectedCode && rows.some(row => row.code === selectedCode)) {
-      selected = {point, rows, kind: 'route'};
-      continue;
-    }
     const col = Math.floor(x / cell), line = Math.floor(y / cell);
     let closest, min = Infinity;
     for (let i = col - 1; i <= col + 1; i++) {
@@ -43,6 +42,5 @@ export function postalClusters(points, level, selectedCode) {
     cells.get(key).push(item);
     result.push(item);
   }
-  if (selected) result.push(selected);
   return result;
 }

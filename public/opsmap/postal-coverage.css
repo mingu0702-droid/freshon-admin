@@ -283,3 +283,5 @@ body.shadow-coverage-open #shadowCoverage .coverage-map-area > #detailSection.po
   color:white; background:#bb1831; border:2px solid white; padding:3px 8px;
   font:700 13px/18px system-ui,sans-serif; box-shadow:0 1px 5px #470a1d60; white-space:nowrap;
 }
+/* Focused pins must not scroll the SDK viewport independently of the camera. */
+.postal-dispatch-mode #coverageMap { overflow:clip !important; overflow-anchor:none; }
