@@ -419,3 +419,43 @@
   .approvedShellCandidate .legal-boundary-tools #legalBoundaryToggle{min-height:44px}
   .approvedShellCandidate #mobileBoundaryStatus:not([hidden]){margin:4px 10px}
 }
+
+/* Mouse-only, local to the store lookup. Keep the shortcuts together. */
+#autoClearCard,#autoClearHint[hidden]{display:none}
+@media (any-hover:hover) and (any-pointer:fine) {
+  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #autoClearCard{
+    display:inline-flex;align-items:center;flex:none;margin-left:auto;gap:9px;
+    padding:4px 6px;border:1px solid #d6e0ee;border-radius:10px;background:#fff;
+    font-size:12px;color:#425370;white-space:nowrap;font-variant-numeric:tabular-nums
+  }
+  #approvedSiteHeader #autoClearCard button{
+    display:flex;align-items:center;justify-content:center;gap:5px;min-height:28px;
+    padding:4px 8px;font-size:12px;font-weight:600;line-height:18px;
+    border:0;border-radius:6px;background:#f0f5ff;color:#215bce
+  }
+  #autoClearToggle:before{content:"";width:7px;height:7px;border-radius:50%;background:#078854}
+  #approvedSiteHeader #autoClearCard #autoClearToggle[aria-pressed=false],
+  #approvedSiteHeader #autoClearCard button:disabled{color:#69788d;background:#f3f5f8;opacity:1}
+  #autoClearToggle[aria-pressed=false]:before{background:#8491a3}
+  #autoClearCount{padding-right:9px;border-right:1px solid #dde4ee}
+  #autoClearUndo span{font-size:17px}
+  #approvedSiteHeader #autoClearCard button:enabled:hover{box-shadow:inset 0 0 0 1px #9cbbf8}
+  #approvedSiteHeader #autoClearCard button:focus-visible{outline:2px solid #2862e9}
+  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #autoClearCard + #approvedShortcuts{margin-left:0}
+}
+@media (max-width:1500px) and (min-width:901px) {
+  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #autoClearCard{order:1;margin-left:auto}
+  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) > nav:not(.headerLinks){flex:1 1 50%}
+  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #approvedShortcuts{order:2}
+  #approvedSiteHeader:has(#modePeriod[aria-pressed=true]) #staffLogout{order:3}
+}
+#autoClearHint{margin-top:7px;color:#2059cf;font-size:12px;font-weight:600;line-height:18px}
+#autoClearHint:not([hidden]) + #searchState{display:none}
+#autoClearHint:not([hidden]):before{content:"✓";margin-right:5px}
+.unifiedSearchField:has(.autoCounting) + #autoClearHint:before{content:"◷"}
+.unifiedSearchField:has(.autoCounting) + #autoClearHint:after{content:"벗어나면 취소";float:right;color:#64748b;font-weight:400}
+.unifiedSearchInput.autoCounting:after{content:"";position:absolute;bottom:0;left:1px;right:1px;height:3px;pointer-events:none;
+  background:#2463eb;border-radius:2px;transform-origin:left;animation:opsClearProgress 500ms linear forwards}
+@keyframes opsClearProgress{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@media(prefers-reduced-motion:reduce){.unifiedSearchInput.autoCounting:after{animation:none}}
+.approvedShellCandidate .unifiedSearchField:has(+ #autoClearHint:not([hidden])) #results.unifiedSearchResults:not([hidden]){top:calc(100% + 27px)}

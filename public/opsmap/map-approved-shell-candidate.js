@@ -35,6 +35,15 @@
   const syncClearQuery=()=>{clearQuery.hidden=!query.value;};query.addEventListener('input',syncClearQuery);window.addEventListener('map-unified-search-clear',()=>queueMicrotask(syncClearQuery));clearQuery.onclick=()=>{window.dispatchEvent(new Event('map-unified-search-clear'));queueMicrotask(syncClearQuery);query.focus();};syncClearQuery();
   const searchField=document.createElement('div');searchField.className='unifiedSearchField';searchLine.before(searchField);searchField.append(searchLine,$('#results'));
   const searchState=$('#searchState');searchState.setAttribute('role','status');searchState.setAttribute('aria-live','polite');if(searchState.textContent==='검색 대기')searchState.textContent='';searchField.after(searchState);
+  const actions=document.createElement('div');
+  actions.id='autoClearCard';
+  actions.setAttribute('role','group');actions.setAttribute('aria-label','검색어 자동삭제');
+  actions.innerHTML='<button type="button" id="autoClearToggle" aria-pressed="true">자동삭제 ON</button><span id="autoClearCount">삭제 0회</span><button type="button" id="autoClearUndo" disabled><span aria-hidden="true">↶</span> 되돌리기</button>';
+  const hint=document.createElement('div');hint.id='autoClearHint';hint.hidden=true;
+  hint.setAttribute('role','status');hint.setAttribute('aria-live','polite');
+  searchState.before(hint);
+  shortcuts.before(actions);
+  bridge.bindCodeReentry(query,inputWrap,actions,hint);
   const fixedNotice=document.createElement('p');fixedNotice.id='fixedMasterNotice';fixedNotice.setAttribute('role','status');searchState.after(fixedNotice);
   const address=$('.addressBlock');address.classList.add('compatibilityHidden');address.hidden=true;address.inert=true;address.setAttribute('aria-hidden','true');
   for(const node of [$('#searchNotice'),$('#addressJudgeResults')]){node.hidden=true;node.inert=true;node.classList.add('compatibilityHidden');address.append(node);}

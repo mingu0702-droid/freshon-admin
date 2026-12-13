@@ -57,6 +57,7 @@
     return hybridUi;
   });
   function purgeStaffData(){
+    $('#query')?.dispatchEvent(new Event('opsmap-query-start'));
     closeFranchiseView({restore:false});franchiseLayer?.reset();
     showNetworkPlus=false;networkPlusPreviousView=networkPlusCache=null;
     recentOperationsState='loading';recentOperationsSearchCode='';
@@ -3990,40 +3991,91 @@
   function afterSearchPaint(work) { requestAnimationFrame(()=>setTimeout(work,0)); }
 
   let completedCodeQuery=null;
-  // Only an explicit, completed code lookup may arm the next mouse entry.
-  function bindCodeReentry(input) {
-    let timer;
-    const cancel=()=>{clearTimeout(timer);timer=undefined;};
-    const edited=()=>{cancel();completedCodeQuery=null;};
-    const eligible=completed=>{
+  function bindCodeReentry(input,box,controls,hint) {
+    const toggle=controls.querySelector('#autoClearToggle'),undo=controls.querySelector('#autoClearUndo');
+    const counter=controls.querySelector('#autoClearCount'),clear=$('#clearQuery');
+    const key='opsmap:code-entry:v2';
+    let enabled=true,count=0,deleted='',timer,notice,composing=false;
+    try{
+      const saved=JSON.parse(window.sessionStorage.getItem(key));
+      enabled=saved?.enabled!==false;
+      if(Number.isSafeInteger(saved?.count)&&saved.count>=0)count=saved.count;
+    }catch{/* Keep this tab usable with storage disabled. */}
+    function render(save=false){
+      toggle.setAttribute('aria-pressed',String(enabled));
+      toggle.textContent=enabled?'자동삭제 ON':'자동삭제 OFF';
+      counter.textContent='삭제 '+count.toLocaleString('ko-KR')+'회';
+      undo.disabled=!deleted||!!input.value;
+      if(save)try{window.sessionStorage.setItem(key,JSON.stringify({enabled,count}));}catch{}
+    }
+    function dismiss(){
+      clearTimeout(notice);
+      hint.hidden=true;
+      hint.textContent='';
+    }
+    function notify(message){
+      dismiss();hint.textContent=message;hint.hidden=false;
+      notice=setTimeout(dismiss,2000);
+    }
+    function cancel(){
+      if(timer===undefined)return;
+      clearTimeout(timer);timer=undefined;
+      box.classList.remove('autoCounting');
+      dismiss();
+    }
+    function reset(){
+      cancel();dismiss();deleted='';completedCodeQuery=null;undo.disabled=true;
+    }
+    function eligible(completed){
       const active=document.activeElement;
-      if(active!==input&&(active?.isContentEditable||active?.matches('input,textarea,select,[role="textbox"],[role="combobox"]')))return false;
-      return completed&&completed===completedCodeQuery&&completed.id===searchSequence&&
-        input.value===completed.value&&!searchFlight&&state.mode==='BASE_60D'&&
-        !input.disabled&&!input.readOnly&&document.hasFocus()&&input.matches(':hover')&&
-        (active!==input||input.selectionStart===input.selectionEnd);
-    };
-    input.addEventListener('pointerenter',event=>{
-      cancel();
+      if(active!==input&&(active?.isContentEditable||active?.closest('input,textarea,select,[role="textbox"],[role="combobox"]')))return false;
+      return enabled&&!composing&&completed&&completed===completedCodeQuery&&completed.id===searchSequence&&
+        input.value&&input.value===completed.value&&!searchFlight&&state.mode==='BASE_60D'&&
+        !input.disabled&&!input.readOnly&&document.hasFocus()&&box.matches(':hover')&&input.getClientRects().length&&
+        !$('#searchState .spinner')&&(active!==input||input.selectionStart===input.selectionEnd);
+    }
+    function begin(event){
+      if(timer!==undefined||event.pointerType!=='mouse'||event.buttons||!completedCodeQuery)return;
       const completed=completedCodeQuery;
-      if(event.pointerType!=='mouse'||event.buttons||!eligible(completed))return;
+      if(!eligible(completed))return;
+      dismiss();hint.textContent='0.5초 후 자동삭제';hint.hidden=false;
+      box.classList.add('autoCounting');
       timer=setTimeout(()=>{
-        if(!eligible(completed))return;
+        if(!eligible(completed)){cancel();return;}
         input.focus({preventScroll:true});
-        if(document.activeElement!==input||!eligible(completed))return;
-        // An input event here would clear selection, the detail card and map overlays.
+        if(document.activeElement!==input||!eligible(completed)){cancel();return;}
+        cancel();
+        // Do not dispatch input. The normal blank-query handler removes the selected pin.
         input.value='';
-        const clear=$('#clearQuery');
-        if(clear)clear.hidden=true;
-        edited();
-      },200);
-    });
-    for(const type of ['pointerleave','pointercancel','pointerdown','keydown','blur'])input.addEventListener(type,cancel);
-    for(const type of ['beforeinput','input','compositionstart'])input.addEventListener(type,edited);
+        if(input.value!=='')return;
+        deleted=completed.value;completedCodeQuery=null;
+        clear.hidden=true;
+        count++;render(true);notify('자동삭제 완료 · 바로 입력하세요.');
+      },500);
+    }
+    toggle.onclick=()=>{cancel();enabled=!enabled;render(true);};
+    undo.onclick=()=>{
+      if(!deleted||input.value||composing||searchFlight)return;
+      cancel();completedCodeQuery=null;
+      input.value=deleted;deleted='';clear.hidden=false;
+      render();notify('이전 검색어가 복원되었습니다.');
+    };
+    // The pointer can already be inside on Enter, or over the embedded clear button.
+    for(const type of ['pointerenter','pointermove'])box.addEventListener(type,begin);
+    for(const type of ['pointerleave','pointercancel','pointerdown'])box.addEventListener(type,cancel);
+    window.addEventListener('blur',cancel);
+    input.addEventListener('blur',cancel);
+    input.addEventListener('keydown',cancel);
+    input.addEventListener('compositionstart',()=>{composing=true;reset();});
+    input.addEventListener('compositionend',()=>{composing=false;});
+    for(const type of ['beforeinput','input'])input.addEventListener(type,reset);
+    input.addEventListener('opsmap-query-start',reset);
+    render();
   }
 
   function startSearchTrace(event, text, {updateQuery=true}={}) {
     completedCodeQuery=null;
+    $('#query').dispatchEvent(new Event('opsmap-query-start'));
     const id=++searchSequence, started=performance.now(), stages={input:Math.round(started-(searchInputAt??started))};
     const eventAt=event?.timeStamp;
     const fromEvent=Number.isFinite(eventAt)&&eventAt>0&&eventAt<=started;
@@ -4055,8 +4107,8 @@
           },label);
         }
       }
-      if(updateQuery&&id===searchSequence&&/^[A-Z]\d{3,}$/i.test(text)&&
-          (result==='matches'||(result==='store'&&point?.customerCode===text.toUpperCase()))){
+      if(updateQuery&&id===searchSequence&&
+          ((result==='store'&&point?.customerCode)||(result==='matches'&&/^[A-Z]\d{3,}$/i.test(text)))){
         completedCodeQuery={id,value:$('#query').value};
       }
       requestAnimationFrame(()=>{mark('frame');publish();});
@@ -7933,7 +7985,6 @@
     $("#clearVehicles").onclick = () => applyVehicleFilter([]);
     $$("[data-center]").forEach((button) => { button.onclick = () => { selectCenter(button.dataset.center); $("#vehicleSelect").classList.remove("open"); }; });
     let composing = false;
-    bindCodeReentry($("#query"));
     $("#query").oncompositionstart = () => { composing = true; };
     $("#query").oncompositionend = () => { composing = false; };
     $("#query").oninput = () => {
@@ -8253,6 +8304,7 @@
   });
   // Local design shell uses the same controllers; it cannot authorize API calls.
   window.MapUiLocalBridge={
+    bindCodeReentry,
     state,
     suspendForPostal(){
       if(!franchiseView||state.mode!=='BASE_60D'||!dateReady)return null;
