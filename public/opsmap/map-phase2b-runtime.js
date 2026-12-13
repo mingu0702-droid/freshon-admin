@@ -3993,20 +3993,18 @@
   let completedCodeQuery=null;
   function bindCodeReentry(input,box,controls,hint) {
     const toggle=controls.querySelector('#autoClearToggle'),undo=controls.querySelector('#autoClearUndo');
-    const counter=controls.querySelector('#autoClearCount'),clear=$('#clearQuery');
+    const clear=$('#clearQuery');
     const key='opsmap:code-entry:v2';
-    let enabled=true,count=0,deleted='',timer,notice,composing=false;
+    let enabled=true,deleted='',timer,notice,composing=false;
     try{
       const saved=JSON.parse(window.sessionStorage.getItem(key));
       enabled=saved?.enabled!==false;
-      if(Number.isSafeInteger(saved?.count)&&saved.count>=0)count=saved.count;
     }catch{/* Keep this tab usable with storage disabled. */}
     function render(save=false){
       toggle.setAttribute('aria-pressed',String(enabled));
       toggle.textContent=enabled?'자동삭제 ON':'자동삭제 OFF';
-      counter.textContent='삭제 '+count.toLocaleString('ko-KR')+'회';
       undo.disabled=!deleted||!!input.value;
-      if(save)try{window.sessionStorage.setItem(key,JSON.stringify({enabled,count}));}catch{}
+      if(save)try{window.sessionStorage.setItem(key,JSON.stringify({enabled}));}catch{}
     }
     function dismiss(){
       clearTimeout(notice);
@@ -4050,7 +4048,7 @@
         if(input.value!=='')return;
         deleted=completed.value;completedCodeQuery=null;
         clear.hidden=true;
-        count++;render(true);notify('자동삭제 완료 · 바로 입력하세요.');
+        render();notify('자동삭제 완료 · 바로 입력하세요.');
       },500);
     }
     toggle.onclick=()=>{cancel();enabled=!enabled;render(true);};

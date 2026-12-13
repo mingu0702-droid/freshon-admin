@@ -38,7 +38,7 @@
   const actions=document.createElement('div');
   actions.id='autoClearCard';
   actions.setAttribute('role','group');actions.setAttribute('aria-label','검색어 자동삭제');
-  actions.innerHTML='<button type="button" id="autoClearToggle" aria-pressed="true">자동삭제 ON</button><span id="autoClearCount">삭제 0회</span><button type="button" id="autoClearUndo" disabled><span aria-hidden="true">↶</span> 되돌리기</button>';
+  actions.innerHTML='<button type="button" id="autoClearToggle" aria-pressed="true">자동삭제 ON</button><button type="button" id="autoClearUndo" disabled><span aria-hidden="true">↶</span> 되돌리기</button>';
   const hint=document.createElement('div');hint.id='autoClearHint';hint.hidden=true;
   hint.setAttribute('role','status');hint.setAttribute('aria-live','polite');
   searchState.before(hint);
