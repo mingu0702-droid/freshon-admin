@@ -158,7 +158,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     const owner=dataset, snapshot={selection:selectedBrands,province,district};
     exportButton.disabled=true;
     try{
-      const module=await import('./franchise-excel.mjs?v=1213-evidence');
+      const module=await import('./franchise-excel.mjs?v=1213-wms');
       if(on&&owner===dataset&&snapshot.selection===selectedBrands&&snapshot.province===province&&snapshot.district===district)
         dismiss=module.openFranchiseExcel(exportButton,{...snapshot,entries:owner.all,asOf:context.asOf,
           validate:async scope=>{
@@ -249,6 +249,10 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
         block.append(el('strong','','보관분 실적 · 일부 일자'));
         for(const [label,date,n] of [['주문 확인',s.lastOrder,s.orderDays90],['배송완료',s.lastDelivery,s.delivered90]]){
           block.append(el('span','',label),el('b','',date?date+' · '+n+'일':'자료 없음'));
+        }
+        if(s.entryType)block.append(el('span','',s.entryType),el('b','',s.entryDate));
+        if(s.wmsDate===owner.asOf&&Number.isSafeInteger(s.wmsAmount)){
+          block.append(el('strong','','오산 WMS · '+s.wmsDate),el('span','','확정배차 금액'),el('b','',number.format(s.wmsAmount)+'원'));
         }
         block.append(el('span','','발주금액'),el('span','','금액 자료 없음'));
       }});

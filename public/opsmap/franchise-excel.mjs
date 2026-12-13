@@ -70,12 +70,20 @@ function tables({records:r,asOf,totals,routeCounts},sheets){
   const centerCounts=items=>['오산','영남','호남'].map(k=>count(items,e=>e.center===k));
   const other=e=>!['오산','영남','호남'].includes(e.center);
   const total90=sum(r,'amount90');
+  // Only the verified Osan WMS snapshot for the export date is comparable.
+  const hasWms=e=>e.stats?.wmsDate===asOf&&Number.isSafeInteger(e.stats.wmsAmount);
+  const wmsSummary=items=>{
+    const matched=items.filter(hasWms);
+    return matched.length?[matched.length,sum(matched,'wmsAmount')]:[null,null];
+  };
+  const wmsLabel=asOf+' 오산 WMS 확정배차 금액(원)';
+  const wmsNote=r.some(hasWms)?'오산 WMS는 기준일 확인분만 합산하며 발주금액·회계 매출과 다릅니다.':'기준일 오산 WMS 연결 자료가 없습니다.';
   const summary=(items)=>[items.length,...centerCounts(items),count(items,other),uniq(items,route),sum(items,'amount30'),sum(items,'amount60'),sum(items,'amount90'),
     sum(items,'dispatch90'),ratio(sum(items,'amount90'),items.length),sum(items,'newCount'),ratio(sum(items,'amount90'),total90),
     count(items,e=>e.located),count(items,e=>e.district),sum(items,'dispatch30'),sum(items,'dispatch60'),
-    confirmedDays(items,'orderDays90'),confirmedDays(items,'delivered90'),count(items,e=>e.stats?.orderDays90>0)||null,count(items,e=>e.stats?.delivered90>0)||null];
-  if(sheets.includes(1))add(1,'순위|브랜드명|전체 사업장|오산|영남|호남|기타·미분류|담당 기준호차 수|30일 발주금액|60일 발주금액|90일 발주금액|90일 확정배차 일수|사업장당 90일 평균발주금액|신규 편입|선택 범위 발주금액 비중|지도 표시 가능|시군구 분류 가능|30일 확정배차 일수|60일 확정배차 일수|발주 확인 일수 합계(부분)|배송완료 확인 일수 합계(부분)|발주 확인 매장 수(부분)|배송완료 확인 매장 수(부분)',
-    byBrand.map(([k,items],i)=>[i+1,k,...summary(items)]),'선택 범위 고객코드 기준 · 발주 및 배송완료는 보관된 일자만 합산 · 미확인 금액은 공란', [null,'합계',...summary(r)]);
+    confirmedDays(items,'orderDays90'),confirmedDays(items,'delivered90'),count(items,e=>e.stats?.orderDays90>0)||null,count(items,e=>e.stats?.delivered90>0)||null,...wmsSummary(items)];
+  if(sheets.includes(1))add(1,'순위|브랜드명|전체 사업장|오산|영남|호남|기타·미분류|담당 기준호차 수|30일 발주금액|60일 발주금액|90일 발주금액|90일 확정배차 일수|사업장당 90일 평균발주금액|운영 범위 편입|선택 범위 발주금액 비중|지도 표시 가능|시군구 분류 가능|30일 확정배차 일수|60일 확정배차 일수|발주 확인 일수 합계(부분)|배송완료 확인 일수 합계(부분)|발주 확인 매장 수(부분)|배송완료 확인 매장 수(부분)|오산 WMS 확인 매장 수|'+wmsLabel,
+    byBrand.map(([k,items],i)=>[i+1,k,...summary(items)]),'발주·배송완료는 보관일 기준입니다. 발주금액 원장이 없으면 금액·평균·비중은 공란입니다. '+wmsNote, [null,'합계',...summary(r)]);
   if(sheets.includes(2)){
     const areas=[];
     for(const [p,prov] of group(r,e=>e.province||'미분류')){
@@ -90,13 +98,13 @@ function tables({records:r,asOf,totals,routeCounts},sheets){
       areas,'광역과 상세는 같은 사업장입니다. 필터에서 한 단위만 선택하세요. 전국 대비 비중은 해당 브랜드 전국 기준입니다.',
       ['상세 합계',null,null,r.length,null,uniq(r,route),sum(r,'amount30'),total90,confirmedDays(r,'delivered90'),null,null,count(r,e=>e.located),null,sum(r,'dispatch90'),confirmedDays(r,'orderDays90')]);
   }
-  if(sheets.includes(3))add(3,'브랜드명|매장명|고객코드|운영 상태|신규 편입|담당 센터|기준호차|현재 담당 기사|배송요일|최근 실제 배송호차|최근 배송완료 확인일|30일 배송완료 확인 일수(부분)|60일 배송완료 확인 일수(부분)|90일 배송완료 확인 일수(부분)|시도|시군구|법정 읍면동|우편번호|기본주소|상세주소|최근 발주 확인일|최근 발주금액|30일 발주금액|60일 발주금액|90일 발주금액|90일 발주 확인 일수(부분)|발주일 평균금액|달력 일평균금액|전월 대비 증감액|전월 대비 증감률|최근 확정배차일|90일 확정배차 일수|지도 표시 가능|30일 확정배차 일수|60일 확정배차 일수',
+  if(sheets.includes(3))add(3,'브랜드명|매장명|고객코드|운영 상태|운영 범위 편입|담당 센터|기준호차|현재 담당 기사|배송요일|최근 실제 배송호차|최근 배송완료 확인일|30일 배송완료 확인 일수(부분)|60일 배송완료 확인 일수(부분)|90일 배송완료 확인 일수(부분)|시도|시군구|법정 읍면동|우편번호|기본주소|상세주소|최근 발주 확인일|최근 발주금액|30일 발주금액|60일 발주금액|90일 발주금액|90일 발주 확인 일수(부분)|발주일 평균금액|달력 일평균금액|전월 대비 증감액|전월 대비 증감률|최근 확정배차일|90일 확정배차 일수|지도 표시 가능|30일 확정배차 일수|60일 확정배차 일수|오산 WMS 기준일|오산 WMS 확정배차 금액(원)',
     byBrand.flatMap(([,items])=>items.map(e=>{
       const s=e.stats||{};
       return [e.brand,e.name,e.code,'90일 확정배차',s.entryType,e.center,e.vehicle,e.driver,e.days,s.lastDeliveredVehicle,s.lastDelivery,s.delivered30,s.delivered60,s.delivered90,
         e.province||'미분류',e.district||'미분류',e.legal,e.postal,e.address,e.detail,s.lastOrder,s.lastAmount,s.amount30,s.amount60,s.amount90,s.orderDays90,
-        s.orderCoverageComplete===true?ratio(s.amount90,s.orderDays90):null,ratio(s.amount90,90),s.delta,s.deltaRate,e.latest,s.dispatch90,e.located?'예':'아니요',s.dispatch30,s.dispatch60];
-    })),'발주 확인일은 주문이 확인된 조회 기준일이며 주문 생성일과 다를 수 있습니다. 배송완료는 보관분 기준이며 공란은 0이 아닙니다.');
+        s.orderCoverageComplete===true?ratio(s.amount90,s.orderDays90):null,ratio(s.amount90,90),s.delta,s.deltaRate,e.latest,s.dispatch90,e.located?'예':'아니요',s.dispatch30,s.dispatch60,hasWms(e)?s.wmsDate:null,hasWms(e)?s.wmsAmount:null];
+    })),'발주 확인일은 주문이 확인된 조회 기준일이며 주문 생성일과 다를 수 있습니다. 배송완료는 보관분 기준이며 공란은 0이 아닙니다. '+wmsNote);
   if(sheets.includes(4)){
     const rows=[];
     for(const [key,items] of group(r,e=>JSON.stringify([e.center,e.vehicle]))){
@@ -121,12 +129,16 @@ function tables({records:r,asOf,totals,routeCounts},sheets){
         monthly.push([month,brand,verified?count(items,days):null,null,confirmedDays(items,'orderMonths',month),verified?items.reduce((n,e)=>n+days(e),0):null,null,null,null,null,null,month+'-01'<start?'일부 기간':last>asOf?'기준일 누적':'기간 내',counts,confirmedDays(items,'deliveryMonths',month)]);
       }
     }
-    add(5,'기준월|브랜드명|현재 범위 내 월 배차 사업장 수|총발주금액|발주 확인 일수(부분)|확정배차 일수 합계|사업장당 평균발주금액|전월 대비 증감액|전월 대비 증감률|신규 편입|운영 범위 이탈|달력 범위|최종 확정배차월 기준 사업장 수|배송완료 확인 일수(부분)',
-      monthly,'현재 선택 사업장 기준 · 일수는 매장별 하루 한 번 · 발주와 배송완료는 보관된 일자만 반영');
+    add(5,'기준월|브랜드명|현재 범위 내 월 배차 사업장 수|총발주금액|발주 확인 일수(부분)|확정배차 일수 합계|사업장당 평균발주금액|전월 대비 증감액|전월 대비 증감률|운영 범위 편입|운영 범위 이탈|달력 범위|최종 확정배차월 기준 사업장 수|배송완료 확인 일수(부분)',
+      monthly,'일수는 매장별 하루 한 번입니다. 발주·배송완료는 보관분만 반영합니다. 월별 금액 및 편입·이탈은 월별 원장 비교가 필요합니다.');
   }
-  if(sheets.includes(6))add(6,'브랜드명|고객코드|매장명|담당 센터|기준호차|주소|구분|최초 확인 배송일|최근 배송일|편입일|이탈일|최근 발주금액|90일 발주금액',
-    r.filter(e=>e.stats?.entryType&&e.stats?.entryDate).map(e=>[e.brand,e.code,e.name,e.center,e.vehicle,e.address,e.stats.entryType,e.stats.firstDelivery,e.stats.lastDelivery,e.stats.entryDate,null,e.stats.lastAmount,e.stats.amount90]),
-    '운영 범위 이탈은 폐점을 뜻하지 않습니다. 과거 대조 원장이 없는 경우 편입·이탈을 판정하지 않습니다.');
+  if(sheets.includes(6)){
+    const changes=r.filter(e=>e.stats?.entryType&&e.stats?.entryDate);
+    const status=changes.length?'비교로 확인한 편입만 표시합니다. 신규 개업 여부와 다르며 이탈은 폐점이 아닙니다.':'표시할 편입 내역이 없습니다. 이전 90일과 대조할 수 없는 경우도 있으므로 변동 0건을 뜻하지 않습니다.';
+    add(6,'브랜드명|고객코드|매장명|담당 센터|기준호차|주소|구분|최초 배송완료 확인일|최근 배송완료 확인일|편입일|이탈일|최근 발주금액|90일 발주금액',
+      changes.map(e=>[e.brand,e.code,e.name,e.center,e.vehicle,e.address,e.stats.entryType,e.stats.firstDelivery,e.stats.lastDelivery,e.stats.entryDate,null,e.stats.lastAmount,e.stats.amount90]),
+      status+' 현재 목록만으로 과거 이탈을 판정하지 않습니다.');
+  }
   return tables;
 }
 

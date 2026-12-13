@@ -347,6 +347,14 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
       ?{ok:true,notModified:true,version:saved.version,expectedEndDate}
       :{...saved,expectedEndDate};
   }
+  // The day leaving the window is already loaded for fallback. Never infer
+  // entry from a partial prior day or from the date of customer registration.
+  read.outgoingDayCodes=version=>{
+    if(!saved?.complete||saved.version!==version)return null;
+    const date=new Date(Date.parse(saved.startDate)-dayMs).toISOString().slice(0,10);
+    const day=scopes.get(date);
+    return day?.size===nightDispatchCenters.length?new Set([...day.values()].flatMap(s=>s.codes)):null;
+  };
   read.confirmedWindow=async()=>{
     const {version,endDate}=await read();
     const batches=[];
