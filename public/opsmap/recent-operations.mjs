@@ -109,7 +109,16 @@ export function readNightDispatchOperations(value) {
     latest.set(code,date);
   }
   return {version:value.version,startDate:value.startDate,endDate:value.endDate,
-    complete:value.complete,staleWindow:expected>end,latest,centers:value.centers};
+    complete:value.complete,staleWindow:expected>end,latest,centers:value.centers,
+    expectedEndDate:value.expectedEndDate,decisionClosedThrough:value.decisionClosedThrough};
+}
+
+export function decisionWindowReady(report){
+  if(report?.complete!==true||!report.latest?.size)return false;
+  if(!report.staleWindow)return true;
+  const end=day(report.endDate),due=day(report.expectedEndDate);
+  return report.decisionClosedThrough===report.expectedEndDate&&due-end===dayMilliseconds&&
+    new Date(due).getUTCDay()===0&&end-day(report.startDate)===89*dayMilliseconds;
 }
 
 export function nightDispatchDetail(report,code,loading){
@@ -123,5 +132,5 @@ export function nightDispatchDetail(report,code,loading){
 
 if (typeof window !== 'undefined') window.MapRecentOperations = Object.freeze({
   readRecentOperations, recentRecord, recentCoverage, recentDetail, recentOperationStatus,
-  readNightDispatchOperations, nightDispatchDetail,
+  readNightDispatchOperations, nightDispatchDetail, decisionWindowReady,
 });

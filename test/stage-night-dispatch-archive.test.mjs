@@ -363,3 +363,28 @@ test('cold fallback retains a verified 90-day window and missing archive is neve
     readDay:async()=>[]},now});
   await assert.rejects(missing,/NIGHT_DISPATCH_OPERATING_UNAVAILABLE/);
 });
+
+test('only an adjacent rest Sunday allows decisions on the sealed Saturday without publishing a zero',async()=>{
+  const {decisionWindowReady}=await import('../public/opsmap/recent-operations.mjs');
+  const data=d=>nightDispatchCenters.map(centerKey=>({date:d,centerKey,sourceSha256:hash,rows:[['S100',['418']]]}));
+  let clock=Date.parse('2026-12-14T04:50:00+09:00'),mode='closed';
+  const reader=createNightDispatchOperatingReader({now:()=>clock,archive:{
+    readOperatingBaseline:async()=>datesFor('2026-11-25',90).flatMap(data),
+    readDay:async d=>{
+      if(d<='2026-12-12')return data(d);
+      if(mode==='error')throw Error('failed');
+      return mode==='partial'?data(d).slice(0,1):[];
+    }
+  }});
+  const sat=await reader();
+  assert.equal(sat.endDate,'2026-12-12');
+  assert.equal(decisionWindowReady(readNightDispatchOperations(sat)),true);
+  for(mode of ['error','closed','partial']){
+    clock+=61000;
+    const next=await reader();
+    assert.equal(next.version,sat.version);
+    assert.equal(decisionWindowReady(readNightDispatchOperations(next)),mode==='closed');
+  }
+  clock=Date.parse('2026-12-14T09:00:00+09:00');
+  assert.equal(decisionWindowReady(readNightDispatchOperations(await reader())),false);
+});

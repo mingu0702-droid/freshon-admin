@@ -84,7 +84,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     const checkedAt = national.ref.checkedAt;
     const mapMeta = snapshotMeta(snapshot);
     const stamp = transferVersion(operatingOnly
-      ? [mapMeta, registryVersion, checkedAt, fixed.transferVersion, report.version, report.expectedEndDate]
+      ? [mapMeta, registryVersion, checkedAt, fixed.transferVersion, report.version, report.expectedEndDate, report.decisionClosedThrough || '']
       : [mapMeta, registryVersion, checkedAt, fixed.transferVersion]);
     if (fixed.notModified && saved?.snapshot === snapshot && saved.version === stamp) return saved;
     const fullFixed = fixed.notModified ? await readFixed() : fixed;

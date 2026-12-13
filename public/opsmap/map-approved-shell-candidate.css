@@ -97,6 +97,10 @@
 .areaBatchLoadingSummary{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:3px 8px;margin-bottom:5px;font-size:12px}
 #newAreaProgressStage{font-weight:650}
 #newAreaProgressCount{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.batchActivity{overflow:hidden;height:3px;margin:5px 0;background:#dce7f8;border-radius:3px}
+.areaBatchLoading:not([hidden]) .batchActivity::before{content:"";display:block;width:35%;height:100%;background:#2361c6;animation:batchActivity 1.15s ease-in-out infinite alternate}
+@keyframes batchActivity{from{transform:translateX(0)}to{transform:translateX(186%)}}
+@media(prefers-reduced-motion:reduce){.areaBatchLoading:not([hidden]) .batchActivity::before{animation:none}}
 #newAreaBatchProgress{display:block;width:100%;height:6px;margin:0;accent-color:var(--blue)}
 #cancelNewAreaBatch{min-height:34px;flex:none;padding:5px 9px;font-size:12px}
 #newAreaBatchStatus,#newAreaRecheck{margin:0;font-size:12px;line-height:1.4;color:var(--muted)}

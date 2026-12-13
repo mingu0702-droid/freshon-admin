@@ -153,6 +153,12 @@ export async function buildOpsmapResultsXlsx({
     rows: detailRows, widths: type.detailWidths, centers: type.detailCenterColumns,
     statusColumn: type.detailStatus, detail: true
   });
+  // The bundled XlsxPopulate writer only declares the original blank sheet.
+  const types=workbook._contentTypes;
+  const sheetType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
+  for(const name of ['/xl/worksheets/sheet1.xml','/xl/worksheets/sheet2.xml']){
+    if(!types.findByPartName(name))types.add(name,sheetType);
+  }
   const bytes = await workbook.outputAsync('uint8array');
   return { blob: new Blob([bytes], { type: excelType }), filename: type.title + '.xlsx' };
 }

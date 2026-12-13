@@ -251,7 +251,7 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
 // Only the sealed FreshOn night-dispatch archive can establish membership or verified zero.
 export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   if(!archive)return null;
-  const scopes=new Map();
+  const scopes=new Map(), failedDays=new Set();
   let baselineLoaded=false, saved, nextRead=0, flight, projectedThrough;
   const localDay=offset=>new Date(now()+9*3_600_000-offset).toISOString().slice(0,10);
   const remember=({date,centerKey,rows,sourceSha256})=>{
@@ -292,6 +292,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     const days=datesFor(expectedEndDate,90);
     const lookback=datesFor(days[0],90).slice(-8);
     const oldest=lookback[0];
+    for(const date of failedDays)if(date<oldest)failedDays.delete(date);
     let changed=projectedThrough!==expectedEndDate;
     const loadBaseline=async()=>{
       if(baselineLoaded||oldest>nightDispatchBaselineEnd)return;
@@ -307,7 +308,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
       while(index<missing.length){
         const date=missing[index++];
         let results;
-        try{results=await archive.readDay(date);}catch{continue;}
+        try{results=await archive.readDay(date);failedDays.delete(date);}catch{failedDays.add(date);continue;}
         for(const scope of results)if(remember(scope))changed=true;
       }
     };
@@ -343,9 +344,15 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     // The existing morning collection has through 07:00 KST to finish.
     const due=localDay(7*3_600_000);
     const expectedEndDate=saved.endDate>due?saved.endDate:due;
+    // Only decisions may reference the previous complete Saturday on a scheduled
+    // Sunday closure. Never publish a zero scope or advance the actual archive.
+    const closure=saved.complete&&saved.rows.length>0&&projectedThrough===due&&
+      Date.parse(due)-Date.parse(saved.endDate)===dayMs&&new Date(due).getUTCDay()===0&&
+      !failedDays.has(due)&&![...(scopes.get(due)?.values()??[])].some(scope=>scope.codes.length);
+    const dates={expectedEndDate,...(closure?{decisionClosedThrough:due}:{})};
     return knownVersion===saved.version
-      ?{ok:true,notModified:true,version:saved.version,expectedEndDate}
-      :{...saved,expectedEndDate};
+      ?{ok:true,notModified:true,version:saved.version,...dates}
+      :{...saved,...dates};
   }
   // The day leaving the window is already loaded for fallback. Never infer
   // entry from a partial prior day or from the date of customer registration.
