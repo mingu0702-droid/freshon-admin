@@ -6711,7 +6711,7 @@
       evidence.logisticsCoverage={bounded,unbounded};
     }
     const coverage=evidence.logisticsCoverage;
-    const logisticsEvidence=operating?{...evidence,locationIndex:verifiedLocations?.index||evidence.locationIndex,
+    const logisticsEvidence=operating?{...evidence,comparisonPoints:verifiedLocations?.codes,locationIndex:verifiedLocations?.index||evidence.locationIndex,
       coverageFor:(point,radius,center)=>{
         if(!evidence.localCoverage||!coverage)return null;
         const unbounded=coverage.unbounded.filter(store=>(!center||!store.center||store.center===center)&&
@@ -7473,7 +7473,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261212-logistics-parity');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261214-comparison');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;

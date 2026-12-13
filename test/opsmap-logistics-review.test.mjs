@@ -460,3 +460,29 @@ test('independent building positions can confirm identical delivery evidence wit
   const conflicting=point=>review(point,point.lat===addressed.lat?[nearby]:[],[fixed]);
   assert.equal(reviewLogisticsBuildingOptions(row,options,conflicting).reviewStatus,'REVIEW');
 });
+
+test('same county across province aliases and conflicting assignments',()=>{
+  const resolver=createLogisticsTerritoryIndex([{address:'전남 완도군 완도읍 중앙길 1'}],()=> 'honam');
+  assert.equal(resolver({province:'전남광주통합특별시',municipality:'완도군'}),'honam');
+  const mixed=createLogisticsTerritoryIndex([{address:'전남 완도군 완도읍 중앙길 1',c:'honam'},
+    {address:'전남광주통합특별시 완도군 약산면 당목길 142',c:'osan'}],r=>r.c);
+  assert.equal(mixed({province:'전라남도',municipality:'완도군'}),null);
+});
+test('a current address scoped point cannot disappear from the 1km schedule or become a stored exact match',()=>{
+ const h='a'.repeat(64);
+ const temp=store('S19999',130,{coordinateStatus:'MISSING',customerRegistryStatus:'ACTIVE',currentAddressHash:h,
+    customerRegistryAddressHash:h,coordinateSource:'KAKAO_ADDRESS_TEMPORARY'});
+ const fixed=[assignment('S19999','102',three('102'))];
+ const r=review(addressed,[temp],fixed,{comparisonPoints:new Map([[temp.customerCode,temp]])});
+ assert.equal(r.logisticsBand,'WITHIN_1KM');
+ assert.equal(r.logisticsExactRegisteredAddress,'');
+ assert.equal(review(addressed,[temp],fixed).logisticsBand,'FAR');
+});
+test('a single verified regional rate over 5km is a note only, not a center assignment',()=>{
+ const held=review({...addressed,nearestDistance:9},[],[],{territoryCenterFor:()=>null});
+ const r=applyLogisticsCharterRate(held,(_,c)=>c==='honam'?{...price(200000),center:c,rateRegion:'전북/무주'}:null);
+ assert.equal(r.logisticsCenter,null);
+ assert.equal(r.logisticsCharterUnitRate,null);
+ assert.equal(r.reviewStatus,'REVIEW');
+ assert.match(logisticsResultCells(r)[5],/200,000원 .*담당 미확정/);
+});

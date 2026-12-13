@@ -145,7 +145,11 @@ export function logisticsUnlocatedStore(row, assignment, source, latest) {
     ...(schedule?.status==='VERIFIED'&&{confirmedRoutes:schedule.byDay.filter(day=>day.key!=='Sun'&&day.route)
       .map(day=>({day:day.label,vehicle:day.route}))})};
 }
-const regionKey = (region, district = '') => [region.province,region.municipality,district].join('/');
+const regionKey = (region, district = '') => {
+  const province=region.province==='전남광주통합특별시'
+    ?(region.municipality.endsWith('구')?'광주광역시':'전라남도'):region.province;
+  return [province,region.municipality,district].join('/');
+};
 
 export function createLogisticsTerritoryIndex(rows, registeredCenter) {
   const areas = new Map();
@@ -179,7 +183,14 @@ function collectOperatingStores(point, evidence, distanceKm) {
   const bounds={south:point.lat-lat,north:point.lat+lat,west:point.lng-lng,east:point.lng+lng};
   const stores=new Map(), conflicts=conflictingLocations(index);
   for(const store of index.query(bounds)){
-    if(!isRegistered(store)||stores.has(store.customerCode))continue;
+    // Current-address exact matches live only for this comparison. They cannot
+    // become registered pins or exact-store identities.
+    const scoped=evidence.comparisonPoints?.get(store.customerCode)===store&&
+      store.customerRegistryStatus==='ACTIVE'&&store.coordinateStatus==='MISSING'&&
+      !store.addressChanged&&store.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED'&&
+      !store.virtual&&!store.searchTemporary&&!store.deliveryOnly&&!store.raw?.deliveryOnly&&
+      store.currentAddressHash&&store.currentAddressHash===store.customerRegistryAddressHash&&isPoint(store);
+    if((!isRegistered(store)&&!scoped)||stores.has(store.customerCode))continue;
     const km=distanceKm(point,store);
     if(!Number.isFinite(km)||km>radius)continue;
     stores.set(store.customerCode,{store,km,conflict:conflicts.has(store.customerCode)});
@@ -430,9 +441,19 @@ export function applyLogisticsCharterRate(row, estimator) {
     const alternative=estimator(candidate,center,{officialRoad:row.officialRoad,officialLot:row.officialLot});
     return alternative?.amount!==rate.amount||alternative.rateRegion!==rate.rateRegion;
   }))rate={...rate,amount:null,basis:'주소 후보마다 용차단가 적용 권역 또는 금액이 다름'};
+  // A tariff is only a reference when there is no assigned operating center.
+  // Do not let a rate establish a center, change the decision or authorize a route.
+  let regionalReference=null;
+  if(!center&&verifiedLocation&&address&&band==='FAR'&&row.nearestDistance>5&&estimator&&!row.logisticsJejuExcluded&&
+     !row.logisticsExactStoreConflict&&!row.inputAmbiguous&&row.reviewStatus==='REVIEW'){
+    const options=[...centers].map(key=>estimator(address,key,{officialRoad:row.officialRoad,officialLot:row.officialLot}))
+      .filter(value=>Number.isSafeInteger(value?.amount)&&value.amount>0&&value.rateRegion&&centers.has(value.center)&&
+        !value.stale&&/^[a-f0-9]{64}$/.test(value.version||'')&&Number.isFinite(Date.parse(value.verifiedAt)));
+    if(options.length===1)regionalReference=options[0];
+  }
   const valid=/^[a-f0-9]{64}$/.test(rate?.version||'')&&Number.isFinite(Date.parse(rate?.verifiedAt))&&
     Number.isSafeInteger(rate?.amount)&&rate.amount>0;
-  return {...row,charterRate:rate,logisticsCharterUnitRate:valid?rate.amount:null,
+  return {...row,charterRate:rate,logisticsRegionalReference:regionalReference,logisticsCharterUnitRate:valid?rate.amount:null,
     logisticsRateReference:Boolean(regional)&&valid,logisticsAdditionalCharterCost:noCost?0:null,
     logisticsCharterRateUnconfirmed:requestRate&&!valid};
 }
@@ -451,6 +472,8 @@ export function logisticsResultCells(row) {
     ?'회당 용차단가 '+row.logisticsCharterUnitRate.toLocaleString('ko-KR')+'원'+
       ([row.logisticsRateReference&&'권역 참고',row.charterRate?.stale&&'이전 검증 단가'].filter(Boolean)
         .map(label=>' ('+label+')').join(''))
+    :row.logisticsRegionalReference?centerLabels[row.logisticsRegionalReference.center]+' 회당 용차단가 '+
+      row.logisticsRegionalReference.amount.toLocaleString('ko-KR')+'원 (권역 참고 · 담당 미확정)'
     :'용차단가 미확인'+(unconfirmedBasis?' ('+unconfirmedBasis+')':'');
   const notes=[row.logisticsBand==='WITHIN_5KM'&&'인근호차',row.logisticsBand==='FAR'&&row.reviewStatus==='OUTSIDE'&&'별도 용차 검토',
     row.logisticsOutside&&'배송외권역',row.reviewStatus==='REVIEW'&&'검토필요',
