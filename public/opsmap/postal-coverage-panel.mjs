@@ -1,4 +1,4 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261214-roster1';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261214-clusters2';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
 import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';
@@ -132,7 +132,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     '<button type="button" id="postalRosterClose" aria-label="매장 목록 닫기" title="닫기">×</button></div>' +
     '<div class="postal-roster-actions"><button type="button" id="postalFitStores">전체 호차핀 보기</button>' +
     '<span id="postalRosterOrigin"></span></div>' +
-    '<input id="postalRosterFilter" type="search" placeholder="매장명, 고객코드, 호차번호 검색" aria-label="목록 내 매장 검색" autocomplete="off">' +
+    '<div class="postal-roster-filters"><select id="postalRosterRoute" aria-label="지도와 목록에 표시할 기준호차"></select>' +
+    '<input id="postalRosterFilter" type="search" placeholder="매장명, 고객코드, 호차" aria-label="목록 내 매장 검색" autocomplete="off"></div>' +
     '<button type="button" id="postalRosterGroup" hidden></button><ul></ul></div></details>' +
     '<div id="postalMapLegend" class="postal-map-legend">' +
     '<div id="postalLegendArchive" class="coverage-legend postal-legend" aria-label="배송 밀도 범례">' +
@@ -306,6 +307,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
 
   const roster=find('postalOperatingRoster'), list=roster.querySelector('ul');
   const filter=find('postalRosterFilter'), smallScreen=()=>window.matchMedia('(max-width: 980px)').matches;
+  let centerPending;
   let rosterMode, lastAreaRead, rosterClean;
   function setRoster(mode){
     if(mode!=='open'&&roster.open)window.dispatchEvent(new Event('postal-dismiss-store'));
@@ -366,7 +368,20 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     find('postalRosterOrigin').textContent=origin+' 기준 직선거리';
     roster.querySelector('summary').textContent=title+' ‹';
     list.setAttribute('aria-label',data.area+' 운영 매장 목록');
+    const routeFilter=find('postalRosterRoute'),folded=new Set();
+    const routeName=row=>/^\d+$/.test(row.baseVehicle||'')?row.baseVehicle+'호':row.baseVehicle||(row.fixedState==='UNASSIGNED'?'미배정':'미확인');
+    const routes=new Map();
+    for(const row of members){
+      const key=routeName(row);
+      if(!routes.has(key))routes.set(key,[]);
+      routes.get(key).push(row);
+    }
+    const option=(label,value)=>Object.assign(node('option',label),{value});
+    routeFilter.replaceChildren(option('전체 호차',''));
+    for(const [key,rows] of routes)routeFilter.append(option(key+' · '+quantity(rows.length),key));
+    routeFilter.disabled=routes.size<=1;
     let group,shown=[],cursor=0;
+    const routeRows=()=>routes.get(routeFilter.value)||members;
     function highlight(row,{focus=false,scroll=false}={}){
       window.dispatchEvent(new Event('postal-dismiss-store'));
       const old=items.get(selectedOperatingCode);
@@ -392,7 +407,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       button.onclick=()=>highlight(row,{focus:true});
       const identity=node('span','');identity.className='postal-roster-identity';
       identity.append(node('strong',row.name||'매장명 미확인'),node('small',row.code+' · '+(centerNames[row.center]||'센터 미확인')));
-      const vehicle=node('b',/^\d+$/.test(row.baseVehicle||'')?row.baseVehicle+'호':row.baseVehicle||(row.fixedState==='UNASSIGNED'?'미배정':'미확인'));
+      const vehicle=node('b',routeName(row));
       vehicle.className='postal-roster-route';
       const days=row.fixedWeekdays?.length?row.fixedWeekdays.join(' ')+(row.fixedWeekdayState==='PARTIAL'?' (일부)':'')
         :row.fixedWeekdayState==='NO_DELIVERY'?'고정 배송 없음':'미확인';
@@ -418,10 +433,33 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       item.append(button,footer);items.set(row.code,{item,button});
       return item;
     }
+    function makeHeader({route,count}){
+      const item=node('li',''),button=node('button',route+' · '+quantity(count));
+      item.className='postal-route-heading';
+      button.type='button';
+      button.setAttribute('aria-expanded',String(!folded.has(route)));
+      button.onclick=()=>{
+        const top=item.getBoundingClientRect().top;
+        if(!folded.delete(route))folded.add(route);
+        renderRows();
+        const index=shown.findIndex(entry=>entry.route===route);
+        appendThrough(Math.min(shown.length,index+25));
+        const current=list.children[index];
+        if(current){
+          list.scrollTop+=current.getBoundingClientRect().top-top;
+          current.firstElementChild.focus({preventScroll:true});
+        }
+      };
+      item.append(button);
+      return item;
+    }
     function appendThrough(end){
       if(cursor>=end)return;
       const batch=document.createDocumentFragment();
-      while(cursor<end)batch.append(makeRow(shown[cursor++]));
+      while(cursor<end){
+        const entry=shown[cursor++];
+        batch.append(entry.route&&entry.code==null?makeHeader(entry):makeRow(entry));
+      }
       list.append(batch);
     }
     function more(){
@@ -430,10 +468,21 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const normalize=value=>value.normalize('NFKC').toLowerCase().replace(/\s/g,'');
     function renderRows(){
       const query=normalize(filter.value);
-      const source=group||members;
-      shown=query?source.filter(r=>normalize([r.name,r.code,r.baseVehicle&&r.baseVehicle+'호'].join(' ')).includes(query)):source;
+      const codes=group&&new Set(group.map(r=>r.code));
+      shown=[];
+      for(const [route,rows] of routes){
+        if(routeFilter.value&&routeFilter.value!==route)continue;
+        const matching=rows.filter(row=>(!codes||codes.has(row.code))&&
+          (!query||normalize([row.name,row.code,route].join(' ')).includes(query)));
+        if(!matching.length)continue;
+        shown.push({route,count:matching.length});
+        if(!folded.has(route))shown.push(...matching);
+      }
       groupButton.hidden=!group;
-      if(group)groupButton.textContent='같은 위치 '+quantity(group.length)+' · 전체 목록 보기';
+      if(group){
+        const same=group.every(row=>row.lat===group[0].lat&&row.lng===group[0].lng);
+        groupButton.textContent=(same?'같은 위치 ':'인접 위치 ')+quantity(group.length)+' · '+(routeFilter.value||'전체')+' 목록 보기';
+      }
       items.clear();cursor=0;list.replaceChildren();list.scrollTop=0;
       appendThrough(Math.min(shown.length,24));
       if(!shown.length)list.append(node('li',members.length?'검색 결과가 없습니다.':
@@ -441,7 +490,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     }
     function openAll(){
       setRoster('open');
-      if(filter.value||group){filter.value='';group=null;renderRows();}
+      if(routeFilter.value){routeFilter.value='';map?.operatingStores(members,onPin);}
+      filter.value='';group=null;folded.clear();renderRows();
       highlight(null);
       map?.fitOperatingStores(occupiedSpace());
     }
@@ -456,21 +506,36 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     find('postalRosterCollapse').onclick=()=>setRoster('folded');
     find('postalRosterClose').onclick=()=>setRoster('closed');
     roster.querySelector('summary').onclick=e=>{e.preventDefault();setRoster('open');map?.fitOperatingStores(occupiedSpace());};
-    filter.oninput=()=>{group=null;renderRows();};
+    routeFilter.onchange=()=>{
+      filter.value='';group=null;folded.clear();
+      highlight(null);
+      map?.operatingStores(routeRows(),onPin);
+      renderRows();
+      map?.fitOperatingStores({...occupiedSpace(),onlyIfClipped:true});
+    };
+    filter.oninput=()=>{group=null;folded.clear();renderRows();};
     groupButton.onclick=()=>{group=null;renderRows();};
     list.onscroll=more;
     rosterClean=()=>{
-      list.onscroll=filter.oninput=fit.onclick=groupButton.onclick=roster.querySelector('summary').onclick=null;
+      routeFilter.onchange=list.onscroll=filter.oninput=fit.onclick=groupButton.onclick=roster.querySelector('summary').onclick=null;
+      routeFilter.replaceChildren();
     };
     renderRows();
     setRoster(rosterMode||(!smallScreen()&&members.length?'open':'closed'));
-    map?.operatingStores(members,(row,peers)=>{
+    function onPin(row,peers){
       setRoster('open');
-      if(group||peers?.length||filter.value){group=peers?.length>1?peers:null;filter.value='';renderRows();}
-      highlight(row,{scroll:true,focus:true});
-    });
+      const expand=row&&folded.delete(routeName(row));
+      if(group||peers?.length>1||filter.value||expand){
+        group=peers?.length>1?peers:null;
+        if(group)folded.clear();
+        filter.value='';renderRows();
+      }
+      highlight(row,{scroll:true,focus:!!row});
+    }
+    map?.operatingStores(members,onPin);
     highlight(members.find(row=>row.code===selectedOperatingCode));
-    if(members.length)map?.fitOperatingStores({...occupiedSpace(),onlyIfClipped:true});
+    if(selectedPoint&&centerPending===selectedPoint){map?.centerSearch(selectedPoint,roster.open&&!smallScreen()?{right:roster.offsetWidth+10}:occupiedSpace());centerPending=null;}
+    else if(!selectedPoint&&members.length)map?.fitOperatingStores({...occupiedSpace(),onlyIfClipped:true});
   }
 
   async function showOperationsArea(area, offset=0) {
@@ -635,6 +700,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const point = location || area?.location;
     selectedOperatingCode=null;
     selectedPoint=location||null;
+    centerPending=!mapClick&&!keepCamera?selectedPoint:null;
     selectedLabel=label||null;
     const radius = Number(find('coverageRadius').value);
     if (point && map && !keepCamera) {
@@ -676,7 +742,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
         areaCard(null);
         searchResults.replaceChildren(node('p', data.state === 'AMBIGUOUS' ? '경계에 여러 우편번호가 닿아 있습니다.' : '공식 경계에서 우편번호를 찾지 못했습니다.'));
       } else if (fromSearch&&dispatchDensity()) {
-        selectedOperatingCode=null;selectedPoint=location;selectedLabel=label||null;areaCard(data.area);
+        selectedOperatingCode=null;selectedPoint=location;centerPending=location;selectedLabel=label||null;areaCard(data.area);
       } else if (fromSearch) pickArea(data.area,location,label);
       else if(dispatchDensity())pickArea(data.area,location,label,{mapClick:!keepCamera,keepCamera});
       else areaCard(data.area);
@@ -1129,6 +1195,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     root.classList.toggle('postal-dispatch-mode',dispatchDensity());
   }
   find('postalLayer').onchange = () => {
+    centerPending=null;
     syncLayerPresentation();
     find('postalMapSource').textContent='';
     viewportRead?.abort();
