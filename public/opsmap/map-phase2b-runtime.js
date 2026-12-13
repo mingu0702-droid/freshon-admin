@@ -6623,7 +6623,7 @@
       for(const store of stores)candidates.set(store.customerCode,store);
     }
     if(!candidates.size)return;
-    const {checked,verifiedLocations}=await confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current)??{};
+    const {checked,verifiedLocations}=await confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current,batch)??{};
     if(!current()||!checked)return;
     const vetted=verifiedLocations&&{...verifiedLocations,bounded,evidence:{...evidence,locationIndex:verifiedLocations.index,
       locationRows:verifiedLocations.index.valid,dispatchFacts:new Map()}};
@@ -6728,9 +6728,9 @@
     });
   }
 
-  async function confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current){
+  async function confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current,batch){
     const checked=new Map();
-    // Use only the existing authenticated official address lookup and bound the extra work per batch.
+    // Official evidence first. Only approved, current addresses may enter the request-only fallback.
     const requested=[...candidates.values()].filter(({customerCode,address,canResolve})=>{
       const row=evidence.unlocatedStores?.get(customerCode)?.registered;
       const note=row?.addressChanged||row?.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'?'주소 변경 근거 확인 필요':
@@ -6765,13 +6765,41 @@
         STORED:'기존 좌표와 현행 등록 주소의 재연결 근거 미확인',
         OFFICIAL:'건물·지번 단위 검증 좌표 없음'
       })[status];
-      const entry={note:note||'공식 주소 조회 결과 미확인',...(verified&&{point}),until:now+300_000};
+      const entry={eligible:NewAreaRequests.canSupplementDecisionAddress(results[index]),note:note||'공식 주소 조회 결과 미확인',...(verified&&{point}),until:now+300_000};
       usable.set(customerCode,entry);
       if(!error&&note){
         if(cache.size>=128)cache.delete(cache.keys().next().value);
         cache.set(customerCode,entry);
       }
     });
+    // Never put provider coordinates into the official cache, the ledger or map pins.
+    const enabled=()=>batch?.queriedAddresses&&current()&&!batch.blocked&&!window.kakaoGeocoder?.blockedReason&&window.KAKAO_MAP_CONFIG?.allowExternalBatchAddressLookup===true&&
+      window.KAKAO_MAP_CONFIG?.supportsAreaAddressBatch===true&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
+      window.kakaoGeocoder?.serverProxy===true;
+    if(enabled()){
+      const groups=new Map();
+      for(const {customerCode,address} of requested){
+        const entry=usable.get(customerCode);
+        const query=Phase2bUi.addressLookupText(address,{exact:true});
+        if(!entry?.eligible||entry.point||!query||query.length>200||!unifiedAddressQuery(query))continue;
+        const key=normalizeSearchAddress(query);
+        if(!key||batch.queriedAddresses.has(key))continue;
+        if(!groups.has(key))groups.set(key,{plan:{addresses:[query],place:null},codes:[]});
+        groups.get(key).codes.push(customerCode);
+      }
+      const read=areaAddressTransport(signal,requestId+'-nearby',batch.recordProvider,enabled);
+      await read([...groups.values()].map(g=>g.plan),(plan,result)=>{
+        const key=normalizeSearchAddress(plan.addresses[0]);
+        if(!current()||result?.mode!=='address'||result.data?.exact!==true||
+          result.data.resolution?.kind!=='EXACT'||result.data.documents?.length!==1)return;
+        const point=areaProviderResult(result);
+        if(!point||point.candidates||![point.roadAddress,point.jibunAddress].some(a=>a&&normalizeSearchAddress(a)===key))return;
+        for(const code of groups.get(key).codes)usable.set(code,{
+          note:'카카오 단일 주소 일치 · 이번 판정에만 사용',point:{lat:point.lat,lng:point.lng,coordinateSource:point.coordinateSource}
+        });
+      });
+      if(!current())return;
+    }
     const located=new Map();
     for(const [code,{note,point}] of usable){
       checked.set(code,note);
@@ -6781,12 +6809,12 @@
     return {checked,located,verifiedLocations};
   }
 
-  async function confirmLogisticsStoreLocations(judged,evidence,signal,requestId,current){
+  async function confirmLogisticsStoreLocations(judged,evidence,signal,requestId,current,batch){
     const candidates=new Map();
     for(const row of judged)for(const store of row?.logisticsUnlocatedStores||[]){
       candidates.set(store.customerCode,store);
     }
-    const result=await confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current);
+    const result=await confirmDecisionStoreLocations(candidates,evidence,signal,requestId,current,batch);
     if(!result?.checked.size)return;
     const {checked,located,verifiedLocations}=result;
     judged.forEach((row,index)=>{
@@ -7314,6 +7342,12 @@
     }
     if(onlyIndex!==null)selectedPoints.delete(rows[onlyIndex].address);
     const batch = {requestId,signal,customers:new Map(),queries:new Map(),blocked:null,selectedPoints};
+    batch.queriedAddresses=new Set();
+    batch.recordProvider=(elapsed,calls)=>{
+      externalAddressMs+=elapsed;
+      externalAddressRequests++;
+      externalProviderRequests+=calls;
+    };
     const exactMatches=new Map(),targetedLogistics=new Map();
     let dispatchPending, charterPending, loadError;
     let restart=false;
@@ -7323,6 +7357,7 @@
       const point=manualPoints.get(index)||batch.selectedPoints.get(row.address);
       if(point)retainedPoints.set(index,point);
     }
+    const pendingArea=new Set();
     let rateReady=false, estimator;
     let next = 0, completed = 0, progressStage='조회 자료 준비 중', lastProgressPaint=-Infinity, progressTimer;
     list.replaceChildren();
@@ -7362,13 +7397,14 @@
       clearTimeout(progressTimer);
       progressTimer=undefined;
       lastProgressPaint=now;
-      const summary=newAreaBatchProgressText(rows.length,counts.done,counts.failed,counts.located);
+      const summary=newAreaBatchProgressText(rows.length,counts.done-pendingArea.size,counts.failed,counts.located);
       if(newAreaBusy){
         status.textContent=progressStage+' · '+summary;
         const processed=completed&&completed<lookupIndexes.length?' · 주소 처리 '+completed+'/'+lookupIndexes.length:'';
-        showNewAreaBatchProgress(counts.done,rows.length,progressStage+processed+(counts.failed?' · 실패 '+counts.failed:''));
+        showNewAreaBatchProgress(counts.done-pendingArea.size,rows.length,progressStage+processed+(counts.failed?' · 실패 '+counts.failed:''));
         return;
       }
+      if(counts.done===rows.length)showNewAreaBatchProgress(counts.done,rows.length,progressStage);
       status.textContent=(counts.done===rows.length?'조회 완료 100%':'조회 미완료')+' · '+Math.floor((now-started)/1000)+'초 · '+`입력 ${rows.length} · 처리 ${counts.done} · 위치 확인 ${counts.located}`+
         (logistics?'':` · 직접 지정 ${counts.manual} · 후보·입력 검토 ${counts.candidate} · 자료 범위 밖 ${counts.outside} · 권한·한도 ${counts.blocked}`)+
         ` · 조회 실패 ${counts.failed} · 남은 ${rows.length-counts.done}`+
@@ -7426,6 +7462,7 @@
         }else{
           countResult(judged[index],-1);
           judged[index]=result;
+          if(stage&&result.locationReviewGaps?.nearbyUnlocated)pendingArea.add(index);
           countResult(result,1);
         }
         completed++;
@@ -7473,7 +7510,15 @@
               if(!current())return;
               chunk.forEach(({item:index},i)=>targetedLogistics.set(index,matches[i]));
             }
-          } catch {
+          } catch(error) {
+            if(error?.status===409&&archiveView&&!retry&&!refreshed&&current()&&!counts.done){
+              const previous=customerRegistry.currentVersion();
+              progressStage='등록 원장 버전 재확인 중';showProgress();
+              const synced=await pollGeneralSnapshot().catch(()=>null);
+              if(synced?.ok&&customerRegistry.currentVersion()!==previous&&inputIsCurrent()&&!current()){
+                restart=true;return;
+              }
+            }
             if(current())loadError='등록 주소 조회에 실패했습니다. 다시 조회해 주세요.';
             return;
           }
@@ -7557,11 +7602,8 @@
               const input=areaProviderInput(rows[index],result);
               return input?[input]:[];
             });
-            const record=(elapsed,calls)=>{
-              externalAddressMs+=elapsed;
-              externalAddressRequests++;
-              externalProviderRequests+=calls;
-            };
+            const record=batch.recordProvider;
+            for(const input of inputs)for(const q of input.queries)batch.queriedAddresses.add(normalizeSearchAddress(q));
             batch.lookupAddress=logistics?preloadLogisticsAddresses(inputs,signal,requestId,record,enabled):
               preloadAreaAddresses(inputs,signal,requestId,record);
           }else if(current()&&enabled())batch.lookupAddress=NewAreaRequests.createBatchAddressLookup({signal,enabled,
@@ -7595,13 +7637,14 @@
         const updates=await confirmNewAreaStoreLocations(indexes,judged,batch,signal,requestId,current);
         if(!current())return;
         for(const [index,row] of updates||[])finalize(index,row);
+        pendingArea.clear();
       }
       if(logistics&&current()){
         if(stage){
           progressStage='운영 매장 좌표 확인 중';showProgress();
           const pendingCoverage=indexes.filter(index=>logisticsDrafts.has(index)&&!logisticsCoverageReady.has(index));
           const drafts=pendingCoverage.map(index=>logisticsDrafts.get(index));
-          await confirmLogisticsStoreLocations(drafts,batch.evidence,signal,requestId,current);
+          await confirmLogisticsStoreLocations(drafts,batch.evidence,signal,requestId,current,batch);
           if(!current())return;
           pendingCoverage.forEach((index,offset)=>{
             logisticsDrafts.set(index,drafts[offset]);

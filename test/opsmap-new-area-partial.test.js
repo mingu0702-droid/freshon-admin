@@ -14,7 +14,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
+  window.test={state,confirmDecisionStoreLocations,setNearbyRead:fn=>fetchJson=fn,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
     logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
@@ -52,7 +52,7 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   window.MapFixedDeliveryWeekdays=fixedWeekdays;
   if(nightDispatch)window.MapRecentOperations=recentOperations;
   window.location=location;
-  const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,Date,Intl,Number,performance,setTimeout,clearTimeout,setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
+  const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,Date,Intl,Number,performance,TextEncoder,setTimeout,clearTimeout,setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
   vm.runInContext(newAreaTestRuntime,ctx);
   return {...window.test,node,externalCalls:()=>calls,window};
 }
@@ -949,4 +949,26 @@ test('delivery exclusions distinguish address subnumbers from actual building an
   f.startLogistics(logisticsReview);
   for(const address of normal)assert.equal(f.judgeNewAreaPoint({address},point).logisticsOperationalExclusion,'',address);
   for(const address of excluded)assert.equal(f.judgeNewAreaPoint({address},point).logisticsOperationalExclusion,'아파트',address);
+});
+
+test('nearby evidence uses only exact single-address responses and never writes provider results into the evidence cache',async()=>{
+  const f=fixture(),h='e'.repeat(64);
+  Object.assign(f.window.KAKAO_MAP_CONFIG,{allowExternalAddressLookup:true,allowExternalBatchAddressLookup:true,supportsAreaAddressBatch:true});
+  f.window.kakaoGeocoder.serverProxy=true;
+  const rows=[1,1,2,3].map((n,i)=>({customerCode:'S1000'+i,address:'경북 구미시 송정동 '+n,canResolve:true}));
+  const evidence={locationRows:[],unlocatedStores:new Map(rows.map(r=>[r.customerCode,{registered:{...r,
+    coordinateStatus:'MISSING',customerRegistryStatus:'ACTIVE',currentAddressHash:h,customerRegistryAddressHash:h}}]))};
+  f.setLogisticsLocationLookup(async items=>items.map(()=>({status:'STORED_COORDINATE_UNVERIFIED',externalEligible:true})));
+  let queries=0;
+  f.setNearbyRead(async(_,opts)=>{
+    const plans=JSON.parse(opts.body).areaBatch;
+    queries+=plans.length;
+    return {ok:true,rows:plans.map(({addresses:[a]},i)=>({mode:'address',data:{status:'OK',exact:true,
+      resolution:{kind:i===1?'MULTIPLE_CANDIDATES':'EXACT'},documents:[{address_name:i===2?'경북 구미시 송정동 9':a,x:'128.4',y:'36.1'}]}}))};
+  });
+  const res=await f.confirmDecisionStoreLocations(new Map(rows.map(r=>[r.customerCode,r])),evidence,new AbortController().signal,1,()=>true,
+    {queriedAddresses:new Set(),recordProvider(){}});
+  assert.equal(queries,3);
+  assert.equal(res.located.size,2);
+  for(const item of evidence.decisionLocationRechecks.values())assert.equal(item.point,undefined);
 });
