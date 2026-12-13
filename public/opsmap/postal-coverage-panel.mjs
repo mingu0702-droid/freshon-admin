@@ -353,7 +353,13 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       if(previous)previous.more.hidden=true;
       selectedOperatingCode=row?.code??null;
       map?.selectOperatingStore(selectedOperatingCode,{focus});
-      if(!row){map?.callout(data.location,card(true));return;}
+      if(!row){
+        // Keep the route marker clickable when the area summary shares its anchor.
+        const inset=members.some(store=>store.distanceMeters===0 ||
+          (data.location && store.lat===data.location[0] && store.lng===data.location[1]));
+        map?.callout(data.location,card(true),{inset});
+        return;
+      }
       const {item,button,more}=items.get(row.code);
       button.setAttribute('aria-pressed','true');more.hidden=false;
       if(focus){
