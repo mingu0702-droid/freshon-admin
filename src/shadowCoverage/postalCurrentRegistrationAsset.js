@@ -100,7 +100,10 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
     for(const row of byCode.values())if(row.lifecycle==='ACTIVE')countScope(row.centerGroup);
     const legacy=readLegacy?await readLegacy():[];
     const seenLegacy=new Set();
+    let processed=0;
+    const yieldForIO=()=>new Promise(resolve=>setImmediate(resolve));
     for(const {code,name,address,center,id,lat,lng} of legacy){
+      if(++processed%512===0)await yieldForIO();
       if(!identity.test(code)||seenLegacy.has(code))throw invalid();
       seenLegacy.add(code);
       const current=byCode.get(code);
@@ -119,6 +122,7 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
       }
     }
     for(const [code,id] of asset.rows){
+      if(++processed%512===0)await yieldForIO();
       const row=byCode.get(code);
       if(row?.lifecycle!=='ACTIVE'||!isCurrentPostalPoint(row)||hasLegacyCode(code)||seenLegacy.has(code)||!hasArea(id))throw invalid();
       add(code,row.customerName,row.centerGroup,id,true);
@@ -137,17 +141,19 @@ export function createCurrentPostalRegistrationReader({readAsset,readRegistry,
     const asset=await entry.asset;
     return {entry,before,version,asset};
   }
-  async function verifiedIndex({registry,boundary,release,hasArea,hasLegacyCode,readLegacy},prepared) {
+  async function verifiedIndex({registry,boundary,release,hasArea,hasLegacyCode,readLegacy,timing},prepared) {
     const {entry,before,version,asset}=prepared??await openRegistration(registry);
     if(registry!==undefined&&registry!==version)throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     if(asset.binding.registry!==version||asset.binding.boundary!==boundary||asset.binding.release!==release) {
       throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     }
+    const start=performance.now();
     entry.index??=buildIndex(before,asset,{hasArea,hasLegacyCode,readLegacy}).catch(error=>{
       entry.index=null;
       throw error;
     });
     const index=await entry.index;
+    if(timing)timing.postal_registry_index=performance.now()-start;
     if(await readRegistryVersion()!==version)throw Error('POSTAL_CURRENT_REGISTRATION_CHANGED');
     return {index,version};
   }

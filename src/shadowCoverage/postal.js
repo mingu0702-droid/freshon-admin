@@ -109,13 +109,13 @@ function readArea(buffer, offset) {
     box: Array.from({ length: 4 }, (_, i) => buffer.readInt32LE(offset + 20 + i * 4) / 1e6),
   };
 }
-function findArea(areas, id) {
+function findArea(areas, id, checkOnly=false) {
   let lo = 0, hi = areas.length / POSTAL_AREA_BYTES;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     const offset = mid * POSTAL_AREA_BYTES;
     const candidate = areas.readUInt32LE(offset);
-    if (candidate === id) return readArea(areas, offset);
+    if (candidate === id) return checkOnly || readArea(areas, offset);
     if (candidate < id) lo = mid + 1;
     else hi = mid;
   }
@@ -603,7 +603,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
 
   function currentRegistrationSource(opened) {
     return {boundary:boundarySha256,release:releaseSha256,
-      hasArea:id=>Boolean(findArea(opened.areas,id)),hasLegacyCode:code=>opened.codes.get(code)?.registered===true,
+      hasArea:id=>Boolean(findArea(opened.areas,id,true)),hasLegacyCode:code=>opened.codes.get(code)?.registered===true,
       readLegacy:async()=>{
         const {stores}=await catalogData(opened);
         return stores.flatMap(row=>{
@@ -667,8 +667,10 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         const [opened,window,{registryVersion,assignments,points}]=await Promise.all([
           open,
           parallel?readConfirmedDispatch():open.then(()=>readConfirmedDispatch()),
-          Promise.all([open,registration]).then(([ref,finish])=>{
-            const source={registry,...currentRegistrationSource(ref)};
+          Promise.all([open,registration]).then(async ([ref,finish])=>{
+            // Let concurrent bootstrap finish before building the first registry index.
+            if(finish&&!confirmedVersion)await new Promise(resolve=>setImmediate(resolve));
+            const source={registry,...currentRegistrationSource(ref),timing};
             return finish?finish(source):readCurrentRegistration.dispatchDensityAssignments(source);
           })
         ]);
