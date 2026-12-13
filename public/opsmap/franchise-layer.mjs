@@ -6,7 +6,13 @@ const excluded = /^(?:[\[(]\s*RS\s*[\])]|RS|[\[(]\s*N\s*\+\s*[\])]|N\s*\+|네이
 const decorations = /^(?:(?:[\[(](?:신|구|직영|신규|이전|중단|중단예정|종료|폐업|폐점|페점|양수|양도|로얄티\s*미지급)[\])]|(?:\(주\)|주식회사)|(?:[aso]|fr)\s*[-_]|\d{2,4}\s*[.)_-])\s*[-_]*\s*)+/i;
 const aliases = Object.entries(brandAliases).flatMap(([brand, names]) =>
   names.map(name => ({brand, alias:fold(name)}))).sort((a,b) => b.alias.length-a.alias.length);
-const matchingAlias = text => aliases.find(({alias}) => text.startsWith(alias));
+const initials=new Map();
+for(const entry of aliases){
+  const first=entry.alias[0];
+  if(!initials.has(first))initials.set(first,[]);
+  initials.get(first).push(entry);
+}
+const matchingAlias = text => initials.get(text[0])?.find(({alias}) => text.startsWith(alias));
 
 export function classifyFranchise(name) {
   const raw = String(name ?? '').normalize('NFKC').trim();
@@ -66,16 +72,19 @@ export function createFranchiseRegions(rows) {
   return {identify};
 }
 
-export function franchiseBusinesses(rows, latest, regions, isLocated) {
+export function franchiseBusinesses(rows, latest, regions, isLocated, cache) {
   const entries=[], seen=new Set();
   for (const row of rows) {
     const code=row.customerCode;
     if (!code || seen.has(code) || !latest.has(code) || row.virtual || row.deliveryOnly ||
         row.raw?.deliveryOnly || row.customerRegistryStatus==='DELETED') continue;
     seen.add(code);
-    const brand=classifyFranchise(row.customerName);
+    const previous=cache?.get(row);
+    const brand=previous?.name===row.customerName&&previous?previous.brand:classifyFranchise(row.customerName);
+    const region=brand?(previous?.address===row.address&&previous?.region||regions.identify(row.address)):null;
+    cache?.set(row,{name:row.customerName,address:row.address,brand,region});
     if (!brand) continue;
-    entries.push({code,brand,located:isLocated(row),...regions.identify(row.address)});
+    entries.push({code,brand,located:isLocated(row),...region});
   }
   return entries;
 }
@@ -158,10 +167,10 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     const owner=dataset, snapshot={selection:selectedBrands,province,district};
     exportButton.disabled=true;
     try{
-      const module=await import('./franchise-excel.mjs?v=1213-wms');
+      const module=await import('./franchise-excel.mjs?v=1213-perf1');
       if(on&&owner===dataset&&snapshot.selection===selectedBrands&&snapshot.province===province&&snapshot.district===district)
         dismiss=module.openFranchiseExcel(exportButton,{...snapshot,entries:owner.all,asOf:context.asOf,
-          validate:async scope=>{
+          cancel:()=>cancelStats('excel'),validate:async scope=>{
             if(!active(owner))throw Error('STALE');
             const items=scope==='check'?[]:owner.all.filter(e=>(scope==='all'||!snapshot.selection||snapshot.selection.has(e.brand))&&
               (scope!=='current'||inScope(e,snapshot.province,snapshot.district)));
@@ -176,29 +185,52 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   const caption=el('summary','','운영 실적');
   const body=el('div');
   analysis.append(caption,body);
-  analysis.addEventListener('toggle',()=>{if(analysis.open)drawAnalysis();});
+  analysis.addEventListener('toggle',()=>{if(analysis.open)drawAnalysis();else cancelStats('panel');});
   function active(owner){
     return on&&dataset===owner&&document.body.dataset.mapStaffState==='authenticated';
   }
-  async function ensureStats(owner,items,check=false){
+  const consumers=new Map();
+  function cancelStats(channel){
+    const job=consumers.get(channel);
+    consumers.delete(channel);
+    if(job&&![...consumers.values()].includes(job))job.controller.abort();
+  }
+  function cancelAllStats(){for(const channel of consumers.keys())cancelStats(channel);}
+  async function ensureStats(owner,items,check=false,channel=check?'excel':'panel'){
     if(!owner?.version||!active(owner))throw Error('STALE');
-    const missing=check?items:items.filter(e=>!e.stats);
-    if(!missing.length&&!check)return;
+    const countsOnly=channel==='panel';
+    const missing=check?items:items.filter(e=>!e.stats&&(!countsOnly||e.dayCount==null));
+    if(!missing.length&&!check){cancelStats(channel);return;}
     const wanted=new Set(missing.map(e=>e.code));
     owner.sorted??=[...owner.latest.keys()].sort();
     const bits=new Uint8Array(Math.ceil(owner.sorted.length/8));
     owner.sorted.forEach((code,i)=>{if(wanted.has(code))bits[i>>3]|=1<<(i%8);});
+    const key=btoa(String.fromCharCode(...bits));
+    let job=[...consumers.values()].find(j=>j.owner===owner&&j.key===key&&j.countsOnly===countsOnly);
+    if(!job||consumers.get(channel)!==job)cancelStats(channel);
+    if(!job){
+      const controller=new AbortController();
+      job={key,owner,controller,countsOnly};
+      job.promise=readStats(owner,missing,wanted,key,countsOnly,controller.signal).finally(()=>{
+        for(const [id,pending] of consumers)if(pending===job)consumers.delete(id);
+      });
+    }
+    consumers.set(channel,job);
+    return job.promise;
+  }
+  async function readStats(owner,missing,wanted,key,countsOnly,signal){
     const r=await fetch('/api/map-phase2b/private/recent-operations?operating=dispatch-days',{
       credentials:'same-origin',cache:'no-store',headers:{'X-Opsmap-Known-Operating':owner.version,
-        'X-Opsmap-Selection':btoa(String.fromCharCode(...bits))},signal:AbortSignal.timeout(15000)
+        'X-Opsmap-Selection':key,...(countsOnly?{'X-Opsmap-Projection':'days-only'}:{})},signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])
     });
     if(!r.ok)throw Error('unavailable');
-    const data=await r.json();
+    const data=await r.json();signal.throwIfAborted();
     if(data.version!==owner.version||data.endDate!==owner.asOf||!active(owner))throw Error('changed');
     const counts=new Map(data.rows);
     if(counts.size!==wanted.size||data.rows.length!==counts.size||missing.some(e=>!counts.has(e.code)))throw Error('scope');
     for(const entry of missing){
       const [dispatch30,dispatch60,dispatch90,months,observed]=counts.get(entry.code);
+      if(countsOnly){entry.dayCount=dispatch90;continue;}
       entry.stats={...observed,dispatch30,dispatch60,dispatch90,months};
     }
   }
@@ -220,11 +252,11 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       grouped.set(label,1+(grouped.get(label)||0));
     }
     body.append(el('p','','상위 권역 · '+(sorted(grouped).slice(0,3).map(([name,n])=>name+' '+format(n)).join(' / ')||'–')));
-    if(!cohort.length)return;
+    if(!cohort.length){cancelStats('panel');return;}
     const counts=el('p','','확정배차 확인 중…');body.append(counts);
     await ensureStats(owner,cohort).catch(()=>{});
     if(dataset!==owner||current!==summary)return;
-    counts.textContent=cohort.every(e=>e.stats)?'90일 확정배차 · '+number.format(cohort.reduce((n,e)=>n+e.stats.dispatch90,0))+'회 (매장별 하루 1회)':'배차 횟수 자료 미연결';
+    counts.textContent=cohort.every(e=>e.stats||Number.isInteger(e.dayCount))?'90일 확정배차 · '+number.format(cohort.reduce((n,e)=>n+(e.stats?.dispatch90??e.dayCount),0))+'회 (매장별 하루 1회)':'배차 횟수 자료 미연결';
   }
   function decorateDetail(card,row){
     const owner=dataset,item=owner?.all.find(e=>e.code===row.customerCode);
@@ -242,7 +274,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     block.append(el('strong','','최근 90일 · 확정배차'),el('span','','최근 배차 '+item.latest),count);
     if(row.address)block.append(copy('주소 복사',()=>card.querySelector('#detailBasicAddress')?.textContent||row.address));
     card.querySelector('.staffActions')?.before(block);
-    void ensureStats(owner,[item]).catch(()=>{}).then(()=>{if(owner!==dataset||!block.isConnected)return;
+    void ensureStats(owner,[item],false,'card').catch(()=>{}).then(()=>{if(owner!==dataset||!block.isConnected)return;
       const s=item.stats;
       count.textContent=s?s.dispatch90+'일 배차':'배차일수 확인 불가';
       if(s){
@@ -332,6 +364,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     }
     if(focusBrand)[...brandList.querySelectorAll('input')].find(node=>node.value===focusBrand)?.focus({preventScroll:true});
   }
+  let brandView;
   function drawBrands(){
     if(!summary)return;
     stores.hidden=back.hidden=!listing;
@@ -344,6 +377,18 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     none.setAttribute('aria-pressed',String(summary.active.length===0));
     panel.dataset.country=String(!province);
     const term=fold(search.value);
+    if(brandView?.source===dataset&&brandView.term===term&&brandView.province===province&&brandView.district===district){
+      for(const option of brandList.children){
+        const input=option.children[0];
+        if(!input)continue;
+        input.checked=!selectedBrands||selectedBrands.has(input.value);
+        option.dataset.selected=String(input.checked&&selectedBrands!=null&&summary.active.length!==summary.national.size);
+        const color=summary.colorForBrand(input.value);
+        if(option.style.getPropertyValue?.('--fa-color')!==color)option.style.setProperty('--fa-color',color);
+      }
+      return;
+    }
+    brandView={source:dataset,term,province,district};
     const max=summary.ranking[0]?.[1]||1;
     const controls=[];
     for(const [i,[brand,count]] of summary.ranking.entries()){
@@ -463,6 +508,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   }
   function handleSelection(event){markSelection(event.detail?.customerCode??'');}
   function markSelection(selectedCode){
+    if(!selectedCode)cancelStats('card');
     if(activeStore===selectedCode)return;
     activeStore=selectedCode;
     for(const node of stores.children)node.setAttribute('aria-pressed',String(node.dataset.code===activeStore));
@@ -480,9 +526,10 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   function fit(rows){
     if(!rows?.length)return;
     let south=Infinity,north=-Infinity,west=Infinity,east=-Infinity;
-    for(const [, ,parts] of rows)for(const rings of parts)for(const [lng,lat] of rings[0]){
-      south=Math.min(south,lat);north=Math.max(north,lat);
-      west=Math.min(west,lng);east=Math.max(east,lng);
+    for(const [, ,parts] of rows){
+      const box=extent(parts);
+      south=Math.min(south,box.south);north=Math.max(north,box.north);
+      west=Math.min(west,box.west);east=Math.max(east,box.east);
     }
     if(!Number.isFinite(south))return;
     const bounds=new maps.LatLngBounds(new maps.LatLng(south,west),new maps.LatLng(north,east));
@@ -492,7 +539,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
   async function goTo(nextProvince,nextDistrict='',owner=context?.map){
     const change=++viewChange;
     areas.open=false;
-    if(!nextProvince||province!==nextProvince||district!==nextDistrict)clearSelection?.();
+    if(!nextProvince||province!==nextProvince||district!==nextDistrict){cancelStats('card');clearSelection?.();}
     province=nextProvince;district=nextDistrict;
     listing=summary=null;
     brandList.scrollTop=0;
@@ -525,7 +572,28 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     }));
     jump.textContent='권역 이동';
   }
-  function placeLabels({map,labels}){
+  const boxes=new WeakMap();
+  function extent(parts){
+    if(boxes.has(parts))return boxes.get(parts);
+    let west=Infinity,south=Infinity,east=-Infinity,north=-Infinity;
+    for(const rings of parts)for(const [x,y] of rings[0]){
+      west=Math.min(west,x);east=Math.max(east,x);south=Math.min(south,y);north=Math.max(north,y);
+    }
+    const box={west,south,east,north};
+    boxes.set(parts,box);
+    return box;
+  }
+  function placeLabels({map,labels,polygons}){
+    const bounds=map.getBounds?.(),sw=bounds?.getSouthWest?.(),ne=bounds?.getNorthEast?.();
+    for(const p of polygons){
+      const visible=!sw||!ne||!(p.box.east<sw.getLng()||p.box.west>ne.getLng()||p.box.north<sw.getLat()||p.box.south>ne.getLat());
+      if(p.visible!==visible){p.polygon.setMap(visible?map:null);p.visible=visible;}
+    }
+    for(const l of labels){
+      const visible=l.count>0&&l.shape.visible;
+      if(l.visible!==visible){l.overlay.setMap(visible?map:null);l.visible=visible;}
+    }
+    labels=labels.filter(l=>l.visible);
     if(!labels.length||!window.MapViewPolicy?.placeOverlayLabels)return;
     const projection=map.getProjection();
     const anchors=labels.map(({name,node,position,count})=>{
@@ -539,16 +607,40 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       .map(item=>[item.id,item]));
     for(const [i,{name,node,overlay}] of labels.entries()){
       const point=placements.get(name);
-      node.hidden=!point||point.hidden;
+      const hidden=!point||Boolean(point.hidden);
+      if(node.hidden!==hidden)node.hidden=hidden;
       if(!node.hidden){
         const {x,y}=anchors[i];
-        overlay.setPosition(projection.coordsFromContainerPoint(new maps.Point(x+point.x,y+point.y)));
+        const position=projection.coordsFromContainerPoint(new maps.Point(x+point.x,y+point.y));
+        if(!overlay.getPosition?.()?.equals?.(position))overlay.setPosition(position);
       }
     }
   }
   async function drawShapes(map,target,scopeSummary){
     if(rendered?.map===map&&rendered.target===target&&rendered.summary===scopeSummary){
       placeLabels(rendered);
+      return;
+    }
+    if(rendered?.map===map&&rendered.target===target&&rendered.rows&&rendered.polygons.every(p=>p.polygon.setOptions)){
+      const request=rendered;
+      request.summary=scopeSummary;
+      drawAreas(request.rows);
+      const maximum=Math.max(1,...request.rows.map(([name])=>scopeSummary.areas.get(name)?.total??0));
+      for(const p of request.polygons){
+        const count=scopeSummary.areas.get(p.name)?.total??0;
+        if(p.count!==count||p.maximum!==maximum){
+          p.polygon.setOptions({fillColor:tint(count,maximum),fillOpacity:count ? .38 : .09});
+          p.count=count;p.maximum=maximum;
+        }
+      }
+      for(const l of request.labels){
+        const count=scopeSummary.areas.get(l.name)?.total??0;
+        if(count===l.count)continue;
+        l.count=count;
+        l.node.lastElementChild.textContent=format(count);
+        l.node.setAttribute('aria-label',l.name+' '+format(count));
+      }
+      placeLabels(request);
       return;
     }
     clearShapes();
@@ -558,7 +650,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     try{
       const rows=await loadCoarseMapBoundaries(target);
       if(rendered!==request)return;
-      drawAreas(rows);
+      request.rows=rows;drawAreas(rows);
       const maximum=Math.max(1,...rows.map(([name])=>scopeSummary.areas.get(name)?.total??0));
       for(const [name,[lng,lat],parts] of rows){
         const count=scopeSummary.areas.get(name)?.total??0;
@@ -567,17 +659,16 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
           strokeColor:'#365f83',strokeOpacity:.62,strokeWeight:1,zIndex:3});
         const onClick=()=>openArea(name);
         maps.event.addListener(polygon,'click',onClick);
-        polygon.setMap(map);
-        request.polygons.push({polygon,onClick});
-        if(count){
+        const shape={polygon,onClick,name,count,maximum,box:extent(parts),visible:false};
+        request.polygons.push(shape);
+        {
           const nameLabel=target?districtName(name):shortProvince(name);
           const node=button('',onClick,'fa-region-label');
           node.append(el('span','',nameLabel),el('strong','',format(count)));
           node.setAttribute('aria-label',name+' '+format(count));
           const position=new maps.LatLng(lat,lng);
           const overlay=new maps.CustomOverlay({position,content:node,xAnchor:.5,yAnchor:.5,zIndex:6,clickable:true});
-          overlay.setMap(map);
-          request.labels.push({name,node,count,position,overlay});
+          request.labels.push({name,node,count,position,overlay,shape,visible:false});
         }
       }
       placeLabels(request);
@@ -586,16 +677,17 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     }
   }
 
+  let classification=new WeakMap();
   function prepare(next){
     context=next;
     const visible=on&&next.eligible;
     panel.hidden=toolbar.hidden=!visible;
     if(!visible||!next.latest){
-      dismiss?.();dismiss=null;
+      cancelAllStats();dismiss?.();dismiss=null;
       if(visible&&dataset)clearSelection?.();
       clearShapes();
       if(visible){
-        dataset=summary=null;
+        brandView=null;dataset=summary=null;
         heading.textContent=next.notice||'최근 90일 확정배차 확인 중';
         brandList.replaceChildren();stores.replaceChildren();areaList.replaceChildren();
         toolbar.hidden=true;
@@ -603,9 +695,9 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       return visible?{pins:false}:null;
     }
     if(dataset?.rows!==next.rows||dataset?.latest!==next.latest||dataset?.version!==next.version||dataset?.asOf!==next.asOf){
-      dismiss?.();dismiss=null;
+      cancelAllStats();dismiss?.();dismiss=null;
       if(dataset)clearSelection?.();
-      const entries=franchiseBusinesses(next.rows,next.latest,regions,next.isLocated);
+      const entries=franchiseBusinesses(next.rows,next.latest,regions,next.isLocated,classification);
       const byCode=new Map();
       for(const row of next.rows)if(!byCode.has(row.customerCode)&&!row.virtual&&!row.deliveryOnly&&!row.raw?.deliveryOnly&&row.customerRegistryStatus!=='DELETED')byCode.set(row.customerCode,row);
       const all=entries.map(e=>({...e,row:byCode.get(e.code),latest:next.latest.get(e.code)}));
@@ -635,6 +727,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     return {pins:false};
   }
   function refreshCoordinates(){
+    cancelAllStats();
     clearSelection?.();
     dataset=summary=null;
     if(on&&context?.eligible)redraw();
@@ -646,9 +739,9 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     viewChange++;
     panel.hidden=toolbar.hidden=true;
     clearShapes();
-    dismiss?.();dismiss=null;
+    cancelAllStats();dismiss?.();dismiss=null;
     analysis.open=false;body.replaceChildren();
-    context=dataset=summary=listing=null;
+    brandView=null;context=dataset=summary=listing=null;
     province=district=activeStore='';
     areas.open=false;
     search.value='';
@@ -672,7 +765,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     close,
     reset(){
       close();
-      selectedBrands=null;
+      classification=new WeakMap();selectedBrands=null;
       setCollapsed(false);
     },
     prepare,setVisibleStores,decorateDetail,

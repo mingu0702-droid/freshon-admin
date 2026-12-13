@@ -147,7 +147,7 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     const kind=provinceOnly?'PROVINCE':'DISTRICT';
     render(new Map(rows.map(row=>[kind+':'+row[0],row])),([,,parts])=>coarseBoundaryPath(parts,maps),kind);
     const centre=map.getCenter?.();
-    const name=centre&&rows.find(([,,parts])=>parts.some(rings=>insideBoundary(centre.getLng(),centre.getLat(),rings)))?.[0];
+    const name=centre&&rows.find(([,,parts])=>intersects(boundsCache.get(parts),[centre.getLng(),centre.getLat(),centre.getLng(),centre.getLat()])&&parts.some(rings=>insideBoundary(centre.getLng(),centre.getLat(),rings)))?.[0];
     report(detailResult==='TOO_WIDE'?'DETAIL_ZOOM_IN':
       level<=6?(rows.length?kind+'_FALLBACK':'DETAIL_OUTSIDE_SCOPE'):(rows.length?kind:'OUTSIDE_SCOPE'),{name,kind});
   }
@@ -223,7 +223,14 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
       if (active===controller) active=null;
     }
   }
-  const onIdle=()=>void refresh();
+  let lastCamera='',lastDraw=0;
+  const onIdle=()=>{
+    const c=map.getCenter?.();
+    const camera=c&&[map.getLevel(),...viewport(),c.getLat(),c.getLng()].join(':');
+    if(camera&&camera===lastCamera&&Date.now()-lastDraw<250)return;
+    lastCamera=camera;lastDraw=Date.now();
+    void refresh();
+  };
   function setEnabled(value) {
     if (enabled===value) return;
     enabled=value;
@@ -234,7 +241,7 @@ export function createLegalBoundaryLayer({map,maps,report=()=>{},fetchJson=readJ
     }
     maps.event.removeListener(map,'idle',onIdle);
     active?.abort();
-    active=null;
+    active=null;lastCamera='';
     clear();
     cache.clear();
     cachedBytes=0;

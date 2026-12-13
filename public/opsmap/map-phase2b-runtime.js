@@ -2961,7 +2961,7 @@
     const assignmentMode = base && (franchiseView||searchNeighborhood||periodBasis !== 'driver') ? 'BASE_60D' : 'DATE_ROUTE';
     const indexMode=franchiseView?'FRANCHISE':networkPlus?'NETWORK_PLUS':assignmentMode;
     state.currentRows = rows;
-    if (!state.map) return;
+    if (!state.map||options.fromIdle&&document.body.classList.contains('shadow-coverage-open')) return;
     const franchise=franchiseView?(franchiseLayer?.prepare({eligible:base,map:state.map,rows:allStores,asOf:recentOperationsReport?.endDate,version:recentOperationsReport?.version,
       latest:dateReady&&recentOperationsReport?.complete?recentOperationsReport.latest:null,
       isLocated:hasVerifiedStageStorePoint,notice:recentOperationsNotice()})??{pins:false}):null;
@@ -8114,7 +8114,7 @@
     try{
       const dataReady=state.mode==='BASE_60D'&&generalMap&&dateReady?null:initializeGeneral();
       // The same module and region catalogue are also shared among overlapping clicks.
-      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-wms1'),
+      franchiseLoading??=Promise.all([import('./franchise-layer.mjs?v=20261213-perf1'),
         fetch('assets/franchise-boundaries-v1/regions.json',{cache:'force-cache'}).then(response=>{
           if(!response.ok)throw new Error('FRANCHISE_REGION_INDEX');
           return response.json();
@@ -8215,6 +8215,16 @@
   // Local design shell uses the same controllers; it cannot authorize API calls.
   window.MapUiLocalBridge={
     state,
+    suspendForPostal(){
+      if(!franchiseView||state.mode!=='BASE_60D'||!dateReady)return null;
+      const session=Boolean(window.MapStaffEntry?.session());
+      const map=state.map;
+      closeFranchiseView();
+      return ()=>{
+        if(map===state.map&&state.mode==='BASE_60D'&&!franchiseView&&dateReady&&session&&window.MapStaffEntry?.session())
+          void loadBaseMap({viewportOnly:true});
+      };
+    },
     dailyArrivalContext,
     readDiagnostics,
     searchSnapshotGeneration:()=>snapshotMeta?.sourceGeneration??null,

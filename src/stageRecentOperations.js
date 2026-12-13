@@ -1133,6 +1133,17 @@ function observedByCode(codes,ledger,endDate){
 
 export function mountRecentOperations(app,{requireStaff,read,readOperating,readWmsExport,now=Date.now}) {
   let dispatchCache,latestCodes,osanCodes;
+  // Only reuse observations from the identical immutable ledger and dispatch projection.
+  const observations=new WeakMap();
+  const wmsFlights=new Map();
+  function readDay(date){
+    if(!wmsFlights.has(date)){
+      const job=Promise.resolve().then(()=>readWmsExport(date)).catch(()=>null)
+        .finally(()=>wmsFlights.delete(date));
+      wmsFlights.set(date,job);
+    }
+    return wmsFlights.get(date);
+  }
   app.get(RECENT_OPERATIONS_ROUTE,requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie');
     if(req.query.operating==='dispatch-days'&&Object.keys(req.query).length===1){
@@ -1153,18 +1164,37 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,readW
         const bits=Buffer.from(req.get('X-Opsmap-Selection')||'','base64');
         if(bits.length!==Math.ceil(dispatchCache.rows.length/8))return res.status(400).json({error:'DISPATCH_SELECTION'});
         const result={...dispatchCache,rows:dispatchCache.rows.filter((_,i)=>bits[i>>3]&(1<<(i%8)))};
-        if(result.rows.length){
+        if(req.get('X-Opsmap-Projection')==='days-only'){
+          result.rows=result.rows.map(([code,v])=>[code,[null,null,v[2]]]);
+        }else if(result.rows.length){
           const outgoing=readOperating.outgoingDayCodes?.(version),today=latestCodes,osan=osanCodes;
-          const ledger=read?.ledger?await read.ledger().catch(()=>null):null;
-          result.rows=withObservedDays(result.rows,ledger,result.endDate);
+          const projection=dispatchCache;
+          const wantWms=readWmsExport&&result.rows.some(([code])=>osan.has(code));
+          const [ledger,day]=await Promise.all([
+            read?.ledger?read.ledger().catch(()=>null):null,
+            wantWms?readDay(result.endDate):null
+          ]);
+          if(req.aborted||res.destroyed)return;
+          if(ledger?.days?.length){
+            let cache=observations.get(ledger);
+            if(cache?.projection!==projection){
+              cache={projection,byCode:new Map()};
+              observations.set(ledger,cache);
+            }
+            const missing=result.rows.map(([code])=>code).filter(code=>!cache.byCode.has(code));
+            if(missing.length){
+              for(const [code,value] of observedByCode(missing,ledger,result.endDate))cache.byCode.set(code,value);
+            }
+            result.rows=result.rows.map(([code,v])=>[code,[...v,cache.byCode.get(code)]]);
+          }
           if(outgoing)result.rows=result.rows.map(([code,v])=>{
             const joined=v[2]===1&&today.has(code)&&!outgoing.has(code);
             const info={...v[4],newCount:Number(joined)};
             if(joined)Object.assign(info,{entryType:'운영 범위 편입',entryDate:result.endDate});
             return [code,[...v.slice(0,4),info]];
           });
-          if(readWmsExport&&result.rows.some(([code])=>osan.has(code))){
-            const matched=await withFranchiseWmsDay(result.rows.filter(([code])=>osan.has(code)),result.endDate,readWmsExport);
+          if(day){
+            const matched=await withFranchiseWmsDay(result.rows.filter(([code])=>osan.has(code)),result.endDate,async()=>day);
             const byCode=new Map(matched);
             result.rows=result.rows.map(row=>byCode.has(row[0])?[row[0],byCode.get(row[0])]:row);
           }

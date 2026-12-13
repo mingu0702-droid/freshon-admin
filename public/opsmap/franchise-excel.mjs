@@ -233,7 +233,7 @@ export function openFranchiseExcel(button,context){
   all.onclick=()=>{const check=inputs.some(i=>!i.checked);inputs.forEach(i=>i.checked=check);refresh();};
   dlg.onchange=refresh;
   close.onclick=()=>dlg.close();
-  dlg.onclose=()=>{worker?.terminate();dlg.remove();button?.focus();};
+  dlg.onclose=()=>{context.cancel?.();worker?.terminate();dlg.remove();button?.focus();};
   save.onclick=async()=>{
     if(worker||busy)return;
     busy=true;

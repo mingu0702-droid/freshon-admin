@@ -48,3 +48,20 @@ test('dispatch analytics requires staff and exact operating version',async()=>{
  await fn({query:{operating:'dispatch-days'},get:k=>k.endsWith('Selection')?'AQ==':'v1'},res);
  assert.equal(checks,1);assert.equal(output.rows.length,1);assert.equal(output.rows[0][0],'S1');
 });
+
+test('panel never loads evidence, concurrent details share WMS and check version before return',async()=>{
+ let handler,calls=0,observed=0,finish;
+ const gate=new Promise(resolve=>{finish=resolve});
+ const readOperating=Object.assign(async()=>({notModified:true}),{confirmedWindow:async()=>({version:'v1',endDate,batches})});
+ const readWmsExport=async()=>{calls++;await gate;return null};
+ const read={ledger:async()=>{observed++;return null}};
+ mountRecentOperations({get:(url,a,b)=>handler=b},{requireStaff:(q,r,next)=>next(),readOperating,readWmsExport,read});
+ const request=kind=>handler({query:{operating:'dispatch-days'},get:k=>k.endsWith('Selection')?'AQ==':k.endsWith('Projection')?kind:'v1'},
+   {set(){return this},vary(){return this},json(data){return data.rows}});
+ assert.deepEqual(await request('days-only'),[['S1',[null,null,90]]]);
+ assert.equal(calls+observed,0);
+ const pending=Promise.all([request(),request()]);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(calls,1);assert.ok(observed>0);
+ finish();assert.deepEqual(...await pending);
+});

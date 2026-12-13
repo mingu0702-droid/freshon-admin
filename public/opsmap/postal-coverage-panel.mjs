@@ -360,6 +360,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
         map?.callout(data.location,card(true),{inset});
         return;
       }
+      if(!items.has(row.code))appendThrough(members.findIndex(m=>m.code===row.code)+1);
       const {item,button,more}=items.get(row.code);
       button.setAttribute('aria-pressed','true');more.hidden=false;
       if(focus){
@@ -375,7 +376,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       popup.append(heading,storeFields(row,period.days,true),moreButton(row));
       map?.callout(null,popup,{inset:true});
     };
-    const entries=members.map(row=>{
+    const makeRow=row=>{
       const item=node('li',''),button=node('button',row.name||row.code),more=moreButton(row);
       button.type='button';button.className='postal-roster-store';
       button.setAttribute('aria-pressed','false');button.onclick=()=>selectStore(row,{focus:true});
@@ -385,7 +386,21 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       item.append(button,fields,more);
       items.set(row.code,{item,button,more});
       return item;
-    });
+    };
+    const entries=members.slice(0,24).map(makeRow);
+    let cursor=entries.length;
+    const appendThrough=end=>{
+      const batch=document.createDocumentFragment();
+      while(cursor<end)batch.append(makeRow(members[cursor++]));
+      list.append(batch);
+    };
+    const request=operationsDetailRead;
+    function pump(){
+      if(!request||request.signal.aborted||request!==operationsDetailRead||!list.isConnected)return;
+      appendThrough(Math.min(members.length,cursor+24));
+      if(cursor<members.length)requestAnimationFrame(pump);
+    }
+    if(cursor<members.length)requestAnimationFrame(pump);
     list.replaceChildren(...(entries.length?entries:[node('li',data.noDeliveryVerified
       ?'기간 내 미배송이 확인된 권역입니다.':'확인된 운영 매장이 없습니다.')]));
     map?.operatingStores(members,row=>selectStore(row,{focus:true}));

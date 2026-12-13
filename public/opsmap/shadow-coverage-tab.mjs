@@ -42,10 +42,14 @@ if (tabs && workspace && period && daily) {
     tab.setAttribute('aria-pressed', 'false');
     tab.classList.remove('active');
     const scroll = previous.scroll;
+    const resume=previous.resume;
+    previous.resume=null;
     requestAnimationFrame(() => {
       if (active || !window.MapStaffEntry?.session()) return;
       if (restoreScroll) window.scrollTo(0, scroll);
+      if(franchise?.getAttribute('aria-pressed')==='true')return;
       window.MapUiLocalBridge?.state.map?.relayout();
+      if(resume)resume();
     });
   }
 
@@ -96,7 +100,7 @@ if (tabs && workspace && period && daily) {
         style.href = new URL('./postal-coverage.css?v=20261213-area2',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261213-inset');
+      return import('./postal-coverage-panel.mjs?v=20261213-perf1');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;
@@ -200,9 +204,11 @@ if (tabs && workspace && period && daily) {
       }
     }
     // Leave through the owning controller so a pending layer cannot reopen.
-    if (franchise?.getAttribute('aria-pressed') === 'true') period.click();
+    const fromBrand=franchise?.getAttribute('aria-pressed')==='true';
+    const resume=fromBrand&&window.MapUiLocalBridge?.suspendForPostal?.();
+    if(fromBrand&&!resume)period.click();
     const prior = daily.getAttribute('aria-pressed') === 'true' ? daily : period;
-    previous = { hidden: workspace.hidden, inert: workspace.inert, scroll: window.scrollY };
+    previous = { resume, hidden: workspace.hidden, inert: workspace.inert, scroll: window.scrollY };
     // Keep the operating controls and their selected state while the analysis is open.
     returnTabs = [period, daily].map(original => {
       const proxy = document.createElement('button');
