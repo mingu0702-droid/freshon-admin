@@ -124,6 +124,27 @@ test('daily private archive encrypts assignments, keeps previous center scopes a
   assert.equal(createStageNightDispatchArchive({env:{...primaryEnv(),OPSMAP_PRIMARY_SYNC_OWNER:'0'},write:true,now}),null);
 });
 
+test('Sunday encrypted writer rejects arbitrary zero records and keeps corroborated scopes across restart',async()=>{
+  const day='2026-12-13',prev='2026-12-12',files=new Map();
+  const open=()=>createStageNightDispatchArchive({env:primaryEnv(),now:()=>Date.parse(day+'T06:15:00+09:00'),write:true,
+    fetchImpl:async(input,o)=>{
+      const path=new URL(input).pathname;
+      if(!path.endsWith('.json'))return Response.json({private:true});
+      if(o.method==='PUT'){
+        const data=JSON.parse(o.body);files.set(path,data.content);return Response.json({ok:true});
+      }
+      if(!files.has(path))return new Response(null,{status:404});
+      if(o.headers.Accept==='application/vnd.github.raw+json')return new Response(Buffer.from(files.get(path),'base64'));
+      return Response.json({sha:signedSha,content:files.get(path)});
+    }});
+  const archive=open();
+  await archive.saveDay(prev,nightDispatchCenters.map(c=>result(c,[row('S123',['101'])],prev)));
+  await assert.rejects(archive.saveDay(day,nightDispatchCenters.map(c=>result(c,[],day))),/ARCHIVE_SCOPE/);
+  await collectTodayNightDispatch({date:day,archive,read:async(d,c,{neighbor})=>{
+    assert.equal((await neighbor()).centerKey,c);return result(c,[],d);
+  }});
+  assert.deepEqual((await open().readDay(day)).map(s=>s.state),Array(3).fill('ZERO_VERIFIED'));
+});
 test('the private retry checkpoint is conditionally written and independently validated',async()=>{
   let stored=null,sha;
   const archive=createStageNightDispatchArchive({env:primaryEnv(),now,write:true,fetchImpl:async(input,opts)=>{

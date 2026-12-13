@@ -25,6 +25,13 @@ const minRoute=/^[0-9A-Za-z가-힣 _().·/-]{1,24}$/u;
 const scopeKey=({date,centerKey})=>date+':'+centerKey;
 const untracked={through:nightDispatchBaselineEnd,pending:[]};
 const recoverScopeLimit=2;
+// A calendar rule permits corroboration, never a synthetic zero.
+const sunday=date=>new Date(date+'T00:00:00Z').getUTCDay()===0;
+const sundayProofs=new WeakSet();
+function canSealToday(scope,date){
+  return scope.state==='ZERO_VERIFIED'?sunday(date):
+    scope.state==='VERIFIED'&&scope.rows.some(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정'));
+}
 
 function normalizeCheckpoint(value){
   const {through,pending}=value??{};
@@ -181,12 +188,14 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
       const file=archiveFile(date),{value,sha}=await read.read(file);
       const previous=value?(await decode(value,key,file,date,maxDayPack)).scopes:[];
       const byCenter=new Map(previous.map(item=>[item.centerKey,item]));
-      for(const item of additions)if(!byCenter.has(item.centerKey))byCenter.set(item.centerKey,normalizeScope(item,date));
+      for(const item of additions)if(!byCenter.has(item.centerKey)){
+        if(date===currentKstDay()&&item.state==='ZERO_VERIFIED'&&!sundayProofs.has(item))throw fail('ARCHIVE_SCOPE');
+        byCenter.set(item.centerKey,normalizeScope(item,date));
+      }
       if(byCenter.size===previous.length)return previous;
-      // Today's archive is published atomically only after every center has
-      // positive confirmed assignments. The closed-day checkpoint is separate.
-      if(date===currentKstDay()&&(byCenter.size!==nightDispatchCenters.length||[...byCenter.values()].some(scope=>
-        scope.state!=='VERIFIED'||!scope.rows.some(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정')))))
+      // All centers must be independently established before the open day is visible.
+      if(date===currentKstDay()&&(byCenter.size!==nightDispatchCenters.length||
+        ![...byCenter.values()].every(scope=>canSealToday(scope,date))))
         throw fail('ARCHIVE_SCOPE');
       const next=normalizeArchive({version:1,date,scopes:[...byCenter.values()]},date);
       await updater.write(file,await encode(next,key,file,maxDayPack),sha);
@@ -413,8 +422,7 @@ export async function collectStageNightDispatch({date,archive,read,onCenter=()=>
   return current;
 }
 
-// A shipping date that is still open needs positive confirmed evidence from
-// every center. An empty result can mean that publication has not happened yet.
+// Empty or unavailable data alone never proves closure.
 export async function dispatchDayPending(archive,date,now=Date.now){
   if((await archive.readDay(date)).length)return false;
   const last=await createNightDispatchOperatingReader({archive,now})();
@@ -424,14 +432,28 @@ export async function dispatchDayPending(archive,date,now=Date.now){
 export async function collectTodayNightDispatch({date,archive,read,onCenter=()=>{},recheckMs=0}){
   if(!isDay(date)||date<=nightDispatchBaselineEnd)throw fail('ARCHIVE_SCOPE');
   const previous=await archive.readDay(date);
-  const complete=scope=>scope.state==='VERIFIED'&&scope.rows.some(([,vehicles])=>vehicles.some(vehicle=>vehicle!=='미배정'));
+  const complete=scope=>canSealToday(scope,date);
+  const neighbors=new Map();
+  async function priorPositive(centerKey){
+    for(let offset=1;offset<=4;offset++){
+      const day=new Date(Date.parse(date)-offset*dayMs).toISOString().slice(0,10);
+      if(day<=nightDispatchBaselineEnd)break;
+      if(!neighbors.has(day))neighbors.set(day,await archive.readDay(day));
+      const prior=neighbors.get(day).find(s=>s.date===day&&s.centerKey===centerKey&&s.state==='VERIFIED'&&s.detail>0);
+      if(prior)return {date:day,centerKey,detail:prior.detail};
+    }
+    return null;
+  }
   const seen=new Map(previous.filter(complete).map(scope=>[scope.centerKey,scope]));
   const additions=[],pending=[],late=new Set();
   async function inspect(centerKey,second=false){
     try {
-      const raw=await read(date,centerKey);
-      if(raw?.centerKey===centerKey&&raw.state==='VERIFIED'){
+      let anchor=null;
+      const raw=await read(date,centerKey,sunday(date)?{neighbor:async()=>anchor=await priorPositive(centerKey)}:undefined);
+      const corroborated=anchor&&raw?.state==='ZERO_VERIFIED';
+      if(raw?.centerKey===centerKey&&(raw.state==='VERIFIED'||corroborated)){
         const scope=normalizeScope(raw,date);
+        if(corroborated)sundayProofs.add(scope);
         if(complete(scope)){
           additions.push(scope);seen.set(centerKey,scope);
           if(second)late.add(centerKey);
@@ -458,7 +480,7 @@ export async function collectTodayNightDispatch({date,archive,read,onCenter=()=>
   if(saved.length!==nightDispatchCenters.length||!saved.every(complete))throw fail('ARCHIVE_READBACK');
   for(const {centerKey,rows,detail,state} of saved){
     const vehicles=new Set(rows.flatMap(([,assigned])=>assigned.filter(vehicle=>vehicle!=='미배정')));
-    onCenter({date,centerKey,state:additions.some(scope=>scope.centerKey===centerKey)?'VERIFIED':'ALREADY_ARCHIVED',
+    onCenter({date,centerKey,state:additions.some(scope=>scope.centerKey===centerKey)?state:'ALREADY_ARCHIVED',
       kind:state,customers:rows.length,vehicles:vehicles.size,detail,...(late.has(centerKey)?{reason:'CONFIRMED_ON_RECHECK'}:{})});
   }
 }

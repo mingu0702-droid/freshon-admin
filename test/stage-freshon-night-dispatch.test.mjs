@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createStageFreshonNightDispatchReader} from '../src/stageFreshonNightDispatch.js';
 
+import {collectTodayNightDispatch,collectStageNightDispatchRun,nightDispatchCenters,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
+import {datesFor} from '../src/shadowCoverage/coverageFiles.js';
 const date='2026-11-25';
 const previous='2026-11-24';
 const fixedTime=Date.parse('2026-11-25T21:15:00.000Z');
@@ -18,6 +20,69 @@ const create=fetchImpl=>createStageFreshonNightDispatchReader({
   login:async()=>({cookie:'fixture=1'}),fetchImpl,now:()=>fixedTime
 });
 
+test('Sunday needs all three same-center range proofs, counts as a day and Monday collects only open scopes',async()=>{
+  const saturday='2026-12-12',sunday='2026-12-13',monday='2026-12-14',days=new Map(),calls=[];
+  const scopes=d=>nightDispatchCenters.map(centerKey=>({date:d,centerKey,detail:1,state:'VERIFIED',sourceSha256:digest(d+centerKey),rows:[['S9',['101']]]}));
+  const archive={readDay:async d=>days.get(d)??(d<=saturday?scopes(d):[]),
+    readOperatingBaseline:async()=>datesFor('2026-11-25',90).flatMap(scopes),
+    saveDay:async(d,rows)=>{days.set(d,rows);return rows;},
+    readCheckpoint:async()=>({checkpoint:{through:saturday,pending:[]}}),saveCheckpoint:async()=>{}};
+  const source=create(async(_,o)=>{
+    const f=new URLSearchParams(o.body),start=f.get('calStartDate'),center=f.get('logCd');
+    calls.push([start,center]);
+    return response(start===sunday?[]:[row({center,day:start}),subtotal(11)]);
+  });
+  await collectTodayNightDispatch({date:sunday,archive,read:source});
+  assert.equal(calls.length,6);
+  assert.deepEqual(days.get(sunday).map(s=>s.state),Array(3).fill('ZERO_VERIFIED'));
+  const projection=async d=>createNightDispatchOperatingReader({archive,now:()=>Date.parse(d+'T06:15:00+09:00')})();
+  const sun=await projection(sunday);
+  assert.equal(sun.verifiedScopes,270);assert.equal(sun.startDate,'2026-09-15');assert.equal(sun.endDate,sunday);
+  assert.deepEqual(sun.rows,[['S9',saturday]]);
+  const mondayReader=create(async(_,o)=>response([row({day:monday,center:new URLSearchParams(o.body).get('logCd')}),subtotal(11)]));
+  await collectTodayNightDispatch({date:monday,archive,read:mondayReader});
+  const run=await collectStageNightDispatchRun({date:sunday,archive,read:async()=>assert.fail('verified Sunday re-read')});
+  assert.equal(run.scopes.length,3);
+  const mon=await projection(monday);
+  assert.equal(mon.verifiedScopes,270);assert.equal(mon.startDate,'2026-09-16');assert.equal(mon.endDate,monday);
+  assert.equal(mon.rows.find(([c])=>c==='S1')[1],monday);
+});
+test('Sunday permits a real assigned center, never infers zero after an error, retries only failed scopes',async()=>{
+  const day='2026-12-13',calls=[],reports=[],writes=[];
+  const archive={readDay:async d=>d===day?[]:nightDispatchCenters.map(centerKey=>({centerKey,date:d,state:'VERIFIED',detail:1})),
+    saveDay:async(_,data)=>{writes.push(data);return data;}};
+  const source=create(async(_,o)=>{
+    const f=new URLSearchParams(o.body),start=f.get('calStartDate'),center=f.get('logCd');
+    calls.push(center);
+    if(center==='013'&&calls.filter(c=>c==='013').length===1)throw Error('network');
+    return response(start===day&&center!=='011'?[]:[row({center,day:start}),subtotal(11)]);
+  });
+  await collectTodayNightDispatch({date:day,archive,read:source,recheckMs:1,onCenter:e=>reports.push(e)});
+  assert.deepEqual(calls,['011','012','012','013','013','013']);
+  assert.equal(reports.filter(e=>e.state==='SOURCE_UNAVAILABLE').length,1);
+  assert.deepEqual(writes[0].map(s=>s.state),['VERIFIED','ZERO_VERIFIED','ZERO_VERIFIED']);
+  for(const read of [create(async()=>response([])),create(async()=>{throw Error('network')}),create(async(_,o)=>response([row({day,center:new URLSearchParams(o.body).get('logCd'),vehicle:''}),subtotal(11)]))]){
+    await collectTodayNightDispatch({date:day,archive,read});
+  }
+  assert.equal(writes.length,1);
+});
+
+test('Monday closes a missing Sunday with six requests and commits the checkpoint only after verified readback',async()=>{
+  const day='2026-12-13',prev='2026-12-12',pending=[],calls=[],stored=new Map();
+  const archive={readDay:async d=>d===prev?nightDispatchCenters.map(centerKey=>({date:d,centerKey,state:'VERIFIED',detail:1})):
+      [...stored.values()],readCheckpoint:async()=>({checkpoint:{through:prev,pending:[]}}),
+    saveDay:async(d,[item])=>{assert.equal(d,day);stored.set(item.centerKey,item);return [...stored.values()]},
+    saveCheckpoint:async(through,left)=>pending.push([through,left.length])};
+  const read=create(async(_,o)=>{
+    const f=new URLSearchParams(o.body),start=f.get('calStartDate'),center=f.get('logCd');
+    calls.push(center);
+    return response(start===day?[]:[row({day:prev,center}),subtotal(11)]);
+  });
+  const run=await collectStageNightDispatchRun({date:day,archive,read,durableScopes:true});
+  assert.equal(calls.length,6);assert.equal(stored.size,3);assert.equal(pending.length,0);
+  assert.equal(run.scopes.every(s=>s.state==='ZERO_VERIFIED'),true);
+  await run.saveProgress();assert.deepEqual(pending,[[day,0]]);
+});
 test('all centers reuse one login and request only the exact official night scope',async()=>{
   let loginCount=0, active=0, peak=0;
   const query=[];
