@@ -1,4 +1,4 @@
-import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261212-density';
+import { createPostalGeometryReader, createPostalMap } from './postal-coverage-map.mjs?v=20261214-continuous';
 import { createPostalAreaDetails } from './postal-area-details.mjs?v=20261126-reentry';
 import { postalTilesLevel, unpackPostalBootstrap } from './postal-geometry.mjs?v=20261204-viewport';
 import { createCurrentRegistrationPanel } from './postal-current-registration-panel.mjs?v=20261124-current-registration';
@@ -149,10 +149,29 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   const searchResults = find('coverageSearchResults'), geometry = createPostalGeometryReader(API);
   const regionButton = root.querySelector('[data-preset="region"]');
   let map, active = false, owner = 0, viewportRead, detailRead, searchRead, view, viewKey, loadingKey;
-  let timer, refresh, selectedArea, selectedPoint, selectedLabel, bootstrapScope, recentOperationRead, preferredLayer=false;
+  let lastRejectedDensity, paintedView, timer, refresh, selectedArea, selectedPoint, selectedLabel, bootstrapScope, recentOperationRead, preferredLayer=false;
   let operationsPending, operationsDetailRead, operationsDisplayed, selectedOperatingCode;
   const operationsCache=new Map();
   const viewCache = new Map();
+  // No persistence. A location is part of the result: even two points inside
+  // one postcode can have different nearest stores and 500 m counts.
+  const pointCache=new Map(), rosterCache=new Map();
+  function selectionScope(){
+    if(!dispatchDensity()||!view?.generation||!operationsDisplayed?.version)return null;
+    const report=operationsCache.get(operationsKey(view.generation));
+    if(report?.data!==operationsDisplayed||report.revalidate||report.until<=Date.now())return null;
+    return JSON.stringify([scopeIdentity(),view.generation,view.boundary,view.assignmentReview,
+      operationsDisplayed.registry,operationsDisplayed.version]);
+  }
+  function remember(cache,key,data,limit){
+    cache.delete(key);
+    cache.set(key,{data,until:Date.now()+30000});
+    if(cache.size>limit)cache.delete(cache.keys().next().value);
+  }
+  function recall(cache,key){
+    const entry=key&&cache.get(key);
+    return entry?.until>Date.now()?entry.data:null;
+  }
   let submittedSearch = '', searchNeedsRefresh = false;
   const resize = new ResizeObserver(entries => {
     if (!active) return;
@@ -448,8 +467,19 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const params={...operationsParameters(view.generation),area:area.id,
         ...(isDispatch?{registry:operationsDisplayed.registry,radius:find('coverageRadius').value}:{offset})};
       const headers=isDispatch&&selectedPoint?{'X-Map-Coverage-Point':selectedPoint.map(value=>Number(value.toFixed(9))).join(',')}:undefined;
-      const data=await read(endpoint,params,timeout(controller.signal),headers);
+      const version=selectionScope(), key=version&&JSON.stringify([version,params,headers]);
+      const cached=recall(rosterCache,key);
+      const data=cached||await read(endpoint,params,timeout(controller.signal),headers);
       if(controller.signal.aborted || layer()!==endpoint || selectedArea?.id !== area.id) return;
+      if(isDispatch&&operationsDisplayed?.version&&
+          (data.version!==operationsDisplayed.version||data.registry!==params.registry)){
+        // Do not combine an earlier density with the next publication's list.
+        invalidateDensity();
+        return;
+      }
+      if(isDispatch)lastRejectedDensity=null;
+      if(!cached&&key&&version===selectionScope()&&data.area===area.id&&data.registry===params.registry&&
+          Array.isArray(data.members)&&data.members.length<=200)remember(rosterCache,key,data,8);
       line.textContent=statsText(data.period)+' · 원장 기준 '+data.publishedThrough;
       if(isDispatch) {
         if(Array.isArray(data.members)){fillDispatchCard(data,panel);return;}
@@ -475,10 +505,30 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       if(data.next!==null)panel.append(action('다음',()=>void showOperationsArea(area,data.next)));
     } catch(error) {
       if(controller.signal.aborted)return;
-      if(isDispatch&&error.status===409){void readView(true);return;}
+      if(isDispatch&&error.status===409){invalidateDensity();return;}
       line.textContent=isDispatch?'확정배차를 확인하지 못했습니다.':'운영이력을 확인하지 못했습니다.';
       if(isDispatch)list.replaceChildren(node('li','운영 매장을 확인하지 못했습니다.'));
     }
+  }
+
+  function invalidateDensity(){
+    const key=operationsKey(view?.generation);
+    const rejected=JSON.stringify([key,selectedArea?.id,operationsDisplayed?.version]);
+    const repeated=lastRejectedDensity===rejected;
+    lastRejectedDensity=rejected;
+    operationsCache.delete(key);
+    cancelOperations();
+    cancelViewport();
+    operationsDisplayed=null;
+    paintedView=viewKey=null;
+    map?.clear(true);
+    void showOperationsArea(null);
+    if(repeated){
+      message('배차 자료가 변경되었습니다.',()=>void readView(true));
+      return;
+    }
+    message('최신 배차 자료를 확인 중입니다.');
+    if(active)void readView(true);
   }
 
   async function readOperationWindow() {
@@ -561,20 +611,27 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     if (location) map?.point(location, radius);
     areaCard(area);
   }
-  async function choosePoint(location, {fromSearch=false,signal,label,keepCamera=false}={}) {
+  async function choosePoint(location, {fromSearch=false,signal,label,keepCamera=false,hint}={}) {
     if (!active || !map) return;
     detailRead?.abort();
     const request = detailRead = new AbortController();
+    // Only a provisional outline from the detailed tile. The protected point
+    // response owns the selected postcode, roster and any camera adjustment.
+    if(dispatchDensity())map.select(hint||selectedArea);
     try {
       if(fromSearch&&dispatchDensity()){
         const radius=Number(find('coverageRadius').value);
         map.focus(location,null,radius);
         map.point(location,radius);
       }
-      const data = await read('point', { ...scope(), radius: fromSearch ? find('coverageRadius').value : 0 },
-        timeout(signal ? AbortSignal.any([signal, request.signal]) : request.signal),
-        { 'X-Map-Coverage-Point': location.map(value => Number(value.toFixed(9))).join(',') });
-      if (!active || detailRead !== request || signal?.aborted) return;
+      const params={...scope(),radius:fromSearch?find('coverageRadius').value:0};
+      const point=location.map(value=>Number(value.toFixed(9))).join(',');
+      const version=selectionScope(), key=version&&JSON.stringify([version,params,point]);
+      const cached=recall(pointCache,key);
+      const data=cached||await read('point',params,
+        timeout(signal ? AbortSignal.any([signal, request.signal]) : request.signal),{'X-Map-Coverage-Point':point});
+      if (!active || detailRead !== request || request.signal.aborted || signal?.aborted) return;
+      if(!cached&&key&&version===selectionScope()&&data.area)remember(pointCache,key,data,24);
       if (!data.area) {
         areaCard(null);
         searchResults.replaceChildren(node('p', data.state === 'AMBIGUOUS' ? '경계에 여러 우편번호가 닿아 있습니다.' : '공식 경계에서 우편번호를 찾지 못했습니다.'));
@@ -585,6 +642,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       else areaCard(data.area);
     } catch (error) {
       if (active && detailRead === request && !signal?.aborted && !request.signal.aborted) {
+        if(hint)map.select(selectedArea);
         if (error.status === 409) void readView(true);
         message('우편번호 구역을 확인하지 못했습니다.', () => void choosePoint(location,{fromSearch,label,keepCamera}));
       }
@@ -653,7 +711,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const first = !view && Boolean(world);
     const firstScope = first ? [params.days,params.center].join(':') : null;
     if (loadingKey === key || (first && firstScope === bootstrapScope)) return;
-    if (!force && key === viewKey) {
+    if (!force && key === viewKey && paintedView && (!dispatchDensity()||selectionScope())) {
       if (loadingKey) cancelViewport();
       return;
     }
@@ -673,6 +731,12 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const saved = force ? null : exact?.until>at ? exact : [...viewCache.values()].find(entry=>
         entry.scopeKey===scopeKey&&entry.until>at&&entry.data.tier===tier&&entry.indexed===Boolean(world)&&contains(entry.bounds,box));
       const cached = saved?.data;
+      // The map redraws its own scene on idle. While the protected, buffered
+      // view still covers this camera, do not rebind tiles or mutate the panel.
+      if(cached&&cached===paintedView&&dispatchDensity()&&selectionScope()){
+        viewKey=key;
+        return;
+      }
       const hint=cached?.generation||view?.generation||window.MapUiLocalBridge?.searchSnapshotGeneration?.();
       const preload=dispatchDensity()||(!preferredLayer&&window.KAKAO_MAP_CONFIG?.shadowCoverageFormat==='postal');
       let density=preload&&/^[a-f0-9]{64}$/.test(hint||'')?startDensity(hint,controller.signal):null;
@@ -700,6 +764,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       }
       const sameRelease = view?.generation === data.generation && view?.boundary === data.boundary &&
         view?.assignmentReview === data.assignmentReview;
+      if (view && !sameRelease) {clearPublishedView();density=null;}
       const densityKey=operationsKey(data.generation);
       if(density&&density.key!==densityKey){
         if(operationsPending?.key===density.key)cancelOperations();
@@ -709,13 +774,21 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const slices=await ((frame?.bytes&&geometry.acceptBootstrap(data,frame.bytes,frame.duration))||geometry.read(data,signal));
       if (!active || viewportRead !== controller) return;
       if(key!==viewportIdentity(map.viewport(),scopeIdentity())){scheduleView();return;}
-      if (view && !sameRelease) {clearPublishedView({ keepMap:true });density=null;}
       const entry=latest()?operationsCache.get(densityKey):null;
-      const operations=entry&&!entry.revalidate?entry.data:null;
+      let operations=entry&&!entry.revalidate&&entry.until>Date.now()?entry.data:null;
+      // On expiry wait for the conditional check before repainting with a
+      // report. A pending check must not flash a colourless replacement.
+      if(!operations&&entry&&density&&sameRelease&&operationsDisplayed){
+        const result=await density.work;
+        if(!active||viewportRead!==controller||scopeIdentity()!==scopeKey)return;
+        if(result.error)throw result.error;
+        if(key!==viewportIdentity(map.viewport(),scopeKey)){scheduleView();return;}
+        operations=result.data;
+      }
       const operationsChanged=operationsDisplayed!==operations;
       operationsDisplayed=operations;
-      const same = sameRelease && view?.period.days === data.period.days && view.center === params.center && view.layer===layer();
-      view = { ...data, center: params.center,layer:layer() };
+      const same = Boolean(paintedView) && sameRelease && view?.period.days === data.period.days && view.center === params.center && view.layer===layer();
+      view = { ...data, coveredBox:data.coveredBox||saved?.bounds||box, center:params.center, layer:layer() };
       viewKey = key;
       if(!cached){
         viewCache.delete(key);
@@ -732,7 +805,11 @@ export function createCoveragePanel({ workspace, header, openStore }) {
       const paint=report=>map.show(latest()?{...view,tones:report?.paintTones??report?.tones??noPostalItems,badges:noPostalItems,
         paintVersion:report?.version,awaitingDensity:!report}:view,slices);
       paint(operations);
-      if (!same && selectedArea) areaCard({ id:selectedArea.id });
+      paintedView=data;
+      if (!same && selectedArea) {
+        if(selectedPoint)map.point(selectedPoint,Number(find('coverageRadius').value));
+        areaCard({ id:selectedArea.id });
+      }
       else if (latest() && selectedArea && (operationsChanged || !find('postalOperationsDetail').firstChild)) void showOperationsArea(selectedArea);
       if (searchNeedsRefresh) {
         searchNeedsRefresh = false;
@@ -781,7 +858,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
   function scheduleView() {
     if (!active) return;
     clearTimeout(timer);
-    timer = setTimeout(() => void readView(), 60);
+    // Kakao idle already coalesces motion. Do not add a second 60 ms pause.
+    timer = setTimeout(() => void readView(), 0);
   }
   async function start(retryFailed = false) {
     const attempt = ++owner;
@@ -790,7 +868,7 @@ export function createCoveragePanel({ workspace, header, openStore }) {
         message('지도를 불러오는 중입니다.');
         const { maps } = await window.KakaoMapsAdapter.ready({ retryFailed });
         if (!active || attempt !== owner) return;
-        map = createPostalMap(host, maps, { idle: scheduleView, select: location => void choosePoint(location) });
+        map = createPostalMap(host, maps, { idle: scheduleView, select: (location,hint) => void choosePoint(location,{hint}) });
         map.focus(null, coverageCenterBounds(baseScope().center));
       }
       map.relayout();
@@ -907,15 +985,15 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     viewportRead = loadingKey = bootstrapScope = null;
   }
 
-  function clearPublishedView({ retainSelection = true, keepMap = false } = {}) {
+  function clearPublishedView({ retainSelection = true } = {}) {
     const area = retainSelection ? selectedArea?.id : null;
     const point=selectedPoint,label=selectedLabel;
     [detailRead, searchRead, recentOperationRead, operationsDetailRead].forEach(request => request?.abort());
     detailRead = searchRead = recentOperationRead = operationsDetailRead = null;
-    view = viewKey = null;
+    paintedView = view = viewKey = null;
     cancelOperations();
-    if (!keepMap && !retainSelection) operationsCache.clear();
-    else if(!keepMap) {
+    if (!retainSelection) operationsCache.clear();
+    else {
       // A registry notification invalidates the visible report. Retain only a
       // versioned report for conditional verification, never for stale paint.
       for(const [key,entry] of operationsCache) {
@@ -925,9 +1003,11 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     }
     operationsDisplayed = null;
     viewCache.clear();
+    rosterCache.clear();
+    pointCache.clear();
     searchNeedsRefresh = retainSelection && Boolean(submittedSearch);
     delete host.dataset.postalGeometry;
-    if (!keepMap) map?.clear();
+    map?.clear();
     areaCard(null);
     if (area) {selectedArea={id:area};selectedPoint=point;selectedLabel=label;}
     searchResults.replaceChildren();
@@ -976,13 +1056,11 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     loadingKey=bootstrapScope=null;
     clearSearch();
     detailRead?.abort();
-    if(latest()) {
-      operationsDetailRead?.abort();
-      operationsDisplayed=null;
-      find('postalOperationsDetail').replaceChildren();
-      showOperations(null);
-      map?.clear(true);
-    }
+    paintedView=viewKey=null;
+    map?.clear(true);
+    operationsDisplayed=null;
+    void showOperationsArea(null);
+    if(latest())showOperations(null);
     find('postalMapSource').textContent='';
     if (centerChanged) {
       const {center} = baseScope();
@@ -1017,6 +1095,8 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     loadingKey=bootstrapScope=null;
     operationsDetailRead?.abort();
     operationsDisplayed=null;
+    paintedView=viewKey=null;
+    detailRead?.abort();
     map?.clear(true);
     areaCard(selectedArea);
     scheduleView();

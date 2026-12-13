@@ -1,4 +1,4 @@
-import { decodePostalOverview, decodePostalTile, intersects, postalTilesLevel, POSTAL_VIEWPORT_TILE_BYTES } from './postal-geometry.mjs?v=20261204-viewport';
+import { decodePostalOverview, decodePostalTile, intersects, postalText, postalTilePosition, postalTilesLevel, POSTAL_VIEWPORT_TILE_BYTES } from './postal-geometry.mjs?v=20261204-viewport';
 
 const viewportCacheLimit = 16 * 1024 * 1024;
 const styles = {
@@ -212,9 +212,18 @@ export function postalAreaCameraLevel({box,level}, areaBox, mapClick) {
 
 export function createPostalMap(host, maps, { idle, select }) {
   const base = new maps.Map(host, { center: new maps.LatLng(36.12, 127.92), level: 13 });
-  const surface = document.createElement('canvas');
-  surface.className = 'postal-map-overlay';
-  surface.setAttribute('aria-hidden', 'true');
+  function newSurface() {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'postal-map-overlay';
+    canvas.setAttribute('aria-hidden', 'true');
+    return canvas;
+  }
+  let surface = newSurface();
+  function swap(next) {
+    if (surface === next) return;
+    surface.replaceWith(next);
+    surface = next;
+  }
   const selection = document.createElementNS(svgNS, 'svg');
   selection.classList.add('postal-map-selection');
   selection.setAttribute('width','1');
@@ -223,13 +232,34 @@ export function createPostalMap(host, maps, { idle, select }) {
   const selectionPath = document.createElementNS(svgNS,'path');
   selection.append(selectionPath);
   const overlay = new maps.AbstractOverlay();
-  const ctx = surface.getContext('2d');
   let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout, insetCallout;
   const stores=new Map();
   let selectedStore;
   let frame, projectedVersion, outlinePixels, selectionAnchor, interimPoints, active = true;
   let totalDraws = 0;
   const projected = new Map();
+  // The SDK's immutable plane is independent of zoom and pan. Store only
+  // geometry (never density or pixel positions), bounded to ~2.4 MiB of doubles.
+  let planeRings = new WeakMap(), planeVertices = 0;
+  function projectRing(ring) {
+    const known = planeRings.get(ring);
+    if (known) return known;
+    const plane = new Float64Array(ring.length);
+    for (let i=0; i<ring.length; i+=2) {
+      const coords = new maps.LatLng(ring[i+1]/1e6,ring[i]/1e6).toCoords();
+      plane[i] = coords.getX();
+      plane[i+1] = coords.getY();
+    }
+    if (planeVertices + ring.length/2 > projectionCacheLimit) {
+      planeRings = new WeakMap();
+      planeVertices = 0;
+    }
+    if (ring.length/2 <= projectionCacheLimit) {
+      planeRings.set(ring,plane);
+      planeVertices += ring.length/2;
+    }
+    return plane;
+  }
 
   function clearProjected(keep) {
     for (const [key, { image }] of projected) {
@@ -302,46 +332,55 @@ export function createPostalMap(host, maps, { idle, select }) {
     if (!scene || !active) return;
     const started = performance.now();
     const current = viewport(), { level } = current;
-    if (scene.tier !== postalTilesLevel(current.box.map(value => Number(value.toFixed(5))))) { translate(); return; }
-    if (scene.overview && !current.world) { translate(); idle(); return; }
-    const width = Math.ceil(host.clientWidth), height = Math.ceil(host.clientHeight);
-    if (!width || !height) return;
+    const nextTier = postalTilesLevel(current.box.map(value => Number(value.toFixed(5))));
+    const tierChange = scene.tier !== nextTier;
+    // Until a new tier arrives, draw only previously certified geometry of
+    // this scope. Never replace a valid picture with a provisional empty one.
+    if (tierChange && (!rendered || !scene.paintVersion || scene.awaitingDensity)) { translate(); return; }
+    const w = Math.ceil(host.clientWidth), h = Math.ceil(host.clientHeight);
+    if (!w || !h) return;
     const anchor = base.getCenter();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
+    // Leave a small drag margin for detailed, buffered density tiles.
+    const pad = scene.tier === 'detail' && scene.paintVersion && scene.bounds &&
+      (w+128)*(h+128)*dpr*dpr <= maxCachedPixels ? 64 : 0;
+    const width = w+2*pad, height = h+2*pad;
     const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);
     const key = [scene.version,scene.tileKey,level,anchor.getLat().toFixed(7),anchor.getLng().toFixed(7),pixelWidth,pixelHeight,dpr].join(':');
-    if (surface.width !== pixelWidth || surface.height !== pixelHeight) {
-      surface.width = pixelWidth;
-      surface.height = pixelHeight;
-      surface.style.width = width + 'px';
-      surface.style.height = height + 'px';
-    }
+    const provisional = tierChange || !scene.bounds || !intersects(scene.bounds,current.box) ||
+      current.box.some((n,i)=>i<2 ? n<scene.bounds[i]-1e-5 : n>scene.bounds[i]+1e-5);
     function finish(shown, scopedShown, vertices, cached) {
       rendered = { anchor, width, height, level, shown, scopedShown, vertices, key };
       updateSelection();
       host.dataset.postalDraw = JSON.stringify({ count: ++totalDraws, shown, scopedShown, vertices, level, cached, indexed:Boolean(scene.overview),
-        tier: scene.tier, drawMs: +(performance.now() - started).toFixed(2) });
+        tier: scene.tier, provisional, awaitingDensity:Boolean(scene.awaitingDensity),
+        drawMs: +(performance.now() - started).toFixed(2) });
     }
     if (rendered?.key === key) { finish(rendered.shown, rendered.scopedShown, rendered.vertices, true); return; }
     if (projected.has(key)) {
       const saved = projected.get(key);
       projected.delete(key);
       projected.set(key, saved);
-      ctx.resetTransform();
-      ctx.clearRect(0, 0, pixelWidth, pixelHeight);
-      ctx.drawImage(saved.image, 0, 0);
+      swap(saved.image);
       finish(saved.shown, saved.scopedShown, saved.vertices, true);
       return;
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
     const projection = overlay.getProjection();
+    const world = current.world || postalWorldProjection(maps,projection,anchor);
+    if (scene.overview && !world) { translate(); return; }
+    const image = newSurface();
+    image.width = pixelWidth;
+    image.height = pixelHeight;
+    image.style.width = width + 'px';
+    image.style.height = height + 'px';
+    const ctx = image.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const origin = projection.pointFromCoords(anchor);
     const xOffset = width / 2 - origin.x, yOffset = height / 2 - origin.y;
-    const world = scene.overview ? current.world : null;
-    const viewportBox = world ? [world.x - (width/2 + 1) / world.sx, world.y - (height/2 + 1) / world.sy,
+    const viewportBox = scene.overview ? [world.x - (width/2 + 1) / world.sx, world.y - (height/2 + 1) / world.sy,
       world.x + (width/2 + 1) / world.sx,world.y + (height/2 + 1) / world.sy]
-      : current.box.map(v => Math.round(v * 1e6));
+      : current.box.map((v,i) => Math.round((v + (i<2?-1:1)*pad*
+        (current.box[2+i%2]-current.box[i%2])/(i%2?h:w))*1e6));
     const tones = Object.fromEntries(Object.keys(styles).map(k => [k, new Path2D()]));
     let outline;
     if (scene.tier !== 'detail') {
@@ -360,8 +399,8 @@ export function createPostalMap(host, maps, { idle, select }) {
       ? {camera,points:new WeakRef(verticesAt)} : null;
     let shown = 0, scopedShown = 0, vertices = 0;
     let vertexX, vertexY;
-    function vertex(lng, lat) {
-      if (world) {
+    function vertex(lng, lat, inPlane = true) {
+      if (world && inPlane) {
         vertexX = Math.round(((lng - world.x) * world.sx + width/2) * dpr);
         vertexY = Math.round(((world.y - lat) * world.sy + height/2) * dpr);
         return;
@@ -395,7 +434,8 @@ export function createPostalMap(host, maps, { idle, select }) {
       const classification = scene.tones.get(zone.id);
       const tone = classification === 'UNKNOWN' ? 'UNVERIFIED' : classification || 'UNKNOWN';
       if (classification) scopedShown++;
-      for (const ring of zone.rings) {
+      for (const source of zone.rings) {
+        const ring = world && !scene.overview ? projectRing(source) : source;
         if (outline && tone === 'UNKNOWN') {
           vertex(ring.at(-2), ring.at(-1));
           let x = vertexX, y = vertexY;
@@ -422,7 +462,7 @@ export function createPostalMap(host, maps, { idle, select }) {
     }
     if (scene.tier !== 'national') {
       for (const [, [lat, lng], valid, missing, held] of scene.badges) {
-        vertex(lng * 1e6, lat * 1e6);
+        vertex(lng * 1e6, lat * 1e6, false);
         const x = vertexX/dpr, y = vertexY/dpr;
         const badges = [[valid, '#088478'], [missing, '#fff'], [held, '#8544a3']].filter(([value]) => value);
         badges.forEach(([, color], i) => {
@@ -435,16 +475,16 @@ export function createPostalMap(host, maps, { idle, select }) {
         });
       }
     }
+    if (!shown && provisional && rendered) { translate(); return; }
+    // Commit a completely painted frame in one operation. The displayed
+    // canvas is also its LRU entry, avoiding a second full-size GPU copy.
+    swap(image);
     if (pixelWidth * pixelHeight <= maxCachedPixels) {
       if (projected.size === 2) {
         const oldest = projected.keys().next().value, image = projected.get(oldest).image;
         image.width = image.height = 1;
         projected.delete(oldest);
       }
-      const image = document.createElement('canvas');
-      image.width = pixelWidth;
-      image.height = pixelHeight;
-      image.getContext('2d').drawImage(surface, 0, 0);
       projected.set(key, { image, shown, scopedShown, vertices });
     }
     finish(shown, scopedShown, vertices, false);
@@ -455,14 +495,36 @@ export function createPostalMap(host, maps, { idle, select }) {
   }
   overlay.onAdd = function () { this.getPanels().overlayLayer.prepend(surface,selection); };
   overlay.onRemove = () => { surface.remove(); selection.remove(); };
-  overlay.draw = translate;
+  overlay.draw = () => {
+    translate();
+    if (rendered && rendered.level !== base.getLevel()) schedule();
+  };
   overlay.setMap(base);
 
+  function previewArea(lat,lng) {
+    if (scene?.tier !== 'detail' || !rendered || scene.awaitingDensity ||
+        scene.overview || postalTilesLevel(viewport().box) !== 'detail' ||
+        !intersects(scene.bounds,[lng,lat,lng,lat])) return null;
+    let found;
+    for (const tile of scene.geometry) for (const zone of tile) {
+      const relation = postalTilePosition(zone,lng,lat);
+      if (!relation) continue;
+      if (relation === 1 || found !== undefined) return null;
+      found = zone.id;
+    }
+    return found === undefined ? null : { id:postalText(found) };
+  }
   const click = event => {
-    if (active && event?.latLng) select([event.latLng.getLat(), event.latLng.getLng()]);
+    if (!active || !event?.latLng) return;
+    const location = [event.latLng.getLat(),event.latLng.getLng()];
+    select(location,previewArea(...location));
   };
+  // Pan in the map's native overlay pane; reproject once the camera rests.
+  // A zoom must not wait for the panel's debounce/auth/network round trip.
+  const settled = () => { schedule(); idle(); };
   maps.event.addListener(base, 'click', click);
-  maps.event.addListener(base, 'idle', idle);
+  maps.event.addListener(base, 'idle', settled);
+  maps.event.addListener(base, 'zoom_changed', schedule);
 
   return {
     viewport,
@@ -577,13 +639,23 @@ export function createPostalMap(host, maps, { idle, select }) {
       callout.setMap(base);
     },
     show(view, geometry) {
-      const version = [view.generation,view.boundary,view.assignmentReview,view.period.days,view.center,view.layer].join(':');
+      const version = [view.generation,view.boundary,view.assignmentReview,view.period.days,view.period.start,view.period.end,view.center,view.layer].join(':');
       const paint = view.paintVersion || (scene?.rawTones === view.tones && scene.badges === view.badges ? scene.paint
         : JSON.stringify([view.tones,view.badges]));
       const tileKey = [view.tier,view.overview,...view.tiles.map(([id]) => id),paint].join(':');
-      if (projectedVersion !== version) clearProjected();
+      if (projectedVersion !== version || (scene?.paintVersion && scene.paintVersion !== view.paintVersion)) {
+        if (rendered) {
+          swap(newSurface());
+          rendered = null;
+          selectionPath.removeAttribute('d');
+          selectedLevel = undefined;
+          delete host.dataset.postalDraw;
+        }
+        clearProjected();
+      }
       projectedVersion = version;
       scene = { version, tileKey, tier:view.tier, overview:view.overview, awaitingDensity:view.awaitingDensity,
+        paintVersion:view.paintVersion, bounds:view.coveredBox || viewport().box,
         tones:scene?.rawTones === view.tones ? scene.tones : new Map(view.tones), rawTones:view.tones, paint, badges:view.badges, geometry };
       schedule();
     },
@@ -591,8 +663,9 @@ export function createPostalMap(host, maps, { idle, select }) {
     clear(keepOverview = false) {
       cancelAnimationFrame(frame);
       frame = undefined;
-      ctx.clearRect(0, 0, surface.width, surface.height);
-      surface.width = surface.height = 1;
+      swap(newSurface());
+      planeRings = new WeakMap();
+      planeVertices = 0;
       outlinePixels = null;
       interimPoints = null;
       clearProjected(keepOverview && scene?.overview ? rendered?.key : undefined);
@@ -611,7 +684,8 @@ export function createPostalMap(host, maps, { idle, select }) {
       active = false;
       this.clear();
       maps.event.removeListener(base, 'click', click);
-      maps.event.removeListener(base, 'idle', idle);
+      maps.event.removeListener(base, 'idle', settled);
+      maps.event.removeListener(base, 'zoom_changed', schedule);
       overlay.setMap(null);
     },
   };
