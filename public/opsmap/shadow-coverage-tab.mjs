@@ -96,7 +96,7 @@ if (tabs && workspace && period && daily) {
         style.href = new URL('./postal-coverage.css?v=20261213-area2',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261213-area2');
+      return import('./postal-coverage-panel.mjs?v=20261213-inset');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;
