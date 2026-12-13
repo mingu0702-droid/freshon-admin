@@ -3989,7 +3989,41 @@
 
   function afterSearchPaint(work) { requestAnimationFrame(()=>setTimeout(work,0)); }
 
+  let completedCodeQuery=null;
+  // Only an explicit, completed code lookup may arm the next mouse entry.
+  function bindCodeReentry(input) {
+    let timer;
+    const cancel=()=>{clearTimeout(timer);timer=undefined;};
+    const edited=()=>{cancel();completedCodeQuery=null;};
+    const eligible=completed=>{
+      const active=document.activeElement;
+      if(active!==input&&(active?.isContentEditable||active?.matches('input,textarea,select,[role="textbox"],[role="combobox"]')))return false;
+      return completed&&completed===completedCodeQuery&&completed.id===searchSequence&&
+        input.value===completed.value&&!searchFlight&&state.mode==='BASE_60D'&&
+        !input.disabled&&!input.readOnly&&document.hasFocus()&&input.matches(':hover')&&
+        (active!==input||input.selectionStart===input.selectionEnd);
+    };
+    input.addEventListener('pointerenter',event=>{
+      cancel();
+      const completed=completedCodeQuery;
+      if(event.pointerType!=='mouse'||event.buttons||!eligible(completed))return;
+      timer=setTimeout(()=>{
+        if(!eligible(completed))return;
+        input.focus({preventScroll:true});
+        if(document.activeElement!==input||!eligible(completed))return;
+        // An input event here would clear selection, the detail card and map overlays.
+        input.value='';
+        const clear=$('#clearQuery');
+        if(clear)clear.hidden=true;
+        edited();
+      },200);
+    });
+    for(const type of ['pointerleave','pointercancel','pointerdown','keydown','blur'])input.addEventListener(type,cancel);
+    for(const type of ['beforeinput','input','compositionstart'])input.addEventListener(type,edited);
+  }
+
   function startSearchTrace(event, text, {updateQuery=true}={}) {
+    completedCodeQuery=null;
     const id=++searchSequence, started=performance.now(), stages={input:Math.round(started-(searchInputAt??started))};
     const eventAt=event?.timeStamp;
     const fromEvent=Number.isFinite(eventAt)&&eventAt>0&&eventAt<=started;
@@ -4020,6 +4054,10 @@
             roadAddress:point.roadAddress,jibunAddress:point.jibunAddress
           },label);
         }
+      }
+      if(updateQuery&&id===searchSequence&&/^[A-Z]\d{3,}$/i.test(text)&&
+          (result==='matches'||(result==='store'&&point?.customerCode===text.toUpperCase()))){
+        completedCodeQuery={id,value:$('#query').value};
       }
       requestAnimationFrame(()=>{mark('frame');publish();});
     }};
@@ -7895,6 +7933,7 @@
     $("#clearVehicles").onclick = () => applyVehicleFilter([]);
     $$("[data-center]").forEach((button) => { button.onclick = () => { selectCenter(button.dataset.center); $("#vehicleSelect").classList.remove("open"); }; });
     let composing = false;
+    bindCodeReentry($("#query"));
     $("#query").oncompositionstart = () => { composing = true; };
     $("#query").oncompositionend = () => { composing = false; };
     $("#query").oninput = () => {
