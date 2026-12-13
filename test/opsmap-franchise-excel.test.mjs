@@ -41,3 +41,15 @@ test('verified dispatch days and partial order/delivery evidence use separate ba
   assert.equal(months.F7.v,22);assert.equal(months.F8.v,10);assert.equal(months.E7,undefined);
   assert.equal(months.E8.v,2);assert.equal(months.N8.v,1);
 });
+
+test('Osan WMS amounts cover only matched codes on the same date and never become order amounts',()=>{
+  const entries=[{...a,stats:{wmsDate:context.asOf,wmsAmount:2500,entryType:'운영 범위 편입',entryDate:context.asOf}},
+    {...b,stats:{wmsDate:'2026-12-11',wmsAmount:700}},c,{...d,stats:{wmsDate:context.asOf,wmsAmount:0}}];
+  const wb=XLSX.read(buildFranchiseExcel({...context,entries},'all'));
+  const [summary,,detail,,monthly,changes]=wb.SheetNames.map(name=>wb.Sheets[name]);
+  assert.equal(summary.X5.v,2);assert.equal(summary.Y5.v,2500);assert.equal(summary.Y6,undefined);
+  assert.equal(detail.AJ5.v,context.asOf);assert.equal(detail.AK5.v,2500);assert.equal(detail.AK6,undefined);
+  assert.equal(detail.AK7.v,0);assert.equal(detail.V5,undefined);assert.equal(monthly.D8,undefined);
+  assert.equal(changes.B5.v,'001');assert.equal(changes.J5.v,context.asOf);
+  const empty=read('all',[6]);assert.match(empty.Sheets[empty.SheetNames[0]].A3.v,/이전 90일/);
+});

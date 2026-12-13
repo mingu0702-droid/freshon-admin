@@ -687,7 +687,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       mountStageStaffRegistry({app:router,requireStaff,asset:staffRegistry,nationalRegistry:{read:readStaffRegistry},operatingOnly:primary,
         getVerifiedRegistry:()=>validation.active()?.registry,now});
       if (archiveSite) {
-        mountRecentOperations(router,{requireStaff,read:readRecentOperations,readOperating:readNightOperating,now});
+        mountRecentOperations(router,{requireStaff,read:readRecentOperations,readOperating:readNightOperating,readWmsExport,now});
         driverContacts.mount(binding,{readBaseVehicles:codes=>base.get(codes),
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
         mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,

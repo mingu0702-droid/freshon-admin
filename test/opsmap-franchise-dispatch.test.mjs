@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {withObservedDays,dispatchDayCounts,mountRecentOperations} from '../src/stageRecentOperations.js';
+import {WMS_OFFICIAL_ROUND_SOURCE} from '../src/stageWmsOfficialRound.js';
 const endDate='2026-12-12';
 test('partial evidence deduplicates by day and ignores dispatch-only, out-of-window and unselected codes',()=>{
  const rows=[['S1',[1,1,1,{}]]];
@@ -19,6 +20,23 @@ test('count code once a day across centers, exact periods, fail closed on gaps',
  assert.deepEqual(rows.map(([code,v])=>[code,v.slice(0,3)]),[['S2',[15,30,45]],['S1',[30,60,90]]]);
  assert.deepEqual(rows[1][1][3],{'2026-09':17,'2026-10':31,'2026-11':30,'2026-12':12});
  assert.throws(()=>dispatchDayCounts({...source,batches:batches.slice(1)}));
+});
+test('prior cohort comparison and official WMS are independent of order and completion evidence',async()=>{
+ let handler,response,missing=false,invalid=false;
+ const days=batches.map(b=>({...b,codes:b.date===endDate?b.centerKey==='osan'?['S1','S2']:['S3']:[]}));
+ const readOperating=Object.assign(async()=>({notModified:true}),{confirmedWindow:async()=>({version:'v1',endDate,batches:days}),
+   outgoingDayCodes:()=>missing?null:new Set(['S2'])});
+ const readWmsExport=async date=>({source:WMS_OFFICIAL_ROUND_SOURCE,sourceComplete:true,date,center:'osan',total:invalid?12:11,
+   deliveryCount:1,vehicles:[{vehicle:'103',amount:11,detailTotal:11,deliveryCount:1,details:[{customerCode:'S1',amount:11}]}]});
+ mountRecentOperations({get:(url,a,b)=>handler=b},{requireStaff:(q,r,next)=>next(),readOperating,readWmsExport});
+ const request=()=>handler({query:{operating:'dispatch-days'},get:k=>k.endsWith('Selection')?'Bw==':'v1'},
+   {set(){return this},vary(){return this},json(data){response=new Map(data.rows)}});
+ await request();
+ assert.deepEqual(response.get('S1')[4],{newCount:1,entryDate:endDate,entryType:'운영 범위 편입',wmsAmount:11,wmsDate:endDate});
+ assert.deepEqual(response.get('S2')[4],{newCount:0});
+ assert.equal(response.get('S3')[4].wmsAmount,undefined);
+ invalid=missing=true;
+ await request();assert.equal(response.get('S1')[4],undefined);assert.equal(response.get('S1')[2],1);
 });
 test('dispatch analytics requires staff and exact operating version',async()=>{
  let fn,checks=0,status=200,output;
