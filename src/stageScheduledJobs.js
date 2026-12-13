@@ -43,7 +43,9 @@ const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHAN
   'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
   'NATIONAL_REGISTRY_STORAGE_OBJECT','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
-export const nationalRegistryCanRetry=(date,code)=>code===registryCountDrift||incrementalRegistryRetry.has(code)||
+const dispatchGap='NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE';
+const gapReceipt='ba731bc900254ed45eb57da5d71fe7b9f485f1708fe2293c5739ecbe81b49fb3';
+export const nationalRegistryCanRetry=(date,code)=>date==='2026-12-14'&&code===dispatchGap||code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'||
   date===windowIncidentDate&&code===windowIncidentError||
   date===publicationStorageIncidentDate&&(code===fixedStorageDependency||code==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
@@ -376,7 +378,21 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         ?national:null;
     const postalRebind=incidentComplete&&national?.state==='PUBLISHED'&&national.attempts===2&&
       record.jobs.find(job=>job.kind==='postal'&&job.state==='VERIFIED_NOOP'&&job.attempts===1);
+    const recent=record.jobs.find(job=>job.kind==='recent');
+    const postal=record.jobs.find(job=>job.kind==='postal');
+    let gapRepair;
+    // One recovery chain under the existing signed receipt, CAS lease and deadline.
+    if(coherent&&recoverInterruptedJobs&&namespace==='primary-jobs'&&date==='2026-12-14'&&
+        record.receipt.runId===gapReceipt&&validPrerequisite('fixed')&&
+        record.jobs.every(job=>finished.has(job.state))&&postal?.state==='SKIPPED'&&postal.error===postalStorageDependency){
+      if(national?.state==='FAILED'&&national.error===dispatchGap&&national.attempts===1){
+        if(recent?.state==='FAILED'&&recent.attempts===1&&recent.error==='RECENT_OPERATIONS_EVIDENCE_INVALID')gapRepair=recent;
+        else if(recent?.attempts===2&&validPrerequisite('recent'))gapRepair=national;
+      }else if(national?.attempts===2&&validPrerequisite('national')&&validPrerequisite('recent'))gapRepair=postal;
+    }
     function dependency(job) {
+      if(coherent&&['fixed','national'].includes(job.kind)&&recent?.state==='PENDING'&&
+          recent.error==='RECENT_OPERATIONS_SCOPE_RETRY')return [recent,dispatchGap];
       if(job.kind==='national'&&coherent&&fixed)return [fixed,fixedStorageDependency];
       if(job.kind==='postal'&&national)return [national,postalStorageDependency];
       return [];
@@ -385,7 +401,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       const [upstream]=dependency(job);
       return !upstream||(coherent?verifiedPublication.has(upstream.state):upstream.state!=='PENDING');
     });
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery))||checkpointRecovery||storageRecovery||publicationRecovery;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery||gapRepair))||checkpointRecovery||storageRecovery||publicationRecovery;
     if(!next){
       if(readyPlan.length)return {nextAt:Math.min(...readyPlan.map(job=>job.retryAt??now()))};
       // Only finalize dependents after eligible upstream recovery and independent jobs have run.

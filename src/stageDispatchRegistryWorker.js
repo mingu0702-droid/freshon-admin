@@ -1,5 +1,6 @@
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from './stageNightDispatchArchive.js';
-import {createStageDailyFixedMasterReader,stageFixedMasterStorage,stageFixedMasterBaseline} from './stageFixedMasterSync.js';
+import {createStageFixedMasterCustomerReader} from './stageFixedMasterExcel.js';
+import {reconcileDispatchFixedScope,createStageDailyFixedMasterReader,stageFixedMasterStorage,stageFixedMasterBaseline} from './stageFixedMasterSync.js';
 import {createStageNationalRegistrationSource,createStageNationalRegistryReader,createStageNationalRegistryStorage,
   planDispatchScopedNationalRegistry,publishDispatchScopedRegistryRefresh} from './stageNationalRegistry.js';
 import {opsmapPrimaryCollector} from './stageScope.js';
@@ -22,7 +23,7 @@ export async function readStageDispatchRegistryWindows({archive,date,lowerBound,
 }
 
 export async function prepareStageDispatchRegistry({
-  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,allowCurrentExactRecovery=false,checkpointReplay=false,allowFullScopeScan=true
+  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,repairClosedDay=false,allowCurrentExactRecovery=false,checkpointReplay=false,allowFullScopeScan=true
 }) {
   if(checkpointReplay&&(Object.keys(checkpoint?.window?.completed??{}).length!==6||!checkpoint.targeted?.outcomes))
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
@@ -31,10 +32,15 @@ export async function prepareStageDispatchRegistry({
   const codes=new Set(dispatch.rows.map(([code])=>code));
   const fixedStore=stageFixedMasterStorage({env});
   const reader=createStageDailyFixedMasterReader({store:fixedStore,baseline:stageFixedMasterBaseline({env,store:fixedStore})});
-  const currentFixed=await reader.readObservation(receipt.date,[...codes]);
+  let currentFixed=await reader.readObservation(receipt.date,[...codes]);
   if(currentFixed?.meta.state!=='SCHEDULED_OBSERVATION'||currentFixed.meta.runId!==receipt.runId)
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE');
-  if(currentFixed.meta.registryGeneration!==dispatch.version||currentFixed.meta.registryCount!==codes.size)
+  if(repairClosedDay&&currentFixed.meta.registryGeneration!==dispatch.version){
+    await reconcileDispatchFixedScope({store:stageFixedMasterStorage({env,write:true,retryReads:true}),
+      receipt,dispatch,previousDispatch,readCustomer:createStageFixedMasterCustomerReader({env})});
+    currentFixed=await reader.readObservation(receipt.date,[...codes]);
+  }
+  if(currentFixed?.meta.runId!==receipt.runId||currentFixed.meta.registryGeneration!==dispatch.version||currentFixed.meta.registryCount!==codes.size)
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH');
   const calls={pages:0,customers:0,details:0};
   const source=createStageNationalRegistrationSource({env,allowFullScopeScan,fetchImpl(input,options){

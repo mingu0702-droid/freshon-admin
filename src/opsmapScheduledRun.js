@@ -498,11 +498,14 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
             }
             if(value?.component==='opsmap-freshon-night-dispatch'&&value.runId===receipt.runId&&
                 /^\d{4}-\d{2}-\d{2}$/.test(value.date||'')&&
-                ['ALREADY_ARCHIVED','VERIFIED','ZERO_VERIFIED','SOURCE_UNAVAILABLE','SOURCE_UNCONFIRMED','CONFIRMED_PENDING_PEERS',
+                ['CLOSED_DAY_PROOF','ALREADY_ARCHIVED','VERIFIED','ZERO_VERIFIED','SOURCE_UNAVAILABLE','SOURCE_UNCONFIRMED','CONFIRMED_PENDING_PEERS',
                   'ARCHIVE_UNAVAILABLE','CHECKPOINT_UNAVAILABLE','CHECKPOINT','DEFERRED_BUDGET','PUBLISHED','VERIFIED_NOOP'].includes(value.state)){
               log(JSON.stringify({component:value.component,runId:receipt.runId,date:value.date,state:value.state,
                 centerKey:['osan','yeongnam','honam',...fixedCenters].includes(value.centerKey)?value.centerKey:null,
                 ...(['EMPTY_PENDING','UNASSIGNED','CONFIRMED_ON_RECHECK'].includes(value.reason)?{reason:value.reason}:{}),
+                ...(value.state==='CLOSED_DAY_PROOF'?{anchorRows:boundedCount(value.anchorRows),adjacent:boundedCount(value.adjacent),
+                  target:boundedCount(value.target),rangeRows:boundedCount(value.rangeRows),officialZero:value.officialZero===true,
+                  archiveType:['OFFICIAL','MIS'].includes(value.archiveType)?value.archiveType:'OTHER',vehicles:boundedCount(value.vehicles)}:{}),
                 customers:boundedCount(value.customers),pendingScopes:boundedCount(value.pendingScopes),
                 error:/^(?:NIGHT_DISPATCH|FRESHON_NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(value.error||'')?value.error:null}));
             }

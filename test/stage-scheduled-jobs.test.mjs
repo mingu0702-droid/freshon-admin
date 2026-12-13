@@ -713,3 +713,28 @@ test('an unresponsive memory sample does not hold the queue or prevent a complet
   assert.deepEqual(calls,['fixed','national','postal']);
   assert.deepEqual(inspect().jobs.map(job=>job.attempts),[1,1,1]);
 });
+
+test('signed gap receipt repairs recent then national then skipped postal once',async()=>{
+  const date='2026-12-14',issued=Date.parse(date+'T06:13:57+09:00');
+  const original={date,runId:'ba731bc900254ed45eb57da5d71fe7b9f485f1708fe2293c5739ecbe81b49fb3',version:2,
+    origin:'APPS_SCRIPT_TIME_TRIGGER',audience:PRIMARY_ORIGIN,issuedAt:new Date(issued).toISOString(),slot:Math.floor(issued/3600000)};
+  for(const stop of ['none','recent','national']){
+    const {store}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json'),calls=[];
+    let restart=false;
+    const open=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+      requireCoherentPublication:true,now:()=>issued+1000,measure:async()=>memory(180),log(){},readNationalCompletion:async()=>null,
+      async execute({kind,nationalRetry}){
+        if(restart)calls.push([kind,nationalRetry]);
+        if(!restart||stop===kind){
+          if(kind==='recent')return {state:'FAILED',error:'RECENT_OPERATIONS_EVIDENCE_INVALID'};
+          if(kind==='national')return {state:'FAILED',error:'NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE'};
+        }
+        return {state:'PUBLISHED'};
+      }});
+    const first=open();await first.accept(original,['recent','fixed','national','postal']);
+    for(let i=0;i<4;i++)await first.drain();
+    restart=true;
+    for(let i=0;i<5;i++)await open().drain();
+    assert.deepEqual(calls,[['recent',false],['national',true],['postal',false]].slice(0,stop==='recent'?1:stop==='national'?2:3));
+  }
+});

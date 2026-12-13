@@ -231,3 +231,20 @@ test('batch deadline and finite request budget prevent follow-up source calls',a
   for (let index=0;index<6;index++) assert.equal(await capped(date,'osan'),null);
   await assert.rejects(capped(date,'osan'),{code:'FRESHON_NIGHT_DISPATCH_REQUEST_BUDGET'});
 });
+
+test('Osan closed Sunday requires a clean exact query and consistent verified WMS evidence',async()=>{
+  const date='2026-12-13',now=()=>Date.parse('2026-12-14T06:22:00+09:00');
+  for(const mode of ['ok','failed','conflict','incomplete','positive']){
+    const official={date,center:'osan',observedAt:'2026-12-12T12:15:00Z',source:'WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND',
+      sourceComplete:mode!=='incomplete',total:0,deliveryCount:0,vehicles:[]};
+    const readWms=async()=>mode==='conflict'?{...official,total:1}:official;
+    readWms.coordinateEvidenceVersion=async()=>({version:'a'.repeat(64)+':',read:async()=>({official,freshon:null})});
+    const read=createStageFreshonNightDispatchReader({now,readWms,login:async()=>({cookie:'a=b'}),
+      fetchImpl:async(_,o)=>mode==='failed'?new Response('',{status:500}):
+        response(mode==='positive'&&new URLSearchParams(o.body).get('calStartDate')!==date?
+          [row({center:'011',day:date}),subtotal(11)]:[])});
+    const call=()=>read(date,'osan',{neighbor:{date:'2026-12-12',centerKey:'osan',detail:2}});
+    if(mode==='failed')await assert.rejects(call());
+    else assert.equal((await call())?.state,mode==='ok'?'ZERO_VERIFIED':undefined,mode);
+  }
+});

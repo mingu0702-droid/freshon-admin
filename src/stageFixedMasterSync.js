@@ -543,3 +543,52 @@ export function stageFixedMasterBaseline({env,store}) {
     createFixedVehicleFileStore({env:{...env,OPSMAP_STAGE_VERIFY_ONLY:'1'}}) :
     {load:()=>store.loadBaseline()};
 }
+
+// Re-project the verified same-run snapshot only when the prior cohort can be reproduced.
+// Never repeat the three center workbooks. The old immutable object remains recoverable.
+export async function reconcileDispatchFixedScope({store,receipt,dispatch,previousDispatch,readCustomer,now=Date.now}){
+  const {head,sha}=await readHead(store);
+  const {runId,date}=receipt,success=head.lastSuccess,prior=success?.coverage;
+  const group=window=>new Set(window.rows.map(([code])=>code));
+  if(date!==kstDay(now())||head.attempt?.state!=='VERIFIED'||head.attempt.runId!==runId||
+    success?.runId!==runId||success.date!==date||prior?.registryGeneration!==previousDispatch.version||
+    dispatch.endDate!==date||previousDispatch.endDate>=date||
+    [dispatch,previousDispatch].some(w=>!w.complete||w.verifiedScopes!==270||!hash.test(w.version)||
+      !w.rows.length||w.rows.length>maxRegisteredStores||w.rows.length!==group(w).size||w.rows.some(([c])=>!customerCode.test(c)))||
+    prior.ledgerCount!==previousDispatch.rows.length)throw fail('FIXED_STORE_SCOPE_MISMATCH');
+  const before=group(previousDispatch),after=group(dispatch);
+  const saved=await verifiedObject(store,head.current);
+  if(saved.rows.some(([code])=>!before.has(code)))throw fail('FIXED_STORE_SCOPE_MISMATCH');
+  const rows=saved.rows.filter(([code])=>after.has(code)).map(fixedTupleData);
+  const entrants=[...after].filter(code=>!before.has(code));
+  if(entrants.length>120)throw fail('FIXED_STORE_SCOPE_LIMIT');
+  for(const code of entrants){
+    const matches=[];
+    for(const center of centers){
+      const row=await readCustomer(center,code);
+      if(row)matches.push(row);
+    }
+    if(matches.length!==1||matches[0].customerCode!==code||matches[0].baseVehicleState==='CONFLICT')
+      throw fail('FIXED_STORE_SCOPE_TARGET');
+    rows.push(matches[0]);
+  }
+  const at=nowISO(now());
+  const envelope=fixedEnvelope(rows,at);
+  const current={version:envelope.version,checkedAt:at,rowsHash:digest(envelope.rows),
+    ledgerSha256:head.current.ledgerSha256,count:envelope.count};
+  const retained=head.retainedByDate?.[date]?.codes?.filter(code=>after.has(code))??[];
+  const lastSuccess={...success,at,version:current.version,coverage:{...prior,ledgerCount:after.size,
+    registryGeneration:dispatch.version,matchedCount:rows.length,missingCount:after.size-rows.length,
+    retainedUnconfirmedCount:retained.length,observedMatchedCount:rows.length-retained.length,
+    originalObservedAt:prior.sourceObservedAt,sourceObservedAt:at,priorGeneration:previousDispatch.version,targetedCustomers:entrants.length,targetedAt:at}};
+  const observation=observationFromSuccess(current,lastSuccess);
+  if(!validObservation(date,observation)||kstDay(now())!==date)throw fail('FIXED_STORE_SCOPE_MISMATCH');
+  const commit=await store.write(objectFile(current),envelope,null,{confirmCommit:true});
+  await verifiedObject(store,current,{commit});
+  await store.write(headFile,{...head,previous:head.current,current,lastSuccess,
+    observations:{...head.observations,[date]:observation},
+    retainedByDate:{...head.retainedByDate,[date]:{runId,codes:retained}}},sha);
+  const committed=(await readHead(store)).head;
+  if(committed.current?.version!==current.version||committed.lastSuccess?.runId!==runId)
+    throw fail('FIXED_STORE_SCOPE_READBACK');
+}

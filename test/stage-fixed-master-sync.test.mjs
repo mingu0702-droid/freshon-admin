@@ -946,3 +946,22 @@ test('a signed collector recovery fences the abandoned fixed attempt before publ
   assert.equal(report.data[0].baseVehicle,'205');
   assert.equal((await publish(run,()=>assert.fail('completed source ran twice'),true)).state,'ALREADY_VERIFIED');
 });
+
+test('fixed delta preserves existing snapshot and only queries entrants after scope repair',async()=>{
+  const {reconcileDispatchFixedScope}=await import('../src/stageFixedMasterSync.js');
+  const store=memory(),r=receipt(start);
+  await syncStageFixedMaster({store,receipt:r,scope,readMaster:async()=>source(),now:()=>start});
+  const old=store.files.get(head).value.current;
+  const previousDispatch={complete:true,verifiedScopes:270,endDate:'2026-11-07',version:scope.generation,rows:codes.map(code=>[code])};
+  const dispatch={...previousDispatch,endDate:r.date,version:sha('corrected'),rows:[[codes[0]],[codes[1]],['S12345']]};
+  const calls=[];
+  const input={store,receipt:r,dispatch,previousDispatch,now:()=>start+10000};
+  await assert.rejects(reconcileDispatchFixedScope({...input,readCustomer:async()=>null}));
+  assert.deepEqual(store.files.get(head).value.current,old);
+  await reconcileDispatchFixedScope({...input,readCustomer:async(c,code)=>{
+    calls.push(code);return c==='011'?{...source().data[0],customerCode:code}:null;
+  }});
+  assert.deepEqual(calls,Array(3).fill('S12345'));
+  assert.deepEqual(store.files.get(head).value.previous,old);
+  assert.equal(store.files.get(head).value.lastSuccess.coverage.registryGeneration,dispatch.version);
+});

@@ -131,7 +131,7 @@ function result(state,date,centerKey,observedAt,sourceSha256,detail,rows) {
   return Object.freeze(Object.defineProperty(summary,'detail',{value:detail}));
 }
 
-export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now=Date.now,deadlineMs=65_000}={}) {
+export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now=Date.now,readWms,onProof=()=>{},deadlineMs=65_000}={}) {
   if (typeof login!=='function'||typeof fetchImpl!=='function'||typeof now!=='function'||
       !Number.isSafeInteger(deadlineMs)||deadlineMs<1||deadlineMs>90_000) fail('CONFIG');
   let batchSignal, session, queue=Promise.resolve(), requestCount=0;
@@ -176,11 +176,32 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
         return result('VERIFIED',date,centerKey,new Date(now()).toISOString(),exact.digest,exact.detail,rows);
       }
       if (typeof neighbor==='function') neighbor=await abortable(neighbor,active);
-      if (!neighborEvidence(neighbor,date,centerKey)) return null;
-      const [start,end]=[date,neighbor.date].sort();
-      const range=await request(start,end,center,active);
-      if (range.counts.has(date.replaceAll('-',''))||range.detail!==neighbor.detail||
-          range.counts.get(neighbor.date.replaceAll('-',''))!==neighbor.detail) return null;
+      const anchor=neighborEvidence(neighbor,date,centerKey);
+      const range=anchor?await request(...[date,neighbor.date].sort(),center,active):null;
+      const target=range?.counts.get(date.replaceAll('-',''))??0;
+      const adjacent=range?.counts.get(neighbor?.date?.replaceAll('-',''))??0;
+      const matched=anchor&&!target&&range.detail===neighbor.detail&&adjacent===neighbor.detail;
+      // Only a completed, successful empty query is eligible. Never cover a positive range or transport failure.
+      if(readWms&&centerKey==='osan'&&new Date(date).getUTCDay()===0&&
+          date<new Date(now()+9*3600000).toISOString().slice(0,10)){
+        const stamp=await abortable(()=>readWms.coordinateEvidenceVersion(date),active);
+        const proof=await abortable(async()=>stamp?stamp.read():null,active);
+        const preferred=await abortable(()=>readWms(date),active);
+        const empty=(row,source)=>row?.date===date&&row.center==='osan'&&row.source===source&&
+          Number.isFinite(Date.parse(row.observedAt))&&Date.parse(row.observedAt)<=now()&&
+          row.sourceComplete===true&&row.total===0&&row.deliveryCount===0&&Array.isArray(row.vehicles)&&row.vehicles.length===0;
+        const official='WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND',mis='WMS_CONFIRMED_DISPATCH_FRESHON_JSON';
+        const valid=/^[a-f0-9]{64}:(?:[a-f0-9]{64})?$/.test(stamp?.version??'')&&empty(proof?.official,official)&&
+          (stamp.version.endsWith(':')?proof.freshon===null:empty(proof.freshon,mis))&&
+          (empty(preferred,official)||empty(preferred,mis));
+        onProof({date,centerKey,state:'CLOSED_DAY_PROOF',anchorRows:anchor?neighbor.detail:null,adjacent,target,
+          rangeRows:range?.detail??null,officialZero:!!valid,vehicles:preferred?.vehicles?.length,
+          archiveType:preferred?.source===official?'OFFICIAL':preferred?.source===mis?'MIS':'OTHER'});
+        if(target||!valid&&stamp)return null;
+        if(valid)return result('ZERO_VERIFIED',date,centerKey,new Date(now()).toISOString(),
+          sha256(JSON.stringify([date,center,exact.digest,range?.digest,stamp.version])),0,[]);
+      }
+      if(!matched)return null;
       const digest=sha256(JSON.stringify([date,center,exact.digest,range.digest,neighbor.date,neighbor.detail]));
       return result('ZERO_VERIFIED',date,centerKey,new Date(now()).toISOString(),digest,0,[]);
     } catch (error) {

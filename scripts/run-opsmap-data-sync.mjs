@@ -292,6 +292,7 @@ async function runScheduled(job,settingsFile){
             workerRecovery:job.workerRecovery===true,includeCodes:false,release,onPhase:memory,
             operatingOverlay:env.OPSMAP_OPERATING_REGISTRY_OVERLAY_APPROVED==='1',
             prepareIncremental:options=>prepareStageDispatchRegistry({env,receipt,...options,
+              repairClosedDay:job.nationalRetry===true&&receipt.date==='2026-12-14',
               allowCurrentExactRecovery:job.nationalRetry===true&&receipt.date==='2026-12-10'})});
           console.log(JSON.stringify({component,runId:receipt.runId,mode:'DISPATCH_INCREMENTAL',...value}));
           return value;
@@ -451,7 +452,7 @@ async function runScheduled(job,settingsFile){
               if(new URL(config.freshonBaseUrl).origin!==origin)throw Error('NIGHT_DISPATCH_AUTH_SCOPE');
               const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
               const {createStageFreshonNightDispatchReader}=await import('../src/stageFreshonNightDispatch.js');
-              const makeReader=()=>createStageFreshonNightDispatchReader({login:({signal})=>
+              const makeReader=()=>createStageFreshonNightDispatchReader({readWms:nightly?exportReader:null,onProof:noteNightDispatch,login:({signal})=>
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
               if(nightly&&receipt.date>date){
@@ -464,6 +465,7 @@ async function runScheduled(job,settingsFile){
               const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read:makeReader(),durableScopes:Boolean(nightly),
                 onCenter:value=>{
                   noteNightDispatch(value);
+                  if(nightly&&value.date===date&&value.state==='SOURCE_UNCONFIRMED')retryNight=true;
                   if(nightly&&value.date===date&&['ARCHIVE_UNAVAILABLE','SOURCE_UNAVAILABLE','CHECKPOINT_UNAVAILABLE'].includes(value.state)&&
                       (!value.error||/(?:NETWORK|CONFLICT|READ|WRITE|TIMEOUT|UNAVAILABLE|TRANSPORT|HTTP)/.test(value.error)))retryNight=true;
                 }});
@@ -479,7 +481,7 @@ async function runScheduled(job,settingsFile){
           }:undefined;
         let result=await syncStageRecentOperations({store,receipt,
           readLatestDay:splitRecent&&!repairDate?null:readLatestDay,
-          readLatestDispatch:!splitRecent||nightly?date=>exportReader?.(date).catch(()=>null):undefined,
+          readLatestDispatch:!splitRecent||nightly?date=>nightly&&new Date(date).getUTCDay()===0?null:exportReader?.(date).catch(()=>null):undefined,
           readNightDispatch,onNightDispatch:noteNightDispatch,
           retryDates,repairDate,readHistoricalScope,recoverySources,recoveryScopeLimit,deliveryCenters,readSeed});
         if(result.state==='BUSY')result={...result,state:'FAILED',error:'FIXED_STORE_CONFLICT'};
