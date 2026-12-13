@@ -15,7 +15,7 @@ if (tabs && workspace && period && daily) {
   tab.setAttribute('aria-controls', 'shadowCoverage');
 
   let panel, stylesheet, opening, active = false, previous;
-  let panelCode, pinObserver;
+  let panelCode;
   let probeTimer, probeRequest, probeUntil = 0;
   let returnTabs = [], registryVersion;
 
@@ -109,27 +109,7 @@ if (tabs && workspace && period && daily) {
     return preparation.task;
   }
 
-  function prepareAfterFirstPin() {
-    if (panel || panelCode || pinObserver) return;
-    const map = document.getElementById('map');
-    if (!map) return;
-    const warm = () => {
-      if (!map.dataset.bootMetrics || !map.querySelector('.marker')) return;
-      pinObserver?.disconnect();
-      pinObserver = null;
-      // Let the first map frame paint before requesting coverage.
-      requestAnimationFrame(() => {
-        if (!panel && tab.isConnected && window.MapStaffEntry?.session()) void preparePanelCode().catch(() => {});
-      });
-    };
-    if (map.dataset.bootMetrics && map.querySelector('.marker')) return warm();
-    pinObserver = new MutationObserver(warm);
-    pinObserver.observe(map, { attributes:true, attributeFilter:['data-boot-metrics'] });
-  }
-
   function resetPanelPreparation() {
-    pinObserver?.disconnect();
-    pinObserver = null;
     panelCode?.controller.abort();
     panelCode = null;
   }
@@ -180,7 +160,6 @@ if (tabs && workspace && period && daily) {
     stopAvailabilityProbe();
     if (tab.isConnected) return;
     tabs.append(tab);
-    prepareAfterFirstPin();
   }
 
   tab.onclick = async () => {

@@ -365,6 +365,9 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     if(focusBrand)[...brandList.querySelectorAll('input')].find(node=>node.value===focusBrand)?.focus({preventScroll:true});
   }
   let brandView;
+  // Only retain a matching national list, never a store or performance snapshot.
+  let nationalListKey=null;
+  const nationalPaths=new WeakMap();
   function drawBrands(){
     if(!summary)return;
     stores.hidden=back.hidden=!listing;
@@ -377,12 +380,18 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     none.setAttribute('aria-pressed',String(summary.active.length===0));
     panel.dataset.country=String(!province);
     const term=fold(search.value);
-    if(brandView?.source===dataset&&brandView.term===term&&brandView.province===province&&brandView.district===district){
+    const listKey=!province&&!district&&!term?JSON.stringify(summary.ranking):null;
+    const sameList=listKey!==null&&nationalListKey===listKey;
+    nationalListKey=listKey;
+    if(sameList||brandView?.source===dataset&&brandView.term===term&&brandView.province===province&&brandView.district===district){
+      brandView={source:dataset,term,province,district};
       for(const option of brandList.children){
         const input=option.children[0];
         if(!input)continue;
-        input.checked=!selectedBrands||selectedBrands.has(input.value);
-        option.dataset.selected=String(input.checked&&selectedBrands!=null&&summary.active.length!==summary.national.size);
+        const checked=!selectedBrands||selectedBrands.has(input.value);
+        if(input.checked!==checked)input.checked=checked;
+        const selected=String(checked&&selectedBrands!=null&&summary.active.length!==summary.national.size);
+        if(option.dataset.selected!==selected)option.dataset.selected=selected;
         const color=summary.colorForBrand(input.value);
         if(option.style.getPropertyValue?.('--fa-color')!==color)option.style.setProperty('--fa-color',color);
       }
@@ -654,7 +663,8 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       const maximum=Math.max(1,...rows.map(([name])=>scopeSummary.areas.get(name)?.total??0));
       for(const [name,[lng,lat],parts] of rows){
         const count=scopeSummary.areas.get(name)?.total??0;
-        const path=coarseBoundaryPath(parts,maps);
+        const path=nationalPaths.get(parts)??coarseBoundaryPath(parts,maps);
+        if(!target)nationalPaths.set(parts,path);
         const polygon=new maps.Polygon({path,fillColor:tint(count,maximum),fillOpacity:count ? 0.38 : 0.09,
           strokeColor:'#365f83',strokeOpacity:.62,strokeWeight:1,zIndex:3});
         const onClick=()=>openArea(name);
@@ -689,7 +699,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       if(visible){
         brandView=null;dataset=summary=null;
         heading.textContent=next.notice||'최근 90일 확정배차 확인 중';
-        brandList.replaceChildren();stores.replaceChildren();areaList.replaceChildren();
+        nationalListKey=null;brandList.replaceChildren();stores.replaceChildren();areaList.replaceChildren();
         toolbar.hidden=true;
       }
       return visible?{pins:false}:null;
@@ -747,7 +757,7 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
     search.value='';
     toolbar.title='';
     for(const value of values)value.title=value.textContent='';
-    brandList.replaceChildren();
+    if(!nationalListKey)brandList.replaceChildren();
     stores.replaceChildren();
     areaList.replaceChildren();
     scale.replaceChildren();
@@ -760,11 +770,16 @@ export function mountFranchiseLayer({host,regions,maps,redraw,selectStoreByCode,
       on=true;
       window.addEventListener('map-store-selected',handleSelection);
       window.addEventListener('map-coordinate-updated',refreshCoordinates);
-      void goTo('','',map);
+      // Let Chrome finish switching workspaces before laying out national polygons.
+      const entering=++viewChange;
+      const enter=()=>{if(on&&entering===viewChange)void goTo('','',map);};
+      if(typeof scheduler!=='undefined'&&scheduler.yield)void scheduler.yield().then(enter);
+      else enter();
     },
     close,
     reset(){
       close();
+      nationalListKey=null;brandList.replaceChildren();
       classification=new WeakMap();selectedBrands=null;
       setCollapsed(false);
     },

@@ -394,6 +394,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
     const started = performance.now();
     const publication = activeIndex();
     if (assetSource && (await publication).index.sha256 !== assetSource.config.generation) throw Error('POSTAL_GENERATION_MISMATCH');
+    if(timing)timing.postal_index=performance.now()-started;
     const [opened, { index }] = await Promise.all([assignmentsOnly ? assignmentAssets() : assets(), publication]);
     if (timing) timing.postal_source = performance.now() - started;
     const { release } = opened;
@@ -462,7 +463,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
     tileBytes += bytes.length;
   }
 
-  async function readOverviewTiles(archive, files) {
+  async function readOverviewTiles(archive, files, timing) {
     const chunks = new Map();
     const missing = [];
     for (const tile of files) {
@@ -484,6 +485,20 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
             } else sections.push({ start:tile.offset,end:tile.offset + tile.bytes,tiles:[tile] });
           }
           const blocks = new Map();
+          // Consume verified compressed members directly from the just-installed pack.
+          // Always verify against the independently signed overview index.
+          const staged=assetSource?.takeOverview?.(archive);
+          if(staged){
+            const start=performance.now();
+            for(const tile of missing){
+              const bytes=staged.subarray(tile.offset,tile.offset+tile.bytes);
+              requireValid(bytes.length===tile.bytes&&hash(bytes)===tile.sha256);
+              blocks.set(tile.id,Buffer.from(bytes));
+            }
+            for(const [id,bytes] of blocks)retainTile(id,bytes);
+            if(timing)timing.postal_handoff=performance.now()-start;
+            return blocks;
+          }
           const handle = await open(archive,'r');
           try {
             for (const section of sections) {
@@ -824,7 +839,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       if (rawLength > POSTAL_MAX_BATCH_BYTES) throw Error('POSTAL_QUERY_INVALID');
       const load = () => withBatch(async () => {
         const started = performance.now();
-        const chunks = overview?.archive ? await readOverviewTiles(overview.archive,files) : [];
+        const chunks = overview?.archive ? await readOverviewTiles(overview.archive,files,timing) : [];
         if (!overview?.archive) {
           let offset=0;
           while (offset < files.length) {
@@ -840,7 +855,8 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         if (timing) timing.postal_tile_read = performance.now() - started;
         return encodePostalTileResponse(chunks,rawLength,acceptGzip,timing,prefix,packed);
       });
-      if (!prefix || !acceptGzip&&!packed) return load();
+      // Packed overview members already live in the bounded tile cache.
+      if (!prefix || !acceptGzip&&!packed || packed&&overview?.archive) return load();
       // Equal frames have the same verified geometry, generation, scope and status text.
       const started = performance.now();
       const key = 'frame:' + version + ':' + hash(prefix) + ':' + ids.join(',');

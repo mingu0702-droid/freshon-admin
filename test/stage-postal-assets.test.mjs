@@ -66,6 +66,10 @@ test('postal assets fetch cold on demand, pin the private ref and coalesce to on
   assert.deepEqual(second, base);
   assert.deepEqual(calls.sort(), ['core', 'release']);
   assert.equal(await readFile(join(base.geometry, 'areas.bin'), 'utf8'), 'core/geometry/areas.bin');
+  const overview=join(base.overview,'overview-tiles.gz');
+  assert.equal(assets.takeOverview(overview+'.other'),null);
+  assert.deepEqual(assets.takeOverview(overview),await readFile(overview));
+  assert.equal(assets.takeOverview(overview),null);
   assert.equal(await readFile(join(base.review, 'postal-assignment-review.json'), 'utf8'), 'release/postal-assignment-review.json');
   const [a, b] = await Promise.all([assets.tiles('detail'), assets.tiles('detail')]);
   assert.equal(a, b);

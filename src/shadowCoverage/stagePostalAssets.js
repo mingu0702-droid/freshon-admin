@@ -40,7 +40,7 @@ function checkFiles(pack, entries, length) {
   if (total !== length || required && required.some(name => !names.has(name))) throw Error('POSTAL_ASSET_FORMAT');
 }
 
-async function installFiles(pack, archive, length, destination, key) {
+async function installFiles(pack, archive, length, destination, key, capture) {
   let read;
   let handle;
   try {
@@ -75,6 +75,8 @@ async function installFiles(pack, archive, length, destination, key) {
     for (const entry of header.files) {
       const bytes = await read(offset, entry.bytes);
       if (hash(bytes) !== entry.sha256) throw Error('POSTAL_ASSET_INTEGRITY');
+      if(pack==='core'&&entry.name==='overview/overview-tiles.gz'&&bytes.length<=1536*1024)
+        capture(Buffer.from(bytes)); // never retain the decrypted container
       const output = join(destination, entry.name);
       await mkdir(dirname(output), { recursive: true, mode: 0o700 });
       await writeFile(output, bytes, { flag: 'wx', mode: 0o600 });
@@ -111,6 +113,7 @@ export function createStagePostalAssets({ env = process.env, fetchImpl = fetch, 
   if (!token || key.length !== 32 || key.toString('base64') !== encodedKey) throw Error('POSTAL_ASSET_CONFIG');
   const installed = new Map(), pending = new Map(), retryAfter = new Map();
   const layouts = new WeakMap();
+  let stagedOverview;
   let temporary, remoteRetryAfter = 0, assignmentCore;
   let rangeRetryAfter = 0;
   const request = name => fetchImpl(dataUrl + name + '?ref=' + config.ref, { method: 'GET', redirect: 'error',
@@ -147,8 +150,13 @@ export function createStagePostalAssets({ env = process.env, fetchImpl = fetch, 
       await pipeline(Readable.fromWeb(response.body), check, createWriteStream(archive, { flags: 'wx', mode: 0o600 }));
       if (received !== expected.bytes || digest.digest('hex') !== expected.sha256) throw Error('POSTAL_ASSET_INTEGRITY');
       const downloaded = performance.now();
-      await installFiles(pack, archive, received, destination, key);
+      let overview;
+      await installFiles(pack, archive, received, destination, key, bytes=>{overview=bytes;});
       await unlink(archive);
+      if(overview){
+        stagedOverview={bytes:overview,path:join(destination,'overview','overview-tiles.gz')};
+        setTimeout(()=>{stagedOverview=undefined;},30000).unref();
+      }
       log({ component: 'opsmap-postal-assets', pack, bytes: received, downloadMs: Math.round(downloaded - started),
         installMs: Math.round(performance.now() - downloaded), maxRssKiB: process.resourceUsage().maxRSS });
       return destination;
@@ -285,6 +293,12 @@ export function createStagePostalAssets({ env = process.env, fetchImpl = fetch, 
 
   return {
     config,
+    takeOverview(path) {
+      if(!stagedOverview||stagedOverview.path!==path)return null;
+      const bytes=stagedOverview.bytes;
+      stagedOverview=undefined;
+      return bytes;
+    },
     async verifyReference() {
       try {
         const response = await request('manifest.safe.json');
