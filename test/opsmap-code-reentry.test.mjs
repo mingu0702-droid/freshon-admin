@@ -20,12 +20,13 @@ function setup(text='S12345',kind='store',updateQuery=true,storage=new Map()){
   const document={activeElement:null,hasFocus:()=>true};
   const ctx={document,state:{mode:'BASE_60D'},searchFlight:null,searchSequence:0,searchInputAt:0,
     window:Object.assign(node(),{sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}}),
-    performance,Event,requestAnimationFrame:f=>f(),recentSearches:null,
+    temporarySearchLabel:row=>row.address,performance,Event,requestAnimationFrame:f=>f(),recentSearches:null,
     setTimeout(fn,ms){timers.set(ms,fn);return ms;},clearTimeout(ms){timers.delete(ms);},
     $:selector=>nodes[selector]};
   vm.runInNewContext(code,ctx);
   ctx.bindCodeReentry(input,box,{querySelector:ctx.$},hint);
-  ctx.startSearchTrace(null,text,{updateQuery}).finish(kind,kind==='store'?{customerCode:'S12345',customerName:'selected'}:null);
+  ctx.startSearchTrace(null,text,{updateQuery}).finish(kind,kind==='store'?{customerCode:'S12345',customerName:'selected'}:
+    kind==='temporary'?{address:'road 12',searchTemporary:true}:null);
   return {input,box,ctx,document,hint,toggle,undo,count,storage,classes,timers,
     expire:(ms=500)=>timers.get(ms)?.()};
 }
@@ -72,4 +73,16 @@ test('tab settings persist without the query, undo never overwrites typing',()=>
   g.box.fire('pointerenter');g.expire();assert.equal(g.input.value,'S12345');assert.equal(g.count.textContent,'삭제 1회');
   assert.equal(g.toggle['aria-pressed'],'false');assert.equal(g.undo.disabled,true);
   assert.deepEqual(JSON.parse([...f.storage.values()][0]),{enabled:false,count:1});
+});
+
+test('temporary pin allows reentry and undo without resetting the map or touching history restores',()=>{
+  const f=setup('road 12 (shop)','temporary');
+  f.box.fire('pointerenter');f.expire();
+  assert.equal(f.input.value,'');assert.equal(f.document.activeElement,f.input);
+  assert.equal(f.count.textContent,'삭제 1회');assert.equal(f.undo.disabled,false);
+  f.undo.onclick();f.box.fire('pointermove');f.expire();
+  assert.equal(f.input.value,'road 12');assert.equal(f.count.textContent,'삭제 1회');
+  const recent=setup('draft','temporary',false);
+  recent.box.fire('pointerenter');recent.expire();
+  assert.equal(recent.input.value,'draft');assert.equal(recent.count.textContent,'삭제 0회');
 });

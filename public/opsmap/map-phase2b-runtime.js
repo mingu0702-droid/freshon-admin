@@ -4108,7 +4108,8 @@
         }
       }
       if(updateQuery&&id===searchSequence&&
-          ((result==='store'&&point?.customerCode)||(result==='matches'&&/^[A-Z]\d{3,}$/i.test(text)))){
+          ((result==='store'&&point?.customerCode)||(result==='temporary'&&point?.searchTemporary)||
+           (result==='matches'&&/^[A-Z]\d{3,}$/i.test(text)))){
         completedCodeQuery={id,value:$('#query').value};
       }
       requestAnimationFrame(()=>{mark('frame');publish();});
