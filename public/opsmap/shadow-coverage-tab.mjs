@@ -18,6 +18,19 @@ if (tabs && workspace && period && daily) {
   let panelCode;
   let probeTimer, probeRequest, probeUntil = 0;
   let returnTabs = [], registryVersion;
+  let dockedStore;
+  function releaseStore(clear = true) {
+    if (!dockedStore) return;
+    const { section, placeholder, roster, observer, focus, code } = dockedStore;
+    dockedStore = null;
+    observer.disconnect();
+    placeholder.replaceWith(section);
+    section.classList.remove('postal-active-detail');
+    roster.inert = false;
+    if (clear) window.MapUiLocalBridge?.clearDispatchReferenceSelection?.(code);
+    else if (active && focus?.isConnected) focus.focus({preventScroll:true});
+  }
+  window.addEventListener('postal-dismiss-store', () => releaseStore());
 
   function cancelOpening() {
     if (!opening) return;
@@ -30,6 +43,7 @@ if (tabs && workspace && period && daily) {
     cancelOpening();
     if (!active) return;
     active = false;
+    releaseStore();
     panel.close();
     for (const { original, proxy, hidden } of returnTabs) {
       proxy.remove();
@@ -53,13 +67,53 @@ if (tabs && workspace && period && daily) {
     });
   }
 
-  function openPostalStore(row) {
+  function openPostalStore(row, {postalRoster = false} = {}) {
     const bridge = window.MapUiLocalBridge;
+    if (postalRoster && active && window.MapStaffEntry?.session() && bridge?.state.mode === 'BASE_60D') {
+      const section = document.getElementById('detailSection');
+      const roster = document.getElementById('postalOperatingRoster');
+      if (!section || !roster || roster.hidden) return false;
+      if (dockedStore?.code === row.code) return true;
+      releaseStore();
+      const focus = document.activeElement;
+      // Reuse the authenticated live card, including its photo/history handlers.
+      // Move just this node and put it back before the normal workspace reopens.
+      if (!bridge.selectDispatchReferenceStore?.(row.code,row)) return false;
+      const placeholder = document.createComment('postal-store-card');
+      section.before(placeholder);
+      section.classList.add('postal-active-detail');
+      roster.after(section);
+      roster.inert = true;
+      const observer = new MutationObserver(() => {
+        if (!section.classList.contains('open')) releaseStore(false);
+      });
+      dockedStore = {section, placeholder, roster, observer, focus, code:row.code};
+      observer.observe(section, {attributes:true, attributeFilter:['class']});
+      section.scrollTop = 0;
+      section.querySelector('#detailClose')?.focus({preventScroll:true});
+      return true;
+    }
     if (!window.MapStaffEntry?.session() || !bridge?.navigationStores('BASE_60D').some(store => store.customerCode === row.code)) return false;
     close(false);
     if (bridge.state.mode !== 'BASE_60D') period.click();
     requestAnimationFrame(() => {
-      if (!active && window.MapStaffEntry?.session()) bridge.selectNavigationStore(row.code);
+      if (active || !window.MapStaffEntry?.session()) return;
+      bridge.selectNavigationStore(row.code);
+      // A daily-route workspace must switch to the base map for a 90-day
+      // store. Only an explicit close of that same card should return here.
+      if (!postalRoster || bridge.state.selected?.customerCode !== row.code) return;
+      const events = new AbortController();
+      const end = () => events.abort();
+      const options = {signal:events.signal, capture:true};
+      window.addEventListener('map-store-selected', end, options);
+      window.addEventListener('pagehide', end, options);
+      tabs.addEventListener('click', end, options);
+      document.getElementById('detailSection')?.addEventListener('click', event => {
+        if (!event.target.closest('#detailClose')) return;
+        end();
+        if (bridge.state.selected?.customerCode === row.code)
+          queueMicrotask(() => { if (!bridge.state.selected && tab.isConnected) tab.click(); });
+      },options);
     });
     return true;
   }
@@ -97,10 +151,10 @@ if (tabs && workspace && period && daily) {
         const style = document.createElement('link');
         style.rel = 'stylesheet';
         style.dataset.postalCoverage = '1';
-        style.href = new URL('./postal-coverage.css?v=20261213-area2',import.meta.url);
+        style.href = new URL('./postal-coverage.css?v=20261214-roster1',import.meta.url);
         document.head.append(style);
       }
-      return import('./postal-coverage-panel.mjs?v=20261214-pane2');
+      return import('./postal-coverage-panel.mjs?v=20261214-roster1');
     })().catch(error => {
       if (panelCode === preparation) panelCode = null;
       throw error;
@@ -226,6 +280,7 @@ if (tabs && workspace && period && daily) {
     const version = detail?.version;
     if (version && version === registryVersion) return;
     registryVersion = version;
+    releaseStore();
     panel?.invalidate();
   });
   window.addEventListener('pageshow', event => { if (event.persisted) syncAvailability(); });

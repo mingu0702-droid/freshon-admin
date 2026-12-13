@@ -223,13 +223,17 @@ try {
   await page.locator('#postalLegendDispatch').getByText('배송 밀도 높음 · 상위 약 30%').waitFor();
   assert.equal(await page.locator('#postalLegendOperations').isVisible(),false);
   for (const value of ['30','60','90']) {
+    const seen=dispatchReads.filter(([days,area])=>days===Number(value)&&area===postalCode).length;
     await page.locator('#coverageDays').selectOption(value);
     await page.locator('#postalOperationsSummary').getByText(new RegExp('^'+value+'일 · .*2026-11-25$')).waitFor();
     await page.locator('#postalOperationsDetail').getByText('500m 내 운영 매장',{exact:true}).waitFor();
     await page.locator('#postalOperationsDetail').getByText(/이 우편번호 1곳 · 다른 우편번호 2곳/).waitFor();
     await page.locator('#postalOperatingRoster').getByText('4회',{exact:true}).waitFor();
-    if(value!=='90')await page.locator('#postalOperatingRoster').getByText('2회',{exact:true}).waitFor();
-    assert.deepEqual(dispatchReads.findLast(([,area])=>area),[Number(value),postalCode,'d'.repeat(64)]);
+    if(value!=='90')await page.locator('#postalOperatingRoster').getByText(value+'일 배차 2회',{exact:true}).waitFor();
+    const reads=dispatchReads.filter(([days,area])=>days===Number(value)&&area===postalCode);
+    assert.deepEqual(reads.at(-1),[Number(value),postalCode,'d'.repeat(64)]);
+    assert.equal(reads.length,seen||1);
+    if(value==='90')assert.doesNotMatch(await page.locator('#postalOperatingRoster').innerText(),/(30|60)일 배차/);
   }
   await page.evaluate(() => {
     window.coverageFixture.close();
@@ -243,19 +247,22 @@ try {
   const store=roster.getByRole('button',{name:'검증 매장'});
   await store.waitFor();
   assert.equal(await roster.evaluate(node=>node.open),true);
-  for(const field of ['오산','반경 내','S123','106호','월 수','2026-11-25','12m','4회'])await roster.getByText(field,{exact:true}).waitFor();
+  for(const field of ['오산','S123','106호','월 수','2026-11-25','12m','4회'])assert.ok((await store.innerText()).includes(field),field);
   assert.equal(await page.locator('.postal-operating-pin').count(),1);
   const routePin=page.locator('.postal-operating-pin[data-vehicle="106"]');
   assert.equal(await routePin.locator('.pin').textContent(),'106');
   assert.equal(await routePin.getAttribute('aria-pressed'),'false');
   const beforeStoreSelect=viewportReads.length;
   await store.click();
-  await page.locator('.postal-store-callout').getByRole('heading',{name:'검증 매장'}).waitFor();
-  assert.equal(await page.locator('.coverage-map-area > .postal-store-detail-inset').count(),1);
+  await roster.locator('.postal-store-more').waitFor();
+  assert.equal(await page.locator('#coverageSidebar #postalOperatingRoster').count(),0);
   assert.equal(await page.locator('.postal-operating-pin').getAttribute('aria-pressed'),'true');
   assert.equal(await store.getAttribute('aria-pressed'),'true');
   assert.equal(viewportReads.length,beforeStoreSelect);
-  await page.locator('.postal-store-callout').getByRole('button',{name:'매장 선택 해제'}).click();
+  await page.locator('#postalRosterClose').click();
+  assert.equal(await roster.isVisible(),false);
+  await page.locator('.postal-dispatch-caption').click();
+  assert.equal(await roster.isVisible(),true);
   assert.equal(await page.locator('.postal-operating-pin').getAttribute('aria-pressed'),'false');
   await page.locator('#postalLayer').selectOption('archive');
   await page.locator('#postalPeriod').getByText(/2026-11-07/).waitFor();

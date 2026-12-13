@@ -210,6 +210,169 @@ export function postalAreaCameraLevel({box,level}, areaBox, mapClick) {
   return Math.min(level,Math.max(minimum,mapClick?level-4:minimum,fit));
 }
 
+// One ground anchor per exact WGS84 point. Labels may move in screen pixels,
+// never the source locations used for distances, selection or map bounds.
+function operatingPins(base, host, maps) {
+  const layer=document.createElement('div');
+  layer.className='postal-pin-layer';
+  layer.style.cssText='position:absolute;left:0;top:0;z-index:2;pointer-events:none';
+  const groups=new Map(), byCode=new Map();
+  let selected, choose, searchPoint, lastLevel;
+  function refresh(entry) {
+    const {pin,rows}=entry;
+    const current=byCode.get(selected)===entry;
+    const row=(current&&rows.find(item=>item.code===selected))||rows[0];
+    const routes=[...new Set(rows.map(item=>item.baseVehicle).filter(Boolean))];
+    const vehicle=row.baseVehicle||(!current&&routes[0]);
+    const summary=routes.map(n=>globalThis.Phase2bUi?.normalizeVehicleLabel(n)||n).join(', ');
+    pin.title=[rows.map(item=>item.name||item.code).join(' · '),summary].filter(Boolean).join(' · ');
+    pin.setAttribute('aria-label',pin.title);
+    pin.setAttribute('aria-pressed',String(current));
+    pin.dataset.code=row.code;
+    pin.dataset.count=String(rows.length);
+    entry.anchor.style.zIndex=current?'2':'1';
+    if(entry.vehicle===vehicle&&entry.count===rows.length)return;
+    entry.vehicle=vehicle;
+    entry.count=rows.length;
+    pin.className='postal-operating-pin';
+    pin.replaceChildren();
+    delete pin.dataset.vehicle;
+    if(vehicle) {
+      pin.classList.add('marker','approvedMarker');
+      pin.dataset.vehicle=vehicle;
+      const shape=document.createElement('div'),label=document.createElement('span');
+      shape.className='pin';
+      shape.style.setProperty('--pin',globalThis.Phase2bUi?.vehicleColor(vehicle)||'#1c5ed5');
+      const special=/신규$|보류$/.test(vehicle);
+      if(special)label.className='pinStatus';
+      label.textContent=special?vehicle.slice(0,-2)+'\n'+vehicle.slice(-2):vehicle;
+      shape.append(label);pin.append(shape);
+    }else pin.textContent='▦';
+    if(rows.length>1) {
+      const count=document.createElement('span');
+      count.className='postal-pin-count';
+      count.textContent=String(rows.length);
+      pin.append(count);
+    }
+  }
+  function make(row) {
+    const anchor=document.createElement('div'), stem=document.createElement('span');
+    const label=document.createElement('div'), pin=document.createElement('button');
+    anchor.style.cssText='position:absolute;left:0;top:0';
+    stem.style.cssText='position:absolute;height:2px;left:0;top:-1px;background:#233f69;box-shadow:0 0 0 1px white;transform-origin:0 50%';
+    label.style.cssText='position:absolute;transform:translate(-50%,-100%);pointer-events:auto;white-space:nowrap';
+    pin.type='button';
+    pin.style.position='relative';
+    const entry={anchor,stem,label,pin,location:new maps.LatLng(row.lat,row.lng)};
+    const consume=event=>{event.stopPropagation();maps.event.preventMap?.();};
+    for(const name of ['mousedown','touchstart','dblclick'])pin.addEventListener(name,consume);
+    pin.onclick=event=>{
+      consume(event);
+      if(byCode.get(entry.rows[0].code)!==entry)return;
+      choose?.(entry.rows[0],entry.rows.length>1?entry.rows:undefined);
+    };
+    label.append(pin);anchor.append(stem,label);layer.append(anchor);
+    return entry;
+  }
+  function draw() {
+    if(!groups.size)return;
+    const projection=base.getProjection();
+    const level=base.getLevel(), layout=lastLevel!==level;
+    const occupied=layout?new Map():null;
+    const search=layout&&searchPoint&&projection.pointFromCoords(searchPoint);
+    for(const entry of groups.values()){
+      const {x,y}=projection.pointFromCoords(entry.location);
+      entry.anchor.style.transform='translate('+x+'px,'+y+'px)';
+      if(!layout)continue;
+      // Quantized buckets avoid comparing every pair when zoomed out.
+      let dx=0,dy=search&&Math.abs(search.x-x)<36&&Math.abs(search.y-y)<14?Math.min(-16,search.y-y-16):0,slot=0;
+      function overlap(){
+        if(search&&Math.abs(search.x-x-dx)<36&&search.y>y+dy-68&&search.y<y+dy+14)return true;
+        const col=Math.floor((x+dx)/54),row=Math.floor((y+dy)/54);
+        for(let i=col-1;i<=col+1;i++)for(let j=row-1;j<=row+1;j++){
+          const p=occupied.get(i+','+j);
+          if(p&&Math.abs(p.x-x-dx)<54&&Math.abs(p.y-y-dy)<54)return true;
+        }
+        return false;
+      }
+      while(slot<120&&overlap()){
+        slot++;
+        const radius=Math.ceil((Math.sqrt(slot+1)-1)/2);
+        const side=2*radius, i=slot-(side-1)**2;
+        const edge=Math.floor(i/side), j=i%side;
+        dx=[radius,radius-j,-radius,j-radius][edge]*58;
+        dy=[j-radius,radius,radius-j,-radius][edge]*56;
+      }
+      const key=Math.floor((x+dx)/54)+','+Math.floor((y+dy)/54);
+      occupied.set(key,{x:x+dx,y:y+dy});
+      entry.dx=dx;entry.dy=dy;
+      entry.label.style.left=dx+'px';entry.label.style.top=dy+'px';
+      entry.stem.hidden=!dx&&!dy;
+      entry.stem.style.width=Math.hypot(dx,dy)+'px';
+      entry.stem.style.transform='rotate('+Math.atan2(dy,dx)+'rad)';
+    }
+    lastLevel=level;
+  }
+  function fit(entries,{right=0,bottom=0,onlyIfClipped=false}={},single=false) {
+    if(!entries.length)return;
+    const projection=base.getProjection();
+    const width=Math.max(110,host.clientWidth-right), height=Math.max(150,host.clientHeight-Math.max(100,bottom));
+    const points=entries.map(entry=>projection.containerPointFromCoords(entry.location));
+    const xs=points.map(p=>p.x),ys=points.map(p=>p.y);
+    const left=Math.min(...xs),top=Math.min(...ys),end=Math.max(...xs),low=Math.max(...ys);
+    const clipped=points.some(({x,y},i)=>{
+      const {dx,dy}=entries[i];
+      return x<16||x>width-16||y<16||y>height-14||
+        x+dx<36||x+dx>width-36||y+dy<80||y+dy>height-14;
+    });
+    if((single||onlyIfClipped)&&!clipped)return;
+    const level=base.getLevel();
+    const size=Math.max((end-left)/(width-92),(low-top)/(height-122));
+    const next=single?level:Math.min(14,Math.max(onlyIfClipped?level:Math.min(level,3),size?level+Math.ceil(Math.log2(size)):3));
+    if(!clipped&&next>=level)return;
+    const ratio=2**(next-level);
+    const center=projection.coordsFromContainerPoint(new maps.Point(
+      (left+end)/2+(host.clientWidth-width)*ratio/2,
+      (top+low)/2+((host.clientHeight-height)/2-41)*ratio));
+    if(next!==level)base.setLevel(next,{animate:false});
+    base.setCenter(center);
+  }
+  return {
+    layer,draw,
+    point(location){searchPoint=location&&new maps.LatLng(...location);lastLevel=undefined;draw();},
+    update(rows,onSelect){
+      choose=onSelect;
+      const next=new Map();
+      byCode.clear();
+      for(const row of rows){
+        if(!Number.isFinite(row.lat)||!Number.isFinite(row.lng)||!row.code||byCode.has(row.code))continue;
+        const key=row.lat+','+row.lng;
+        if(!next.has(key)){
+          const entry=groups.get(key)||make(row);
+          entry.rows=[];
+          next.set(key,entry);
+        }
+        const entry=next.get(key);
+        entry.rows.push(row);
+        byCode.set(row.code,entry);
+      }
+      for(const [key,entry] of groups)if(!next.has(key))entry.anchor.remove();
+      groups.clear();
+      if(!byCode.has(selected))selected=null;
+      for(const [key,entry] of next){groups.set(key,entry);refresh(entry);}
+      lastLevel=undefined;
+      draw();
+    },
+    fit(options){fit([...groups.values()],options);},
+    select(code,options={}){
+      const previous=byCode.get(selected),entry=byCode.get(code);
+      selected=entry?code:null;
+      if(previous&&previous!==entry)refresh(previous);
+      if(entry){refresh(entry);if(options.focus)fit([entry],options,true);}
+    }
+  };
+}
+
 export function createPostalMap(host, maps, { idle, select }) {
   const base = new maps.Map(host, { center: new maps.LatLng(36.12, 127.92), level: 13 });
   function newSurface() {
@@ -233,8 +396,7 @@ export function createPostalMap(host, maps, { idle, select }) {
   selection.append(selectionPath);
   const overlay = new maps.AbstractOverlay();
   let scene, marker, circle, selected, rendered, selectedGeometry, selectedLevel, callout, insetCallout;
-  const stores=new Map();
-  let selectedStore;
+  const pins=operatingPins(base,host,maps);
   let frame, projectedVersion, outlinePixels, selectionAnchor, interimPoints, active = true;
   let totalDraws = 0;
   const projected = new Map();
@@ -500,15 +662,18 @@ export function createPostalMap(host, maps, { idle, select }) {
     const markers = this.getPanels().overlayLayer;
     if (!markers.parentElement || !markers.before) {
       markers.prepend(surface, selection);
+      markers.append(pins.layer);
       return;
     }
     pane = document.createElement('div');
     pane.style.cssText = 'position:absolute;left:0;top:0;z-index:1;pointer-events:none';
     markers.before(pane);
+    markers.after(pins.layer);
     pane.append(surface, selection);
   };
-  overlay.onRemove = () => { surface.remove(); selection.remove(); pane?.remove(); pane=null; };
+  overlay.onRemove = () => { surface.remove(); selection.remove(); pins.layer.remove(); pane?.remove(); pane=null; };
   overlay.draw = () => {
+    pins.draw();
     translate();
     if (rendered && rendered.level !== base.getLevel()) schedule();
   };
@@ -623,6 +788,7 @@ export function createPostalMap(host, maps, { idle, select }) {
     },
     zoom(delta) { base.setLevel(Math.max(1, Math.min(14, base.getLevel() + delta))); idle(); },
     point(location, radius = 0) {
+      pins.point(location);
       marker?.setMap(null);
       circle?.setMap(null);
       marker = null;
@@ -639,56 +805,9 @@ export function createPostalMap(host, maps, { idle, select }) {
         circle.setMap(base);
       }
     },
-    operatingStores(rows, selectStore) {
-      const next=new Set();
-      for(const row of rows) {
-        if(!maps.CustomOverlay||!Number.isFinite(row.lat)||!Number.isFinite(row.lng))continue;
-        next.add(row.code);
-        if(stores.has(row.code))continue;
-        const pin=document.createElement('button');
-        pin.type='button';
-        pin.className='postal-operating-pin';
-        const vehicle=row.baseVehicle;
-        const title=[row.name||row.code,vehicle&&globalThis.Phase2bUi?.normalizeVehicleLabel(vehicle)].filter(Boolean).join(' · ');
-        pin.setAttribute('aria-label',title);
-        pin.setAttribute('aria-pressed','false');
-        pin.title=title;
-        if(vehicle) {
-          pin.classList.add('marker','approvedMarker');
-          pin.dataset.vehicle=vehicle;
-          const shape=document.createElement('div'),label=document.createElement('span');
-          shape.className='pin';
-          shape.style.setProperty('--pin',globalThis.Phase2bUi?.vehicleColor(vehicle)||'#1c5ed5');
-          const special=/신규$|보류$/.test(vehicle);
-          if(special)label.className='pinStatus';
-          label.textContent=special?vehicle.slice(0,-2)+'\n'+vehicle.slice(-2):vehicle;
-          shape.append(label);pin.append(shape);
-        }else pin.textContent='▦';
-        pin.onclick=event=>{event.stopPropagation();maps.event.preventMap?.();selectStore(row);};
-        const overlay=new maps.CustomOverlay({position:new maps.LatLng(row.lat,row.lng),content:pin,
-          zIndex:32,yAnchor:1,clickable:true});
-        overlay.setMap(base);
-        stores.set(row.code,{overlay,pin,point:[row.lng,row.lat]});
-      }
-      for(const [code,entry] of stores)if(!next.has(code)){entry.overlay.setMap(null);stores.delete(code);}
-      if(!stores.has(selectedStore))selectedStore=null;
-    },
-    selectOperatingStore(code,{focus=false}={}) {
-      const previous=stores.get(selectedStore);
-      previous?.pin.setAttribute('aria-pressed','false');
-      previous?.overlay.setZIndex?.(32);
-      const entry=stores.get(code);
-      selectedStore=entry?code:null;
-      if(!entry)return;
-      entry.pin.setAttribute('aria-pressed','true');
-      entry.overlay.setZIndex?.(34);
-      if(focus){
-        const [lng,lat]=entry.point;
-        const box=host.getBoundingClientRect(),pin=entry.pin.getBoundingClientRect();
-        const clipped=pin.width>0&&(pin.left<box.left||pin.right>box.right||pin.top<box.top||pin.bottom>box.bottom);
-        if(clipped||!intersects(viewport().box,[lng,lat,lng,lat]))base.panTo(new maps.LatLng(lat,lng));
-      }
-    },
+    operatingStores: pins.update,
+    fitOperatingStores: pins.fit,
+    selectOperatingStore: pins.select,
     callout(location, content, {inset=false}={}) {
       callout?.setMap(null);
       insetCallout?.remove();
@@ -745,6 +864,7 @@ export function createPostalMap(host, maps, { idle, select }) {
       selected = scene = rendered = null;
       updateSelection();
       this.operatingStores([]);
+      pins.point(null);
       this.callout();
       marker?.setMap(null);
       circle?.setMap(null);

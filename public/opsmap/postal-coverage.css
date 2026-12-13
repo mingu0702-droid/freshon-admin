@@ -77,18 +77,9 @@
 .postal-dispatch-metrics dt, .postal-dispatch-metrics dd { padding: 6px 0; border-bottom: 1px solid #e8eef7; font-size: 12px; }
 .postal-dispatch-metrics dd { text-align: right; color: #1d58cd; }
 .postal-dispatch-card > p { padding: 6px 10px; color: #435876; font-size: 11px; }
-.postal-dispatch-mode :is(#postalArchive,#postalOperatingRoster,#postalDataStatus) {
+.postal-dispatch-mode :is(#postalArchive,#postalDataStatus) {
   padding: 7px 10px; margin-top: 7px; border: 1px solid #d9e5f2; border-radius: 8px; background: #f7faff;
 }
-.postal-operating-roster ul { max-height: min(36dvh, 270px); overflow: auto; overscroll-behavior: contain; list-style: none; padding: 2px 0 0; }
-.postal-operating-roster li { border-top: 1px solid #e0e8f6; padding: 4px 0; }
-.postal-coverage .postal-roster-store { width: 100%; min-height: 29px; text-align: left; font-weight: 700; overflow-wrap: anywhere; white-space: normal; line-height: 1.3; }
-.postal-coverage .postal-roster-store[aria-pressed="true"] { color: #174eaf; border-color: #8dadf4; background: #edf3ff; }
-.postal-coverage .postal-store-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 3px 7px; padding: 4px 5px; font-size: 11px; }
-.postal-store-fields dt { color: #536882; }
-.postal-store-fields dd { margin: 0; font-weight: 650; color: #172d4c; overflow-wrap: anywhere; }
-.postal-coverage .postal-store-more { font-size: 11px; min-height: 24px; }
-.postal-store-callout .postal-store-more { margin: 0 6px 6px; }
 .postal-coverage button.postal-operating-pin:not(.approvedMarker) {
   width: 22px; height: 22px; min-height: 22px; padding: 0; border: 2px solid white; border-radius: 50% 50% 50% 2px;
   background: #1c5ed5; color: #fff; font-size: 12px; line-height: 16px; box-shadow: 0 1px 4px #183d74b3;
@@ -173,20 +164,83 @@
   .postal-dispatch-callout { display: none; }
 }
 
-/* Dispatch density · postcode roster */
-.postal-coverage #postalOperatingRoster{background:#f3f6fa;padding:9px}
-#postalOperatingRoster summary{font-size:14px;line-height:1.5;font-weight:700;color:#243955;cursor:pointer}
-#postalOperatingRoster .postal-roster-origin{font-size:12px;line-height:1.45;margin:4px 0;color:#425979}
-#postalOperatingRoster ul{display:grid;gap:8px;padding:8px 1px 1px;max-height:min(42dvh,460px);scrollbar-gutter:stable}
-#postalOperatingRoster li{background:white;border:1px solid #d5dfec;border-radius:9px;padding:9px;color:#22344d;line-height:1.45}
-#postalOperatingRoster li:has([aria-pressed=true]){border-color:#2262ba;box-shadow:inset 3px 0 #2262ba;background:#f7faff}
-#postalOperatingRoster .postal-roster-store{display:block;min-height:0;padding:0 0 7px;border:0;border-bottom:1px solid #e4eaf3;background:none;color:#132b49;border-radius:0;font-size:15px;line-height:1.4}
-#postalOperatingRoster .postal-roster-store:is(:hover,[aria-pressed=true]){color:#164eaa}
-#postalOperatingRoster .postal-store-fields{cursor:pointer;gap:7px 10px;padding:8px 0 0;font-variant-numeric:tabular-nums}
-#postalOperatingRoster .postal-store-fields dt{font-size:11px;line-height:1.35;color:#526581}
-#postalOperatingRoster .postal-store-fields dd{font-size:13px;line-height:1.5;margin:0}
-#postalOperatingRoster .postal-store-fields div:is(:first-child,:nth-child(3)) dd{color:#125496;font-size:14px;font-weight:750}
-#postalOperatingRoster .postal-store-more{margin-top:10px;width:100%;font-size:13px;min-height:34px}
-.postal-coverage .postal-store-detail-inset{width:min(266px,calc(100% - 20px))}
-.postal-store-detail-inset .postal-store-fields{font-size:12px;padding:9px;gap:8px}
-.postal-store-detail-inset .postal-store-fields dd{font-size:13px}
+/* Postcode roster floats above the map, without resizing the SDK viewport. */
+.postal-coverage .coverage-map-area { --roster-width:clamp(320px,24vw,370px); --roster-space:0px; }
+.postal-coverage.postal-roster-open .coverage-map-area { --roster-space:calc(var(--roster-width) + 10px); }
+.postal-coverage :is(.postal-map-legend,.postal-map-source) { right:calc(10px + var(--roster-space)); }
+.postal-coverage.postal-roster-folded .postal-map-legend { top:56px; }
+.postal-coverage #postalOperatingRoster {
+  position:absolute; z-index:6; top:10px; right:10px; margin:0; padding:0; box-sizing:border-box;
+  color:#142d4b; background:#fff; border:1px solid #cdd9ea; border-radius:12px;
+  box-shadow:0 4px 18px #122d4b24; overflow:hidden; font-variant-numeric:tabular-nums;
+}
+#postalOperatingRoster[open] { width:var(--roster-width); bottom:10px; }
+#postalOperatingRoster[open] summary { display:none; }
+#postalOperatingRoster summary { padding:9px 14px; color:#144ea8; list-style:none; }
+#postalOperatingRoster .postal-roster-body { position:absolute; inset:0; display:flex; flex-direction:column; }
+#postalOperatingRoster .postal-roster-toolbar { display:flex; gap:4px; align-items:center; padding:15px 14px 8px 16px; }
+.postal-roster-toolbar div { flex:1; }
+#postalRosterCounts, #postalRosterOrigin { font-size:12px; color:#566b84; }
+#postalOperatingRoster #postalRosterTitle { font-size:19px; font-weight:750; line-height:1.45; }
+.postal-coverage .postal-roster-toolbar button { color:#455b74; font-size:21px; line-height:1; width:30px; height:30px; padding:0; background:white; }
+.postal-roster-actions { display:flex; justify-content:space-between; align-items:center; margin:0 14px; gap:6px; }
+#postalFitStores { font-size:12px; color:#194b94; background:#f4f8ff; font-weight:700; border-color:#bdcfed; }
+#postalRosterFilter { margin:10px 14px; padding:8px 10px; font-size:13px; min-height:34px; }
+#postalRosterGroup { margin:0 14px 10px; color:#154da5; background:#edf4ff; }
+#postalOperatingRoster ul { list-style:none; flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; background:#f3f6fb; padding:10px; border-top:1px solid #dae3f0; }
+#postalOperatingRoster li { background:white; border:1px solid #d4deec; border-radius:9px; padding:11px 12px 6px; color:#193652; }
+#postalOperatingRoster li+li { margin-top:9px; }
+#postalOperatingRoster li:has([aria-pressed=true]) { border-color:#2562c5; box-shadow:inset 3px 0 #2562c5; background:#f6f9ff; }
+#postalOperatingRoster .postal-roster-store {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 8px;
+  width:100%; padding:0; border:0; background:transparent; color:#132b49; text-align:left;
+  white-space:normal; overflow-wrap:anywhere; font-weight:500; line-height:1.45;
+}
+.postal-roster-identity { display:grid; gap:3px; padding-bottom:3px; }
+.postal-roster-identity strong { font-size:15px; }
+.postal-roster-identity small { font-size:12px; color:#415772; }
+.postal-roster-route { background:#e8f1ff; color:#154fa8; padding:5px 8px; justify-self:end; border-radius:7px; font-size:17px; font-weight:750; }
+.postal-roster-stat { color:#536981; display:flex; gap:5px; font-size:11px; flex-wrap:wrap; align-items:baseline; }
+.postal-roster-stat b { color:#213a59; font-size:12px; font-weight:650; }
+.postal-roster-stat:nth-child(even) { justify-content:end; }
+.postal-roster-foot { display:flex; align-items:center; gap:6px; margin-top:9px; border-top:1px solid #e4eaf2; padding-top:4px; }
+.postal-roster-foot small { flex:1; color:#50647e; }
+#postalOperatingRoster .postal-store-more { color:#1f56af; font-size:12px; font-weight:700; padding:3px 0; background:transparent; border:0; }
+#postalOperatingRoster button:hover { color:#174eaa; text-decoration:underline; }
+.postal-operating-pin .postal-pin-count { position:absolute; right:-9px; top:-5px; border:2px solid white; border-radius:11px; padding:0 4px; line-height:16px; background:#172c4c; color:white; font-weight:700; font-size:11px; }
+.postal-coverage .postal-roster-callout {
+  display:flex; align-items:center; gap:10px; bottom:44px; right:auto; left:calc((100% - var(--roster-space)) / 2);
+  transform:translateX(-50%); width:max-content; max-width:calc(100% - 20px); border:1px solid #cad9ec;
+  border-radius:10px; background:white; padding:6px 6px 6px 12px; box-shadow:0 3px 12px #152b4950;
+}
+.postal-coverage .postal-roster-callout button { color:white; background:#225ace; font-size:13px; font-weight:700; border:none; padding:7px 11px; }
+@media(max-width:980px){
+  .postal-coverage.postal-roster-open .coverage-map-area { --roster-space:0px; }
+  .postal-coverage #postalOperatingRoster[open] { inset:auto 0 0; width:100%; height:min(42dvh,55%); border-radius:12px 12px 0 0; }
+  .postal-roster-open :is(.postal-roster-callout,.postal-map-legend,.postal-map-source) { display:none; }
+  .postal-coverage .postal-roster-callout { bottom:26px; }
+  #postalOperatingRoster .postal-roster-toolbar { padding:6px 10px; }
+  #postalOperatingRoster #postalRosterTitle { font-size:15px; }
+  #postalOperatingRoster .postal-roster-actions { position:absolute; right:85px; top:10px; }
+  #postalRosterOrigin { display:none; }
+  #postalRosterFilter { margin:0 10px 6px; }
+}
+@media(min-width:981px) {
+  body.shadow-coverage-open:has(#shadowCoverage.postal-coverage) > .open-coordinate-credit {
+    position:fixed; left:0; right:auto; bottom:0; width:310px; box-sizing:border-box;
+    z-index:6; font-size:10px; text-align:center; color:#536981; padding:4px 0; background:white;
+  }
+  #shadowCoverage.postal-coverage #coverageSidebar { padding-bottom:30px; }
+}
+body.shadow-coverage-open #shadowCoverage .coverage-map-area > #detailSection.postal-active-detail.open {
+  position:absolute!important; inset:10px 10px 10px auto!important;
+  width:clamp(320px,24vw,370px)!important; max-width:100%!important;
+  height:auto!important; max-height:none!important; margin:0!important;
+  background:white; z-index:450; overflow:auto; display:block!important;
+}
+#shadowCoverage #postalOperatingRoster[inert] { visibility:hidden; }
+@media(max-width:980px) {
+  body.shadow-coverage-open #shadowCoverage .coverage-map-area > #detailSection.postal-active-detail.open {
+    inset:auto 0 0!important; width:100%!important; height:min(60dvh,90%)!important;
+  }
+}
