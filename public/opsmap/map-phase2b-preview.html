@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <script src="api-prefix.js"></script>
   <script defer fetchpriority="high" src="map-staff-entry.js?v=20261207-session-recovery"></script>
-  <link rel="preload" as="script" href="map-phase2b-runtime.js?v=20261215-weekdays2" fetchpriority="high" data-map-staff-preload>
+  <link rel="preload" as="script" href="map-phase2b-runtime.js?v=20261215-area-bw3" fetchpriority="high" data-map-staff-preload>
   <title>운영지도 | Smart Food Networks</title>
   <style>
     :root{--blue:#2463eb;--ink:#172033;--muted:#6b7788;--line:#dde4ec;--panel:#fff;--actual:#14825d;--estimate:#f59e0b;--danger:#dc3545;--shadow:0 7px 22px #0f172a1c;--left:254px}
@@ -101,7 +101,7 @@
               </div>
               <div class="areaBatchTableScroll" tabindex="0" aria-label="일괄조회 결과표">
                 <table class="areaBatchTable">
-                  <thead id="newAreaBatchHead"><tr><th scope="col">순번</th><th scope="col">주소</th><th scope="col">배송판정</th><th scope="col">최근접 운영 매장</th><th scope="col">기준호차</th><th scope="col">직선거리</th><th scope="col">배송요일</th><th scope="col">판정 사유</th></tr></thead>
+                  <thead id="newAreaBatchHead"><tr><th scope="col">순번</th><th scope="col">주소</th><th scope="col">배송판정</th><th scope="col">최근접 운영 매장</th><th scope="col">기준호차</th><th scope="col">직선거리</th><th scope="col">승인 BW</th><th scope="col">판정 사유</th></tr></thead>
                   <tbody id="newAreaBatchResults"></tbody>
                 </table>
               </div>
@@ -172,7 +172,7 @@
   <link rel="stylesheet" href="recent-searches.css?v=1">
   <script type="application/x-map-staff" data-src="recent-searches.js?v=3"></script>
   <script type="application/x-map-staff" data-src="administrative-region-search.js?v=2"></script>
-  <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=20261215-weekdays2"></script>
+  <script type="application/x-map-staff" data-src="map-phase2b-runtime.js?v=20261215-area-bw3"></script>
   <script type="application/x-map-staff">
   {
     const buttons = document.querySelectorAll('[data-map-boundary-toggle]');

@@ -6798,7 +6798,7 @@
   let newAreaSelectedPoints = new Map();
   const newAreaWorkflows = new Map();
   const areaBatchHeadings={
-    area:['순번','주소','배송판정','최근접 운영 매장','기준호차','직선거리','배송요일','판정 사유'],
+    area:['순번','주소','배송판정','최근접 운영 매장','기준호차','직선거리','승인 BW','판정 사유'],
     logistics:['주소','물류센터','배송예정','배송가능횟수','배송주기','비고']
   };
   const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
@@ -7263,6 +7263,7 @@
   }
 
   function areaBatchCells(row,located) {
+    const fixedDays=`<div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 배송요일 ${esc(MapPeriodUi.areaFixedWeekdayLabel(row))}</div>`;
     const label=row.decision==='O'?'배송 가능 (O)':row.decision==='X'?'배송 불가 (X)':'검토 필요';
     const kind=row.decision==='O'?'ok':row.decision==='X'?'no':'review';
     const vehicle=row.nearestBaseVehicle?vehicleLabel(row.nearestBaseVehicle):row.nearestDispatchLabel||'미확인';
@@ -7270,10 +7271,11 @@
     const distance=Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters.toLocaleString('ko-KR')+'m':'—';
     return {
       values:`<td><span class="judgeBadge ${kind}">${label}</span></td><td data-area-nearest>${areaBatchStoreName(row.nearestStore,located&&row.nearestStoreCode)}</td>
-        <td data-area-nearest-vehicles>${esc(vehicle)}</td><td>${distance}</td><td data-area-nearest-weekdays>${esc(weekdays)}</td>`,
-      notes:`<div>${esc(row.reason||row.evidence||'—')}</div>
+        <td data-area-nearest-vehicles>${esc(vehicle)}</td><td>${distance}</td><td data-area-bw>${esc(MapPeriodUi.areaExportRows([row],'')[0][3])}</td>`,
+      notes:`${row.decision==='O'?fixedDays:''}<div>${esc(row.reason||row.evidence||'—')}</div>
         <details><summary>조회 근거</summary>
-          <div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 배송요일 ${esc(MapPeriodUi.areaFixedWeekdayLabel(row))}</div>
+          <div>최근접 매장 요일 <span data-area-nearest-weekdays>${esc(weekdays)}</span></div>
+          ${row.decision==='O'?'':fixedDays}
           <div data-area-dispatch-reference>${esc(MapPeriodUi.areaDispatchReference(row))}</div>
           ${[row.weekdayEvidence,row.boundaryEvidence].filter(Boolean).map(text=>'<div>'+esc(text)+'</div>').join('')}
           <div data-area-activity style="white-space:pre-line">${esc(row.activityEvidence||'')}</div>

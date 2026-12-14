@@ -14,7 +14,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,areaActivity,confirmDecisionStoreLocations,setNearbyRead:fn=>fetchJson=fn,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
+  window.test={state,areaBatchCells,areaActivity,confirmDecisionStoreLocations,setNearbyRead:fn=>fetchJson=fn,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
     logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
@@ -994,9 +994,17 @@ test('area-only center-scoped weekday evidence and exact boundary decisions',()=
     const cells=MapPeriodUi.areaExportRows([result],'2026-12-15')[0];
     assert.equal(MapPeriodUi.areaTsv([result],'2026-12-15','decision'),cells.slice(2,6).join('\t'));
     assert.equal(cells[5],'호남권');
+    assert.ok(f.areaBatchCells(result,true).values.includes('<td data-area-bw>'+cells[3]+'</td>'));
     return cells;
   }
   const mwf=[0,2,4],tts=[1,3,5];
+  const five=[0,1,2,3,4];
+  assert.equal(judge([[120,five],[499.9,[5],'osan','128']])[3],'');
+  assert.equal(judge([[120,five],[500.1,[5],'osan','128']])[3],'월~금');
+  assert.equal(judge([[120,five],[200,[5],'osan','용123']])[3],'월~금');
+  assert.equal(judge([[120,five],[200,[5],'honam','501']])[3],'배송요일 확인');
+  assert.equal(judge([[120,[0,1,4,5]]])[3],'월화금토');
+  assert.equal(judge([[120,[]]])[3],'배송요일 확인');
   const union=judge([[180,mwf],[320,tts,'osan','126'],[410,mwf,'osan','128'],[501,tts]]);
   assert.deepEqual(union.slice(2,4),['O','']);assert.equal(union[16],3);
   assert.match(union[14],/125호 월수금.*126호 화목토.*128호 월수금/);
