@@ -138,25 +138,13 @@ export async function buildOpsmapResultsXlsx({
   const summaryDate = [logisticsDate, application].filter(Boolean).join('   ');
   const detailDate = workflow === 'logistics' ? summaryDate :
     [decisionBasisLabel || '배차 조회기간 미확인', application].filter(Boolean).join('   ');
-  if(workflow==='area'){
-    const paste=(sheet,kind,widths)=>{
-      const values=globalThis.MapPeriodUi.areaPasteRows(detailRows,applied,kind);
-      widths.forEach((width,i)=>sheet.column(i+1).width(width));
-      if(!values.length)return;
-      sheet.range(1,1,values.length,widths.length).value(values.map(row=>row.map(v=>v===''?undefined:v))).style('fill','FFFFFFFF');
-      if(kind==='matching'){
-        sheet.range(1,1,values.length,1).style('wrapText',true);
-        sheet.range(1,2,values.length,2).style('numberFormat','0.000');
-      }else sheet.range(1,3,values.length,3).style('numberFormat','@');
-    };
-    paste(workbook.sheet(0).name('판정 결과'),'decision',[14,28,12,12]);
-    paste(workbook.addSheet('매칭정보'),'matching',[42,14]);
-  }else writeSheet(workbook.sheet(0).name('결과'), {
+  if(workflow==='logistics') writeSheet(workbook.sheet(0).name('결과'), {
     title: type.title, date: summaryDate, workflow, headings: type.headings,
     rows: detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,
     statusColumn: type.summaryStatus
   });
-  writeSheet(workbook.addSheet('상세 근거'), {
+  const detailSheet=workflow==='area'?workbook.sheet(0).name('상세 근거'):workbook.addSheet('상세 근거');
+  writeSheet(detailSheet, {
     title: type.title + ' 상세 근거', date: detailDate, workflow, headings: detailHeadings,
     rows: detailRows, widths: type.detailWidths, centers: type.detailCenterColumns,
     statusColumn: type.detailStatus, detail: true

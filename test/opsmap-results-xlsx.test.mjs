@@ -20,7 +20,7 @@ async function openResults(options) {
   const data = await output.blob.arrayBuffer();
   const workbook = await XlsxPopulate.fromDataAsync(data);
   const archive = XLSX.read(data, { type: 'array', bookFiles: true });
-  assert.deepEqual(archive.SheetNames, options.workflow==='area'?['판정 결과','매칭정보','상세 근거']:['결과','상세 근거']);
+  assert.deepEqual(archive.SheetNames, options.workflow==='area'?['상세 근거']:['결과','상세 근거']);
   assert.doesNotMatch(String(archive.files['xl/styles.xml'].content), /<fill\s*\/>|<fill>\s*<\/fill>/,
     'native readers require a pattern or gradient for each fill');
   return { ...output, archive, summary: workbook.sheet(0), detail: workbook.sheet('상세 근거') };
@@ -94,13 +94,10 @@ test('area XLSX projects existing decisions and nearest base vehicle without dro
   });
   assert.equal(filename, '신규권역판정.xlsx');
   assert.equal(detail.cell('A2').value(), '기준호차 원장 기준일 2026.12.11 | 배차 조회기간 2026.09.13 ~ 2026.12.11   적용일 2026-12-12');
-  assert.deepEqual(cells(summary,'A1:D3'),[['O','화목','12-12',''],['X','판정 근거 확인','12-12',''],['검토필요','판정 근거 확인','12-12','']]);
-  assert.equal(archive.Sheets['매칭정보'].B1.t,'n');
-  assert.equal(archive.Sheets['매칭정보'].B1.v,0.190);
   assert.deepEqual(detail.range('A4:R7').value(), [areaHeaders, ...details]);
-  assert.match(String(archive.files['[Content_Types].xml'].content),/sheet3\.xml/);
+  assert.match(String(archive.files['[Content_Types].xml'].content),/sheet1\.xml/);
   assert.equal(detail.cell('I5').style('numberFormat'), '0.000');
-  checkTable(archive, 3, 'R', 7);
+  checkTable(archive, 1, 'R', 7);
 });
 
 test('an unavailable lookup date stays visibly unknown and malformed columns cannot be silently lost', async () => {
@@ -108,7 +105,7 @@ test('an unavailable lookup date stays visibly unknown and malformed columns can
     workflow: 'area', lookupDate: '2026-02-30', applyDate: 'not a date',
     detailHeadings: areaHeaders, detailRows: []
   });
-  assert.equal(result.summary.cell('A2').value(), undefined);
+  assert.equal(result.summary, result.detail);
   assert.equal(result.detail.cell('A2').value(), '배차 조회기간 미확인');
   await assert.rejects(buildOpsmapResultsXlsx({
     workflow: 'area', detailHeadings: areaHeaders, detailRows: [['주소']]
@@ -125,16 +122,18 @@ test('approval copy and download preserve blank rows, quotes, line breaks, km ze
     {...item,decision:'X',reason:'배송동선 맞지 않음'},
     {...item,decision:'검토',reason:'500m 초과 · 500m 안에 있을 수 있는 운영 매장 좌표 미확인 1곳',nearestDistanceMeters:793}];
   const date='2026-01-02',detailRows=ui.areaExportRows(rows,date);
-  const {summary,detail,archive}=await openResults({workflow:'area',detailHeadings:areaHeaders,detailRows,applyDate:date});
-  assert.deepEqual(cells(summary,'A1:D8'),[['O','','1-2',''],['','','',''],['O','','1-2',''],['O','화목토','1-2','영남권'],
+  const {detail,archive}=await openResults({workflow:'area',detailHeadings:areaHeaders,detailRows,applyDate:date});
+  const decisions=ui.areaPasteRows(detailRows,date,'decision');
+  assert.deepEqual(decisions,[['O','','1-2',''],['','','',''],['O','','1-2',''],['O','화목토','1-2','영남권'],
     ['X','제주도','1-2','제주도'],['X','아파트','1-2','호남권'],['X','배송동선 맞지않음','1-2',''],['검토필요','주변 매장 좌표 확인','1-2','']]);
+  assert.deepEqual(cells(detail,'A5:R12'),detailRows);
   assert.equal(detail.cell('B5').value(),item.originalCustomer);
-  assert.equal(archive.Sheets['매칭정보'].B1.v,0);
-  assert.equal(archive.Sheets['매칭정보'].A3.v,item.nearestStore);
+  assert.equal(archive.Sheets['상세 근거'].I5.v,0);
+  assert.equal(archive.Sheets['상세 근거'].H7.v,item.nearestStore);
   for(const [kind,n] of [['matching',2],['decision',4]]){
     const tsv=ui.areaTsv(rows,date,kind);
     assert.ok(tsv.includes('\r\n'+'\t'.repeat(n-1)+'\r\n'));
     if(n===2)assert.ok(tsv.startsWith('"A ""본점""\n1층"\t0'));
-    else assert.equal(tsv,cells(summary,'A1:D8').map(r=>r.join('\t')).join('\r\n'));
+    else assert.equal(tsv,decisions.map(r=>r.join('\t')).join('\r\n'));
   }
 });
