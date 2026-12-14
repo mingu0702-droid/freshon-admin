@@ -16,15 +16,18 @@ export async function verifiedPostcodes(rows,locality,read=loadDistrict){
     const registered=row.customerCode&&/^[a-f0-9]{64}$/.test(row.currentAddressHash||'')&&
       linked?.addressHash===row.currentAddressHash&&/^\d{25}$/.test(linked.buildingManagementNo||'')&&
       typeof linked.postalCode==='string'&&/^\d{5}$/.test(linked.postalCode)?linked.postalCode:'';
+    const input=row.postalInputRaw||row.inputPostalCode;
     const apply=code=>{
       const matches=new Set([ref?.postal,registered,code].filter(Boolean));
       if(matches.size!==1)return;
       const [confirmed]=matches;
-      if(typeof confirmed==='string'&&/^\d{5}$/.test(confirmed)&&(!row.postalInputRaw||row.postalInputRaw===confirmed||(/^0/.test(confirmed)&&row.postalInputRaw===confirmed.slice(1))))values[i]=confirmed;
+      if(typeof confirmed==='string'&&/^\d{5}$/.test(confirmed)&&(!input||input===confirmed||(/^0/.test(confirmed)&&input===confirmed.slice(1))))values[i]=confirmed;
     };
-    if(!ref?.district||ref.postal||registered){apply('');continue;}
+    if(!ref?.district){apply('');continue;}
     if(!groups.has(ref.district))groups.set(ref.district,[]);
-    groups.get(ref.district).push(data=>apply(data?.[ref.key]));
+    groups.get(ref.district).push(data=>{
+      if(Object.hasOwn(data,ref.key))apply(data[ref.key]);
+    });
   }
   for(const [district,apply] of groups){
     let data;

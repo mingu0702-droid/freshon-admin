@@ -19,6 +19,15 @@ test('official postal evidence only, detail text roundtrip and preserved paste o
   const postcodes=await verifiedPostcodes(rows,loc,d=>{loads++;return read('area-postal-202611/'+d).postcodes});
   assert.deepEqual(postcodes,['06236','','','06236','','06236']);assert.equal(loads,1);
   assert.deepEqual(await verifiedPostcodes(rows,loc,()=>{throw Error('offline')}),rows.map(()=>''));
+  const hash='a'.repeat(64);
+  const linked={...rows[0],customerCode:'S990001',currentAddressHash:hash,postalEvidence:{
+    addressHash:hash,buildingManagementNo:'1'.repeat(25),postalCode:'06236'}};
+  const ref=loc.postalReference(linked.address);
+  let reads=0;
+  const conflict=await verifiedPostcodes([linked],loc,()=>{reads++;return {[ref.key]:'06235'}});
+  assert.equal(reads,1);assert.deepEqual(conflict,['']);
+  assert.deepEqual(await verifiedPostcodes([linked],loc,()=>({})),['']);
+  assert.deepEqual(await verifiedPostcodes([linked],loc,()=>({[ref.key]:'06236'})),['06236']);
   const details=ui.areaExportRows(rows,date);
   const file=await buildOpsmapResultsXlsx({workflow:'area',applyDate:date,postcodes,
     detailRows:details,detailHeadings:ui.areaExportHeadings},XlsxPopulate);
