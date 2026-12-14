@@ -1,0 +1,32 @@
+import fs from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import XLSX from 'xlsx';
+import XlsxPopulate from 'xlsx-populate';
+import '../public/opsmap/map-period-ui.js';
+import '../public/opsmap/phase2b-ui-helpers.js';
+import {verifiedPostcodes} from '../public/opsmap/area-postcodes.mjs';
+import {buildOpsmapResultsXlsx} from '../public/opsmap/opsmap-results-xlsx.mjs';
+const ui=globalThis.MapPeriodUi;
+const read=name=>JSON.parse(gunzipSync(fs.readFileSync(new URL('../public/opsmap/assets/'+name+'.json.gz',import.meta.url))));
+test('official postal evidence only, detail text roundtrip and preserved paste order',async()=>{
+  const loc=ui.prepareAreaLocalityEvidence(read('new-area-localities-v1'));
+  const a='서울 강남구 논현로85길 22';
+  const rows=ui.parseAreaInput(['6236 '+a,'','6235 '+a,'06236 '+a,'6236 서울 강남구 가상검증로 9999','6236 '+a].join('\n'));
+  const date='2026-12-15',paste=()=>['matching','decision'].map(k=>ui.areaTsv(rows,date,k));
+  const before=paste();let loads=0;
+  const postcodes=await verifiedPostcodes(rows,loc,d=>{loads++;return read('area-postal-202611/'+d).postcodes});
+  assert.deepEqual(postcodes,['06236','','','06236','','06236']);assert.equal(loads,1);
+  assert.deepEqual(await verifiedPostcodes(rows,loc,()=>{throw Error('offline')}),rows.map(()=>''));
+  const details=ui.areaExportRows(rows,date);
+  const file=await buildOpsmapResultsXlsx({workflow:'area',applyDate:date,postcodes,
+    detailRows:details,detailHeadings:ui.areaExportHeadings},XlsxPopulate);
+  const bytes=Buffer.from(await file.blob.arrayBuffer());
+  const book=XLSX.read(bytes,{cellNF:true});assert.deepEqual(book.SheetNames,['상세 근거']);
+  const sheet=book.Sheets['상세 근거'];
+  assert.equal(sheet.A5.v,'6236 '+a);assert.equal(sheet.S5.t,'s');assert.equal(sheet.S5.z,'@');
+  assert.deepEqual(rows.map((_,i)=>sheet['S'+(5+i)]?.v??''),postcodes);
+  assert.deepEqual(paste(),before);
+  if(process.env.AREA_POSTAL_SAMPLE)fs.writeFileSync(process.env.AREA_POSTAL_SAMPLE,bytes);
+});

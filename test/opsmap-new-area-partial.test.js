@@ -980,7 +980,7 @@ test('area-only postal, originals, direct center and unverified jurisdiction',()
   const raw='[6126] 서울 강남구 시험로 12';
   const item=ui.parseAreaInput(raw)[0];
   assert.equal(item.originalAddress,raw);
-  assert.equal(item.inputPostalCode,'06126');
+  assert.equal(item.postalInputRaw,'6126');
   assert.equal(item.address,'서울 강남구 시험로 12');
   assert.equal(ui.parseAreaInput(raw,{addressOnly:true})[0].address,raw);
   const row={address:'부산 해운대구 시험로 1',decision:'O'};

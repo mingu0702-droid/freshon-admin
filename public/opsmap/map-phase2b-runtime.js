@@ -8120,8 +8120,13 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261215-area-detail');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261215-area-w');
         if(!current())return;
+        if(workflow==='area'){
+          const {verifiedPostcodes}=await import('./area-postcodes.mjs?v=20261215-w');
+          records.postcodes=await verifiedPostcodes(results,newAreaLocality||await prepareNewAreaLocality());
+          if(!current())return;
+        }
         file=await buildOpsmapResultsXlsx({workflow,applyDate:date,
           decisionBasisLabel:owner?.decisionBasis?.label,...records});
       }catch{

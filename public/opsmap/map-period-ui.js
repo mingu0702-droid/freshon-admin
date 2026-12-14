@@ -121,8 +121,8 @@
       cells.push(cell);
       const originalAddress=cells[0]||'', customer=addressOnly?'':cells[1]||'';
       const prefix=!addressOnly&&originalAddress.trim().match(/^(?:\[(\d{4,5})\]|\((\d{4,5})\)|(\d{4,5}))\s+(?=[가-힣]+(?:시|도|특별자치도)?\s+.*(?:로|길|동|리|가|읍|면)\s*\d)/);
-      const zip=prefix&&areaPostcode(prefix[1]||prefix[2]||prefix[3]);
-      records.push({address:originalAddress.trim().slice(prefix?prefix[0].length:0),...(zip?{inputPostalCode:zip}:{}),customer,originalAddress,originalCustomer:customer,
+      const zip=prefix&&(prefix[1]||prefix[2]||prefix[3]);
+      records.push({address:originalAddress.trim().slice(prefix?prefix[0].length:0),...(zip?{postalInputRaw:zip}:{}),customer,originalAddress,originalCustomer:customer,
         originalInput:raw.replace(/\r?\n$/,''),inputAmbiguous:quoted||!addressOnly&&cells.length>2});
       cells=[];cell='';raw='';
     };
@@ -336,7 +336,13 @@
       const point=officialBuilding(locator);
       return point?{...row,...point,coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'}:null;
     }
-    return {forStore,verifiedBuilding,verifiedQueryBuilding,verifiedQueryBuildingOptions,verifiedStoreBuildingBounds};
+    function postalReference(address) {
+      const loc=parsed(address);
+      if(!['road','lot'].includes(loc?.part.kind))return null;
+      const district=loc.province==='서울특별시'&&/^[가-힣]{1,5}구$/.test(loc.tail[0])?loc.tail[0]:null;
+      return {key:loc.key,postal:data.addressPostcodes?.[loc.key],district};
+    }
+    return {forStore,verifiedBuilding,verifiedQueryBuilding,verifiedQueryBuildingOptions,verifiedStoreBuildingBounds,postalReference};
   }
   function areaLocationCoverage(point, {dispatchComplete, missingEnvelopes, unlocatedRegion, unlinkedCustomers=0,
       missingStores, center, recovered}, radiusKm=0.5) {

@@ -121,7 +121,7 @@ function writeSheet(sheet, options) {
 }
 
 export async function buildOpsmapResultsXlsx({
-  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows
+  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows, postcodes
 }, xlsxPopulate) {
   if (!Object.hasOwn(workbookTypes, workflow)) throw new Error('EXCEL_EXPORT_INVALID_WORKFLOW');
   const type = workbookTypes[workflow];
@@ -144,11 +144,17 @@ export async function buildOpsmapResultsXlsx({
     statusColumn: type.summaryStatus
   });
   const detailSheet=workflow==='area'?workbook.sheet(0).name('상세 근거'):workbook.addSheet('상세 근거');
+  const showW=workflow==='area'&&postcodes!==undefined;
+  if(showW&&(!Array.isArray(postcodes)||postcodes.length!==detailRows.length||
+    postcodes.some(v=>typeof v!=='string'||(v!==''&&!/^\d{5}$/.test(v)))))throw new Error('INVALID_AREA_POSTCODES');
   writeSheet(detailSheet, {
-    title: type.title + ' 상세 근거', date: detailDate, workflow, headings: detailHeadings,
-    rows: detailRows, widths: type.detailWidths, centers: type.detailCenterColumns,
+    title: type.title + ' 상세 근거', date: detailDate, workflow, headings: showW?[...detailHeadings,"검증 우편번호 (W)"]:detailHeadings,
+    rows: showW?detailRows.map((row,i)=>[...row,postcodes[i]]):detailRows,
+    widths: showW?[...type.detailWidths,20]:type.detailWidths,
+    centers: showW?[...type.detailCenterColumns,19]:type.detailCenterColumns,
     statusColumn: type.detailStatus, detail: true
   });
+  if(showW&&detailRows.length)detailSheet.range(5,19,4+detailRows.length,19).style('numberFormat','@');
   // The bundled XlsxPopulate writer only declares the original blank sheet.
   const types=workbook._contentTypes;
   const sheetType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
