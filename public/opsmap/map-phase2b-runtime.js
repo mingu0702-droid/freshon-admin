@@ -7940,7 +7940,7 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261214-recovery1');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261215-paste1');
         if(!current())return;
         file=await buildOpsmapResultsXlsx({workflow,applyDate:date,
           decisionBasisLabel:owner?.decisionBasis?.label,...records});

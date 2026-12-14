@@ -382,15 +382,49 @@
       const vehicleNames=assigned.map(item=>root.Phase2bUi.normalizeVehicleLabel(item.vehicle));
       const weekdays=assigned.map((item,index)=>vehicleNames[index]+' '+areaDispatchDays(item)).join(' ');
       return [row.originalAddress??row.address??'',row.originalCustomer??row.customer??'',decision,reason,date,
-        regionForAddress(row.address),vehicleNames.join(' · ')||(row.nearestStoreCode?row.nearestDispatchLabel:''),row.nearestStore||'',
+        regionForAddress(row.decisionAddress||row.resolvedAddress||row.address),vehicleNames.join(' · ')||(row.nearestStoreCode?row.nearestDispatchLabel:''),row.nearestStore||'',
         Number.isFinite(row.nearestDistance)?Number(row.nearestDistance.toFixed(3)):'',row.nearestStoreCode||'',
         Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters:'',weekdays||(row.nearestStoreCode?'미확인':''),
         areaDispatchReference(row),areaFixedWeekdayLabel(row),row.evidence||'',row.lookupState||'',
         row.storeCounts?.[0.5]??'',row.nearestBaseVehicle||''];
     });
   }
+  // BV:BY and BJ:BK are projections of the same unfiltered evidence rows.
+  function approvalReason(row) {
+    const reason=String(row[3]||'');
+    if(row[2]==='O'){
+      const days=String(row[13]||'').replace(/\s*\(일부 자료 미확인\)$/,'').replace(/\s/g,'');
+      if(!/^[월화수목금토일]+$/.test(days))return '';
+      const cycle=[...'월화수목금토'].filter(day=>days.includes(day)).join('');
+      return cycle.length===6?'':cycle;
+    }
+    if(row[2]==='X'){
+      if(/제주/.test(reason))return '제주도';
+      if(/아파트/.test(reason))return '아파트';
+      if(/동선/.test(reason))return '배송동선 맞지않음';
+    }
+    if(/미처리/.test(reason))return '미처리';
+    if(/입력 열|따옴표/.test(reason))return '입력 확인';
+    if(/고객코드/.test(reason))return '고객코드 확인';
+    if(/주변|운영 매장 좌표|비교 가능한 매장|등록 매장 좌표/.test(reason))return '주변 매장 좌표 확인';
+    if(/등록 주소 미연결|주소 권역/.test(reason))return '등록 주소 확인';
+    if(/확정배차/.test(reason))return '확정배차 확인';
+    if(/복수|후보|동일 주소/.test(reason))return '주소 후보 확인';
+    if(/실패|차단|시간 초과|HTTP|조회 제한/.test(reason))return '주소 재조회';
+    if(/좌표|위치/.test(reason))return '위치 확인';
+    if(/주소/.test(reason))return '주소 확인';
+    return /^[가-힣 ·]{1,16}$/.test(reason)?reason:'판정 근거 확인';
+  }
+  function areaPasteRows(details,applyDate,kind) {
+    const date=/^\d{4}-\d{2}-\d{2}$/.test(applyDate||'')?Number(applyDate.slice(5,7))+'-'+Number(applyDate.slice(8)):'';
+    return details.map(row=>{
+      if(kind==='matching')return [row[7],Number.isFinite(row[8])?row[8]:''];
+      if(!row[2])return ['','','',''];
+      return [row[2],approvalReason(row),date,['영남권','호남권','제주도'].includes(row[5])?row[5]:''];
+    });
+  }
   function areaTsv(rows, applyDate, kind) {
-    return areaExportRows(rows,applyDate).map(row=>(kind==='matching'?row.slice(7,9):row.slice(2,6))
+    return areaPasteRows(areaExportRows(rows,applyDate),applyDate,kind).map(row=>row
       .map(v=>{const s=String(v??'');return /[\t\n\r"]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;}).join('\t')).join('\r\n');
   }
   function acceptsBaseVersion(previous, incoming) {
@@ -428,7 +462,7 @@
     return /^\d+$/.test(route||'')?route+'호':route==='보류'?'오산보류':route||'확인 필요';
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
-    regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaTsv,
+    regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaPasteRows, areaTsv,
     areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence, isJejuDeliveryAddress, logisticsDecisionBasis,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);

@@ -12,13 +12,8 @@ const workbookTypes = {
   },
   area: {
     title: '신규권역판정',
-    headings: ['순번', '주소', '판정', '최근접 매장', '기준호차', '직선거리', '배송요일', '사유'],
-    widths: [8, 43, 13, 24, 14, 14, 25, 43],
     detailWidths: [43, 23, 16, 40, 17, 18, 22, 27, 15, 19, 15, 32, 33, 31, 45, 26, 21, 21],
-    summaryRow: (row, index) => [index + 1, row[0], row[2], row[7], row[17], row[10], row[11], row[3]],
-    centerColumns: [1, 3, 5, 7],
     detailCenterColumns: [3, 5, 6, 7, 10, 16, 18],
-    summaryStatus: 3,
     detailStatus: 3
   }
 };
@@ -143,7 +138,20 @@ export async function buildOpsmapResultsXlsx({
   const summaryDate = [logisticsDate, application].filter(Boolean).join('   ');
   const detailDate = workflow === 'logistics' ? summaryDate :
     [decisionBasisLabel || '배차 조회기간 미확인', application].filter(Boolean).join('   ');
-  writeSheet(workbook.sheet(0).name('결과'), {
+  if(workflow==='area'){
+    const paste=(sheet,kind,widths)=>{
+      const values=globalThis.MapPeriodUi.areaPasteRows(detailRows,applied,kind);
+      widths.forEach((width,i)=>sheet.column(i+1).width(width));
+      if(!values.length)return;
+      sheet.range(1,1,values.length,widths.length).value(values.map(row=>row.map(v=>v===''?undefined:v))).style('fill','FFFFFFFF');
+      if(kind==='matching'){
+        sheet.range(1,1,values.length,1).style('wrapText',true);
+        sheet.range(1,2,values.length,2).style('numberFormat','0.000');
+      }else sheet.range(1,3,values.length,3).style('numberFormat','@');
+    };
+    paste(workbook.sheet(0).name('판정 결과'),'decision',[14,28,12,12]);
+    paste(workbook.addSheet('매칭정보'),'matching',[42,14]);
+  }else writeSheet(workbook.sheet(0).name('결과'), {
     title: type.title, date: summaryDate, workflow, headings: type.headings,
     rows: detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,
     statusColumn: type.summaryStatus
@@ -156,7 +164,8 @@ export async function buildOpsmapResultsXlsx({
   // The bundled XlsxPopulate writer only declares the original blank sheet.
   const types=workbook._contentTypes;
   const sheetType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';
-  for(const name of ['/xl/worksheets/sheet1.xml','/xl/worksheets/sheet2.xml']){
+  for(let i=1;i<=workbook.sheets().length;i++){
+    const name='/xl/worksheets/sheet'+i+'.xml';
     if(!types.findByPartName(name))types.add(name,sheetType);
   }
   const bytes = await workbook.outputAsync('uint8array');
