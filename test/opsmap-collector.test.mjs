@@ -484,3 +484,16 @@ test('collector cancels a stalled memory read and automatically resumes the same
   assert.deepEqual(value.jobs.map(job=>[job.kind,job.state,job.attempts]),[['wms','PUBLISHED',1]]);
   assert.equal(files.size,1);
 });
+
+test('closed-day recovery validates a new complete merge in memory and rejects corrupt daily rows',async()=>{
+  const {revalidateRecentDispatch}=await import('../src/opsmapCollector.js');
+  const day='2026-12-20',receipt={date:'2026-12-21',runId:'a'.repeat(64)};
+  const evidence=['osan','yeongnam','honam'].map(centerKey=>({date:day,centerKey,source:'wms_dispatch',coverage:'complete',rows:[]}));
+  const base={endDate:'2026-12-19',startDate:'2026-09-21',days:[]};
+  const args={day,receipt,evidence,base,now:()=>Date.parse('2026-12-21T06:15:00+09:00')};
+  assert.equal(await revalidateRecentDispatch(args),true);
+  assert.equal(await revalidateRecentDispatch({...args,evidence:evidence.slice(1)}),false);
+  assert.equal(await revalidateRecentDispatch({...args,stored:[{...evidence[0],date:receipt.date}]}),false);
+  assert.equal(await revalidateRecentDispatch({...args,base:{...base,endDate:day,days:evidence}}),false);
+  assert.deepEqual(base.days,[]);
+});

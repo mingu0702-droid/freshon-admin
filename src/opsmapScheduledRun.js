@@ -155,7 +155,7 @@ async function enqueueOpsmapSchedule(store, receipt, config) {
 }
 
 export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Date.now,log=console.log,readFixedScope,readNationalScope,
-  readNationalCompletion,openDispatchStore=()=>stageFixedMasterStorage({env,write:true}),openJobStore,measureMemory=stageSyncMemory,
+  readNationalCompletion,verifyRecoveryScope,openDispatchStore=()=>stageFixedMasterStorage({env,write:true}),openJobStore,measureMemory=stageSyncMemory,
   observeDailyQueue,requiredDailyJobs,coordinateRecovery}={}) {
   const settings=env.OPSMAP_STAGE_SYNC_JOB_SETTINGS_FILE;
   const fullJob=path.isAbsolute(settings || '');
@@ -201,7 +201,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     jobs=createStageScheduledJobs({store:(openJobStore||openDispatchStore)(),secret,now,log,
       measure:(_pid,options)=>measureMemory(child?.pid,options),
       namespace:opsmapArchiveSite(env)==='primary'?'primary-jobs':'jobs',
-      readNationalCompletion:nationalJob?readNationalCompletion:undefined,
+      verifyRecoveryScope,readNationalCompletion:nationalJob?readNationalCompletion:undefined,
       allowWindowRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_STAGE_NATIONAL_REGISTRY_INCREMENTAL_APPROVED==='1'&&
         env.OPSMAP_OPERATING_REGISTRY_OVERLAY_APPROVED==='1'&&env.OPSMAP_GITHUB_WRITE_COORDINATION_REF==='stage/opsmap-write-coordination',
       allowPublicationRecovery:Boolean(requiredDailyJobs)&&env.OPSMAP_20261211_PUBLICATION_RECOVERY_APPROVED==='1'&&

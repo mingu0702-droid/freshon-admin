@@ -452,3 +452,30 @@ test('cold fallback retains a verified 90-day window and missing archive is neve
     readDay:async()=>[]},now});
   await assert.rejects(missing,/NIGHT_DISPATCH_OPERATING_UNAVAILABLE/);
 });
+
+test('rollover keeps the last window until a changed prior day has all peers',async()=>{
+  let clock=Date.parse('2026-12-20T06:05:00+09:00'),phase=0;
+  const calls=[];
+  const all=day=>nightDispatchCenters.map(center=>result(center,[],day));
+  const archive={readOperatingBaseline:async()=>datesFor('2026-11-25',90).flatMap(all),
+    async readDay(day){
+      calls.push(day);
+      const rows=all(day);
+      if(day==='2026-12-20'&&phase){
+        rows[0]={...result('osan',[['S123',['101']]],day),sourceSha256:'b'.repeat(64)};
+        if(phase===1)rows.pop();
+      }
+      return rows;
+    }};
+  const read=createNightDispatchOperatingReader({archive,now:()=>clock});
+  const prior=await read();
+  calls.length=0;
+  clock+=86400000;phase=1;
+  assert.equal((await read()).version,prior.version);
+  phase=2;clock+=61000;
+  const next=await read();
+  assert.equal(next.endDate,'2026-12-21');
+  assert.equal(next.verifiedScopes,270);
+  assert.deepEqual(next.rows,[['S123','2026-12-20']]);
+  assert.deepEqual([...new Set(calls)].sort(),['2026-12-20','2026-12-21']);
+});

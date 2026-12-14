@@ -1237,6 +1237,15 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
   }};
 }
 
+export async function readRegistryRecoveryBaseline(store,receipt,reason){
+  const {head}=await readHead(store);
+  if(head.attempt?.id!==receipt.runId||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||
+      head.lastError!==reason||kstDay(Date.parse(head.attempt.at))!==receipt.date||
+      !head.operating||!currentRegistryPublication(head)||!currentRegistrySuccessAt(head)||
+      kstDay(Date.parse(currentRegistrySuccessAt(head)))>=receipt.date)return null;
+  return currentRegistryIncrementalThrough(head);
+}
+
 export async function readStageNationalRegistryCompletion(store,receipt) {
   if(!store)return null;
   const {head}=await readHead(store);
@@ -1316,7 +1325,9 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     if(prepareIncremental){
       if(!head.current||!previousSuccessAt)throw failure('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
       const checkpoint=attempt.progress?await decodeRegistryObject(store,{version:attempt.progress}):null;
-      const next=await prepareIncremental({previous,official,ref:previousRef,lowerBound:currentRegistryIncrementalThrough(head),checkpoint,checkpointReplay,allowFullScopeScan:!useOverlay,
+      const next=await prepareIncremental({previous,official,
+        reconcileScope:nationalRetry&&!checkpointReplay&&['NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE',
+          'NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH'].includes(head.lastError),ref:previousRef,lowerBound:currentRegistryIncrementalThrough(head),checkpoint,checkpointReplay,allowFullScopeScan:!useOverlay,
         async saveCheckpoint(progress){
           const bytes=Buffer.from(JSON.stringify(progress)),version=sha(bytes);
           if(version===attempt.progress)return;

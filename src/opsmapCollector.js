@@ -1,3 +1,5 @@
+import {createStageRecentOperationsStore,syncStageRecentOperations} from './stageRecentOperations.js';
+import {readStageDispatchRegistryWindows} from './stageDispatchRegistryWorker.js';
 import express from 'express';
 import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
@@ -5,9 +7,9 @@ import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun
 import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
 import {createStageWmsReleaseStore} from './stageWmsExportIndex.js';
 import {opsmapPrimaryCollector,primaryScheduledArchiveEnv} from './stageScope.js';
-import {stageDispatchFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
-import {createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
-import {createNightDispatchOperatingReader,createStageNightDispatchArchive} from './stageNightDispatchArchive.js';
+import {createStageDailyFixedMasterReader,stageDispatchFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
+import {readRegistryRecoveryBaseline,createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
+import {nightDispatchOperations,nightDispatchCenters,createNightDispatchOperatingReader,createStageNightDispatchArchive} from './stageNightDispatchArchive.js';
 import {createCoordinateRecoveryPriority} from './opsmapCoordinateRecoveryPriority.js';
 import {createGithubArchiveWriteLease} from './githubArchiveWriteLease.js';
 
@@ -91,6 +93,35 @@ export function createOpsmapCollectorApp({
   scheduled=mountOpsmapScheduledRun(app,{env:archive,now,log,launch,measureMemory,openJobStore,coordinateRecovery,
     requiredDailyJobs:dailyJobs,observeDailyQueue:state=>{dailyQueue=state;},
     openDispatchStore:()=>stageFixedMasterStorage({env:archive,fetchImpl,write:true}),
+    async verifyRecoveryScope(receipt,{repairRecent,reason}){
+      // A fresh projection must see late archive publications, including yesterday.
+      const source=createStageNightDispatchArchive({env:archive,fetchImpl,now});
+      const lowerBound=await readRegistryRecoveryBaseline(nationalStore,receipt,reason);
+      if(!lowerBound)return null;
+      const windows=await readStageDispatchRegistryWindows({archive:source,date:receipt.date,lowerBound,now})
+        .catch(error=>{
+          if(/^NATIONAL_REGISTRY_(PREVIOUS_)?DISPATCH_SCOPE_UNAVAILABLE$/.test(error.message))return null;
+          throw error;
+        });
+      if(!windows)return null;
+      const {dispatch,previousDispatch}=windows;
+      const reader=createStageDailyFixedMasterReader({store:stageFixedMasterStorage({env:archive,fetchImpl}),baseline:{load:async()=>null},now});
+      const fixed=await reader.readObservation(receipt.date,[]);
+      if(fixed?.meta.state!=='SCHEDULED_OBSERVATION'||fixed.meta.runId!==receipt.runId||
+          ![dispatch,previousDispatch].some(w=>w.version===fixed.meta.registryGeneration&&w.rows.length===fixed.meta.registryCount))return null;
+      if(!repairRecent)return dispatch;
+      const day=new Date(Date.parse(receipt.date)-86400000).toISOString().slice(0,10);
+      const scopes=await source.readDay(day);
+      const store=createStageRecentOperationsStore({env:archive,fetchImpl,now,coordinateHistory:true});
+      if(!store)return null;
+      const base=(await store.read())?.ledger;
+      if(!base||base.endDate>day||scopes.length!==3||!nightDispatchCenters.every(center=>
+          scopes.some(s=>s.date===day&&s.centerKey===center&&['VERIFIED','ZERO_VERIFIED'].includes(s.state))))return null;
+      const evidence=nightDispatchOperations(scopes);
+      const previous=base.days.filter(s=>s.date===day&&s.source==='wms_dispatch');
+      if(previous.some(s=>s.rows.length&&!evidence.find(row=>row.centerKey===s.centerKey)?.rows.length))return null;
+      return {...dispatch,recentRevalidated:await revalidateRecentDispatch({receipt,now,day,base,evidence,stored:await store.readDay(day)})};
+    },
     readNationalCompletion:receipt=>readStageNationalRegistryCompletion(nationalStore,receipt),
     readNationalScope:async()=>stageNationalRegistryScope(await activeRegistry()),
     readFixedScope:async()=>{
@@ -100,4 +131,25 @@ export function createOpsmapCollectorApp({
       return stageDispatchFixedMasterScope(active,dispatch);
     }});
   return app;
+}
+
+// Run the actual merge and validation path without any writer, source reader,
+// checkpoint or network capability. Missing evidence alone never authorizes a retry.
+export async function revalidateRecentDispatch({receipt,now,day,base,evidence,stored}){
+  if(evidence.length!==nightDispatchCenters.length||!nightDispatchCenters.every(center=>
+      evidence.some(s=>s.date===day&&s.centerKey===center&&s.source==='wms_dispatch')))return false;
+  let ledger=base;
+  try{
+    const result=await syncStageRecentOperations({receipt,now,store:{
+      read:async()=>({ledger}),readDay:async()=>stored,write:async next=>{ledger=next;}
+    },readNightDispatch:async()=>({scopes:evidence})});
+    if(result.state!=='PUBLISHED'||result.endDate!==day)return false;
+    return evidence.every(scope=>{
+      const matches=rows=>rows.find(s=>s.source===scope.source&&s.centerKey===scope.centerKey&&s.date===day);
+      const actual=matches(ledger.days);
+      if(!actual)return false;
+      const codes=new Set(actual.rows.map(row=>row.customerCode));
+      return [...(matches(base.days)?.rows??[]),...scope.rows].every(row=>codes.has(row.customerCode));
+    })&&base.days.filter(s=>s.date===day&&s.source==='wms_dispatch').length<3;
+  }catch{return false;}
 }

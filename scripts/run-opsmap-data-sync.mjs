@@ -292,7 +292,6 @@ async function runScheduled(job,settingsFile){
             workerRecovery:job.workerRecovery===true,includeCodes:false,release,onPhase:memory,
             operatingOverlay:env.OPSMAP_OPERATING_REGISTRY_OVERLAY_APPROVED==='1',
             prepareIncremental:options=>prepareStageDispatchRegistry({env,receipt,...options,
-              repairClosedDay:job.nationalRetry===true&&receipt.date==='2026-12-14',
               allowCurrentExactRecovery:job.nationalRetry===true&&receipt.date==='2026-12-10'})});
           console.log(JSON.stringify({component,runId:receipt.runId,mode:'DISPATCH_INCREMENTAL',...value}));
           return value;
@@ -456,8 +455,22 @@ async function runScheduled(job,settingsFile){
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
               if(nightly&&receipt.date>date){
-                try {await collectTodayNightDispatch({date:receipt.date,archive,read:makeReader(),recheckMs:12000,onCenter:noteNightDispatch});}
+                try {
+                  const confirmed=new Set();
+                  let transient=false,unpublishedPeers=false;
+                  await collectTodayNightDispatch({date:receipt.date,archive,read:makeReader(),recheckMs:12000,onCenter:value=>{
+                    noteNightDispatch(value);
+                    if(value.state==='CONFIRMED_PENDING_PEERS')unpublishedPeers=true;
+                    if(value.state==='SOURCE_UNCONFIRMED'||value.state==='SOURCE_UNAVAILABLE'&&
+                      /(?:NETWORK|TIMEOUT|TRANSPORT|UNAVAILABLE|HTTP)/.test(value.error||''))transient=true;
+                    if(['ALREADY_ARCHIVED','VERIFIED','ZERO_VERIFIED'].includes(value.state))confirmed.add(value.centerKey);
+                  }});
+                  // The reader already retried just the missing peers. Restarting
+                  // that worker would also re-query every uncommitted success.
+                  if(transient&&!unpublishedPeers&&confirmed.size<3)retryNight=true;
+                }
                 catch(error) {
+                  if(/^(FIXED_STORE|NIGHT_DISPATCH)_(CONFLICT|NETWORK|READ|WRITE|TIMEOUT)$/.test(error.code||''))retryNight=true;
                   noteNightDispatch({date:receipt.date,state:'ARCHIVE_UNAVAILABLE',error:
                     /^(?:NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(error.code??'')?error.code:'NIGHT_DISPATCH_UNAVAILABLE'});
                 }

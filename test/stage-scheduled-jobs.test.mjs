@@ -715,14 +715,17 @@ test('an unresponsive memory sample does not hold the queue or prevent a complet
 });
 
 test('signed gap receipt repairs recent then national then skipped postal once',async()=>{
-  const date='2026-12-14',issued=Date.parse(date+'T06:13:57+09:00');
-  const original={date,runId:'ba731bc900254ed45eb57da5d71fe7b9f485f1708fe2293c5739ecbe81b49fb3',version:2,
+  for(const date of ['2026-12-15','2026-12-20','2026-12-21']){
+  const issued=Date.parse(date+'T06:13:57+09:00');
+  const original={date,runId:'d'.repeat(64),version:2,
     origin:'APPS_SCRIPT_TIME_TRIGGER',audience:PRIMARY_ORIGIN,issuedAt:new Date(issued).toISOString(),slot:Math.floor(issued/3600000)};
-  for(const stop of ['none','recent','national']){
+  for(const stop of ['none','recent','national','incomplete','invalid']){
     const {store}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json'),calls=[];
     let restart=false;
     const open=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
       requireCoherentPublication:true,now:()=>issued+1000,measure:async()=>memory(180),log(){},readNationalCompletion:async()=>null,
+      async verifyRecoveryScope(){return {endDate:date,complete:true,version:'b'.repeat(64),
+        verifiedScopes:stop==='incomplete'?269:270,recentRevalidated:stop!=='invalid'};},
       async execute({kind,nationalRetry}){
         if(restart)calls.push([kind,nationalRetry]);
         if(!restart||stop===kind){
@@ -735,6 +738,50 @@ test('signed gap receipt repairs recent then national then skipped postal once',
     for(let i=0;i<4;i++)await first.drain();
     restart=true;
     for(let i=0;i<5;i++)await open().drain();
-    assert.deepEqual(calls,[['recent',false],['national',true],['postal',false]].slice(0,stop==='recent'?1:stop==='national'?2:3));
+    assert.deepEqual(calls,[['recent',false],['national',true],['postal',false]].slice(0,stop==='recent'?1:stop==='national'?2:stop==='none'?3:0));
   }
+  }
+});
+
+test('fixed scope mismatch resumes national then postal only for a valid morning receipt',async()=>{
+  const date='2026-12-21',start=Date.parse(date+'T06:10:00+09:00');
+  for(const variant of ['ok','expired','wrong audience','stale','wrong origin']){
+    const {store}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json');
+    const calls=[];
+    let clock=start;
+    const input={date,issuedAt:new Date(start).toISOString(),version:2,slot:Math.floor(start/3600000),
+      audience:variant==='wrong audience'?'other':PRIMARY_ORIGIN,runId:'a'.repeat(64),
+      origin:variant==='wrong origin'?'other':'APPS_SCRIPT_TIME_TRIGGER'};
+    const open=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+      requireCoherentPublication:true,now:()=>clock,measure:async()=>memory(180),log(){},
+      async verifyRecoveryScope(){return {complete:true,verifiedScopes:270,version:'e'.repeat(64),
+        endDate:variant==='stale'?'2026-12-20':date};},
+      async execute({kind,nationalRetry}){
+        calls.push(kind);
+        if(kind==='national'&&!nationalRetry)return {state:'FAILED',error:'NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH'};
+        return {state:'PUBLISHED'};
+      }});
+    await open().accept(input,['recent','fixed','national','postal']);
+    for(let i=0;i<4;i++)await open().drain();
+    if(variant==='expired')clock+=4*3600000;
+    for(let i=0;i<5;i++)await open().drain();
+    assert.deepEqual(calls,['recent','fixed','national',...(variant==='ok'?['national','postal']:[])]);
+  }
+});
+test('registry recovery rejects a different owner, error, day or previously consumed retry',async()=>{
+  const {readRegistryRecoveryBaseline}=await import('../src/stageNationalRegistry.js');
+  const reason='NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE',id='a'.repeat(64);
+  const ref={version:'b'.repeat(64),count:1,checkedAt:'2026-12-12T00:05:00.000Z'};
+  const head={schema:1,current:ref,previous:null,lastSuccessAt:ref.checkedAt,lastError:reason,
+    operating:{...ref,baseVersion:ref.version,dispatchVersion:'c'.repeat(64),
+      publishedAt:'2026-12-13T00:10:00.000Z',incrementalThrough:'2026-12-13T00:04:00.000Z'},
+    attempt:{id,state:'FAILED',at:'2026-12-13T21:10:00.000Z'}};
+  const store={readHead:async()=>({value:head,sha:'f'.repeat(40)})};
+  const check=(runId=id,date='2026-12-14',error=reason)=>readRegistryRecoveryBaseline(store,{runId,date},error);
+  assert.equal(await check(),head.operating.incrementalThrough);
+  assert.equal(await check('d'.repeat(64)),null);
+  assert.equal(await check(id,'2026-12-15'),null);
+  assert.equal(await check(id,undefined,'FIXED_STORE_INVALID'),null);
+  head.attempt.nationalRetry=true;
+  assert.equal(await check(),null);
 });

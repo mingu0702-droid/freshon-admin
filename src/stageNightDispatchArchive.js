@@ -275,14 +275,25 @@ export function createNightDispatchOperatingReader({archive,now=Date.now,previou
         baselineLoaded=true;
       } catch {}
     };
+    // A long-lived collector may still have yesterday's open-day version.
+    // Re-read just that sealed archive on rollover, never splice partial peers.
+    const closed=days.at(-2);
+    const recheck=projectedThrough&&projectedThrough!==expectedEndDate&&
+      closed>nightDispatchBaselineEnd&&scopes.get(closed)?.size===nightDispatchCenters.length;
+    let blocked=false;
     const missing=[...new Set([...lookback.slice(0,-1),...days,...previousDays])].filter(date=>
-      date>nightDispatchBaselineEnd&&scopes.get(date)?.size!==nightDispatchCenters.length);
+      date>nightDispatchBaselineEnd&&(scopes.get(date)?.size!==nightDispatchCenters.length||recheck&&date===closed));
     let index=0;
     const loadDays=async()=>{
       while(index<missing.length){
         const date=missing[index++];
         let results;
-        try{results=await archive.readDay(date);}catch{continue;}
+        try{results=await archive.readDay(date);}catch{if(recheck&&date===closed)blocked=true;continue;}
+        if(recheck&&date===closed&&(results.length!==nightDispatchCenters.length||
+            !nightDispatchCenters.every(key=>results.some(row=>row.date===closed&&row.centerKey===key)))){
+          blocked=true;
+          continue;
+        }
         for(const scope of results)if(remember(scope))changed=true;
       }
     };
@@ -290,7 +301,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now,previou
     // Fold each completed day into the projection without retaining a batch.
     await Promise.all([loadBaseline().then(loadDays),loadDays(),loadDays()]);
     nextRead=now()+60_000;
-    if(!changed)return;
+    if(blocked||!changed)return;
     projectedThrough=expectedEndDate;
     for(const date of scopes.keys())if(date<oldest)scopes.delete(date);
     let candidate=project(days);

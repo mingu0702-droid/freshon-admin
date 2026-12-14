@@ -44,8 +44,15 @@ const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHAN
   'NATIONAL_REGISTRY_STORAGE_OBJECT','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 const dispatchGap='NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE';
-const gapReceipt='ba731bc900254ed45eb57da5d71fe7b9f485f1708fe2293c5739ecbe81b49fb3';
-export const nationalRegistryCanRetry=(date,code)=>date==='2026-12-14'&&code===dispatchGap||code===registryCountDrift||incrementalRegistryRetry.has(code)||
+const scopeMismatch='NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH';
+function primaryMorning(receipt,at){
+  const issued=Date.parse(receipt.issuedAt);
+  const slot=Math.floor(Date.parse(receipt.date+'T06:00:00+09:00')/3600_000);
+  return receipt.version===2&&receipt.origin==='APPS_SCRIPT_TIME_TRIGGER'&&receipt.audience===PRIMARY_ORIGIN&&
+    receipt.date===kstDay(at)&&receipt.slot===slot&&Math.floor(issued/3600_000)===slot&&
+    at>=issued&&at-issued<retentionMs;
+}
+export const nationalRegistryCanRetry=(date,code)=>code===dispatchGap||code===scopeMismatch||code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'||
   date===windowIncidentDate&&code===windowIncidentError||
   date===publicationStorageIncidentDate&&(code===fixedStorageDependency||code==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
@@ -166,7 +173,7 @@ export async function stageSyncMemoryEvents() {
 }
 
 export function createStageScheduledJobs({store,secret,now=Date.now,execute,measure=stageSyncMemory,
-  log=console.log,intervalMs=heartbeatMs,memoryTimeoutMs=memoryReadMs,namespace='jobs',readNationalCompletion,allowWindowRecovery=false,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false,requireCoherentPublication=false}={}) {
+  log=console.log,intervalMs=heartbeatMs,memoryTimeoutMs=memoryReadMs,namespace='jobs',readNationalCompletion,verifyRecoveryScope,allowWindowRecovery=false,allowDeliveryCheckpointRecovery=false,recoverInterruptedJobs=false,allowPublicationRecovery=false,requireCoherentPublication=false}={}) {
   if(typeof secret!=='string'||secret.length<32||!store?.read||!store?.write||
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
@@ -381,14 +388,28 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const recent=record.jobs.find(job=>job.kind==='recent');
     const postal=record.jobs.find(job=>job.kind==='postal');
     let gapRepair;
-    // One recovery chain under the existing signed receipt, CAS lease and deadline.
-    if(coherent&&recoverInterruptedJobs&&namespace==='primary-jobs'&&date==='2026-12-14'&&
-        record.receipt.runId===gapReceipt&&validPrerequisite('fixed')&&
-        record.jobs.every(job=>finished.has(job.state))&&postal?.state==='SKIPPED'&&postal.error===postalStorageDependency){
-      if(national?.state==='FAILED'&&national.error===dispatchGap&&national.attempts===1){
-        if(recent?.state==='FAILED'&&recent.attempts===1&&recent.error==='RECENT_OPERATIONS_EVIDENCE_INVALID')gapRepair=recent;
-        else if(recent?.attempts===2&&validPrerequisite('recent'))gapRepair=national;
-      }else if(national?.attempts===2&&validPrerequisite('national')&&validPrerequisite('recent'))gapRepair=postal;
+    // The durable queue is signed. Reconcile a missed dependency only under its
+    // original live lease window, never by re-opening a successful publication.
+    if(coherent&&recoverInterruptedJobs&&namespace==='primary-jobs'&&primaryMorning(record.receipt,now())&&
+        validPrerequisite('fixed')&&recent&&national&&record.jobs.every(job=>finished.has(job.state))&&
+        (!postal||postal.state==='SKIPPED'&&postal.error===postalStorageDependency&&!postal.attempts)){
+      if(national.state==='FAILED'&&national.attempts===1&&!national.retryAt&&
+          [dispatchGap,scopeMismatch].includes(national.error)){
+        const repairRecent=recent.state==='FAILED'&&recent.attempts===1&&
+          recent.error==='RECENT_OPERATIONS_EVIDENCE_INVALID'&&national.error===dispatchGap;
+        if((repairRecent||validPrerequisite('recent'))&&verifyRecoveryScope){
+          try{
+            if(!stageSyncHeadroom(await measureMemory()))return {nextAt:Math.min(record.expiresAt,now()+retryDelayMs)};
+          }catch(problem){
+            if(problem.code==='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT')return {nextAt:Math.min(record.expiresAt,now()+retryDelayMs)};
+            throw problem;
+          }
+          const proof=await verifyRecoveryScope(record.receipt,{repairRecent,reason:national.error});
+          if(proof?.endDate===date&&proof.verifiedScopes===270&&proof.complete===true&&hash.test(proof.version||'')&&
+              (!repairRecent||proof.recentRevalidated===true))gapRepair=repairRecent?recent:national;
+        }
+      }else if(postal&&validPrerequisite('national')&&validPrerequisite('recent')&&
+          national.attempts<=2&&recent.attempts<=2)gapRepair=postal;
     }
     function dependency(job) {
       if(coherent&&['fixed','national'].includes(job.kind)&&recent?.state==='PENDING'&&
@@ -431,7 +452,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       return now()>=dailyDeadline?done():{nextAt:Math.min(now()+retryDelayMs,dailyDeadline)};
     }
     // A delayed sample must not reserve a fresh lease after the run has expired.
-    if(now()>=dailyDeadline)return done();
+    if(now()>=dailyDeadline||next===gapRepair&&!primaryMorning(record.receipt,now()))return done();
     if(!stageSyncHeadroom(memory)){
       output(record.receipt.runId,next.kind,'WAITING_MEMORY',{...memory});
       return {nextAt:Math.min(now()+60_000,dailyDeadline)};
