@@ -1056,3 +1056,29 @@ test('area history uses a single selected-code request and never mixes dispatch 
   assert.equal(await f.areaActivity(rows,{report:{...report,version:'v2'}},signal),false);
   assert.equal(count,2);
 });
+
+test('dedicated Osan stops stay visible but cannot supply area or logistics evidence',()=>{
+  const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true});
+  const registry=[near,{...near,customerCode:'S990002',lat:37.22}].map(row=>({...row,
+    raw:{nationalRegistry:true,centerGroup:'osan'},coordinateSource:'STAGE_REGISTERED_OFFICIAL',
+    coordinateStatus:'CONFIRMED',originalAddressHash:'b'.repeat(64),coordinateEvidence:'STAGE_REGISTRY_POINT',staffRegistrationOnly:true}));
+  f.setup(registry,{},registry);f.generation('a'.repeat(64));f.publishNationwide(registry,'b'.repeat(64));f.ready();
+  f.operating(recentOperations.readNightDispatchOperations({ok:true,version:'c'.repeat(64),
+    startDate:'2026-08-05',endDate:'2026-11-02',expectedEndDate:'2026-11-02',complete:true,verifiedScopes:270,
+    rows:registry.map(r=>[r.customerCode,'2026-11-02']),centers:{osan:2,yeongnam:0,honam:0}}));
+  const dedicated={customerCode:near.customerCode,baseVehicle:'오산직송',baseVehicleGroup:'osan',
+    baseVehicleState:'VERIFIED_MASTER',baseVehicleSource:'FIXED_DISPATCH_PRIMARY',baseVehicleVersion:'d'.repeat(64),
+    weekdays:{Mon:'오산직송',Tue:'오산직송',Wed:'오산직송',Thu:'오산직송',Fri:'오산직송',Sat:'오산직송',Sun:'오산신규'}};
+  const meta={version:dedicated.baseVehicleVersion,stale:false};
+  f.assign([dedicated],meta);
+  assert.equal(f.nightOperatingRows(registry).length,2);
+  assert.equal(fixedWeekdays.dedicatedSchedule(dedicated),'월~토 오산직송 · 일 오산신규');
+  const input={address:'경기도 화성시 합성로 2'};
+  const result=f.judgeNewAreaPoint(input,registry[0]);
+  assert.equal(result.nearestStoreCode,'S990002');
+  assert.equal(result.decision,'X');
+  f.startLogistics(logisticsReview);
+  assert.equal(f.newAreaEvidence().locationIndex.byCode.has(near.customerCode),false);
+  f.assign([{...dedicated,baseVehicle:'101',weekdays:{Mon:'101'}}],meta);
+  assert.equal(f.newAreaEvidence().locationIndex.byCode.has(near.customerCode),true);
+});

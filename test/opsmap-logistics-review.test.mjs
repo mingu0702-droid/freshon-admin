@@ -486,3 +486,15 @@ test('a single verified regional rate over 5km is a note only, not a center assi
  assert.equal(r.reviewStatus,'REVIEW');
  assert.match(logisticsResultCells(r)[5],/200,000원 .*담당 미확정/);
 });
+
+test('dedicated Osan exact address cannot supply a route or fill a regular route gap',()=>{
+  const special=store('S10001',0), regular=store('S10002',480);
+  const direct=assignment(special.customerCode,'오산직송',{Mon:'오산직송',Sat:'102'});
+  const input={...addressed,logisticsExactStore:special};
+  const result=review(input,[special,regular],[direct,assignment(regular.customerCode,'101',three('101'))]);
+  assert.equal(result.logisticsExactRegisteredAddress,special.address);
+  assert.equal(result.logisticsWeek.frequency,'주 3회');
+  assert.deepEqual(result.logisticsCandidates.map(r=>r.vehicle),['101']);
+  assert.equal(result.logisticsRouteStores.length,1);
+  assert.equal(review(input,[special],[direct]).logisticsCandidates.length,0);
+});

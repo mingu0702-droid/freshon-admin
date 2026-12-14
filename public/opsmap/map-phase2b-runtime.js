@@ -3447,11 +3447,16 @@
     return window.MapFixedDeliveryWeekdays?.fixedDeliveryWeekdays(baseVehicles.get(row.customerCode)||row,{source:baseVehicleMeta});
   }
 
+  function detailScheduleText(row,schedule) {
+    return window.MapFixedDeliveryWeekdays?.dedicatedSchedule?.(baseVehicles.get(row.customerCode)||row) ||
+      MapPeriodUi.formatDeliveryWeekdays(schedule?.days);
+  }
+
   function syncStoreDeliveryWeekdays(row) {
     const label=$('#detailDeliveryDaysLabel'),value=$('#detailDeliveryDaysValue');
     if(!label||!value)return;
     const schedule=storeDeliveryWeekdays(row);
-    const days=MapPeriodUi.formatDeliveryWeekdays(schedule?.days);
+    const days=detailScheduleText(row,schedule);
     label.hidden=value.hidden=!days;
     value.textContent=days;
     value.title=schedule?.stale?'이전 확인 배차표 기준':'';
@@ -3529,7 +3534,7 @@
     const detailCenter=registeredCenter||window.MapLocationContract?.dispatchCenter(row).label||'담당 센터 미확인';
     const detailAddressRegion=row.addressRegion||window.MapLocationContract?.addressRegion(row.address)||'주소 권역 미확인';
     const schedule=storeDeliveryWeekdays(row);
-    const deliveryDays=MapPeriodUi.formatDeliveryWeekdays(schedule?.days);
+    const deliveryDays=detailScheduleText(row,schedule);
     const weekdaysHidden=deliveryDays?'':' hidden';
     const orderCard = routeMode && row.order ? `<div class="stat"><strong>${esc(row.order)}</strong><span>착순</span></div>` : "";
     const statusCard = row.status ? `<div class="stat"><strong>${row.status === "COMPLETED" ? "완료" : "잔여"}</strong><span>상태</span></div>` : "";
@@ -6496,27 +6501,33 @@
     const source=baseVehicleMeta, memo=newAreaEvidenceMemo;
     let locations=newAreaLocations();
     // The area workflow alone excludes stopped and expired stores from the comparison index.
-    if(newAreaWorkflow==='area'&&usesNightDispatchOperating()&&recentOperationsReport){
+    if(usesNightDispatchOperating()&&recentOperationsReport){
+      const area=newAreaWorkflow==='area';
       const report=recentOperationsReport;
       const end=Date.parse(report.expectedEndDate||report.endDate);
       const active=row=>{
+        // Dedicated deliveries remain searchable, but cannot establish network coverage.
+        const fixed=baseVehicles.get(row.customerCode);
+        if(window.MapFixedDeliveryWeekdays.isDedicatedRoute(fixed?.baseVehicle||row.baseVehicle))return false;
+        if(!area)return true;
         const date=Date.parse(report.latest.get(row.customerCode));
         return date<=end&&date>end-90*86400000&&
           !['DELETED','INACTIVE','CLOSED'].includes(row.customerRegistryStatus)&&
           row.geocodeStatus!=='INACTIVE'&&row.lifecycle!=='INACTIVE'&&row.raw?.lifecycle!=='INACTIVE'&&
           !/\[(?:폐점|중단)\]|^\s*\((?:폐점|중단)\)/.test(row.customerName||'');
       };
-      if(locations.areaScope?.report!==report){
+      if(locations.areaScope?.report!==report||locations.areaScope.area!==area||
+         locations.areaScope.master!==baseVehicles){
         const rows=locations.locationRows.filter(active);
         const missing=new Map(),unlocatedStores=new Map();
         let unlocatedRegion=0;
         for(const [code,{registered,box}] of locations.unlocatedStores||[]){
           if(!active(registered))continue;
-          const bound=newAreaLocality?.verifiedStoreBuildingBounds?.(registered)||box;
+          const bound=area?newAreaLocality?.verifiedStoreBuildingBounds?.(registered)||box:box;
           if(bound)missing.set(bound,(missing.get(bound)||0)+1);else unlocatedRegion++;
           unlocatedStores.set(code,{registered,box:bound});
         }
-        locations.areaScope={report,centers:locations.centers,locationRows:rows,locationIndex:rows.length===locations.locationRows.length
+        locations.areaScope={report,area,master:baseVehicles,centers:locations.centers,locationRows:rows,locationIndex:rows.length===locations.locationRows.length
           ?locations.locationIndex:MapPeriodUi.spatialIndex(rows),unlocatedStores,
           localCoverage:locations.localCoverage&&{...locations.localCoverage,missingEnvelopes:missing,unlocatedRegion},
           locationCoverageComplete:locations.locationCoverageComplete};
@@ -7652,7 +7663,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261214-comparison');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261215-dedicated');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;

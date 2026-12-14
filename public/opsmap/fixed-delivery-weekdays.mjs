@@ -5,6 +5,12 @@ export const DELIVERY_WEEKDAYS = Object.freeze(['Mon', 'Tue', 'Wed', 'Thu', 'Fri
 export const NO_FIXED_ASSIGNMENT = '_';
 
 const labels = Object.freeze(['월', '화', '수', '목', '금', '토']);
+// Named, confirmed services that do not supply regular area coverage.
+const dedicatedRoutes = new Map([['오산직송', 'osan']]);
+export function isDedicatedRoute(value, center) {
+  return dedicatedRoutes.has(value) && (center === undefined || dedicatedRoutes.get(value) === center);
+}
+
 const inactiveRoutes = new Set(['오산신규', '오산보류', '이천신규', '영남신규', '호남신규', '보류']);
 const namedRoute = /^(?:용|척)\d{1,5}$/;
 const verifiedStates = new Set(['VERIFIED_MASTER', 'UNASSIGNED']);
@@ -29,13 +35,14 @@ export function projectFixedWeekdayValue(value, observed) {
   // or a blank in an older projection that had already flattened both cases.
   if (value === null || typeof value === 'string' && !value.trim()) return NO_FIXED_ASSIGNMENT;
   const key = compact(value);
+  if (isDedicatedRoute(key)) return key;
   if (inactiveRoutes.has(key)) return key === '보류' ? '오산보류' : key;
   return fixedRoute(value) ?? '';
 }
 
 export function isStoredFixedWeekdayValue(value) {
   return typeof value === 'string' && (/^\d*$/.test(value) ||
-    namedRoute.test(value) || value === NO_FIXED_ASSIGNMENT || inactiveRoutes.has(value));
+    namedRoute.test(value) || isDedicatedRoute(value) || value === NO_FIXED_ASSIGNMENT || inactiveRoutes.has(value));
 }
 
 function freshness(row, source) {
@@ -50,14 +57,15 @@ export function fixedDeliveryWeekdays(row, { source } = {}) {
   const meta = freshness(row, source);
   const trusted = row?.baseVehicleSource === 'FIXED_DISPATCH_PRIMARY' &&
     verifiedStates.has(row.baseVehicleState) && (!source?.version || source.version === row.baseVehicleVersion);
-  const inactive = trusted && inactiveRoutes.has(compact(row.baseVehicle));
+  const dedicated = trusted && isDedicatedRoute(row.baseVehicle);
+  const inactive = dedicated || (trusted && inactiveRoutes.has(compact(row.baseVehicle)));
   const verifiedSunday = trusted && !inactive && ['yeongnam','honam'].includes(row.baseVehicleGroup) && fixedRoute(row.weekdays?.Sun);
   const daysToRead = verifiedSunday ? [...DELIVERY_WEEKDAYS,'Sun'] : DELIVERY_WEEKDAYS;
   const byDay = daysToRead.map((key, i) => {
     const value = trusted && Object.hasOwn(row.weekdays ?? {}, key) ? row.weekdays[key] : '';
     const keyValue = compact(value);
     const route = inactive ? null : fixedRoute(value);
-    const noDelivery = inactive || keyValue === NO_FIXED_ASSIGNMENT || inactiveRoutes.has(keyValue);
+    const noDelivery = inactive || isDedicatedRoute(keyValue) || keyValue === NO_FIXED_ASSIGNMENT || inactiveRoutes.has(keyValue);
     const status = route ? 'DELIVERY' : !meta.stale && noDelivery ? 'NO_DELIVERY' : 'UNKNOWN';
     return { key, label: labels[i] || '일', status, route };
   });
@@ -65,7 +73,7 @@ export function fixedDeliveryWeekdays(row, { source } = {}) {
   const unconfirmedDays = byDay.filter(day => day.status === 'UNKNOWN').map(day => day.label);
   const status = days.length ? (unconfirmedDays.length || meta.stale ? 'PARTIAL' : 'VERIFIED') :
     unconfirmedDays.length ? 'UNKNOWN' : 'NO_DELIVERY';
-  return { status, days, unconfirmedDays, byDay, ...meta };
+  return { status: dedicated ? 'DEDICATED' : status, days, unconfirmedDays, byDay, ...meta };
 }
 
 const validPoint = row => row && Number.isFinite(row.lat) && Number.isFinite(row.lng) &&
@@ -82,8 +90,19 @@ function distance(a, b) {
   return earthKm * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-// Reuse MapPeriodUi.spatialIndex(verifiedLocations) and the already-loaded
-// baseVehicles map. No fetch, geocoder, source mutation or full-map scan.
+export function dedicatedSchedule(row) {
+  if (!isDedicatedRoute(row?.baseVehicle)) return '';
+  const groups = new Map();
+  [...DELIVERY_WEEKDAYS, 'Sun'].forEach((day, i) => {
+    const route = row.weekdays?.[day];
+    if (!route || route === NO_FIXED_ASSIGNMENT) return;
+    groups.set(route, (groups.get(route) || '') + (labels[i] || '일'));
+  });
+  return [...groups].map(([route, days]) =>
+    (days === '월화수목금토' ? '월~토' : days) + ' ' + route).join(' · ');
+}
+
+// Reuse the spatial index and fixed assignments without a full-map scan.
 export function nearbyFixedDeliveryWeekdays(point, index, assignments, {
   source, locationCoverageComplete = false, excludeCustomerCode
 } = {}) {
@@ -104,6 +123,7 @@ export function nearbyFixedDeliveryWeekdays(point, index, assignments, {
   for (const row of index.query({ south: point.lat - latitude, north: point.lat + latitude,
     west: point.lng - longitude, east: point.lng + longitude })) {
     const code = codeOf(row);
+    if (isDedicatedRoute(assignments?.get?.(code)?.baseVehicle)) continue;
     if (!code || code === excludeCustomerCode || !registeredPoint(row)) continue;
     const km = distance(point, row);
     const previous = candidates.get(code);
@@ -159,5 +179,5 @@ export function nearbyFixedDeliveryWeekdays(point, index, assignments, {
 }
 
 if (typeof window === 'object') {
-  window.MapFixedDeliveryWeekdays = Object.freeze({fixedDeliveryWeekdays, nearbyFixedDeliveryWeekdays});
+  window.MapFixedDeliveryWeekdays = Object.freeze({isDedicatedRoute, dedicatedSchedule, fixedDeliveryWeekdays, nearbyFixedDeliveryWeekdays});
 }

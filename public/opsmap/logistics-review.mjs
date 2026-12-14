@@ -1,4 +1,4 @@
-import { fixedDeliveryWeekdays, projectFixedWeekdayValue } from './fixed-delivery-weekdays.mjs?v=20261118-national-master';
+import { isDedicatedRoute, fixedDeliveryWeekdays, projectFixedWeekdayValue } from './fixed-delivery-weekdays.mjs?v=20261215-dedicated';
 import { addressRegionParts } from './vehicle-picker-regions.js';
 
 const centerLabels = Object.freeze({ osan: '오산센터', yeongnam: '영남센터', honam: '호남센터' });
@@ -183,6 +183,7 @@ function collectOperatingStores(point, evidence, distanceKm) {
   const bounds={south:point.lat-lat,north:point.lat+lat,west:point.lng-lng,east:point.lng+lng};
   const stores=new Map(), conflicts=conflictingLocations(index);
   for(const store of index.query(bounds)){
+    if(isDedicatedRoute(evidence.assignments?.get(store.customerCode)?.baseVehicle))continue;
     // Current-address exact matches live only for this comparison. They cannot
     // become registered pins or exact-store identities.
     const scoped=evidence.comparisonPoints?.get(store.customerCode)===store&&
@@ -260,8 +261,10 @@ export function reviewLogisticsRow(row,evidence={},{
   const queryConfirmed=row.lookupStatus==='SUCCESS'&&isPoint(row)&&!row.candidates?.length;
   const hasLocations=typeof evidence.locationIndex?.query==='function'&&typeof distanceKm==='function';
   const physicalAddress=queryConfirmed&&hasLocations?exactStoredAddress(row,evidence.locationIndex,distanceKm):'';
-  const exactStore=exactVerifiedStore(row,evidence.locationIndex,physicalAddress);
-  const exactAddress=exactStore?.address||'';
+  // An exact customer lookup may supply an address without supplying a delivery route.
+  const identity=exactVerifiedStore(row,evidence.locationIndex,physicalAddress);
+  const exactStore=identity&&isDedicatedRoute(evidence.assignments?.get(identity.customerCode)?.baseVehicle)?null:identity;
+  const exactAddress=identity?.address||'';
   const empty={...row,logisticsSourceVersion:sourceVersion,logisticsExactRegisteredAddress:exactAddress,
     logisticsCandidates:[],logisticsNearbyRoutes:[],logisticsSharedReasons:[],logisticsSelected:'',logisticsCenter:null,
     logisticsBand:null,logisticsOutside:false,logisticsJejuExcluded:false,logisticsWeek:null,
@@ -270,7 +273,7 @@ export function reviewLogisticsRow(row,evidence={},{
     reviewStatus:'UNDELIVERABLE',reviewReason:'제주도 배송불가'};
   const reasons=[];
   if(row.logisticsExactStoreConflict)reasons.push(row.logisticsExactStoreConflictReason||'일치하는 등록 매장 또는 주소 변경 내역 확인 필요');
-  if(customerCodeInput(row)&&!exactStore)reasons.push('고객코드와 등록 주소 확인 필요');
+  if(customerCodeInput(row)&&!identity)reasons.push('고객코드와 등록 주소 확인 필요');
   if(!queryConfirmed&&!exactStore)reasons.push(row.reason||'주소 위치 확인 필요');
   if(row.lookupState==='USER_SELECTED_LOCATION')reasons.push('직접 지정한 위치의 주소 확인 필요');
   if(row.facility)reasons.push('특수시설의 차량 진입 확인 필요');
