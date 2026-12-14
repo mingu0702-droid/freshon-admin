@@ -6653,7 +6653,7 @@
       sorted.forEach((code,i)=>{if(requested.has(code))bits[i>>3]|=1<<(i%8);});
       try{
         const response=await fetch('/api/map-phase2b/private/recent-operations?operating=dispatch-days',{
-          credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),
+          credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]),
           headers:{'X-Opsmap-Known-Operating':report.version,'X-Opsmap-Selection':btoa(String.fromCharCode(...bits)),
             'X-Opsmap-Projection':'area-days'}});
         if(response.status===409)throw Error('AREA_VERSION_CHANGED');
@@ -7109,7 +7109,37 @@
   function failedAreaResult(row) {
     return row?.lookupStatus==='FAILED'||row?.lookupState==='LOOKUP_FAILED';
   }
+  function stopAreaActivity(){
+    newAreaBatch?.activityController?.abort();
+    for(const row of newAreaBatch?.judged||[])if(row?.activityEvidence===activityPending)row.activityEvidence='기간별 이력 미확인';
+  }
+  const activityPending='기간별 배차·배송이력 확인 중';
+  function supplementAreaActivity(owner,evidence,requestId){
+    if(!evidence.report?.complete||!evidence.report?.version)return;
+    const rows=owner.judged.filter(row=>row?.nearestStoreCode&&(!row.activityEvidence||row.activityEvidence==='기간별 이력 미확인'));
+    if(!rows.length)return;
+    const controller=owner.activityController=new AbortController();
+    for(const row of rows)row.activityEvidence=activityPending;
+    // Supplementary observations never establish current weekdays or change eligibility.
+    void areaActivity(rows,evidence,controller.signal).catch(()=>null).then(activity=>{
+      if(controller.signal.aborted||owner!==newAreaBatch||requestId!==newAreaRequestId||newAreaWorkflow!=='area')return;
+      owner.activityController=null;
+      if(activity===false||newAreaBatchStale()||(owner.staffScope&&!owner.staffScope.isCurrent())){
+        owner.sourceVersion=null;
+        $('#newAreaBatchResults').replaceChildren();
+        publishNewAreaResults();
+        $('#newAreaBatchStatus').textContent='조회 조건이 바뀌었습니다. 다시 판단해 주세요.';
+        return;
+      }
+      rows.forEach((row,i)=>{row.activityEvidence=activity?.[i]||'기간별 이력 미확인';});
+      for(const entry of $('#newAreaBatchResults').querySelectorAll?.('[data-area-index]')||[]){
+        const target=entry.querySelector('[data-area-activity]');
+        if(target)target.textContent=owner.judged[Number(entry.dataset.areaIndex)]?.activityEvidence||'';
+      }
+    });
+  }
   function cancelNewAreaWork() {
+    stopAreaActivity();
     if(!newAreaBusy)return;
     batchController?.abort();
     batchController=null;
@@ -7123,6 +7153,7 @@
     $('#newAreaBatchStatus').textContent='조회 취소 · '+newAreaBatchProgressText(total,results.length,results.filter(failedAreaResult).length);
   }
   function clearNewAreaBatch(clearInput = true) {
+    stopAreaActivity();
     ++newAreaRequestId;
     batchController?.abort(); batchController = null;
     newAreaBatch = null;
@@ -7244,7 +7275,8 @@
         <details><summary>조회 근거</summary>
           <div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 배송요일 ${esc(MapPeriodUi.areaFixedWeekdayLabel(row))}</div>
           <div data-area-dispatch-reference>${esc(MapPeriodUi.areaDispatchReference(row))}</div>
-          ${[row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence].filter(Boolean).map(text=>'<div>'+esc(text)+'</div>').join('')}
+          ${[row.weekdayEvidence,row.boundaryEvidence].filter(Boolean).map(text=>'<div>'+esc(text)+'</div>').join('')}
+          <div data-area-activity style="white-space:pre-line">${esc(row.activityEvidence||'')}</div>
           ${row.reason&&row.evidence&&row.evidence!==row.reason?`<div>${esc(row.evidence)}</div>`:''}</details>
         ${located?nearbyRegisteredMarkup(row):''}
         ${located&&stageAddressBatchEnabled()&&row.nearestStoreCode?
@@ -7468,6 +7500,7 @@
       (!judged[index]||retry&&retryableAreaRow(rows[index],judged[index])));
     if(!indexes.length)return;
     const lookupIndexes=logistics?indexes.filter(index=>!logisticsDrafts.has(index)):indexes;
+    stopAreaActivity();
     const requestId = ++newAreaRequestId;
     const controller = batchController = new AbortController();
     const {signal} = controller;
@@ -7775,11 +7808,7 @@
         const updates=await confirmNewAreaStoreLocations(indexes,judged,batch,signal,requestId,current);
         if(!current())return;
         for(const [index,row] of updates||[])finalize(index,row);
-        progressStage='운영 매장 배차·배송이력 대조 중';showProgress();
-        const activity=await areaActivity(indexes.map(i=>judged[i]),batch.evidence,signal);
-        if(!current())return;
-        if(activity===false){owner.sourceVersion=null;return;}
-        activity?.forEach((text,i)=>{if(text)judged[indexes[i]].activityEvidence=text;});
+        supplementAreaActivity(owner,batch.evidence,requestId);
         pendingArea.clear();
       }
       if(logistics&&current()){
