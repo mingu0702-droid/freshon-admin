@@ -6494,7 +6494,35 @@
   function newAreaEvidence() {
     const generation=snapshotMeta?.sourceGeneration;
     const source=baseVehicleMeta, memo=newAreaEvidenceMemo;
-    const locations=newAreaLocations();
+    let locations=newAreaLocations();
+    // The area workflow alone excludes stopped and expired stores from the comparison index.
+    if(newAreaWorkflow==='area'&&usesNightDispatchOperating()&&recentOperationsReport){
+      const report=recentOperationsReport;
+      const end=Date.parse(report.expectedEndDate||report.endDate);
+      const active=row=>{
+        const date=Date.parse(report.latest.get(row.customerCode));
+        return date<=end&&date>end-90*86400000&&
+          !['DELETED','INACTIVE','CLOSED'].includes(row.customerRegistryStatus)&&
+          row.geocodeStatus!=='INACTIVE'&&row.lifecycle!=='INACTIVE'&&row.raw?.lifecycle!=='INACTIVE'&&
+          !/\[(?:폐점|중단)\]|^\s*\((?:폐점|중단)\)/.test(row.customerName||'');
+      };
+      if(locations.areaScope?.report!==report){
+        const rows=locations.locationRows.filter(active);
+        const missing=new Map(),unlocatedStores=new Map();
+        let unlocatedRegion=0;
+        for(const [code,{registered,box}] of locations.unlocatedStores||[]){
+          if(!active(registered))continue;
+          const bound=newAreaLocality?.verifiedStoreBuildingBounds?.(registered)||box;
+          if(bound)missing.set(bound,(missing.get(bound)||0)+1);else unlocatedRegion++;
+          unlocatedStores.set(code,{registered,box:bound});
+        }
+        locations.areaScope={report,centers:locations.centers,locationRows:rows,locationIndex:rows.length===locations.locationRows.length
+          ?locations.locationIndex:MapPeriodUi.spatialIndex(rows),unlocatedStores,
+          localCoverage:locations.localCoverage&&{...locations.localCoverage,missingEnvelopes:missing,unlocatedRegion},
+          locationCoverageComplete:locations.locationCoverageComplete};
+      }
+      locations=locations.areaScope;
+    }
     if(generation&&memo?.locations===locations&&memo.source===source&&memo.assignments===baseVehicles)return memo.evidence;
     const dispatchByCode=new Map();
     const lookup=baseVehicles;
@@ -6508,7 +6536,7 @@
       if(/^(?:(?:용|척)?\d+)$/.test(primary))byVehicle.set(primary,0);
       const schedule=window.MapFixedDeliveryWeekdays?.fixedDeliveryWeekdays(assignment,{source});
       schedule?.byDay.forEach(({route,key},index)=>{
-        if(route)byVehicle.set(route,(byVehicle.get(route)||0)|(1<<(key==='Sun'?0:index+1)));
+        if(route&&(key!=='Sun'||!locations.report))byVehicle.set(route,(byVehicle.get(route)||0)|(1<<(key==='Sun'?0:index+1)));
       });
       const assignments=[];
       for(const [vehicle,mask] of byVehicle){
@@ -6530,7 +6558,8 @@
     const saved=dispatchFacts.get(key);
     if(saved)return saved;
     const assigned=dispatchFor(nearestCode);
-    const nearby=window.MapFixedDeliveryWeekdays?.nearbyFixedDeliveryWeekdays(point,locationIndex,assignments,{source,locationCoverageComplete});
+    const localComplete=evidence.localCoverage?MapPeriodUi.areaLocationCoverage(point,evidence.localCoverage).complete:locationCoverageComplete;
+    const nearby=window.MapFixedDeliveryWeekdays?.nearbyFixedDeliveryWeekdays(point,locationIndex,assignments,{source,locationCoverageComplete:localComplete});
     const latitudePadding=0.5/109;
     const longitudePadding=latitudePadding/Math.cos((Math.abs(point.lat)+latitudePadding)*Math.PI/180);
     const bounds={south:point.lat-latitudePadding,north:point.lat+latitudePadding,
@@ -6546,9 +6575,108 @@
       nearbyRegistered:locationIndex.valid.length?nearbyRegistered:null,dispatchCheckedAt,dispatchStale,
       fixedNearbyWeekdays:nearby?.days||[],fixedNearbyWeekdayState:nearby?.status||'UNKNOWN',
       fixedNearbyWeekdaysStale:nearby?.stale===true};
+    if(evidence.report){
+      // The same fixed master used by logistics, but only the 500 m index and Mon–Sat.
+      const centers=new Map(),notes=[];
+      for(const item of nearbyRegistered){
+        const code=item.customerCode, store=locationIndex.byCode.get(code);
+        const assignment=assignments.get(code);
+        const center=assignment?.baseVehicleGroup;
+        const registered=store.raw?.centerGroup||store.centerGroup;
+        const label=({osan:'오산',yeongnam:'영남',honam:'호남'})[center];
+        const prefix=code+' '+(item.distance*1000).toFixed(1)+'m'+(store.comparisonSource?' (이번 조회 주소 일치)':'');
+        if(!label||registered&&registered!==center||dispatchStale||assignment?.baseVehicleStale||
+           assignment?.baseVehicleState!=='VERIFIED_MASTER'||!evidence.report.latest.has(code)){
+          notes.push(prefix+' '+(registered&&registered!==center?'센터 불일치':'현행 기준호차 확인 필요'));
+          continue;
+        }
+        const routes=new Map();
+        for(const day of nearby?.byDay||[]){
+          if(day.key==='Sun')continue;
+          const route=day.stores.find(s=>s.customerCode===code&&s.center===center)?.route;
+          if(!/^[1-9]\d*$/.test(route||''))continue;
+          if(!centers.has(center))centers.set(center,new Set());
+          centers.get(center).add(day.label);
+          routes.set(route,(routes.get(route)||'')+day.label);
+        }
+        const summary=[...routes].map(([route,days])=>route+'호 '+days).join(', ');
+        notes.push(prefix+' '+label+' '+(summary||'정규 배송요일 확인 필요'));
+      }
+      const scope=centers.size===1?[...centers.keys()][0]:null;
+      facts.fixedNearbyWeekdays=[...'월화수목금토'].filter(d=>centers.get(scope)?.has(d));
+      facts.fixedNearbyWeekdayState=scope?nearby.status:'UNKNOWN';
+      facts.weekdayEvidence=notes.length?[(centers.size>1?'복수 센터 · 합산 보류':'센터 내 월~토 합집합'),...notes].join(' · '):'';
+    }
     if(dispatchFacts.size>=128)dispatchFacts.delete(dispatchFacts.keys().next().value);
     dispatchFacts.set(key,facts);
     return facts;
+  }
+
+  // Re-evaluate plausible official address pairs only near the cut-off.
+  // Neither display rounding nor the audit band changes the 500 m radius.
+  function areaBoundaryCheck(input,point,nearest,index){
+    if(!nearest||nearest.distance<0.45||nearest.distance>0.55)return null;
+    const store=index.byCode.get(nearest.customerCode);
+    const alternatives=(row,addresses)=>{
+      const points=new Map([[row.lat+','+row.lng,row]]);
+      for(const address of new Set(addresses.filter(Boolean))){
+        const exact=newAreaLocality?.verifiedQueryBuilding?.(address);
+        const options=newAreaLocality?.verifiedQueryBuildingOptions?.(address);
+        for(const p of [exact,...(options?.points||[])])if(p)points.set(p.lat+','+p.lng,p);
+      }
+      return [...points.values()];
+    };
+    const queries=alternatives(point,[input.address,point.address,point.roadAddress,point.jibunAddress,point.officialRoad,point.officialLot]);
+    const stores=alternatives(store,[store.address,store.officialRoad,store.officialLot]);
+    const postal=store.postalEvidence?.addressHash===store.currentAddressHash?store.postalEvidence?.postalCode:null;
+    const mismatch=postal&&store.postalCode&&postal!==store.postalCode;
+    const verdict=nearest.distance<=0.5;
+    let conflict=Boolean(mismatch);
+    for(const q of queries){
+      const others=Phase2bUi.indexedNearbyStores(q,index,1)?.some(s=>s.customerCode!==nearest.customerCode&&distanceKm(q,s)<=0.5);
+      for(const s of stores)if((!!others||distanceKm(q,s)<=0.5)!==verdict)conflict=true;
+    }
+    return {conflict,note:'경계 대조 '+(nearest.distance*1000).toFixed(2)+'m · '+
+      (queries.length>1||stores.length>1?'공식 건물 위치 대조':'입력 위치와 현행 매장 좌표')+
+      (mismatch?' · 우편번호 불일치':conflict?' · 위치별 판정 상이':'')};
+  }
+
+  async function areaActivity(rows,evidence,signal){
+    const report=evidence.report;
+    if(!report?.complete||!report.version||!report.latest.size||!signal)return;
+    const codes=row=>[...new Set([row?.nearestStoreCode,...(row?.nearbyRegistered||[]).map(s=>s.customerCode)].filter(Boolean))];
+    const saved=evidence.activity??=new Map();
+    const requested=new Set(rows.flatMap(codes).filter(code=>!saved.has(code)&&report.latest.has(code)));
+    if(requested.size){
+      const sorted=evidence.sortedCodes??=[...report.latest.keys()].sort();
+      const bits=new Uint8Array(Math.ceil(sorted.length/8));
+      sorted.forEach((code,i)=>{if(requested.has(code))bits[i>>3]|=1<<(i%8);});
+      try{
+        const response=await fetch('/api/map-phase2b/private/recent-operations?operating=dispatch-days',{
+          credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),
+          headers:{'X-Opsmap-Known-Operating':report.version,'X-Opsmap-Selection':btoa(String.fromCharCode(...bits)),
+            'X-Opsmap-Projection':'area-days'}});
+        if(response.status===409)throw Error('AREA_VERSION_CHANGED');
+        if(response.ok){
+          const data=await response.json();
+          if(data.version!==report.version||data.endDate!==report.endDate)throw Error('AREA_VERSION_CHANGED');
+          const records=new Map(data.rows);
+          if(records.size===requested.size&&data.rows.length===records.size&&[...requested].every(code=>records.has(code))){
+            for(const [code,[d30,d60,d90,,history]] of records){
+              if(![d30,d60,d90].every(Number.isSafeInteger)||d30<0||d30>d60||d60>d90||d90<1||d90>90)continue;
+              const latest=report.latest.get(code),age=(Date.parse(report.endDate)-Date.parse(latest))/86400000;
+              if((age<30)!==(d30>0)||(age<60)!==(d60>0))continue;
+              saved.set(code,'확정배차 30/60/90일 '+[d30,d60,d90].join('/')+'일 · 최근 '+latest+
+                (history?.lastDelivery?' · 배송기록 '+history.lastDelivery:' · 배송이력 미확인'));
+            }
+          }
+        }
+      }catch(error){
+        if(signal.aborted)return;
+        if(error.message==='AREA_VERSION_CHANGED')return false;
+      }
+    }
+    return rows.map(row=>codes(row).map(code=>code+' '+(saved.get(code)||'최근 확정배차 '+(report.latest.get(code)||'미확인')+' · 기간별 이력 미확인')).join('\n'));
   }
 
   function judgeNewAreaPoint(row, point, batch, verifiedLocations) {
@@ -6583,12 +6711,18 @@
     const facts={...base,...nearestFacts,...newAreaDispatchFacts(checked,nearest?.customerCode,evidence)};
     if(exception)return {...facts,decision:'X',reason:exception,evidence:'기존 지역·시설·배송동선 제외 규칙'};
     if(facts.lookupState==='USER_SELECTED_LOCATION')return {...facts,reason:'임시 위치 선택 · 배송판정 검토',evidence:'직접 선택한 위치의 실제 주소를 확인해 주세요.'};
+    const boundary=operating&&areaBoundaryCheck(row,checked,nearest,evidence.locationIndex);
+    if(boundary){
+      facts.boundaryEvidence=boundary.note;
+      if(boundary.conflict)return {...facts,decision:'검토',reason:'경계 좌표 확인',evidence:boundary.note};
+    }
     const basis=operating?'최근 90일 야간 확정배차 매장':'고정 등록 매장';
-    if(nearest?.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:operating?'NIGHT_DISPATCH_90D_500M':'FIXED_REGISTRY_500M',
-      evidence:'최근접 '+basis+'까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
     const coverage=evidence.localCoverage&&MapPeriodUi.areaLocationCoverage(checked,verifiedLocations
       ?{...evidence.localCoverage,missingStores:verifiedLocations.bounded,recovered:verifiedLocations.codes}
       :evidence.localCoverage);
+    if(nearest?.distance<=0.5)return {...facts,decision:'O',reason:'',eligibilityBasis:operating?'NIGHT_DISPATCH_90D_500M':'FIXED_REGISTRY_500M',
+      ...(coverage?.nearbyUnlocated&&facts.fixedNearbyWeekdays.length<6&&{locationReviewGaps:coverage}),
+      evidence:'최근접 '+basis+'까지 직선 '+nearestDistanceMeters+'m(500m 이내) · 실제 수락·배송일'+(base.facility?'·차량 진입':'')+' 별도 확인'};
     if(!(coverage?.complete??evidence.locationCoverageComplete)){
       const gaps=[
         coverage&&!coverage.dispatchComplete?'90일 확정배차 자료 미확인':'',
@@ -6607,7 +6741,7 @@
     const evidence=batch.evidence, coverage=evidence?.localCoverage;
     if(!coverage||!evidence.unlocatedStores?.size)return;
     const reviewIndexes=indexes.filter(index=>judged[index]?.lookupStatus==='SUCCESS'&&
-      judged[index].decision==='검토'&&judged[index].locationReviewGaps?.nearbyUnlocated);
+      ['검토','O'].includes(judged[index].decision)&&judged[index].locationReviewGaps?.nearbyUnlocated);
     if(!reviewIndexes.length)return;
     const bounded=new Map();
     for(const {registered,box} of evidence.unlocatedStores.values()){
@@ -6805,7 +6939,10 @@
       checked.set(code,note);
       if(point)located.set(code,{...evidence.unlocatedStores.get(code).registered,...point});
     }
-    const verifiedLocations=located.size?{codes:located,index:MapPeriodUi.spatialIndex([...evidence.locationRows,...located.values()])}:null;
+    // These copies are confined to this comparison. Keep the original source on the evidence.
+    const points=evidence.report?[...located.values()].map(row=>({...row,coordinateStatus:'CONFIRMED',
+      comparisonSource:row.coordinateSource,coordinateSource:'AREA_VERIFIED_COMPARISON'})):[...located.values()];
+    const verifiedLocations=located.size?{codes:located,index:MapPeriodUi.spatialIndex([...evidence.locationRows,...points])}:null;
     return {checked,located,verifiedLocations};
   }
 
@@ -7107,6 +7244,7 @@
         <details><summary>조회 근거</summary>
           <div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 배송요일 ${esc(MapPeriodUi.areaFixedWeekdayLabel(row))}</div>
           <div data-area-dispatch-reference>${esc(MapPeriodUi.areaDispatchReference(row))}</div>
+          ${[row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence].filter(Boolean).map(text=>'<div>'+esc(text)+'</div>').join('')}
           ${row.reason&&row.evidence&&row.evidence!==row.reason?`<div>${esc(row.evidence)}</div>`:''}</details>
         ${located?nearbyRegisteredMarkup(row):''}
         ${located&&stageAddressBatchEnabled()&&row.nearestStoreCode?
@@ -7637,6 +7775,11 @@
         const updates=await confirmNewAreaStoreLocations(indexes,judged,batch,signal,requestId,current);
         if(!current())return;
         for(const [index,row] of updates||[])finalize(index,row);
+        progressStage='운영 매장 배차·배송이력 대조 중';showProgress();
+        const activity=await areaActivity(indexes.map(i=>judged[i]),batch.evidence,signal);
+        if(!current())return;
+        if(activity===false){owner.sourceVersion=null;return;}
+        activity?.forEach((text,i)=>{if(text)judged[indexes[i]].activityEvidence=text;});
         pendingArea.clear();
       }
       if(logistics&&current()){

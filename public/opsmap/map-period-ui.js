@@ -133,7 +133,7 @@
     const province=String(address||'').trim().split(/\s+/)[0];
     if (isJejuDeliveryAddress(address)) return '제주도';
     if (/^(부산|대구|울산)(광역시)?$|^경(상)?[남북](도)?$/.test(province)) return '영남권';
-    if (/^광주(광역시)?$|^전(라)?[남북](도)?$|^전북특별자치도$/.test(province)) return '호남권';
+    if (/^전남광주(통합특별시)?$|^광주(광역시)?$|^전(라)?[남북](도)?$|^전북특별자치도$/.test(province)) return '호남권';
     return '';
   }
   const weekdays = '월화수목금토일';
@@ -381,12 +381,16 @@
       const assigned=row.nearestDispatch||[];
       const vehicleNames=assigned.map(item=>root.Phase2bUi.normalizeVehicleLabel(item.vehicle));
       const weekdays=assigned.map((item,index)=>vehicleNames[index]+' '+areaDispatchDays(item)).join(' ');
-      return [row.originalAddress??row.address??'',row.originalCustomer??row.customer??'',decision,reason,date,
+      const cells=[row.originalAddress??row.address??'',row.originalCustomer??row.customer??'',decision,reason,date,
         regionForAddress(row.decisionAddress||row.resolvedAddress||row.address),vehicleNames.join(' · ')||(row.nearestStoreCode?row.nearestDispatchLabel:''),row.nearestStore||'',
         Number.isFinite(row.nearestDistance)?Number(row.nearestDistance.toFixed(3)):'',row.nearestStoreCode||'',
         Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters:'',weekdays||(row.nearestStoreCode?'미확인':''),
         areaDispatchReference(row),areaFixedWeekdayLabel(row),row.evidence||'',row.lookupState||'',
         row.storeCounts?.[0.5]??'',row.nearestBaseVehicle||''];
+      cells[3]=approvalReason(cells);
+      cells[14]=[row.evidence,reason!==cells[3]?reason:'',row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence]
+        .filter(Boolean).join('\n');
+      return cells;
     });
   }
   // BV:BY and BJ:BK are projections of the same unfiltered evidence rows.
@@ -394,15 +398,16 @@
     const reason=String(row[3]||'');
     if(row[2]==='O'){
       const days=String(row[13]||'').replace(/\s*\(일부 자료 미확인\)$/,'').replace(/\s/g,'');
-      if(!/^[월화수목금토일]+$/.test(days))return '';
+      if(!/^[월화수목금토일]+$/.test(days))return '배송요일 확인';
       const cycle=[...'월화수목금토'].filter(day=>days.includes(day)).join('');
-      return cycle.length===6?'':cycle;
+      return cycle.length===6?'':cycle==='월화수목금'?'월~금':cycle||'배송요일 확인';
     }
     if(row[2]==='X'){
       if(/제주/.test(reason))return '제주도';
       if(/아파트/.test(reason))return '아파트';
       if(/동선/.test(reason))return '배송동선 맞지않음';
     }
+    if(/경계 좌표/.test(reason))return '경계 좌표 확인';
     if(/미처리/.test(reason))return '미처리';
     if(/입력 열|따옴표/.test(reason))return '입력 확인';
     if(/고객코드/.test(reason))return '고객코드 확인';
@@ -420,7 +425,7 @@
     return details.map(row=>{
       if(kind==='matching')return [row[7],Number.isFinite(row[8])?row[8]:''];
       if(!row[2])return ['','','',''];
-      return [row[2],approvalReason(row),date,['영남권','호남권','제주도'].includes(row[5])?row[5]:''];
+      return [row[2],row[3],date,['영남권','호남권','제주도'].includes(row[5])?row[5]:''];
     });
   }
   function areaTsv(rows, applyDate, kind) {

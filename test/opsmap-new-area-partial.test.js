@@ -14,7 +14,7 @@ import {batchDomNode,batchDomTemplate} from './fixtures/new-area-dom.mjs';
 
 const source = fs.readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
 const exposure = `
-  window.test={state,confirmDecisionStoreLocations,setNearbyRead:fn=>fetchJson=fn,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
+  window.test={state,areaActivity,confirmDecisionStoreLocations,setNearbyRead:fn=>fetchJson=fn,judgeNewAreaPoint,judgeNewAreaRow,runNewArea,clearNewAreaBatch,exportNewArea,rankSearchRows,newAreaEvidence,nightOperatingRows,recentOperationsNotice,filteredPeriodStores,changePeriod,logisticsExport,logisticsExactMatch,
     logisticsRow(row){newAreaWorkflow='logistics';const list=$('#newAreaBatchResults');appendBatchResult(list,row,0);return list.children[0].html;},
     operating(report){recentOperationsReport=report;recentOperationsState=report?'ready':'error';},
     setup(rows=[],meta={},snapshot=rows){state.rangeStart='2026-09-01';state.rangeEnd='2026-11-02';dateReady=false;
@@ -52,7 +52,7 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   window.MapFixedDeliveryWeekdays=fixedWeekdays;
   if(nightDispatch)window.MapRecentOperations=recentOperations;
   window.location=location;
-  const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,Date,Intl,Number,performance,TextEncoder,setTimeout,clearTimeout,setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
+  const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,btoa,Date,Intl,Number,performance,TextEncoder,setTimeout,clearTimeout,setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
   vm.runInContext(newAreaTestRuntime,ctx);
   return {...window.test,node,externalCalls:()=>calls,window};
 }
@@ -283,8 +283,8 @@ test('regional evidence rules out remote coordinate gaps but holds gaps near a b
     {decision:'검토',reason:'주소 복수 후보'},
     {decision:'검토',reason:'500m 초과 · 주변 좌표 확인 필요',nearestDistanceMeters:829}
   ]);
-  assert.equal(unlocated[3],'주소 복수 후보 · 거리 미확인');
-  assert.equal(outside[3],'500m 초과 · 주변 좌표 확인 필요 · 최근접 직선 829m');
+  assert.equal(unlocated[3],'주소 후보 확인');assert.match(unlocated[14],/거리 미확인/);
+  assert.equal(outside[3],'주변 매장 좌표 확인');assert.match(outside[14],/최근접 직선 829m/);
 });
 
 test('a locality in the bounding square corner cannot block a verified 500 m circle',()=>{
@@ -603,7 +603,7 @@ test('Stage preserves HTTP status even when a gateway sends HTML',async()=>{
   await f.runNewArea('#newAreaBatchInput','#newAreaBatchStatus','#newAreaBatchResults');
   const result=f.state.newAreaResults[0];
   assert.equal(result.lookupState,'LOOKUP_BLOCKED');assert.equal(result.lookupHttpStatus,403);
-  assert.match(MapPeriodUi.areaExportRows([result])[0][3],/HTTP 403/);
+  assert.match(MapPeriodUi.areaExportRows([result])[0][14],/HTTP 403/);
 });
 test('Stage never requests completed-delivery records and retries only missing addresses',async()=>{
   const origin='https://freshon-admin-stage-preview-template.onrender.com', generation='a'.repeat(64);
@@ -971,4 +971,62 @@ test('nearby evidence uses only exact single-address responses and never writes 
   assert.equal(queries,3);
   assert.equal(res.located.size,2);
   for(const item of evidence.decisionLocationRechecks.values())assert.equal(item.point,undefined);
+});
+
+test('area-only center-scoped weekday evidence and exact boundary decisions',()=>{
+  const version='c'.repeat(64);
+  const input={address:'전남광주통합특별시 광산구 시험로 3'};
+  const point={lat:37.2,lng:127};
+  function judge(specs,locality){
+    const f=fixture({location:{origin:'https://freshon-admin-1.onrender.com'},nightDispatch:true});
+    const stores=specs.map(([m,days,center='osan',vehicle='125',other],i)=>({...near,customerCode:'S99'+String(i).padStart(4,'0'),
+      raw:{nationalRegistry:true,centerGroup:other||center},lat:point.lat+m*180/(Math.PI*6371000),
+      originalAddressHash:version,coordinateEvidence:'STAGE_REGISTRY_POINT',coordinateStatus:'CONFIRMED',staffRegistrationOnly:true}));
+    f.setup(stores,{},stores);f.generation('a'.repeat(64));f.publishNationwide(stores,'b'.repeat(64));f.ready();
+    f.operating({complete:true,version,startDate:'2026-09-16',endDate:'2026-12-14',expectedEndDate:'2026-12-14',
+      latest:new Map(stores.map(s=>[s.customerCode,'2026-12-14']))});
+    f.assign(specs.map(([,days,center='osan',vehicle='125'],i)=>({...assigned,customerCode:stores[i].customerCode,
+      baseVehicleGroup:center,baseVehicleVersion:version,baseVehicle:vehicle,
+      weekdays:Object.fromEntries(['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,k)=>[d,days.includes(k)?vehicle:'_']))})),
+      {version,checkedAt:'2026-12-14T00:00:00Z',stale:false});
+    if(locality)f.locality(locality);
+    const result=f.judgeNewAreaPoint(input,point);
+    const cells=MapPeriodUi.areaExportRows([result],'2026-12-15')[0];
+    assert.equal(MapPeriodUi.areaTsv([result],'2026-12-15','decision'),cells.slice(2,6).join('\t'));
+    assert.equal(cells[5],'호남권');
+    return cells;
+  }
+  const mwf=[0,2,4],tts=[1,3,5];
+  const union=judge([[180,mwf],[320,tts,'osan','126'],[410,mwf,'osan','128'],[501,tts]]);
+  assert.deepEqual(union.slice(2,4),['O','']);assert.equal(union[16],3);
+  assert.match(union[14],/125호 월수금.*126호 화목토.*128호 월수금/);
+  assert.equal(judge([[180,mwf],[320,tts,'honam']])[3],'배송요일 확인');
+  assert.equal(judge([[180,mwf],[320,tts,'osan','용123']])[3],'월수금');
+  assert.equal(judge([[180,[0,1,2,3,4,6],'honam']])[3],'월~금');
+  assert.equal(judge([[180,mwf,'osan','125','honam']])[3],'배송요일 확인');
+  assert.equal(judge([[499.99,mwf],[501,tts]])[3],'월수금');
+  assert.equal(judge([[500.01,mwf]])[2],'X');
+  assert.equal(judge([[501,mwf]])[2],'X');
+  assert.equal(judge([[490,mwf]],{verifiedQueryBuilding:a=>a===input.address?{lat:37.199,lng:127}:null})[2],'검토필요');
+});
+
+test('area history uses a single selected-code request and never mixes dispatch versions',async()=>{
+  let count=0;
+  const f=fixture({fetch:async(path,opts)=>{
+    count++;
+    assert.equal(opts.headers['X-Opsmap-Projection'],'area-days');
+    assert.equal(opts.headers['X-Opsmap-Selection'],'Ag==');
+    return {ok:true,json:async()=>({version:'v1',endDate:'2026-11-02',rows:[['S2',[2,3,4,{},{lastDelivery:'2026-11-01'}]]]})};
+  }});
+  const report={version:'v1',complete:true,endDate:'2026-11-02',latest:new Map([['S2','2026-11-02'],['S1','2026-10-01']])};
+  const scope={report},signal=new AbortController().signal;
+  const rows=[{nearestStoreCode:'S2',nearbyRegistered:[{customerCode:'S2'}]},{nearestStoreCode:'S2'}];
+  for(let i=0;i<2;i++){
+    const list=await f.areaActivity(rows,scope,signal);
+    assert.match(list[0],/2\/3\/4일 · 최근 2026-11-02 · 배송기록 2026-11-01/);
+    assert.equal(list[0],list[1]);
+  }
+  assert.equal(count,1);
+  assert.equal(await f.areaActivity(rows,{report:{...report,version:'v2'}},signal),false);
+  assert.equal(count,2);
 });

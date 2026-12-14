@@ -60,6 +60,8 @@ test('panel never loads evidence, concurrent details share WMS and check version
    {set(){return this},vary(){return this},json(data){return data.rows}});
  assert.deepEqual(await request('days-only'),[['S1',[null,null,90]]]);
  assert.equal(calls+observed,0);
+ const area=await request('area-days');
+ assert.equal(calls,0);assert.equal(observed,1);assert.deepEqual(area[0][1].slice(0,3),[30,60,90]);
  const pending=Promise.all([request(),request()]);
  await new Promise(resolve=>setImmediate(resolve));
  assert.equal(calls,1);assert.ok(observed>0);

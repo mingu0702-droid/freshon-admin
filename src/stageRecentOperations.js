@@ -1181,7 +1181,7 @@ export function mountRecentOperations(app,{requireStaff,read,readOperating,readW
         }else if(result.rows.length){
           const outgoing=readOperating.outgoingDayCodes?.(version),today=latestCodes,osan=osanCodes;
           const projection=dispatchCache;
-          const wantWms=readWmsExport&&result.rows.some(([code])=>osan.has(code));
+          const wantWms=req.get('X-Opsmap-Projection')!=='area-days'&&readWmsExport&&result.rows.some(([code])=>osan.has(code));
           const loadStart=performance.now();
           const [ledger,day]=await Promise.all([
             read?.ledger?read.ledger().catch(()=>null).finally(()=>mark('observations',loadStart)):null,
