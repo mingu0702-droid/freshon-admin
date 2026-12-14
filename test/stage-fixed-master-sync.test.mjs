@@ -965,3 +965,30 @@ test('fixed delta preserves existing snapshot and only queries entrants after sc
   assert.deepEqual(store.files.get(head).value.previous,old);
   assert.equal(store.files.get(head).value.lastSuccess.coverage.registryGeneration,dispatch.version);
 });
+
+test('dedicated Osan rows survive the daily projection without retention or individual reads',async()=>{
+  const tick=start, baseline=base(), store=memory();
+  const stamp=new Date(tick-60000).toISOString();
+  const rawRows=codes.map(estCd=>({estCd,logCd:'011',mainCarSeqNm:'오산직송',
+    carSeqMonNm:'오산직송',carSeqTueNm:'오산직송',carSeqWedNm:'오산직송',carSeqThuNm:'오산직송',
+    carSeqFriNm:'오산직송',carSeqSatNm:'오산직송',carSeqSunNm:'오산신규'}));
+  const data=projectFixedMasterExcel(rawRows,null,true);
+  assert.deepEqual(data.map(row=>row.customerCode),codes);
+  assert.equal(projectFixedMasterExcel([{...rawRows[0],mainCarSeqNm:'미승인직송'}],null,true).length,0);
+  assert.equal(projectFixedMasterExcel([{...rawRows[0],logCd:'013'}],null,true).length,0);
+  assert.equal(projectFixedMasterExcel([{...rawRows[0],logCd:'012',mainCarSeqNm:'303'}],null,true).length,0);
+  assert.throws(()=>fixedEnvelope([{...data[0],baseVehicleGroup:'honam'}],stamp));
+  await syncStageFixedMaster({store,receipt:receipt(tick),now:()=>tick,scope,
+    loadBaseline:reader(baseline).load,readMaster:async()=>({data,meta:{
+      source:FIXED_MASTER_EXCEL_SOURCE,baselineVersion:baseline.version,sourceRows:5,
+      uniqueCustomers:5,projectedCustomers:3,centers:centers.map((center,i)=>({
+        center,sourceRows:i?1:3,declaredRows:i?1:3,duplicateCustomerRows:0,sha256:sha(center),observedAt:stamp
+      }))}})});
+  const {coverage}=store.files.get(head).value.lastSuccess;
+  assert.equal(coverage.observedMatchedCount,3);
+  assert.equal(coverage.retainedUnconfirmedCount,0);
+  assert.equal(coverage.missingCount,0);
+  for(const row of fixedEnvelope(data,stamp).rows){
+    assert.deepEqual(row.slice(1),['오산직송','osan','VERIFIED_MASTER',[...Array(6).fill('오산직송'),'오산신규']]);
+  }
+});

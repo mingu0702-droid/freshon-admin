@@ -5,6 +5,12 @@ export const DELIVERY_WEEKDAYS = Object.freeze(['Mon', 'Tue', 'Wed', 'Thu', 'Fri
 export const NO_FIXED_ASSIGNMENT = '_';
 
 const labels = Object.freeze(['월', '화', '수', '목', '금', '토']);
+// Named, confirmed services that do not supply regular area coverage.
+const dedicatedRoutes = new Map([['오산직송', 'osan']]);
+export function isDedicatedRoute(value, center) {
+  return dedicatedRoutes.has(value) && (center === undefined || dedicatedRoutes.get(value) === center);
+}
+
 const inactiveRoutes = new Set(['오산신규', '오산보류', '이천신규', '영남신규', '호남신규', '보류']);
 const namedRoute = /^(?:용|척)\d{1,5}$/;
 const verifiedStates = new Set(['VERIFIED_MASTER', 'UNASSIGNED']);
@@ -29,13 +35,14 @@ export function projectFixedWeekdayValue(value, observed) {
   // or a blank in an older projection that had already flattened both cases.
   if (value === null || typeof value === 'string' && !value.trim()) return NO_FIXED_ASSIGNMENT;
   const key = compact(value);
+  if (isDedicatedRoute(key)) return key;
   if (inactiveRoutes.has(key)) return key === '보류' ? '오산보류' : key;
   return fixedRoute(value) ?? '';
 }
 
 export function isStoredFixedWeekdayValue(value) {
   return typeof value === 'string' && (/^\d*$/.test(value) ||
-    namedRoute.test(value) || value === NO_FIXED_ASSIGNMENT || inactiveRoutes.has(value));
+    namedRoute.test(value) || isDedicatedRoute(value) || value === NO_FIXED_ASSIGNMENT || inactiveRoutes.has(value));
 }
 
 function freshness(row, source) {

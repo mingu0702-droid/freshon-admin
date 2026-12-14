@@ -3,6 +3,7 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {fileURLToPath} from 'node:url';
 import {normalizeFixedMasterCustomerKey} from './fixedMasterCustomerKey.js';
+import {fixedRouteCenterAllowed} from './fixedMasterVehicle.js';
 import {projectFixedVehicles} from './fixedVehicleProjection.js';
 import {FIXED_MASTER_EXCEL_SOURCE,stageFixedMasterSyncEnabled} from './stageFixedMasterSync.js';
 import {loginFreshonOverHttp} from './scraper/freshonHttpSession.js';
@@ -68,9 +69,10 @@ export function projectFixedMasterExcel(raw,locations,retainUnconfirmed=false) {
   return rows.filter(row=>{
     let field='mainCarSeqNm', reason;
     if(row.baseVehicleState==='CONFLICT')reason='CONFLICT';
+    else if(!fixedRouteCenterAllowed(row.baseVehicle,row.baseVehicleGroup))reason='INVALID_FORMAT';
     else if(row.baseVehicleState==='UNASSIGNED' && row.baseVehicleEmptyVerified!==true)reason='UNVERIFIED_EMPTY';
     else{
-      const invalidDay=Object.keys(row.weekdays).find(day=>!row.weekdays[day]);
+      const invalidDay=Object.keys(row.weekdays).find(day=>!row.weekdays[day]||!fixedRouteCenterAllowed(row.weekdays[day],row.baseVehicleGroup));
       if(invalidDay){field='carSeq'+invalidDay+'Nm';reason='INVALID_FORMAT';}
     }
     if(reason&&!retainUnconfirmed)throw fail('FIXED_MASTER_EXCEL_FIELD',{...locations?.get(row.customerCode),field,reason});

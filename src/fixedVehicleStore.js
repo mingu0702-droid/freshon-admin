@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import {createGithubArchiveWriteLease} from './githubArchiveWriteLease.js';
 import {isFixedMasterCustomerKey} from './fixedMasterCustomerKey.js';
-import {canonicalFixedMasterVehicle, isProjectedFixedMasterVehicle} from './fixedMasterVehicle.js';
+import {canonicalFixedMasterVehicle, fixedRouteCenterAllowed, isProjectedFixedMasterVehicle} from './fixedMasterVehicle.js';
 import {isStoredFixedWeekdayValue} from '../public/opsmap/fixed-delivery-weekdays.mjs';
 export const FIXED_SCHEMA = 1;
 const DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
@@ -27,7 +27,7 @@ export function fixedEnvelope(data, checkedAt) {
     const state = row.baseVehicleState;
     if (!isFixedMasterCustomerKey(code)) invalid('customerCode','INVALID_FORMAT',index,group);
     if (seen.has(code)) invalid('customerCode','DUPLICATE',index,group);
-    if (!isProjectedFixedMasterVehicle(vehicle)) invalid('baseVehicle','INVALID_FORMAT',index,group);
+    if (!isProjectedFixedMasterVehicle(vehicle) || !fixedRouteCenterAllowed(vehicle, group)) invalid('baseVehicle','INVALID_FORMAT',index,group);
     if (!groups.includes(group)) invalid('baseVehicleGroup','UNKNOWN_CENTER',index);
     if (!states.includes(state)) invalid('baseVehicleState','INVALID_STATE',index,group);
     if ((state==='VERIFIED_MASTER') !== !!vehicle) invalid('baseVehicle','STATE_MISMATCH',index,group);
@@ -37,7 +37,7 @@ export function fixedEnvelope(data, checkedAt) {
     seen.add(code);
     const days = row.weekdays ? DAYS.map(day => {
       const v=String(row.weekdays[day]||'');
-      if(!isStoredFixedWeekdayValue(v)) invalid('weekdays.'+day,'INVALID_FORMAT',index,group);
+      if(!isStoredFixedWeekdayValue(v) || !fixedRouteCenterAllowed(v, group)) invalid('weekdays.'+day,'INVALID_FORMAT',index,group);
       return v;
     }) : null;
     const tuple=[code, vehicle, group, state, days];
@@ -63,12 +63,12 @@ export function validateFixedEnvelope(value,{materialize=true}={}) {
     if(days!==null && (!Array.isArray(days) || days.length!==7)) invalid('weekdays','INVALID_TUPLE',index,group);
     if(!isFixedMasterCustomerKey(code)) invalid('customerCode','INVALID_FORMAT',index,group);
     if(code<=previous) invalid('customerCode',code===previous?'DUPLICATE':'UNSORTED',index,group);
-    if(!isProjectedFixedMasterVehicle(vehicle)) invalid('baseVehicle','INVALID_FORMAT',index,group);
+    if(!isProjectedFixedMasterVehicle(vehicle) || !fixedRouteCenterAllowed(vehicle, group)) invalid('baseVehicle','INVALID_FORMAT',index,group);
     if(!groups.includes(group)) invalid('baseVehicleGroup','UNKNOWN_CENTER',index);
     if(!states.includes(state)) invalid('baseVehicleState','INVALID_STATE',index,group);
     if((state==='VERIFIED_MASTER')!==!!vehicle) invalid('baseVehicle','STATE_MISMATCH',index,group);
     for(let day=0;days && day<DAYS.length;day++){
-      if(!isStoredFixedWeekdayValue(days[day])) invalid('weekdays.'+DAYS[day],'INVALID_FORMAT',index,group);
+      if(!isStoredFixedWeekdayValue(days[day]) || !fixedRouteCenterAllowed(days[day], group)) invalid('weekdays.'+DAYS[day],'INVALID_FORMAT',index,group);
     }
     previous=code;
   }
