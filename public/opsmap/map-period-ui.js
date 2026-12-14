@@ -110,12 +110,19 @@
     for (const [key, old] of previous) if (!next.has(key)) { remove(old.value,key,old.fingerprint); removed++; }
     return { next, created, removed, reused };
   }
+  function areaPostcode(value) {
+    const code=String(value??'').trim();
+    return /^\d{4,5}$/.test(code)?code.padStart(5,'0'):'';
+  }
+
   function parseAreaInput(text,{addressOnly=false}={}) {
     const records=[];let cells=[],cell='',quoted=false,raw='';
     const finish=()=>{
       cells.push(cell);
       const originalAddress=cells[0]||'', customer=addressOnly?'':cells[1]||'';
-      records.push({address:originalAddress.trim(),customer,originalAddress,originalCustomer:customer,
+      const prefix=!addressOnly&&originalAddress.trim().match(/^(?:\[(\d{4,5})\]|\((\d{4,5})\)|(\d{4,5}))\s+(?=[가-힣]+(?:시|도|특별자치도)?\s+.*(?:로|길|동|리|가|읍|면)\s*\d)/);
+      const zip=prefix&&areaPostcode(prefix[1]||prefix[2]||prefix[3]);
+      records.push({address:originalAddress.trim().slice(prefix?prefix[0].length:0),...(zip?{inputPostalCode:zip}:{}),customer,originalAddress,originalCustomer:customer,
         originalInput:raw.replace(/\r?\n$/,''),inputAmbiguous:quoted||!addressOnly&&cells.length>2});
       cells=[];cell='';raw='';
     };
@@ -316,7 +323,7 @@
       const proof=locator&&data.buildingBounds?.[locator.key];
       if(!['road','lot'].includes(locator?.part.kind)||!/^\d{25}$/.test(proof?.buildingId||'')||
           !/^\d{5}$/.test(proof.postal)||row.postalEvidence?.addressHash===row.currentAddressHash&&
-            row.postalEvidence.postalCode!==proof.postal)return null;
+            areaPostcode(row.postalEvidence.postalCode)!==proof.postal)return null;
       return boundary(proof.box);
     }
     function verifiedBuilding(row) {
@@ -325,7 +332,7 @@
       const officialPostal=data.addressPostcodes?.[locator?.key];
       const linkedPostal=row.postalEvidence;
       if(officialPostal&&linkedPostal?.addressHash===row.currentAddressHash&&
-          /^[0-9]{5}$/.test(linkedPostal.postalCode||'')&&linkedPostal.postalCode!==officialPostal)return null;
+          areaPostcode(linkedPostal.postalCode)&&areaPostcode(linkedPostal.postalCode)!==officialPostal)return null;
       const point=officialBuilding(locator);
       return point?{...row,...point,coordinateStatus:'CONFIRMED',originalAddressHash:row.currentAddressHash,resolutionStatus:'CONFIRMED'}:null;
     }
@@ -366,6 +373,15 @@
     '가까운 등록 매장의 배차표상 호차','가까운 등록 매장','직선거리km','가까운 등록 매장 고객코드','직선거리m',
     '최근접 매장 배정 요일','배차표 기준일·확인 상태','500m 내 등록 매장 배송요일','판정 근거',
     '위치 조회 상태','500m 내 등록 매장 수','최근접 등록 매장 기준호차']);
+  function approvalRegion(row) {
+    if(isJejuDeliveryAddress(row.decisionAddress||row.resolvedAddress||row.address)||row.reason==='제주도')return '제주도';
+    const direct=row.actualDispatchCenter;
+    const map={osan:'011',yeongnam:'012',honam:'013'};
+    const code=direct?.state==='LATEST_VERIFIED'?direct.code:
+      row.decision==='O'?map[row.areaCenter]:null;
+    return ({'011':'오산','012':'영남권','013':'호남권'})[code]||'미확인';
+  }
+
   function areaExportRows(rows, applyDate) {
     const date=/^\d{4}-\d{2}-\d{2}$/.test(applyDate||'')?Number(applyDate.slice(5,7))+'-'+Number(applyDate.slice(8)):'';
     return rows.map(row=>{
@@ -381,14 +397,15 @@
       const assigned=row.nearestDispatch||[];
       const vehicleNames=assigned.map(item=>root.Phase2bUi.normalizeVehicleLabel(item.vehicle));
       const weekdays=assigned.map((item,index)=>vehicleNames[index]+' '+areaDispatchDays(item)).join(' ');
+      const region=approvalRegion(row);
       const cells=[row.originalAddress??row.address??'',row.originalCustomer??row.customer??'',decision,reason,date,
-        regionForAddress(row.decisionAddress||row.resolvedAddress||row.address),vehicleNames.join(' · ')||(row.nearestStoreCode?row.nearestDispatchLabel:''),row.nearestStore||'',
+        ['오산','미확인'].includes(region)?'':region,vehicleNames.join(' · ')||(row.nearestStoreCode?row.nearestDispatchLabel:''),row.nearestStore||'',
         Number.isFinite(row.nearestDistance)?Number(row.nearestDistance.toFixed(3)):'',row.nearestStoreCode||'',
         Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters:'',weekdays||(row.nearestStoreCode?'미확인':''),
         areaDispatchReference(row),areaFixedWeekdayLabel(row),row.evidence||'',row.lookupState||'',
         row.storeCounts?.[0.5]??'',row.nearestBaseVehicle||''];
       cells[3]=approvalReason(cells);
-      cells[14]=[row.evidence,reason!==cells[3]?reason:'',row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence]
+      cells[14]=[row.evidence,'담당 권역 '+region,reason!==cells[3]?reason:'',row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence]
         .filter(Boolean).join('\n');
       return cells;
     });
@@ -467,7 +484,7 @@
     return /^\d+$/.test(route||'')?route+'호':route==='보류'?'오산보류':route||'확인 필요';
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
-    regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaPasteRows, areaTsv,
+    approvalRegion, areaPostcode, regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaPasteRows, areaTsv,
     areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence, isJejuDeliveryAddress, logisticsDecisionBasis,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);

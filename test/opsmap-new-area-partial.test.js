@@ -973,6 +973,22 @@ test('nearby evidence uses only exact single-address responses and never writes 
   for(const item of evidence.decisionLocationRechecks.values())assert.equal(item.point,undefined);
 });
 
+test('area-only postal, originals, direct center and unverified jurisdiction',()=>{
+  const ui=globalThis.MapPeriodUi;
+  assert.equal(ui.areaPostcode(6126),'06126');
+  assert.equal(ui.areaPostcode('12-34'),'');
+  const raw='[6126] 서울 강남구 시험로 12';
+  const item=ui.parseAreaInput(raw)[0];
+  assert.equal(item.originalAddress,raw);
+  assert.equal(item.inputPostalCode,'06126');
+  assert.equal(item.address,'서울 강남구 시험로 12');
+  assert.equal(ui.parseAreaInput(raw,{addressOnly:true})[0].address,raw);
+  const row={address:'부산 해운대구 시험로 1',decision:'O'};
+  assert.equal(ui.approvalRegion(row),'미확인');
+  assert.equal(ui.approvalRegion({...row,areaCenter:'osan'}),'오산');
+  assert.equal(ui.approvalRegion({...row,actualDispatchCenter:{state:'LATEST_VERIFIED',code:'013'}}),'호남권');
+  assert.equal(ui.approvalRegion({...row,address:'제주도 제주시 시험로 1'}),'제주도');
+});
 test('area-only center-scoped weekday evidence and exact boundary decisions',()=>{
   const version='c'.repeat(64);
   const input={address:'전남광주통합특별시 광산구 시험로 3'};
@@ -993,11 +1009,13 @@ test('area-only center-scoped weekday evidence and exact boundary decisions',()=
     const result=f.judgeNewAreaPoint(input,point);
     const cells=MapPeriodUi.areaExportRows([result],'2026-12-15')[0];
     assert.equal(MapPeriodUi.areaTsv([result],'2026-12-15','decision'),cells.slice(2,6).join('\t'));
-    assert.equal(cells[5],'호남권');
-    assert.ok(f.areaBatchCells(result,true).values.includes('<td data-area-bw>'+cells[3]+'</td>'));
+    assert.equal(cells[5],result.decision==='O'?({honam:'호남권',yeongnam:'영남권'})[result.areaCenter]||'':'');
+    assert.ok(f.areaBatchCells(result,true).values.includes('<td data-area-bw>'+(cells[2]==='O'&&!cells[3]?'월~토 · 주 6회':cells[3])+'</td>'));
     return cells;
   }
   const mwf=[0,2,4],tts=[1,3,5];
+  assert.equal(judge([[100,mwf,'yeongnam','401']])[5],'영남권');
+  assert.equal(judge([[100,mwf,'honam','501']])[5],'호남권');
   const five=[0,1,2,3,4];
   assert.equal(judge([[120,five],[499.9,[5],'osan','128']])[3],'');
   assert.equal(judge([[120,five],[500.1,[5],'osan','128']])[3],'월~금');
