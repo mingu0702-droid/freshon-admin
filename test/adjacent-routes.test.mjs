@@ -36,3 +36,15 @@ test('adjacent is Osan only and refuses other centers before scanning',async()=>
     await assert.rejects(routeGrid(null,center,()=>true),/ADJACENT_OSAN_ONLY/);
   }
 });
+
+test('excluding 오산신규 removes both ends of orphan edges and keeps regular neighbors',async()=>{
+  const grid=await build([a,store('B','오산신규',50),store('C','102',340),store('D','103',510)]);
+  assert.deepEqual(grid.result(300).rows.map(row=>row.customerCode),['A','B','C','D']);
+  assert.deepEqual(grid.result(300,true).rows.map(row=>row.customerCode),['C','D']);
+  assert.deepEqual(grid.neighbors('A',300,true),[]);
+  assert.deepEqual(grid.neighbors('B',500,true),[]);
+  assert.deepEqual(grid.neighbors('C',500,true).map(x=>x.row.customerCode),['D','A']);
+  assert.equal(grid.result(500,true).count,3);
+  assert.equal(grid.result(100,true).count,0);
+  assert.equal(grid.result(100).count,2);
+});

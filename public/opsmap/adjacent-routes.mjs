@@ -40,8 +40,15 @@ export async function routeGrid(source,center,verified,current=()=>true){
       start=performance.now();
     }
     if(!row.customerCode||byCode.has(row.customerCode)||exclusion(row,center)||!verified(row))continue;
-    const item={row,x:unit(row.lng),y:unit(row.lat),min:Infinity};
-    scan(item,(other,m)=>{item.min=Math.min(item.min,m);other.min=Math.min(other.min,m);});
+    const item={row,x:unit(row.lng),y:unit(row.lat),min:Infinity,regularMin:Infinity,
+      isNew:String(row.baseVehicle).trim()==='오산신규'};
+    scan(item,(other,m)=>{
+      item.min=Math.min(item.min,m);other.min=Math.min(other.min,m);
+      if(!item.isNew&&!other.isNew){
+        item.regularMin=Math.min(item.regularMin,m);
+        other.regularMin=Math.min(other.regularMin,m);
+      }
+    });
     const id=key(item.x,item.y);
     if(!cells.has(id))cells.set(id,[]);
     cells.get(id).push(item);
@@ -49,14 +56,16 @@ export async function routeGrid(source,center,verified,current=()=>true){
   }
   return {
     size:byCode.size,
-    result(radius){
+    result(radius,excludeNew=false){
       const rows=[],vehicles=new Set();
-      for(const {row,min} of byCode.values())if(min<=radius){rows.push(row);vehicles.add(row.baseVehicle);}
+      for(const {row,min,regularMin} of byCode.values())if((excludeNew?regularMin:min)<=radius){rows.push(row);vehicles.add(row.baseVehicle);}
       return {rows,count:vehicles.size};
     },
-    neighbors(code,radius){
+    neighbors(code,radius,excludeNew=false){
       const item=byCode.get(code),list=[];
-      if(item)scan(item,({row},meters)=>{if(meters<=radius)list.push({row,meters});});
+      if(item&&!(excludeNew&&item.isNew))scan(item,({row,isNew},meters)=>{
+        if(meters<=radius&&!(excludeNew&&isNew))list.push({row,meters});
+      });
       return list.sort((a,b)=>a.meters-b.meters||a.row.customerCode.localeCompare(b.row.customerCode));
     }
   };

@@ -2476,7 +2476,7 @@
       if(!isStoreLocationPin(item))continue;
       hits.add(candidate);hasGroup ||= item.clusterKind==='location';
     }
-    const closeUp=state.map?.getLevel()<=MapViewPolicy.storePinLevel;
+    const closeUp=state.map?.getLevel()<=storeDetailLevel();
     if(hits.size<2||!hasGroup&&!closeUp)return button;
     // The SDK's clickable wrappers extend beyond the visible pins. Give the
     // click to the nearest pin centre; exact ties retain the existing layer.
@@ -2580,7 +2580,7 @@
 
   function markerLayer(row,selected,assigned){
     if(selected||assigned||row.virtual)return selected?40:assigned?25:15;
-    if(state.mode==='BASE_60D'&&row.clusterKind==='location'&&state.map.getLevel()<=MapViewPolicy.storePinLevel)return 6;
+    if(state.mode==='BASE_60D'&&row.clusterKind==='location'&&state.map.getLevel()<=storeDetailLevel())return 6;
     return row.overviewRoutes||row.representativeUsesVisibleStore?6:row.clusterCount?3:5;
   }
 
@@ -2972,7 +2972,7 @@
   function adjacentDetail(row){
     dropAdjacentCircle();
     if(!adjacent?.grid)return;
-    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius);
+    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew);
     if(!matches.length)return;
     adjacentCircle=new kakao.maps.Circle({center:markerPosition(row),radius:adjacent.radius,
       strokeColor:'#245bdb',strokeWeight:2,strokeOpacity:.84,fillColor:'#3972f6',fillOpacity:.06});
@@ -2994,13 +2994,29 @@
   }
 
   function adjacentVersion(){return [newAreaSourceVersion(),newAreaFixedVersion(),recentOperationsReport?.version,baseVehicleStatus,dateReady].join('|');}
+  const storeDetailLevel=()=>adjacent?Math.max(7,MapViewPolicy.storePinLevel):MapViewPolicy.storePinLevel;
   function adjacentControls(){
     const view=adjacent;
     document.body.classList.toggle('adjacent-mode',!!view);
     $('#adjacentToggle').setAttribute('aria-pressed',String(!!view));
     $('#adjacentOptions').hidden=!view;
     if(view){
-      for(const b of $$('#centers button,#adjacentOptions button')){
+      const heading=$('#adjacentCenter');
+      if(!heading.querySelector('input')){
+        const label=document.createElement('label'),box=document.createElement('input');
+        label.style.cssText='display:flex;align-items:center;gap:4px;margin-left:auto;padding:6px 9px;color:#334155;font-size:12px;cursor:pointer;white-space:nowrap';
+        box.id='adjacentExcludeNew';box.type='checkbox';box.style.cssText='margin:0;width:15px;height:15px;accent-color:#2052cb';
+        box.onchange=()=>{
+          if(!adjacent)return;
+          clearSelection({preserveSearch:true,fast:true});
+          adjacent.excludeNew=box.checked;
+          periodListLimit=0;
+          void showAdjacent();
+        };
+        label.append(box,'오산신규 제외');heading.append(label);
+      }
+      heading.querySelector('input').checked=!!view.excludeNew;
+      for(const b of $$('#centers button,#adjacentOptions [data-radius]')){
         const active=b.dataset.sourceCenter===view.center||Number(b.dataset.radius)===view.radius;
         b.setAttribute('aria-pressed',String(active));b.classList.toggle('active',active);
       }
@@ -3020,7 +3036,7 @@
       if(!recentOperationsReport?.complete||!dateReady||!state.map||baseVehicleStatus!=='READY')throw Error('SCOPE');
       if(!view.grids.has(center)){
         output.textContent='인접 사업장 확인 중';
-        const {routeGrid}=await import('./adjacent-routes.mjs?v=20261216-osan');
+        const {routeGrid}=await import('./adjacent-routes.mjs?v=20261216-grid2');
         if(!current())return;
         const grid=await routeGrid(nightOperatingRows(source),center,hasVerifiedStageStorePoint,current);
         if(!grid||!current())return;
@@ -3028,12 +3044,10 @@
         view.grids.set(center,grid);
       }
       view.grid=view.grids.get(center);
-      const result=view.grid.result(radius);
+      const result=view.grid.result(radius,view.excludeNew);
       view.rows=result.rows;
       output.textContent='인접 사업장 '+view.rows.length.toLocaleString('ko-KR')+'곳 · '+result.count+'개 호차';
-      const bounds=state.map.getBounds();
-      if(view.rows.length&&(fit||view.fitCenter!==center||!view.rows.some(row=>bounds.contain(markerPosition(row)))))requestMapFit();
-      view.fitCenter=center;
+      if(fit&&view.rows.length)requestMapFit();
       renderStops(view.rows);
       renderPeriodStoreList(view.rows);
     }catch(error){
@@ -3188,7 +3202,7 @@
     const mapViewport={width:mapNode.clientWidth,height:mapNode.clientHeight};
     const viewport=fit?null:mapViewport;
     const selectedVehicleStores=!adjacent&&!networkPlus&&!areaIndex&&showSelectedVehicleStores();
-    const closeUp=level<=window.MapViewPolicy.storePinLevel;
+    const closeUp=level<=storeDetailLevel();
     const detailedStores=selectedVehicleStores||closeUp;
     const neighborhood=base&&!franchise&&!networkPlus&&detailedStores&&searchNeighborhood;
     if(neighborhood&&neighborhood.index!==activeIndex){
