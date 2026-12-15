@@ -54,6 +54,7 @@
   centers.innerHTML=[['all','전체'],['osan','오산'],['yeongnam','영남'],['honam','호남']].map(([key,label])=>`<button type="button" data-source-center="${key}">${label}</button>`).join('');
   const centerButtons=centers.querySelectorAll('button');
   function syncCenterButtons(){
+    if(document.body.classList.contains('adjacent-mode'))return;
     const center=$('#periodCenter').value||'all';
     const networkPlus=$('#networkPlusToggle').getAttribute('aria-pressed')==='true';
     for(const button of centerButtons){
@@ -68,7 +69,7 @@
   const pickerActions=document.createElement('div');pickerActions.className='vehiclePickerActions';
   pickerShell.append(basePicker,pickerActions);
   const vehicleQuery=$('#vehicleQuery');vehicleQuery.type='search';vehicleQuery.placeholder='호차검색/권역검색';vehicleQuery.setAttribute('aria-label','호차검색/권역검색');
-  function setCenter(key){if(bridge.state.mode!=='BASE_60D')return;$('#periodCenter').value=key;$('#periodCenter').dispatchEvent(new Event('change'));syncCenterButtons();}
+  function setCenter(key){if(bridge.chooseAdjacent(key))return;if(bridge.state.mode!=='BASE_60D')return;$('#periodCenter').value=key;$('#periodCenter').dispatchEvent(new Event('change'));syncCenterButtons();}
   centerButtons.forEach(button=>button.onclick=()=>setCenter(button.dataset.sourceCenter));
   const planner=document.createElement('details');planner.id='waypointPlanner';
   planner.innerHTML=`<summary class="sectiontitle"><h2>경로 설정</h2><span class="muted">자동차</span></summary>
@@ -186,10 +187,27 @@
   const readout=document.createElement('div');readout.id='mapTopReadout';readout.append(context);
   const controls=document.createElement('div');controls.id='mapTopControls';controls.className='row';
   const mapReset=$('#mapReset');mapReset.addEventListener('click',()=>queueMicrotask(syncCenterButtons));
-  mapReset.setAttribute('aria-label','지도 초기화');mapReset.title='지도 초기화';
+  mapReset.setAttribute('aria-label','지도 초기화');mapReset.title='지도 전체 범위로 복귀 · 필터 초기화';
   mapReset.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 12 3l9 8v10h-6v-7H9v7H3z"/></svg>';
   maparea.append(mapReset);
-  controls.append(centers,$('#networkPlusToggle'));mapTop.append(readout,controls);maparea.append(mapTop);
+  controls.append(centers,$('#networkPlusToggle'));
+  const adjacent=document.createElement('button');
+  adjacent.id='adjacentToggle';adjacent.type='button';adjacent.className='mapControl';
+  adjacent.setAttribute('aria-pressed','false');adjacent.textContent='인접호차';
+  adjacent.onclick=bridge.toggleAdjacent;
+  const options=document.createElement('div');
+  options.id='adjacentOptions';options.hidden=true;
+  for(const radius of [100,300,500,1000]){
+    const button=document.createElement('button');
+    button.type='button';button.dataset.radius=radius;
+    button.textContent=radius===1000?'1km':radius+'m';
+    button.onclick=()=>bridge.chooseAdjacent(null,radius);
+    options.append(button);
+  }
+  const adjacentResult=document.createElement('output');adjacentResult.id='adjacentResult';
+  options.append(adjacentResult);controls.append(adjacent,options);
+  tabs.addEventListener('click',()=>bridge.leaveAdjacent(),true);
+  mapTop.append(readout,controls);maparea.append(mapTop);
   const boundaryToggle=$('#legalBoundaryToggle'),boundaryStatus=$('#legalBoundaryStatus');
   if(boundaryToggle&&boundaryStatus){
     const boundaryTools=document.createElement('div');

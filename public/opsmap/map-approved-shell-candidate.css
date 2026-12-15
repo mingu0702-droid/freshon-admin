@@ -458,4 +458,27 @@
 
 .approvedShellCandidate .maparea>#mapReset{position:absolute;right:14px;bottom:36px;z-index:12;width:38px;height:38px;display:grid;place-items:center;background:white;color:#334155;border:1px solid #d6deec;border-radius:8px;box-shadow:0 2px 5px #192f501a}
 @media(max-width:700px){.approvedShellCandidate .maparea>#mapReset{display:none}}
-body.approvedShellCandidate:is(.franchise-mode,.shadow-coverage-open) .maparea>#mapReset{display:none}
+body.approvedShellCandidate:is(.dispatch-reference-open,.daily-mode,.franchise-mode,.shadow-coverage-open) .maparea>#mapReset{display:none}
+
+
+.approvedShellCandidate #adjacentToggle{width:70px;white-space:nowrap;background:#fff;color:#293957}
+.approvedShellCandidate #adjacentOptions[hidden],.daily-mode #adjacentToggle,
+.adjacent-mode :is(#networkPlusToggle,#vehicleQuickFilter,#mapReset,#centers [data-source-center="all"]){display:none!important}
+.approvedShellCandidate.adjacent-mode #mapTopControls{display:grid;grid-template-columns:1fr auto;gap:0;width:264px;background:#fff;border:0;border-radius:9px;box-shadow:0 0 0 1px #d7dfec,0 2px 9px #1c376322;pointer-events:auto;overflow:hidden}
+.approvedShellCandidate.adjacent-mode #mapTopControls #centers{display:flex;gap:0;padding:3px}
+.approvedShellCandidate.adjacent-mode #mapTopControls button{flex:1;border:0;box-shadow:none;border-radius:6px;background:white;color:#334155;min-height:34px}
+.approvedShellCandidate.adjacent-mode #mapTopControls button.active{background:#eaf1ff;color:#174fc4}
+.approvedShellCandidate.adjacent-mode #mapTopControls #adjacentToggle{background:#2052cb;color:white;min-height:40px;border-radius:0}
+#adjacentOptions{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);padding:3px;gap:2px;border-top:1px solid #e4e9f1}
+#adjacentResult{grid-column:1/-1;text-align:center;color:#34435a;font-size:12px;font-weight:600;padding:7px 0 5px;border-top:1px solid #e4e9f1}
+.adjacent-mode .vehiclePickerShell{opacity:.5}
+.adjacentList{margin:8px 0 12px;font-size:13px}
+.adjacentList>div{max-height:158px;overflow:auto;margin-top:5px}
+.approvedShellCandidate .adjacentList button{display:grid;width:100%;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;text-align:left;border:0;border-top:1px solid #e7ecf3;border-radius:0;font-size:12px;padding:8px 2px;height:auto;background:white}
+.adjacentList b{color:#2052cb}
+.adjacentList button span:first-of-type{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.approvedShellCandidate .adjacentList button:hover{background:#edf4ff}
+
+
+.approvedShellCandidate.adjacent-mode #detailSection.open{top:146px!important;max-height:calc(100% - 163px)!important}
+.adjacent-mode .adjacentList{margin:4px 0 8px}
