@@ -43,6 +43,10 @@ export async function projectCurrentPostalRegistration(rows, existingCodes, deta
     }
     candidates.set(code,{lat:point.lat,lng:point.lng,center:centers.has(centerGroup)?centerGroup:null,area:null,ambiguous:false});
   }
+  return assignVerifiedPostalPoints(candidates,detailTiles,counts);
+}
+
+export async function assignVerifiedPostalPoints(candidates,detailTiles,counts={ambiguous:0,outside:0,matched:0}) {
   for await (const {box,zones} of detailTiles) {
     for (const candidate of candidates.values()) {
       const {lat,lng} = candidate;

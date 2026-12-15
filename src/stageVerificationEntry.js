@@ -906,6 +906,14 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           reviewDirectory:stage.OPSMAP_SHADOW_POSTAL_REVIEW_DIR,reviewSha256:remotePostal?.config.review ?? stage.OPSMAP_SHADOW_POSTAL_REVIEW_SHA256,
           readFixed:codes=>base.get(codes),readOperations:readRecentOperations.ledger,
           readConfirmedDispatch:readNightOperating?.confirmedWindow,
+          readPostalOperating:primary?async()=>{
+            // Join the existing throttled refresh before pinning a cold density view.
+            await coordinateRegistry?.refresh?.();
+            const scope=await operatingRegistry?.read();
+            const saved=scope&&operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope);
+            if(!saved)throw Error('POSTAL_OPERATIONS_UNAVAILABLE');
+            return {registry:scope.registry,snapshot:saved};
+          }:undefined,
           readCurrentRegistration:readCurrentPostalRegistration}:undefined,
         readRunId:generation=>{const active=validation.active();return active?.generation===generation?active.scheduled?.state.runId || null:null;},
         readPreservedMap:()=>{const saved=selectSnapshot(snapshot);return saved && {count:saved.rows.length,asOf:saved.latestDate};}});

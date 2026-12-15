@@ -1,3 +1,4 @@
+import {createPostalOperatingJoin} from './postalOperatingJoin.js';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, join } from 'node:path';
 import { open, realpath, stat } from 'node:fs/promises';
@@ -291,13 +292,38 @@ export function createScope(release, codes, areas, days, center, totalAreas) {
   } };
 }
 
-export function createPostalRuntime({ directory, boundarySha256, releaseSha256, appRoot, readDirectory, readPublication, detailsDirectory, detailsIndexSha256, readFixed, readOperations, readConfirmedDispatch, readCurrentRegistration,
+export function createPostalRuntime({ directory, boundarySha256, releaseSha256, appRoot, readDirectory, readPublication, detailsDirectory, detailsIndexSha256, readFixed, readOperations, readConfirmedDispatch, readCurrentRegistration, readPostalOperating,
   overviewDirectory, overviewSha256, reviewDirectory, reviewSha256, assetSource,
   now = Date.now } = {}) {
   let loaded, loadFlight, assignments, assignmentFlight, indexFlight, resolvedIndex, indexChecked = 0, scope, bulk = 0;
   let storeDetails;
   let operationsLedger, operationsEnd, operationsScopes = new Map();
+  const joinOperating=createPostalOperatingJoin();
   let confirmedVersion;
+
+  // Only resolve missing or moved stores. Use the existing authenticated on-disk
+  // detail pack, not hundreds of viewport requests or the interactive tile LRU.
+  async function* operatingTiles(opened,candidates){
+    let directory;
+    for(const tile of opened.manifest.tiers.detail){
+      const [west,south,east,north]=tile.box;
+      let needed=false;
+      for(const {lat,lng} of candidates.values()){
+        if(lng>=west&&lng<=east&&lat>=south&&lat<=north){needed=true;break;}
+      }
+      if(!needed)continue;
+      let zones=detailGeometry.get(tile.id)?.zones;
+      if(!zones){
+        directory??=await assetSource?.tiles('detail')||opened.geometry;
+        const compressed=await verifiedRead(join(directory,tile.id+'.gz'),tile.sha256,tile.bytes,tile.bytes);
+        // A single output chunk avoids a second full copy per decoded tile.
+        const raw=await gunzip(compressed,{chunkSize:tile.rawBytes+64,maxOutputLength:tile.rawBytes});
+        requireValid(raw.length===tile.rawBytes);
+        zones=decodePostalTile(raw);
+      }
+      yield {box:tile.box,zones};
+    }
+  }
   const confirmedScopes=new Map();
   const tileCache = new Map(), pending = new Map();
   const overviewPending = new Map();
@@ -700,7 +726,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         if(!confirmedVersion&&publication?.readCatalog&&sha.test(publication.index.catalog?.sha256||"")){
           void openCatalog(publication);
         }
-        const [opened,window,{registryVersion,assignments,points}]=await Promise.all([
+        const [opened,window,base,operating]=await Promise.all([
           open,
           parallel?readConfirmedDispatch():open.then(()=>readConfirmedDispatch()),
           Promise.all([open,registration]).then(async ([ref,finish])=>{
@@ -708,20 +734,26 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
             if(finish&&!confirmedVersion)await new Promise(resolve=>setImmediate(resolve));
             const source={registry,...currentRegistrationSource(ref),timing};
             return finish?finish(source):readCurrentRegistration.dispatchDensityAssignments(source);
-          })
+          }),
+          readPostalOperating&&(parallel?readPostalOperating():open.then(()=>readPostalOperating()))
         ]);
+        const {registryVersion}=base;
+        const resolved=readPostalOperating?await joinOperating(operating,window,base,generation,
+          code=>opened.codes.get(code)?.reviewArea!==undefined, candidates=>operatingTiles(opened,candidates)):base;
+        const {assignments,points}=resolved;
         if(parallel&&timing)timing.postal_parallel=performance.now()-checkedAt;
         if((await activeIndex()).index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
         if(timing)timing.postal_density_source=Math.max(0,performance.now()-checkedAt-
           (timing.postal_source||0)-(timing.postal_scope||0));
-        const key=hash(JSON.stringify([window.version,window.endDate,generation,registryVersion,
+        const key=hash(JSON.stringify([window.version,window.endDate,generation,registryVersion,resolved.key,
           boundarySha256,releaseSha256,reviewSha256,days,center]));
         if(known===key&&area===undefined)return {notModified:true,version:key};
-        if(confirmedVersion!==window.version){confirmedScopes.clear();confirmedVersion=window.version;}
+        const projectionVersion=resolved.key??window.version;
+        if(confirmedVersion!==projectionVersion){confirmedScopes.clear();confirmedVersion=projectionVersion;}
         const joinAt=performance.now();
         if(timing&&confirmedScopes.has(key))timing.postal_density_hit=0;
-        const {areas,tones,active,verifiedNoDelivery,...report}=operationScope(confirmedScopes,key,()=>{
-          const projection=projectConfirmedPostalDensity(window,assignments,{days,center,
+        const {areas,tones,active,nearbyCodes,verifiedNoDelivery,...report}=operationScope(confirmedScopes,key,()=>{
+          const projection=projectConfirmedPostalDensity(window,assignments,{days,center,operatingPoints:operating?points:undefined,
             areaSize:id=>opened.scope.groups.get(id)?.place.areaKm2??findArea(opened.areas,id)?.areaKm2});
           const verifiedNoDelivery=[];
           // A dispatch absence cannot certify that no delivery took place.
@@ -772,7 +804,7 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
         const fixed=await readPostalFixedRows(readFixed,members.map(row=>({...row,name:postalCustomerName(row)})),{primaryOnly:true});
         return {...meta,area:postalText(area),counts,members:fixed.rows,fixedSource:fixed.source,location:addressPoint,
           noDeliveryVerified:verifiedNoDelivery.some(row=>row.id===postalText(area)),
-          nearby:addressPoint?dispatchDistances(active.keys(),points,addressPoint,radius):null};
+          nearby:addressPoint?dispatchDistances(nearbyCodes??active.keys(),points,addressPoint,radius,operating?active:undefined):null};
       }
       const opened=await verifiedRelease(generation);
       const {ledger,end,cache}=await recentLedger();
