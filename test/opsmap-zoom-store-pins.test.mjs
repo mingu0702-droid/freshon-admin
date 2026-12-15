@@ -131,7 +131,7 @@ test('both maps show every visible store at level six and keep their own route a
   let operatingScope=false, operatingReport=null;
   const scope={
       window:{MapViewPolicy}, MapViewPolicy, MapPeriodUi, performance, state, innerWidth:700, baseVehicleStatus:'VERIFIED',
-      isNetworkPlus,showNetworkPlus:false,franchiseView:false,
+      isNetworkPlus,showNetworkPlus:false,franchiseView:false,adjacent:null,
       indexedRows:null,indexedAssignmentMode:null,pointIndex:null,markerSourceVersion:0,markerLayoutVersion:0,
       markerSignatures:null,detachedMarkers:new Map(),searchNeighborhood:null,lastMarkerViewport:null,
       $:()=>mapNode,showSelectedVehicleStores:()=>false,periodBasis:'vehicle',hasVerifiedStageLocations:()=>true,usesNightDispatchOperating:()=>operatingScope,
@@ -139,7 +139,8 @@ test('both maps show every visible store at level six and keep their own route a
       get recentOperationsReport(){return operatingReport;},hasVerifiedStageStorePoint:()=>true,
       markerPosition:row=>row,clearAreaViewportDots:()=>{},
     };
-  const render = vm.runInNewContext(runtime.slice(selectionStart,selectionEnd)+runtime.slice(start,end)+runtime.slice(first,last)+
+  const storeDetail=runtime.slice(runtime.indexOf('  const storeDetailLevel='),runtime.indexOf('  function adjacentControls('));
+  const render = vm.runInNewContext(storeDetail+runtime.slice(selectionStart,selectionEnd)+runtime.slice(start,end)+runtime.slice(first,last)+
     '    return {pins,markerMode,fit};\n  }\nrenderStops', scope);
   const codes = pins => Array.from(pins.flatMap(pin=>pin.memberCodes||[pin.customerCode])).sort();
   for (level of [9,7]) {
@@ -171,6 +172,18 @@ test('both maps show every visible store at level six and keep their own route a
   assert.deepEqual(selected[0].clusterRows.map(row=>row.customerCode),['S0','S150']);
   state.selected=null;
   assert.equal(render(rows).pins.find(pin=>pin.clusterKind==='location').clusterCount,2);
+  level=7;
+  assert.equal(render(rows).markerMode,'GROUPS');
+  scope.adjacent={};
+  for(level of [7,6,5,4]){
+    const view=render(rows);
+    assert.equal(view.markerMode,'STORES');
+    assert.deepEqual(codes(view.pins),codes(rows));
+    assert.equal(view.pins.length,150,'no mobile 120-pin cap, exact co-locations remain grouped');
+  }
+  level=8;
+  assert.equal(render(rows).markerMode,'GROUPS');
+  scope.adjacent=null;
   level=7;
   assert.equal(render(rows).markerMode,'GROUPS');
   assert.notEqual(Phase2bUi.vehicleColor('101'),Phase2bUi.vehicleColor('251'));
