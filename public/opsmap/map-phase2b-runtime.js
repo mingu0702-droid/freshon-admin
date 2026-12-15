@@ -3038,14 +3038,22 @@
     renderStops(rows);
     renderPeriodStoreList(rows);
   }
-  function fitAdjacentRows(rows){
+  function fitAdjacentRows(rows,radius=0){
     const first=rows[0];
-    if(rows.every(row=>row.lat===first.lat&&row.lng===first.lng)){
+    if(!radius&&rows.every(row=>row.lat===first.lat&&row.lng===first.lng)){
       jumpToMapRegion(first,Math.min(state.map.getLevel(),MapViewPolicy.storeFocusLevel));
       return;
     }
     const bounds=new kakao.maps.LatLngBounds();
     extendStoreBounds(bounds,rows);
+    if(radius){
+      // Fit the full ring around the first store, even for coincident pins.
+      // Conservative screen bounds only. The SDK radius and store coordinates stay exact.
+      const lat=Number(first.lat),lng=Number(first.lng);
+      const dy=radius/110000,dx=dy/Math.cos(lat*Math.PI/180);
+      bounds.extend(new kakao.maps.LatLng(lat-dy,lng-dx));
+      bounds.extend(new kakao.maps.LatLng(lat+dy,lng+dx));
+    }
     const padding=mapCamera?.fitPadding()||[64,32,28,32];
     const map=$('#map').getBoundingClientRect(),card=$('#mapTopControls').getBoundingClientRect();
     if(map.width>card.width+250)padding[1]=Math.max(padding[1],Math.ceil(map.right-card.left)+36);
@@ -3079,7 +3087,7 @@
     if(!adjacent?.pairCodes?.has(left.customerCode)||!adjacent.pairCodes.has(right.customerCode))return;
     clearSelection({preserveSearch:true,fast:true});
     adjacent.focusCodes=[left.customerCode,right.customerCode];
-    fitAdjacentRows([left,right]);
+    fitAdjacentRows([left,right],adjacent.radius);
     renderStops(adjacent.rows,{viewportOnly:true});
     drawAdjacentCircle(left);
   }
@@ -3879,7 +3887,8 @@
       void changeSelectedDate(day,{vehicles:[assigned],centerFilter:recentOperationsCenter(row),scope:'selected'});
       if(innerWidth<=760)activateSheet("runs");
     };
-    if(!unlocated&&!trace&&!keepView)focusMapPoint(row,{zoom:focus});
+    if(adjacent&&adjacentCircle&&!unlocated)fitAdjacentRows([row],adjacent.radius);
+    else if(!unlocated&&!trace&&!keepView)focusMapPoint(row,{zoom:focus});
     if(!franchiseView&&!routeMode&&state.virtual&&!unlocated)measureTemporaryDistance(state.virtual,row);
     if(!franchiseView&&!routeMode&&state.virtual)bindTemporaryDistanceActions();
     trace?.mark('detail');
