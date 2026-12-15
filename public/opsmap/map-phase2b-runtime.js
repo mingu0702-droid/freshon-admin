@@ -8813,6 +8813,9 @@
       return row&&point&&Number.isFinite(row.lat)&&Number.isFinite(row.lng)&&
         Math.abs(row.lat-point.lat)<=0.000001&&Math.abs(row.lng-point.lng)<=0.000001?row.address||null:null;
     },
+    moveDispatchReferenceMap(action) {
+      if(mapCamera)mapCamera.move(action);else action();
+    },
     setDispatchReferenceMapFit(value) {
       dispatchReferenceFitsMap=Boolean(value);
       if (dispatchReferenceFitsMap) {
