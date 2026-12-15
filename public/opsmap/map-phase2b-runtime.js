@@ -2261,7 +2261,7 @@
 
   function clearSelection({preserveSearch=false,fast=false}={}) {
     closeQuickRoute();
-    dropAdjacentCircle();
+    clearAdjacentFocus();
     const hadRecentSearchPoint = usesRecentOperations() && Boolean(recentOperationsSearchCode);
     const hadSharedStorePin=state.mode==='BASE_60D'&&state.selected?.customerCode&&state.overlays.some(overlay=>{
       const row=mapMarkerRows.get(overlay.getContent?.());
@@ -2459,6 +2459,7 @@
   }
 
   function markerIsSelected(row){
+    if(adjacent?.focusCodes?.some(code=>markerHasStore(row,code)))return true;
     if(state.selected)return markerShowsDetail(row);
     return Boolean(activeMapPinKey&&(markerPinKey(row)===activeMapPinKey||
       row.overviewRoutes?.some(route=>markerPinKey(route)===activeMapPinKey)));
@@ -2969,14 +2970,24 @@
     adjacentCircle?.setMap(null);
     adjacentCircle=null;
   }
-  function adjacentDetail(row){
+  function clearAdjacentFocus(){
     dropAdjacentCircle();
-    if(!adjacent?.grid)return;
-    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew);
-    if(!matches.length)return;
+    if(!adjacent?.focusCodes)return;
+    adjacent.focusCodes=null;
+    adjacent.panel?.unselect();
+  }
+  function drawAdjacentCircle(row){
     adjacentCircle=new kakao.maps.Circle({center:markerPosition(row),radius:adjacent.radius,
       strokeColor:'#245bdb',strokeWeight:2,strokeOpacity:.84,fillColor:'#3972f6',fillOpacity:.06});
     adjacentCircle.setMap(state.map);
+  }
+  function adjacentDetail(row){
+    dropAdjacentCircle();
+    if(!adjacent?.grid)return;
+    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew)
+      .filter(item=>!adjacent.pairCodes||adjacent.pairCodes.has(item.row.customerCode));
+    if(!matches.length)return;
+    drawAdjacentCircle(row);
     const section=document.createElement('section');
     section.className='adjacentList';
     const heading=document.createElement('strong');
@@ -3010,7 +3021,6 @@
           if(!adjacent)return;
           clearSelection({preserveSearch:true,fast:true});
           adjacent.excludeNew=box.checked;
-          periodListLimit=0;
           void showAdjacent();
         };
         label.append(box,'오산신규 제외');heading.append(label);
@@ -3022,13 +3032,69 @@
       }
     }else window.dispatchEvent(new Event('map-network-plus-changed'));
   }
+  function renderAdjacentRows(view,rows,count){
+    view.rows=rows;
+    $('#adjacentResult').textContent='인접 사업장 '+rows.length.toLocaleString('ko-KR')+'곳 · '+count+'개 호차';
+    renderStops(rows);
+    renderPeriodStoreList(rows);
+  }
+  function fitAdjacentRows(rows){
+    const first=rows[0];
+    if(rows.every(row=>row.lat===first.lat&&row.lng===first.lng)){
+      jumpToMapRegion(first,Math.min(state.map.getLevel(),MapViewPolicy.storeFocusLevel));
+      return;
+    }
+    const bounds=new kakao.maps.LatLngBounds();
+    extendStoreBounds(bounds,rows);
+    const padding=mapCamera?.fitPadding()||[64,32,28,32];
+    const map=$('#map').getBoundingClientRect(),card=$('#mapTopControls').getBoundingClientRect();
+    if(map.width>card.width+250)padding[1]=Math.max(padding[1],Math.ceil(map.right-card.left)+36);
+    else padding[0]=Math.max(padding[0],Math.min(Math.ceil(card.bottom-map.top)+48,map.height*.7));
+    moveMapForDrill(()=>state.map.setBounds(bounds,...padding));
+  }
+  function chooseAdjacentPair(group){
+    const view=adjacent;
+    if(!view?.grid)return;
+    clearSelection({preserveSearch:true,fast:true});
+    if(group){
+      view.beforePair={center:state.map.getCenter(),level:state.map.getLevel(),moved:state.userMovedMap,limit:periodListLimit};
+      const rows=[...group.stores];
+      view.pairCodes=new Set(rows.map(row=>row.customerCode));
+      periodListLimit=100;
+      fitAdjacentRows(rows);
+      renderAdjacentRows(view,rows,2);
+      return;
+    }
+    const prior=view.beforePair;
+    view.beforePair=view.pairCodes=null;
+    if(prior){
+      periodListLimit=prior.limit;
+      moveMapForDrill(()=>state.map.jump(prior.center,prior.level,{animate:false}));
+      state.userMovedMap=prior.moved;
+    }
+    const result=view.grid.result(view.radius,view.excludeNew);
+    renderAdjacentRows(view,result.rows,result.count);
+  }
+  function chooseAdjacentRelation({left,right}){
+    if(!adjacent?.pairCodes?.has(left.customerCode)||!adjacent.pairCodes.has(right.customerCode))return;
+    clearSelection({preserveSearch:true,fast:true});
+    adjacent.focusCodes=[left.customerCode,right.customerCode];
+    fitAdjacentRows([left,right]);
+    renderStops(adjacent.rows,{viewportOnly:true});
+    drawAdjacentCircle(left);
+  }
   async function showAdjacent(fit=false){
     const view=adjacent;
     if(!view)return;
     const {center,radius}=view,version=adjacentVersion(),source=allStores;
     const output=$('#adjacentResult');
+    if(view.beforePair)periodListLimit=view.beforePair.limit;
+    periodListLimit=Math.min(periodListLimit,100);
+    view.beforePair=view.pairCodes=null;
     if(view.source!==source||view.version!==version){
       view.grid=null;view.grids.clear();view.version=version;view.source=source;
+      view.panel?.update(null);
+      if(view.rows.length){view.rows=[];renderStops([]);renderPeriodStoreList([]);}
     }
     const id=++view.sequence;
     const current=()=>adjacent===view&&view.sequence===id;
@@ -3036,23 +3102,29 @@
       if(!recentOperationsReport?.complete||!dateReady||!state.map||baseVehicleStatus!=='READY')throw Error('SCOPE');
       if(!view.grids.has(center)){
         output.textContent='인접 사업장 확인 중';
-        const {routeGrid}=await import('./adjacent-routes.mjs?v=20261216-grid2');
+        const [{routeGrid,matchingPairs},{mountAdjacentPanel}]=await Promise.all([
+          import('./adjacent-routes.mjs?v=20261216-pairs'),
+          import('./adjacent-panel.mjs?v=20261216-pairs')
+        ]);
         if(!current())return;
         const grid=await routeGrid(nightOperatingRows(source),center,hasVerifiedStageStorePoint,current);
         if(!grid||!current())return;
         if(version!==adjacentVersion()||source!==allStores)return showAdjacent(fit);
         view.grids.set(center,grid);
+        view.panel??=mountAdjacentPanel($('#adjacentOptions'),{
+          vehicleColor,vehicleLabel,esc,matchingPairs,
+          onExpand:()=>{if(state.selected)clearSelection({preserveSearch:true,fast:true});},
+          onGroup:chooseAdjacentPair,onRelation:chooseAdjacentRelation,onStore:row=>selectStore(row,null,true)
+        });
       }
       view.grid=view.grids.get(center);
       const result=view.grid.result(radius,view.excludeNew);
-      view.rows=result.rows;
-      output.textContent='인접 사업장 '+view.rows.length.toLocaleString('ko-KR')+'곳 · '+result.count+'개 호차';
-      if(fit&&view.rows.length)requestMapFit();
-      renderStops(view.rows);
-      renderPeriodStoreList(view.rows);
+      view.panel.update(view.grid,radius,view.excludeNew);
+      if(fit&&result.rows.length)requestMapFit();
+      renderAdjacentRows(view,result.rows,result.count);
     }catch(error){
       if(!current())return;
-      view.rows=[];view.grid=null;renderStops([]);renderPeriodStoreList([]);
+      view.panel?.update(null);view.rows=[];view.grid=null;renderStops([]);renderPeriodStoreList([]);
       output.textContent='운영 자료 확인 필요';
     }
   }
@@ -3060,6 +3132,7 @@
     if(!adjacent)return;
     const {saved}=adjacent;
     clearSelection({preserveSearch:true,fast:true});
+    adjacent.panel?.destroy();
     adjacent=null;
     for(const [node,was] of saved.locks)node.inert=was;
     showNetworkPlus=saved.plus;searchNeighborhood=saved.neighborhood;
@@ -3096,7 +3169,7 @@
     if(center||![100,300,500,1000].includes(radius)||radius===adjacent.radius)return true;
     clearSelection({preserveSearch:true,fast:true});
     adjacent.radius=radius;
-    adjacent.grid=null;adjacent.rows=[];periodListLimit=0;
+    adjacent.grid=null;adjacent.rows=[];
     adjacentControls();void showAdjacent();return true;
   }
   let showNetworkPlus = false;
@@ -3679,6 +3752,7 @@
 
   function selectStore(row, element, focus, skipEnrich = false, trace) {
     if(adjacent&&!adjacent.rows.some(item=>item.customerCode===row.customerCode))leaveAdjacent();
+    if(adjacent){clearAdjacentFocus();adjacent.panel?.collapse();}
     if(!franchiseView&&!isNetworkPlus(row)&&exitNetworkPlusView())void loadBaseMap({viewportOnly:true});
     if (!unifiedSelectionActive && recentOperationsSearchCode !== row.customerCode) recentOperationsSearchCode = '';
     clearSearchSelectedOverlay();
