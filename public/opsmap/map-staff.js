@@ -148,9 +148,9 @@
     surface.dataset.state = 'loading';
     const loading = node('p', ''); loading.setAttribute('role', 'status'); loading.setAttribute('aria-live', 'polite');
     const spinner = node('span', '', loading); spinner.className = 'staffLoadingSpinner'; spinner.setAttribute('aria-hidden', 'true');
-    node('span', '상세정보 불러오는 중...', loading);
+    const message = node('span', '상세정보 불러오는 중...', loading);
     const delayNotice = setTimeout(() => {
-      if (id === generation && detailPending) loading.textContent = '상세정보 조회가 지연되고 있습니다. 잠시만 기다려 주세요.';
+      if (id === generation && detailPending) message.textContent = '상세정보를 조회하고 있습니다. 잠시만 기다려 주세요.';
     }, 5000);
     try {
       const query = new URLSearchParams({ customerCode: target.customerCode, date: target.current?'':target.date || '' });
@@ -238,10 +238,14 @@
     inlineHost=host?.isConnected?host:null;inlineTrigger=trigger||null;
     if(inlineHost){inlineHost.hidden=false;inlineTrigger?.setAttribute('aria-expanded','true');}
     requested={...target};const id=generation;
-    if (sessionHint?.authenticated && Date.now() < Math.min(sessionHint.expiresAt, sessionHint.idleExpiresAt)) { deadline(sessionHint); void showRequested(id); return; }
+    // The protected endpoint still validates the session before and after the source read.
+    const active = target.kind==='notes' && window.MapStaffEntry ? window.MapStaffEntry.session?.() : sessionHint;
+    if (active?.authenticated && Date.now()+1000 < Math.min(active.expiresAt, active.idleExpiresAt)) { deadline(active); void showRequested(id); return; }
     if(window.MapStaffEntry){
+      shell('직원 세션 확인 중');surface.dataset.state='loading';
       const session=await window.MapStaffEntry.check();
-      if(id!==generation||!session?.authenticated)return;
+      if(id!==generation)return;
+      if(!session?.authenticated){closePanel();return;}
       deadline(session);void showRequested(id);return;
     }
     loginForm(id);

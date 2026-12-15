@@ -159,3 +159,26 @@
  #detail .detailBody > .dotDetailFacts:not([hidden]) { grid-template-columns:73px minmax(0,1fr); }
 }
 @media(prefers-reduced-motion:reduce) { .approvedShellCandidate * { scroll-behavior:auto!important; } }
+
+#detail .detailHead:has(.navPickActions) { position:sticky; top:0; z-index:4; background:white; padding:0; }
+#detail .detailHead:has(.navPickActions) :is(.code,.storeName) {padding-right:34px}
+#detail .detailHead .navPickActions { order:2; margin:5px 0 3px }
+#detail .detailHead [data-nav-feedback] { order:3; margin:0 }
+#detail .detailHead [data-nav-feedback]:empty { display:none }
+#detail .detailBody .deliveryPhotos { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;border:0;margin:6px 0;padding:0 }
+#detail .deliveryPhotos>button,#detail .storeTools .mobileActions>button {
+  margin:0; width:auto; min-height:35px; border:1px solid #dce4ee; background:white; color:#233957; font:inherit; border-radius:7px;
+}
+#detail .deliveryPhotos>:not(button) {grid-column:1/-1}
+#detail .storeTools {margin:12px 0 0;border:0;border-top:1px solid #e2e8f2;padding-top:8px}
+#detail .storeTools summary {cursor:pointer;font-weight:600;padding:3px;color:#536984}
+#detail .storeTools[open] .mobileActions {display:grid!important;gap:5px;margin-top:8px}
+#detail .storeTools .mobileActions>#mobileRouteView {display:block}
+#detail .storeTools button:disabled {opacity:.55}
+#quickRouteMenu {position:fixed;z-index:950;box-sizing:border-box;width:224px;background:white;padding:12px;
+  border:1px solid #c1cfe4;border-radius:10px;box-shadow:0 4px 18px #17366130;color:#192f4f;font-size:13px}
+#quickRouteMenu strong {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#quickRouteMenu .navPickActions {display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin:9px 0 0}
+#quickRouteMenu button {min-width:0;min-height:33px;border-radius:6px;font:inherit;background:white;border:1px solid #c1cfe4;color:#233957}
+#quickRouteMenu button:hover,#quickRouteMenu button:focus-visible {background:#e9f1ff;color:#174cd0;border-color:#628be8}
+#quickRouteMenu [data-nav-feedback] {display:none}

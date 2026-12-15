@@ -181,7 +181,7 @@ function renderTargets(){
  }
  list.querySelector('summary').textContent='좌표 상태 · 미확인 '+count+'개';
 }
-function attach(){const code=bridge.state.selected?.customerCode;if(!code||!$('#detail .detailBody')||$('#manualPinEdit'))return;const b=button('지도에서 위치 수정',$('#detail .detailBody'),()=>open(code));b.id='manualPinEdit';if(records.get(code)?.resolutionStatus==='MANUAL_CONFIRMED')b.textContent='핀 위치 수정';}
+function attach(){const code=bridge.state.selected?.customerCode;if(!code||!$('#detail .detailBody')||$('#manualPinEdit'))return;const b=button('핀 위치 수정',$('#detail .storeTools .mobileActions')||$('#detail .detailBody'),()=>open(code));b.id='manualPinEdit';if(records.get(code)?.resolutionStatus==='MANUAL_CONFIRMED')b.textContent='핀 위치 수정';}
 window.MapManualPins=Object.freeze({apply,open,refresh,verified:()=>projectionVerified});
 window.addEventListener('map-store-selected',e=>{if(edit&&e.detail?.customerCode&&edit.code!==e.detail.customerCode)close();queueMicrotask(attach);});
 window.addEventListener('map-stores-replaced',()=>{renderTargets();if(!projectionRead)void refresh().catch(()=>{});});
