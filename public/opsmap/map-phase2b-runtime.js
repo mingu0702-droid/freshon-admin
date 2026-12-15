@@ -2753,8 +2753,12 @@
     button.setAttribute("aria-label", base ? button.title : `${button.title} · ${completed ? "완료" : pending ? "미완료" : "상태 미확인"}`);
     if(markerIsSelected(row))button.classList.add('selected');
     const mixedColor = row.clusterKind === 'location' ? '#6d28d9' : window.MapViewPolicy.regionColors[row.clusterColorKey] || '#315888';
+    const fixedColor=base&&!networkPlusPin&&kind!=='virtual'&&!row.overviewRoutes&&
+      assignment.code&&assignment.kind!=='mixed'&&assignment.kind!=='unverified';
+    if(fixedColor)button.classList.add('operating-route-pin');
     const pinColor = networkPlusPin ? '#168245' : row.overviewRoutes ? '#315888' : kind === 'virtual' ? vehicleColor(row.vehicle) :
-      assignment.kind === 'mixed' ? mixedColor : assignment.kind === 'unverified' ? '#4b5563' : vehicleColor(assignment.code);
+      assignment.kind === 'mixed' ? mixedColor : assignment.kind === 'unverified' ? '#4b5563' :
+      fixedColor ? Phase2bUi.operatingVehicleColor(assignment.code) : vehicleColor(assignment.code);
     button.style.setProperty('--pin-color',pinColor);
     if (kind === "store" && base) button.classList.add("store");
     if(kind !== 'virtual' && assignment.kind === 'unknown')button.classList.add('pinUnassigned');
@@ -9123,6 +9127,7 @@
     fixedTerritoryStores:()=>window.MapUiLocalBridge.navigationStores('BASE_60D').map(row=>({...row,...fixedVehicleFor(row.customerCode,row)})),
     dispatchReferencePin(row,{color,label,title,pick}) {
       const button=markerElement(row,null,'store');
+      button.classList.remove('operating-route-pin');
       button.classList.add('dispatch-map-pin');
       button.style.setProperty('--pin-color',color);
       const pin=button.querySelector('.pin');

@@ -375,7 +375,7 @@
     const icon=document.createElement('span');icon.className='icon';icon.textContent=daily?'—':'•';icon.setAttribute('aria-hidden','true');
     const text=document.createElement('span');text.className='itemtxt';const code=document.createElement('small');code.className='storeCode';code.textContent=row.customerCode||'고객코드 확인 필요';const name=document.createElement('b');name.textContent=row.customerName||row.customerCode||'이름 없는 매장';const meta=document.createElement('small');
     const center=sourceCenterLabel(row);
-    meta.textContent=center;const badge=document.createElement('span');badge.className='vehicleColorBadge';badge.dataset.vehicle=vehicle;badge.style.setProperty('--vehicle-color',Phase2bUi.vehicleColor(vehicle));badge.textContent=sourceVehicleLabel(row,daily,vehicle);if(meta.textContent)meta.append(' · ');meta.append(badge);text.append(code,name,meta);
+    meta.textContent=center;const badge=document.createElement('span');badge.className='vehicleColorBadge';badge.dataset.vehicle=vehicle;badge.style.setProperty('--vehicle-color',daily?Phase2bUi.vehicleColor(vehicle):Phase2bUi.operatingVehicleColor(vehicle));badge.textContent=sourceVehicleLabel(row,daily,vehicle);if(meta.textContent)meta.append(' · ');meta.append(badge);text.append(code,name,meta);
     const addressText=row.address||row.customerAddress;if(addressText){const address=document.createElement('small');address.className='storeAddress';address.textContent=addressText;text.append(address);}
     if(daily){
       const facts=[];
@@ -393,7 +393,7 @@
     const keys=[...new Set(bridge.state.currentRows.map(row=>Phase2bUi.vehicleColorKey(row.vehicle)))].sort((a,b)=>a.localeCompare(b,'ko',{numeric:true}));
     const key=JSON.stringify([bridge.state.mode,keys]);if(key===vehicleLegendKey)return;vehicleLegendKey=key;legend.replaceChildren();
     const heading=document.createElement('strong');heading.textContent=bridge.state.mode==='DATE_ROUTE'?'실제 호차':'기준호차';legend.append(heading);
-    for(const vehicle of keys){const item=document.createElement('span');item.dataset.vehicle=vehicle;const dot=document.createElement('i');dot.style.background=Phase2bUi.vehicleColor(vehicle);item.append(dot,vehicle?sourceRouteLabel(vehicle):'기준호차 확인 필요');legend.append(item);}
+    for(const vehicle of keys){const item=document.createElement('span');item.dataset.vehicle=vehicle;const dot=document.createElement('i');dot.style.background=bridge.state.mode==='DATE_ROUTE'?Phase2bUi.vehicleColor(vehicle):Phase2bUi.operatingVehicleColor(vehicle);item.append(dot,vehicle?sourceRouteLabel(vehicle):'기준호차 확인 필요');legend.append(item);}
     const clusters=document.createElement('span');clusters.className='clusterLegend';clusters.textContent='숫자는 매장 수입니다';legend.append(clusters);bridge.setGeneralLegend(legend.innerHTML);
   }
   loadMore.onclick=()=>{if(bridge.isDataReady()&&bridge.state.currentRows.length&&!$('#periodStoreList').querySelector('[data-period-store]')){visibleStoreLimit=5;$('#togglePeriodList').click();sourceSync();return;}visibleStoreLimit+=5;if($('#periodStoreList').querySelectorAll('[data-period-store]').length<visibleStoreLimit&&!$('#periodListMore').hidden)$('#periodListMore').click();sourceSync();};
