@@ -4326,6 +4326,7 @@
       notice=setTimeout(dismiss,2000);
     }
     function cancel(){
+      hoverAttempt++;pendingHover=null;
       if(timer===undefined)return;
       clearTimeout(timer);timer=undefined;
       box.classList.remove('autoCounting');
@@ -4339,19 +4340,34 @@
       if(active!==input&&(active?.isContentEditable||active?.closest('input,textarea,select,[role="textbox"],[role="combobox"]')))return false;
       return enabled&&!composing&&completed&&completed===completedCodeQuery&&completed.id===searchSequence&&
         input.value&&input.value===completed.value&&!searchFlight&&state.mode==='BASE_60D'&&
-        !input.disabled&&!input.readOnly&&document.hasFocus()&&box.matches(':hover')&&input.getClientRects().length&&
+        !input.disabled&&!input.readOnly&&!document.hidden&&box.matches(':hover')&&input.getClientRects().length&&
         !$('#searchState .spinner')&&(active!==input||input.selectionStart===input.selectionEnd);
     }
+    let hoverAttempt=0,pendingHover=null;
     function begin(event){
-      if(timer!==undefined||event.pointerType!=='mouse'||event.buttons||!completedCodeQuery)return;
+      if(timer!==undefined||event.pointerType!=='mouse'||event.buttons)return;
+      if(searchFlight?.task){
+        const flight=searchFlight;
+        if(flight===pendingHover)return;
+        pendingHover=flight;
+        const attempt=++hoverAttempt;
+        flight.task.then(()=>{
+          if(attempt!==hoverAttempt)return;
+          pendingHover=null;
+          if(!searchFlight&&box.matches(':hover'))begin(event);
+        },()=>{if(attempt===hoverAttempt)pendingHover=null;});
+        return;
+      }
+      if(!completedCodeQuery)return;
       const completed=completedCodeQuery;
       if(!eligible(completed))return;
       dismiss();hint.textContent='0.5초 후 자동삭제';hint.hidden=false;
       box.classList.add('autoCounting');
       timer=setTimeout(()=>{
         if(!eligible(completed)){cancel();return;}
-        input.focus({preventScroll:true});
-        if(document.activeElement!==input||!eligible(completed)){cancel();return;}
+        // A visible window can be hovered while Excel owns keyboard focus.
+        if(document.hasFocus())input.focus({preventScroll:true});
+        if(!eligible(completed)){cancel();return;}
         cancel();
         // Do not dispatch input. The normal blank-query handler removes the selected pin.
         input.value='';
