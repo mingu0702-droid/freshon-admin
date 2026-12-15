@@ -216,3 +216,80 @@ test('address contents decode overlaps repository proof without authorizing a st
   assert.equal(await reader.get(key,fp,{parallelValidation:true}),null);
   assert.equal(g.requests.length-reads,2);
 });
+
+test('activity and detail checks keep the full write barrier and require fresh proof before and after private reads',async t=>{
+  const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'fixture',
+    OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43),MAP_STAFF_ID:'fixture',
+    MAP_STAFF_PASSWORD_HASH:await createStaffPasswordHash('fixture-password'),MAP_STAFF_ORIGIN:'https://localhost:3000'};
+  let time=Date.now(),proofs=0,denied=0;
+  const store=createProductionStaffSessionStore({env,now:()=>time,fetchImpl:async(url,options)=>{
+    if(!url.includes('/contents/')&&++proofs===denied)return Response.json({private:false,permissions:{push:true}});
+    return g.fetch(url,options);
+  }});
+  const checks=[],auth=createMapStaffAuth({env,now:()=>time,sessionStore:{...store,get(key,revision,options){
+    checks.push([options.parallelContents,options.parallelValidation]);
+    return store.get(key,revision,options);
+  }}});
+  const app=express(),paths=['customer-detail','customer-current-detail','driver-history','delivery-photos','delivery-photos/history'];
+  app.use('/auth',auth.router);
+  for(const path of paths)app.get('/api/map-phase2b/private/'+path,auth.requireStaff,auth.requireStaff,(_q,res)=>res.json({ok:true}));
+  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port,origin=env.MAP_STAFF_ORIGIN;
+  const login=await fetch(base+'/auth/login',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({id:'fixture',password:'fixture-password'})});
+  assert.equal(login.status,200);
+  const headers={origin,cookie:login.headers.get('set-cookie').split(';')[0]};
+  const activity=()=>fetch(base+'/auth/session',{headers:{...headers,'x-map-staff-activity':'1'}});
+  const privateRead=path=>fetch(base+'/api/map-phase2b/private/'+path,{headers});
+  const putCount=()=>g.requests.filter(r=>r.method==='PUT').length;
+  time+=60000;
+  denied=proofs+1;
+  assert.equal((await activity()).status,503);
+  assert.equal(putCount(),1);
+  const renewed=await activity();
+  assert.equal(renewed.status,200);
+  assert.equal((await renewed.json()).idleExpiresAt,time+STAFF_IDLE_MS);
+  assert.equal(putCount(),2);
+  for(const path of paths){
+    const before=proofs;
+    assert.equal((await privateRead(path)).status,200);
+    assert.equal(proofs-before,2);
+    denied=proofs+2;
+    assert.equal((await privateRead(path)).status,503);
+  }
+  assert.equal(checks.length,2+4*paths.length);
+  for(const options of checks)assert.deepEqual(options,[true,false]);
+  assert.equal(putCount(),2);
+});
+test('production private mount keeps every detail check fresh even with a stripped Express path',async t=>{
+  const {mountProductionMapApi}=await import('../src/opsmap-abc/productionMapIntegration.js');
+  const app=express(),router=express.Router(),origin='https://localhost:3000',password='fixture-password';
+  const env={MAP_STAFF_ID:'fixture',MAP_STAFF_PASSWORD_HASH:await createStaffPasswordHash(password),
+    MAP_STAFF_SESSION_SECRET:'q'.repeat(43),MAP_STAFF_ORIGIN:origin,OPSMAP_STAGE_VERIFY_ONLY:'1',OPSMAP_PRIVATE_READER_ENABLED:'true'};
+  const checks=[],sessions=new Map();
+  let revoke=false;
+  app.use('/opsmap',router);
+  app.use((req,res,next)=>req.path.startsWith('/api/')?router(req,res,next):next());
+  mountProductionMapApi(router,{authOptions:{env,sessionStore:{
+    async get(key,revision,options){checks.push([options.parallelContents,options.parallelValidation]);return sessions.get(key);},
+    async set(key,entry){sessions.set(key,entry);}
+  }},previewEnabled:()=>true,requireView:(_q,_r,next)=>next(),phase2bKstDate:()=>'2026-12-15',
+    callHub:async(_name,{customerCode})=>{
+      if(revoke)sessions.clear();
+      return {ok:true,data:{customerCode},meta:{sourceBasis:'CURRENT_CUSTOMER_LOOKUP'}};
+    }});
+  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const base='http://127.0.0.1:'+server.address().port+'/api/map-phase2b';
+  const login=await fetch(base+'/auth/login',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({id:'fixture',password})});
+  assert.equal(login.status,200);
+  const headers={origin,cookie:login.headers.get('set-cookie').split(';')[0]};
+  const read=()=>fetch(base+'/private/customer-current-detail?customerCode=S970001',{headers});
+  assert.equal((await read()).status,200);
+  assert.equal(checks.length,4);
+  for(const check of checks)assert.deepEqual(check,[true,false]);
+  revoke=true;
+  const denied=await read();
+  assert.equal(denied.status,401);
+  assert.equal((await denied.json()).error,'STAFF_LOGIN_REQUIRED');
+});
