@@ -5,6 +5,7 @@ export function mountAdjacentPanel(host,{vehicleColor,vehicleLabel,esc,matchingP
   root.id='adjacentPairs';
   root.innerHTML=`<style>
 #adjacentOptions #adjacentResult{padding:5px 0 1px}
+.adjacent-mode:has(#adjacentRelations>.pair-actions) #map .marker.approvedMarker.selected .pin{background-color:var(--pin);outline:2px solid #ad1457}
 #adjacentPairs{grid-column:1/-1;min-width:0;color:#203556;font-size:12px;font-variant-numeric:tabular-nums}
 #adjacentPairs [hidden]{display:none!important}
 #adjacentPairs #adjacentFold{height:19px;min-height:19px;width:100%;padding:0;display:grid;place-items:center}
