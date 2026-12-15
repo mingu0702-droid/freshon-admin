@@ -56,6 +56,8 @@ export function projectDispatchPeriodDay(value) {
   const {date,route,amounts}=value;
   const wmsVerified=amounts?.date===date&&amounts.state==='VERIFIED'&&Array.isArray(amounts.vehicles);
   const evidence={date,wmsVerified,
+    ...(wmsVerified&&{officialRound:amounts.source==='WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND'&&
+      route?.source===amounts.source&&route.sourceComplete===true&&Boolean(route.roundId)&&route.roundId===amounts.roundId}),
     amounts:wmsVerified?amounts.vehicles.filter(({amount,vehicle})=>vehicle!=='미배정'&&Number.isSafeInteger(amount))
       .map(({vehicle,amount})=>[vehicle,amount]):[]};
   const completed=Array.isArray(route?.completedRows)&&

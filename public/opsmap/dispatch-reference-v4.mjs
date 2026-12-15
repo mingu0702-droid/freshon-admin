@@ -14,7 +14,7 @@ const vehicleKey = value => typeof value==='string' && value.trim()===value && B
 const normalize = value => String(value??'').normalize('NFKC').toLowerCase();
 const normalizeVehicleQuery = value => normalize(value).replace(/\s+/g,'').replace(/호(?:차)?$/,'');
 const overlapVehicleKey = vehicle => vehicle.replace(/^(용|척)\s+(?=\d+$)/,'$1');
-const coordinateReasons=new Map([
+export const coordinateReasons=new Map([
   ['DELIVERY_ADDRESS_UNVERIFIED','당일 배송 주소 근거 미확인'],
   ['REGISTRY_CUSTOMER_NOT_FOUND','등록 고객코드 미연결'],
   ['REGISTRY_CENTER_MISMATCH','등록 센터 불일치'],
@@ -114,11 +114,11 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   roster.innerHTML='<div class="dispatch-v4-filters">'+
     '<label>호차 검색<input name="route" type="search" autocomplete="off" placeholder="호차 번호"></label>'+
     '<label>배송지역 검색<input name="area" type="search" autocomplete="off" placeholder="시·군·구"></label>'+
-    '<details class="dispatch-v4-range-filters"><summary>착수·매출 범위</summary><div class="dispatch-v4-range-grid">'+
+    '<details class="dispatch-v4-range-filters"><summary>착수·배송금액 범위</summary><div class="dispatch-v4-range-grid">'+
     '<label>착수 최소<input name="minWaypoints" type="number" inputmode="numeric" min="0" step="1" placeholder="최소 착수"></label>'+
     '<label>착수 최대<input name="maxWaypoints" type="number" inputmode="numeric" min="0" step="1" placeholder="최대 착수"></label>'+
-    '<label>매출 최소<input name="minAmount" type="number" inputmode="numeric" step="1" placeholder="최소 원"></label>'+
-    '<label>매출 최대<input name="maxAmount" type="number" inputmode="numeric" step="1" placeholder="최대 원"></label>'+
+    '<label>배송금액 최소<input name="minAmount" type="number" inputmode="numeric" step="1" placeholder="최소 원"></label>'+
+    '<label>배송금액 최대<input name="maxAmount" type="number" inputmode="numeric" step="1" placeholder="최대 원"></label>'+
     '</div></details></div>'+
     '<p class="dispatch-v4-source" role="status"></p>'+
     '<p class="dispatch-v4-roster-count"></p>'+
@@ -127,7 +127,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     '<p class="dispatch-v4-unassigned"></p>'+
     '<div class="dispatch-v4-table-head" aria-label="호차 정렬"><button type="button" data-sort="vehicle">호차</button>'+
     '<button type="button" data-sort="area" title="확인된 배송 매장에서 가장 많이 나타난 지역">주 배송지역</button>'+
-    '<button type="button" data-sort="waypointCount">착수</button><button type="button" data-sort="amount">매출</button></div>'+
+    '<button type="button" data-sort="waypointCount">착수</button><button type="button" data-sort="amount">배송금액</button></div>'+
     '<div class="dispatch-v4-table" aria-label="오산 WMS 전체 확정 호차"></div>';
   left.prepend(roster);
   const panel=document.createElement('section');
@@ -183,8 +183,8 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       '<strong class="dispatch-v4-vehicle" style="--dispatch-vehicle-color:'+dispatchVehicleColor(row.vehicle)+'">'+escape(label(row.vehicle))+
       '</strong><b class="dispatch-v4-amount">'+money(row.amount)+'</b><span class="dispatch-v4-area">'+
       escape(row.area??'주 배송지역 미확인')+'</span><span class="dispatch-v4-waypoints">'+
-      (validCount(row.waypointCount)?count(row.waypointCount,'착'):'착수 미확인')+'</span></button>').join(''):
-      '<p class="dispatch-empty">'+(invalidRange?'착수·매출의 최소값과 최대값을 확인하세요.':
+      count(row.storeCount,'곳')+' · '+(validCount(row.waypointCount)?count(row.waypointCount,'착'):'착수 미확인')+'</span></button>').join(''):
+      '<p class="dispatch-empty">'+(invalidRange?'착수·배송금액의 최소값과 최대값을 확인하세요.':
         rosterRows.length?'검색 결과가 없습니다.':model?.amountsVerified?'확정 호차가 없습니다.':'WMS 호차 미확인')+'</p>';
     if(focus) [...table.querySelectorAll('button')].find(item=>item.dataset.dispatchV4Route===focus)?.focus({preventScroll:true});
     const checked=model?.amountObservedAt;
@@ -224,7 +224,7 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
     const totals=model?.sourceTotals;
     summaryValues.innerHTML=model?'<div><dt>확정호차</dt><dd>'+count(model.amountsVerified?rosterRows.length:null,'대')+
       '</dd></div><div><dt>배송건수</dt><dd>'+count(totals?.deliveryCount,'건')+
-      '</dd></div><div><dt>WMS 매출</dt><dd>'+money(totals?.amount)+'</dd></div>':'';
+      '</dd></div><div><dt>해당일 배송금액</dt><dd>'+money(totals?.amount)+'</dd></div>':'';
   }
 
   function details(candidate) {
