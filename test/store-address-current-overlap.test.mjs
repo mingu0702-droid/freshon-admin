@@ -103,22 +103,30 @@ test('pending address retains the verified location until a checked current resu
   await import('../public/opsmap/phase2b-ui-helpers.js');
   const source=readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
   const body=source.slice(source.indexOf('  function hasLatestStoreAddress('),source.indexOf('  function scrollSelectedInside('));
-  for(const stale of [false,true]){
+  for(const [primaryStartup,stale] of [[false,false],[false,true],[true,false]]){
     const date='2026-01-05',row={customerCode:'S990001',address:'saved'},mocks={};
     const status=()=>mocks['#detailAddressStatus'].dataset.currentness;
     let calls=0,publish;
     const refresh=new Promise(resolve=>{publish=resolve;});
-    const context={row,state:{mode:'BASE_60D',selected:row,detailRequestId:0},window:{},document:{body:{dataset:{mapStaffState:'authenticated'}}},
+    const context={primaryStartup,row,state:{mode:'BASE_60D',selected:row,detailRequestId:0},window:{},document:{body:{dataset:{mapStaffState:'authenticated'}}},
       snapshotMeta:{},storeDetailMemory:new Map(),storeDetailFlights:new Map(),storeDetailLatest:Promise.resolve(),
       URLSearchParams,performance,Phase2bUi:globalThis.Phase2bUi,stageAddressBatchEnabled:()=>true,storeDetailDate:()=>date,
       liveAddressLocations:null,positionDetailPopup(){},isSilentRequestError:()=>false,$:id=>mocks[id]??={dataset:{}},
       fetchJson:async path=>{
         calls++;
+        if(primaryStartup)assert.match(path,/registryOnly=1/);
         if(path.includes('refresh=1')&&path.includes('verifyRegistry=1'))return refresh;
         return {data:{...row,sourceBasis:'STAGE_VERIFIED_REGISTRY',detailDate:date,detailAddressState:'UNOBSERVED'}};
       }};
     const work=runInNewContext(body+'\nenrichStoreDetail(row)',context);
     await pause(0);
+    if(primaryStartup){
+      await work;
+      assert.equal(calls,1);
+      assert.equal(mocks['#detailBasicAddress'].textContent,'saved');
+      assert.equal(mocks['#detailAddressValue'].textContent,'미확인');
+      continue;
+    }
     assert.equal(calls,2);
     assert.equal(status(),'checking');
     assert.equal(mocks['#detailAddressValue'].textContent,'확인 중…');

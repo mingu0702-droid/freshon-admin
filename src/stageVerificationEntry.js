@@ -681,6 +681,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     previewEnabled:()=>true,requireView:(req,res,next)=>staffView(req,res,next),readPhase2bSnapshot:readSnapshot,
     getSnapshotMemory:()=>validation.active() ? validation.active().scheduled?.snapshot || joinedSnapshot?.snapshot || snapshot : snapshot,
     phase2bKstDate:today,phase2bDispatchDate:dispatchDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus:readDatedDelivery,
+    readFreshonCurrentDetail:primaryServices?.readFreshonCurrentDetail,
     callHub,readStoredStaffHistory:readDatedStaffHistory,isStaffHistoryCenterUnsupported,readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,cookieName:'__Host-map-staff'},
     sharedBaseCache:base,hybridEnabled:()=>false,roadRouteService,readRecordedRoadRoute,addressLookupService,
     externalBatchAddressApproved:primaryBatchAddressApproved,

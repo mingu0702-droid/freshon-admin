@@ -50,11 +50,14 @@
       status = response.status; headersMs = performance.now() - start; receivedAt = response.headers.get('x-request-received-at'); serverTiming = response.headers.get('server-timing') || '';
       if (!response.ok) {
         // Classify only known availability codes; never display or retain the body.
-        let notReady = false;
+        let notReady = false, detailCode;
+        if(path.startsWith('private/customer-current-detail?')){
+          try { detailCode=(await response.json()).error; } catch { detailCode='DETAIL_INVALID_RESPONSE'; }
+        }
         if (path.startsWith('private/driver-history') && status === 503) {
           try { notReady = ['READ_MODEL_NOT_READY', 'READ_MODEL_RANGE_NOT_READY'].includes((await response.json()).error); } catch (_) { /* HTTP error remains an error */ }
         }
-        throw Object.assign(new Error('REQUEST_FAILED'), { status, notReady,
+        throw Object.assign(new Error('REQUEST_FAILED'), { status, notReady, detailCode,
           sourceChanged: ['PERIOD_SOURCE_CHANGED','HISTORY_SOURCE_CHANGED','HISTORY_LOCATOR_CHANGED'].includes(response.headers.get('x-history-failure')) });
       }
       const parsedAt = performance.now(), value = await response.json(); parseMs = performance.now() - parsedAt;
@@ -196,27 +199,63 @@
         const data = payload.data || {};
         const c=payload.meta?.cache||{};
         const checked=typeof c.checkedAt==='string'&&Number.isFinite(Date.parse(c.checkedAt))?new Date(c.checkedAt).toLocaleString('ko-KR'):null;
-        const note=node('p',(target.current?'현재 매장 확인값':c.stale?'저장된 이전 확인값':'저장된 정보')+(checked?' · '+checked:' · 확인시각 없음')+(c.currentness==='SOURCE_CHANGED'?' · 원천 변경 반영 대기':''));
+        const fresh=target.current&&data.source==='FRESHON_CUSTOMER';
+        const note=node('p',(fresh?'FreshOn 고객관리':target.current?'현재 매장 확인값':c.stale?'저장된 이전 확인값':'저장된 정보')+(checked?' · '+checked:' · 확인시각 없음')+(c.currentness==='SOURCE_CHANGED'?' · 원천 변경 반영 대기':''));
         note.className='staffCacheNotice';note.dataset.stale=String(c.stale!==false);
         const refresh=node('button','최신 정보 확인');refresh.type='button';refresh.onclick=()=>{if(id===generation&&!detailPending){requested={...requested,refresh:true};void showRequested(id);}};
+        if(fresh&&data.memoState==='UNREGISTERED')node('p','출입·배송정보 미등록');
         if(data.memoState==='NEEDS_CONFIRMATION')node('p','구분되지 않거나 충돌한 항목은 확인이 필요합니다.');
         if(data.memoState==='DELETED')node('p','원천에서 삭제가 확인된 정보입니다.');
         const fields=data.fieldState||{};
-        line('출입방법',data.accessInfo,fields.accessInfo);line('비밀번호',data.password,fields.password);
+        if(fresh){
+          const prior=document.getElementById('detailBasicAddress')?.textContent.trim();
+          if(data.address&&prior!==data.address){
+            line('FreshOn 기본주소',data.address);
+            if(prior&&!/주소 (확인 중|미확인|확인을)/.test(prior))node('p','등록 주소와 표기가 다릅니다. 배송지를 확인해 주세요.');
+          }
+          line('최신 상세주소',data.detailAddress,fields.detailAddress);
+          if(data.entrancePassword||fields.entrancePassword==='CONFLICT')line('공동현관 비밀번호',data.entrancePassword,fields.entrancePassword);
+          if(data.storePassword||fields.storePassword==='CONFLICT')line('매장 비밀번호',data.storePassword,fields.storePassword);
+        }
+        line('출입방법',data.accessInfo,fields.accessInfo);
+        if(!fresh||data.password||fields.password==='CONFLICT'||(!data.storePassword&&!data.entrancePassword))
+          line(fresh&&data.password?'비밀번호 (용도 미지정)':'비밀번호',data.password,fields.password);
         line('보안키',data.securityKey,fields.securityKey||'UNOBSERVED');line('일반 키',data.generalKey,fields.generalKey||'UNOBSERVED');
         line('배송 특이사항',data.specialRemark,fields.specialRemark);line('배송요일',window.MapPeriodUi?.formatDeliveryWeekdays(data.deliveryPattern)??data.deliveryPattern,fields.deliveryPattern||'UNOBSERVED');
+        if(fresh&&data.additionalInstructions){
+          const extra=node('div','');extra.className='staffDetailLine';
+          node('b','추가 출입·배송 안내',extra);
+          node('span',data.additionalInstructions,extra).style.whiteSpace='pre-line';
+        }
         clearTimeout(refreshTimer);
-        refreshTimer=setTimeout(()=>{if(id===generation&&requested&&!document.hidden&&!detailPending){requested={...requested,refresh:true};void showRequested(id);}},60000);
+        if(!target.current)refreshTimer=setTimeout(()=>{if(id===generation&&requested&&!document.hidden&&!detailPending){requested={...requested,refresh:true};void showRequested(id);}},60000);
 
       }
     } catch (error) {
       if (error.name === 'AbortError' || id !== generation) return;
       if (error.status === 401) {
+        if(target.current&&error.detailCode==='STAFF_LOGIN_REQUIRED'){
+          sessionHint=null;clear();void window.MapStaffEntry?.expire();return;
+        }
         sessionHint = null;
         if (!window.MapStaffEntry?.session()?.authenticated) { void window.MapStaffEntry?.expire(); return; }
         shell('원천 인증 확인 필요'); surface.dataset.state = 'source-auth';
         node('p', '직원 로그인은 유지 중입니다. 선택 매장의 원천 조회 권한 또는 원천 인증을 확인해야 합니다.');
         node('button', '다시 확인').onclick = () => { if (id === generation && !detailPending) void showRequested(id); };
+        return;
+      }
+      if (target.current && target.kind==='notes') {
+        shell('출입·배송정보');surface.dataset.state='error';
+        const messages=new Map([
+          ['DETAIL_NOT_FOUND','FreshOn에서 고객코드를 확인하지 못했습니다.'],
+          ['DETAIL_SOURCE_AUTH_REQUIRED','FreshOn 인증이 만료됐거나 로그인이 필요합니다.'],
+          ['DETAIL_SOURCE_FORBIDDEN','FreshOn 고객정보 조회 권한을 확인해 주세요.'],
+          ['DETAIL_INVALID_RESPONSE','고객정보 응답 형식을 확인할 수 없습니다.'],
+          ['DETAIL_UPSTREAM_TIMEOUT','FreshOn 응답이 지연되고 있습니다.'],
+          ['STAFF_SESSION_STORE_UNAVAILABLE','직원 인증 상태를 확인할 수 없습니다.']
+        ]);
+        node('p',messages.get(error.detailCode)||(error.status===504?'원천 응답이 지연되고 있습니다.':'일시적으로 조회할 수 없습니다.'));
+        node('button','다시 시도').onclick=()=>{if(id===generation&&!detailPending)void showRequested(id);};
         return;
       }
       if (error.notReady) {

@@ -22,9 +22,10 @@ export function createStageStoreDetails({publication, now = Date.now}) {
       meta:{cache:'PRESERVED'}};
   }
 
-  return async function read(identity,{refresh,automatic,load}) {
+  return async function read(identity,{refresh,automatic,registryOnly,load}) {
     const saved = preserved(identity);
     if (saved && (!refresh || automatic)) return saved;
+    if (registryOnly) return saved || {value:{...identity,detailDate:identity.date,sourceBasis:'ADDRESS_UNVERIFIED'},meta:{cache:'NONE'}};
     const key = identity.customerCode + ':' + identity.date;
     const existing = pending.get(key);
     if (existing) {

@@ -4046,15 +4046,16 @@
       (data.sourceBasis==='CURRENT_CUSTOMER_LOOKUP'&&data.locationState==='SOURCE_ROW'||
         meta?.currentness==='SOURCE_UNCHANGED'&&data.fieldState?.address==='PRESENT');
   }
-  function readSelectedStoreDetail(row,date,refresh=false){
+  function readSelectedStoreDetail(row,date,refresh=false,registryOnly=false){
     const generation=snapshotMeta?.sourceGeneration||snapshotMeta?.version||'';
-    const key=JSON.stringify([row.customerCode,date,generation,row.currentAddressHash||row.originalAddressHash||row.addressHash||'']);
+    const key=JSON.stringify([row.customerCode,date,generation,registryOnly,row.currentAddressHash||row.originalAddressHash||row.addressHash||'']);
     const saved=storeDetailMemory.get(key);
     if(saved?.expires>Date.now()&&(!refresh||hasLatestStoreAddress(saved.payload)))return Promise.resolve({...saved.payload,detailMs:0});
     const pending=storeDetailFlights.get(key);
     if(pending)return pending;
     const started=performance.now();
     const params=new URLSearchParams({view:'store',customerCode:row.customerCode,date});
+    if(registryOnly)params.set('registryOnly','1');
     if(refresh){params.set('refresh','1');params.set('verifyRegistry','1');}
     const request=fetchJson('/api/map-phase2b/private/customer-detail?'+params,{channel:'store-detail:'+key,timeout:17000})
       .then(payload=>{
@@ -4112,10 +4113,12 @@
     }
     try {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(detailDate || '') || !Number.isFinite(Date.parse(detailDate)) || new Date(detailDate).toISOString().slice(0,10)!==detailDate) throw Error('DETAIL_DATE_UNCONFIRMED');
-      const payload = stage ? await readSelectedStoreDetail(row,detailDate) :
+      const registryOnly=primaryStartup&&detailMode!=='DATE_ROUTE';
+      const payload = stage ? await readSelectedStoreDetail(row,detailDate,false,registryOnly) :
         await fetchJson(`/api/map-phase2b/private/customer-detail?view=store&customerCode=${encodeURIComponent(row.customerCode)}&date=${detailDate}`, { channel: "store-detail", ttl: 0, timeout: 60000 });
       if(!current())return;
-      const refresh=stage&&payload.data?.sourceBasis==='STAGE_VERIFIED_REGISTRY';
+      if(payload.data?.sourceBasis==='ADDRESS_UNVERIFIED')throw Error('DETAIL_ADDRESS_UNCONFIRMED');
+      const refresh=stage&&!registryOnly&&payload.data?.sourceBasis==='STAGE_VERIFIED_REGISTRY';
       renderAddress(payload,refresh);
       if(refresh){
         // Only the still-selected store may start the next upstream lookup.

@@ -45,25 +45,32 @@ export function createPendingStoreReads(){
   };
 }
 
-export function mountCurrentCustomerDetailRoute(app,{requireStaff,previewEnabled,callHub,env=process.env,pendingStoreReads}={}){
+export function mountCurrentCustomerDetailRoute(app,{requireStaff,previewEnabled,callHub,env=process.env,pendingStoreReads,readFreshonCurrentDetail}={}){
+  // Current notes are a different scope from address-only and dated reads.
+  const pendingNotes=createPendingStoreReads();
   app.get('/api/map-phase2b/private/customer-current-detail',async(req,res)=>{
     res.set('Cache-Control','private, no-store');
     if(res.locals.sensitiveAuthenticated!==true)return res.status(401).json({ok:false,data:null,error:'STAFF_LOGIN_REQUIRED'});
     if(!previewEnabled()||env.OPSMAP_PRIVATE_READER_ENABLED!=='true')return res.status(503).json({ok:false,data:null,error:'CURRENT_DETAIL_NOT_ENABLED'});
     const customerCode=String(req.query.customerCode||'').trim().toUpperCase();
-    if(!/^[A-Z]\d{3,}$/.test(customerCode)||req.query.date)return res.status(400).json({ok:false,data:null,error:'INVALID_CURRENT_DETAIL_QUERY'});
+    if(!/^[A-Z]\d{3,20}$/.test(customerCode)||req.query.date)return res.status(400).json({ok:false,data:null,error:'INVALID_CURRENT_DETAIL_QUERY'});
     const scope=createPrivateDetailReadScope(req,res,{deadline:Date.now()+15000});
     try{
       const started=performance.now();
-      const shared=req.query.refresh==='1'?null:pendingStoreReads;
+      const shared=readFreshonCurrentDetail?pendingNotes:req.query.refresh==='1'?null:pendingStoreReads;
       const joined=shared?.lookup(res,customerCode);
-      const load=signal=>callHub('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:scope.deadline,signal});
+      const load=signal=>readFreshonCurrentDetail
+        ?readFreshonCurrentDetail(customerCode,{signal,deadline:scope.deadline,timing:(key,ms)=>addStaffTiming(res,key,ms)})
+        :callHub('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:scope.deadline,signal});
       let result;
       try{
         result=await (shared?shared.track(res,customerCode,load,scope.signal):load(scope.signal));
       }finally{addStaffTiming(res,joined?'sharedWait':'upstream',performance.now()-started);}
-      if(result?.ok!==true||result.data?.customerCode!==customerCode||result.meta?.sourceBasis!=='CURRENT_CUSTOMER_LOOKUP')throw Object.assign(Error('HUB_INVALID_DETAIL_CONTRACT'),{failureType:'contract'});
-      const data={...staffCustomerDetail(result.data,{customerCode,date:null}),sourceBasis:'CURRENT_CUSTOMER_LOOKUP'};
+      const valid=readFreshonCurrentDetail
+        ?result?.source==='FRESHON_CUSTOMER'&&result.customerCode===customerCode&&result.memoDate===null&&result.sourceBasis==='CURRENT_CUSTOMER_LOOKUP'
+        :result?.ok===true&&result.data?.customerCode===customerCode&&result.meta?.sourceBasis==='CURRENT_CUSTOMER_LOOKUP';
+      if(!valid)throw Object.assign(Error('DETAIL_INVALID_RESPONSE'),{failureType:'contract'});
+      const data=readFreshonCurrentDetail?result:{...staffCustomerDetail(result.data,{customerCode,date:null}),sourceBasis:'CURRENT_CUSTOMER_LOOKUP'};
       if(!scope.canRespond())return;
       const respond=()=>scope.canRespond()&&res.json({ok:true,data,meta:{cache:{cache:'LIVE_SOURCE',checkedAt:new Date().toISOString(),stale:false,currentness:'LIVE_SOURCE'}},error:null});
       return await (res.locals.sendVerifiedDetail ? res.locals.sendVerifiedDetail(respond) : requireStaff(req,res,respond));

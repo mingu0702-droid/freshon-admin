@@ -66,7 +66,7 @@ export function mountProductionMapApi(app,{
   callHub=verifiedHubRead,authOptions={},secret=process.env.HUB_API_SECRET,
   publicDir,getSnapshotWorkerState=()=>({}),readBaseVehicleMaster,sharedReadModel,sharedCoordinateSupplement,sharedBaseCache,
   hybridEnabled=()=>process.env.MAP_HYBRID_90DAY_ENABLED==='true',hybridReadIndexedDay,hybridUiReadiness,hybridReadDateCatalog,hybridReadDatePage,hybridReadVerifiedDayText,hybridStoredIoEnabled=false,hubPublicationCutover=null,
-  mountPrivateExtensions,getShadowCoverageState,shadowCoverageFormat,getLocalDataEvidence,readRecordedRoadRoute,roadRouteService,roadRouteBudget,readStoredStaffHistory,isStaffHistoryCenterUnsupported,addressLookupService,externalBatchAddressApproved=false,readObservedStoreAddress,readApprovedCoordinateSearch,readArchivedAssignments,readStageStoreDetail
+  mountPrivateExtensions,getShadowCoverageState,shadowCoverageFormat,getLocalDataEvidence,readRecordedRoadRoute,roadRouteService,roadRouteBudget,readStoredStaffHistory,isStaffHistoryCenterUnsupported,addressLookupService,externalBatchAddressApproved=false,readObservedStoreAddress,readApprovedCoordinateSearch,readArchivedAssignments,readStageStoreDetail,readFreshonCurrentDetail
 }){
   const mapStaff=createMapStaffAuth(authOptions);
   const env=authOptions.env||process.env;
@@ -122,7 +122,7 @@ export function mountProductionMapApi(app,{
     ? requireStageRead(req,res,next) : mapStaff.requireStaff(req,res,next);
   });
   const pendingStoreReads=createPendingStoreReads();
-  mountCurrentCustomerDetailRoute(app,{requireStaff:mapStaff.requireStaff,previewEnabled,callHub,env,pendingStoreReads});
+  mountCurrentCustomerDetailRoute(app,{requireStaff:mapStaff.requireStaff,previewEnabled,callHub,env,pendingStoreReads,readFreshonCurrentDetail});
   app.get('/api/map-phase2b/private/map-sdk-config',async(req,res)=>{
     const javascriptKey=String(env.KAKAO_MAP_JAVASCRIPT_KEY||'').trim();
     const coverageState=getShadowCoverageState?.();
@@ -270,7 +270,7 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
       ?await preparedCustomerDetails.read(detailIdentity,{legacyLoader,refresh:req.query.refresh==='1'})
       :await legacyLoader();
     const result=stageStore ? await readStageStoreDetail(detailIdentity,{refresh:req.query.refresh==='1',
-      automatic:addressLocationRead,load:loadDetail}) : addressLocationRead ? await queueAutomaticAddressRead(loadDetail) : await loadDetail();
+      automatic:addressLocationRead,registryOnly:!!readFreshonCurrentDetail&&req.query.registryOnly==='1',load:loadDetail}) : addressLocationRead ? await queueAutomaticAddressRead(loadDetail) : await loadDetail();
     readState=result.meta?.cache || 'SOURCE';
     if(storeView&&readApprovedCoordinateSearch){const coordinateSearch=await readApprovedCoordinateSearch(result.value);if(coordinateSearch)result.value={...result.value,coordinateSearch};}
     // Even a cache HIT must recheck the employee session. Plaintext is never
