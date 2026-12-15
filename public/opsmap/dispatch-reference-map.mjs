@@ -141,7 +141,9 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const anchor=primary.closest('label'), search=vehicleSearch.closest('label');
     anchor.firstChild.textContent='비교 기준 호차';
     choices.prepend(anchor,search);
-    screenReview.attach({choices,detail});
+    // An authenticated daily board also has comparison tools. They own only the
+    // transfer section, not the selected vehicle's summary or store card.
+    screenReview.attach({choices,detail:board?transferInfo:detail});
   }
   const map=()=>bridge.state.map;
   const sdk=()=>window.kakao?.maps;
@@ -465,7 +467,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   }
 
   function selectFromMap(event) {
-    if (!isOpen()||period) return;
+    if (!isOpen()||period||boardMode()) return;
     const code=event.detail?.customerCode;
     if (code===selection?.customerCode) return;
     const row=markerRows.find(item=>item.customerCode===code);
@@ -744,6 +746,10 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     transferInfo.replaceChildren();
     if(boardMode()&&!routes?.primary)transferInfo.textContent='먼저 호차를 선택하세요.';
     if (period) return renderPeriodDetail();
+    if (boardMode()&&comparisonMode()) {
+      const selectedRoute=selection&&selection.dispatchRole!=='registered'&&model?.vehicles.get(selection.vehicle);
+      detail.innerHTML=vehicleSummary(selectedRoute||routes?.primary)+repeatedCustomerWarning();
+    }
     if (comparisonMode()) return screenReview.update({
       model:period?null:model,routes,deliveryRows,zip:model?postcode.value:'',selection,showDistance:showReviewDistance,
       ...(boardMode()?{colorVehicle:dispatchVehicleColor,compactOverview:true}:{}),
@@ -899,7 +905,9 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     model.overlapExcludedCustomers=excludedCustomers;
     if(primary.value) {
       focusedAnchor=null;
-      updateRoutes();
+      // The overlap result affects comparison evidence, not the day's stops.
+      if(secondary.value)updateRoutes({refreshEvidence:true});
+      else renderFleet();
     }
   }
 
@@ -978,7 +986,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     } else fitRoutes();
   }
 
-  function updateRoutes({focusMatch=false}={}) {
+  function updateRoutes({focusMatch=false,refreshEvidence=false}={}) {
     if (!model) return;
     boardPostal=lastBoardFit=null;
     if(mapLegend)mapLegend.hidden=true;
@@ -994,7 +1002,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       primary:compareDispatchRoutes(model,second.vehicle,first.vehicle,.5),
       secondary:secondaryComparison,
     }:null;
-    clearDispatchSelection();
+    if(!refreshEvidence)clearDispatchSelection();
     selectedPostcodes=comparisons?.secondary.sharedPostalCodes || [];
     if (screenReview) {
       selectedPostcodes=selectedPostcodes.slice(0,8);
@@ -1030,11 +1038,12 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     clearMarkers();
     clearOutlines();
     coverage.textContent=selectedPostcodes.length?'우편번호 경계 조회 중':first?'좌표 확인 '+markerRows.filter(row=>row.point).length+' / '+markerRows.length+'곳':'';
-    if (!screenReview)renderStoreList();
+    if (boardMode()||!screenReview)renderStoreList();
     renderDetail();
     renderFleet();
     addOutlines();
     queueMarkers();
+    if(refreshEvidence)return;
     const points=focusMatch&&pair?markerRows.filter(row=>row.dispatchSide!=='extra'&&overlaps.has(row.postalCode)).map(row=>row.point).filter(Boolean):[];
     if (!points.length&&focusMatch&&comparisons?.secondary.candidates.length) {
       const closest=comparisons.secondary.candidates.reduce((a,b)=>a.km<=b.km?a:b);

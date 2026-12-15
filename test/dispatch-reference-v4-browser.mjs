@@ -102,11 +102,13 @@ const html=[
   '</script><script type="module" src="/dispatch-reference-tab.mjs"></script></body></html>'
 ].join('');
 const browser=await chromium.launch({channel:'chrome',headless:true});
-try{
+async function verify(){
   const page=await browser.newPage({viewport:{width:1366,height:768}});
   page.setDefaultTimeout(10000);
   const errors=[],requests=[];
   let overlapState='VERIFIED',detailStatus=0,dayGate,detailGate,outlineGate;
+  let releaseOverview;
+  const lateOverview=new Promise(resolve=>{releaseOverview=resolve;});
   page.on('pageerror',error=>errors.push(error.message));
   await page.clock.setFixedTime(new Date('2026-11-28T08:00:00+09:00'));
   await page.route('**/*',async interceptor=>{
@@ -131,6 +133,7 @@ try{
           if(detailStatus)return interceptor.fulfill({status:detailStatus,json:{state:'UNAVAILABLE'}});
           return interceptor.fulfill({json:{...meta,date,candidate:zones.get(zip)}});
         }
+        await lateOverview;
         return interceptor.fulfill({json:{...meta,date,excludedCustomerCodes,candidates:overlapState==='EMPTY'?[]:candidates}});
       }
       if(url.pathname.endsWith('postal/outline')){
@@ -151,6 +154,52 @@ try{
   const postal=code=>overlap.locator('[data-dispatch-v4-postal="'+code+'"]');
   await tab.click();
   await row('310').waitFor();
+  // A signed-in archive reader gets both the board and the comparison module.
+  // Reproduce the lagging overlap response and a selection reset from the base map.
+  await row('201').click();
+  const stopList=page.locator('.dispatch-stores [data-stop-key]');
+  const summary=page.locator('.dispatch-day-route');
+  const selectedPin=page.locator('.dispatch-map-pin.selected[data-stop-amount]');
+  const dayCard=page.locator('.dispatch-pin-card');
+  const moneyToggle=page.locator('.dispatch-label-toggle');
+  assert.equal(await page.locator('body[data-dispatch-v4][data-dispatch-review=compare]').count(),1);
+  assert.equal(await stopList.count(),3);
+  assert(await stopList.first().isVisible());
+  assert.match(await summary.innerText(),/201호 배송 현황/);
+  await page.locator('[data-dispatch-list-customer="S1000"]').click();
+  await selectedPin.waitFor();
+  assert.equal(await selectedPin.getAttribute('data-stop-amount'),'9,975원');
+  assert.match(await dayCard.innerText(),/9,975원/);
+  releaseOverview();
+  await postal('01234').waitFor({state:'attached'});
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('map-store-selected',{detail:{customerCode:null}})));
+  await moneyToggle.click();
+  await page.locator('#map').hover();
+  await page.mouse.wheel(0,-180);
+  await moneyToggle.click();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await selectedPin.count(),1);
+  assert.equal(await selectedPin.getAttribute('data-stop-amount'),'9,975원');
+  assert.equal(await stopList.count(),3);
+  assert.equal(await page.locator('.dispatch-stores [aria-pressed=true]').count(),1);
+  assert.match(await dayCard.innerText(),/S1000/);
+  await page.locator('.dispatch-transfer summary').first().click();
+  await page.getByLabel('가상 이관 상대 호차').selectOption('228');
+  await page.locator('.dispatch-transfer h2').waitFor();
+  assert.match(await summary.innerText(),/201호 배송 현황/);
+  assert.equal(await selectedPin.count(),0);
+  await page.getByLabel('배송일',{exact:true}).fill(previous);
+  await row('201').getByText('20,000원',{exact:true}).waitFor();
+  assert.equal(await dayCard.innerText(),'');
+  assert.equal(await page.locator('[data-stop-amount]').count(),0);
+  assert.deepEqual(errors,[]);
+  if(process.argv.includes('--board-only')) {
+    console.log('PASS: staff board, store selection, late overlap, zoom, amount toggle, comparison and date reset');
+    return;
+  }
+  await page.reload();
+  await tab.click();
+  await page.locator('.dispatch-postal-fold > summary').click();
   await postal('01234').waitFor();
   const candidateList=overlap.getByRole('region',{name:'우편번호 후보'});
   const selection=overlap.getByRole('region',{name:'선택 우편번호'});
@@ -368,4 +417,5 @@ try{
   assert.equal(await overlap.isVisible(),true);
   assert.deepEqual(errors,[]);
   console.log('PASS: selected postcode fits immediately, late responses preserve focus, two dates, 110 routes, preserved transfer, verified empty, unavailable and stale data');
-}finally{await browser.close();}
+}
+try{await verify();}finally{await browser.close();}
