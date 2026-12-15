@@ -24,7 +24,7 @@ const vehicleLabel=code=>/^\d+$/.test(code||'')?code+'호':code||'미확인';
 
 // Reserve screen space, never coordinates. Give every visible route an
 // opportunity for one number before filling gaps with its other stops.
-function dailyPinLayout(points,pixels,picked,compact,showLabels,amount){
+function dailyPinLayout(points,pixels,picked,compact,showLabels,amount,viewport){
   const occupied=new Set(), labels=new Set(), pins=[], dots=[];
   function reserve({x,y},halfWidth,height,offset=0,force=false){
     const left=Math.floor((x-halfWidth)/12),right=Math.floor((x+halfWidth)/12);
@@ -34,11 +34,17 @@ function dailyPinLayout(points,pixels,picked,compact,showLabels,amount){
     for(let line=top;line<=bottom;line++)for(let col=left;col<=right;col++)occupied.add(line*65536+col);
     return true;
   }
+  const height=compact?44:56;
   const places=new Map();
   for(const row of points){
+    const pixel=pixels.get(row);
     if(row===picked){
       reserve(pixels.get(row),54,88,0,true);
       pins.push(row);
+    }else if(pixel.x<22||pixel.x>viewport.width-22||pixel.y<height||pixel.y>=viewport.height-1){
+      // Kakao clips a CustomOverlay at the bottom edge, while a projected
+      // dot at the same coordinate remains visible and clickable.
+      dots.push(row);
     }else if(row.clusterVehicles?.length>1){
       // Distinct routes at one building keep their shared-location picker.
       reserve(pixels.get(row),22,54,0,true);
@@ -49,7 +55,6 @@ function dailyPinLayout(points,pixels,picked,compact,showLabels,amount){
       places.get(vehicle).push(row);
     }
   }
-  const height=compact?44:56;
   const available=row=>reserve(pixels.get(row),compact?17:22,height);
   const remaining=[];
   for(const group of [...places.values()].sort((a,b)=>a.length-b.length)){
@@ -333,7 +338,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         circle.dataset.dispatchMembers=String(row.clusterRows?.length||1);
         if(row.customerCode)circle.dataset.dispatchCustomer=row.customerCode;
         const title=create('title');
-        title.textContent=vehicleLabel(stop.vehicle)+' · '+stop.customerName;
+        title.textContent=row.clusterRows?row.clusterRows.map(member=>vehicleLabel(member.vehicle)+' · '+member.customerName).join(' / '):
+          vehicleLabel(stop.vehicle)+' · '+stop.customerName;
         circle.append(title);
         circle.onclick=event=>{event.stopPropagation();sdk().event.preventMap?.();pickLocation(row);};
         fragment.append(circle);
@@ -356,16 +362,17 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const daily=boardMode(), picked=daily&&selection?.point?selection:null;
     const distribution=daily&&!boardPostal&&!routes?.secondary;
     const compact=distribution&&level>=6;
-    const pixels=new Map();
-    const visible=distribution?current.getBounds?.():null, sw=visible?.getSouthWest(),ne=visible?.getNorthEast();
+    const pixels=new Map(),viewport={width:mapNode.clientWidth,height:mapNode.clientHeight};
+    // Kakao's geographic bounds can exclude points that project to the
+    // first or last visible pixel. The SDK's actual pixel is authoritative.
     const points=window.MapViewPolicy.stableClusters(markerRows,row=>{
       const pixel=project.containerPointFromCoords(new (sdk().LatLng)(row.lat,row.lng));
       if(distribution)pixels.set(row,pixel);
       return pixel;
-    },level,'',{width:mapNode.clientWidth,height:mapNode.clientHeight},
+    },level,'',viewport,
       {mode:'DATE_ROUTE',grouping:daily||level<=5?'locations':'territory',maxMarkers:180,
         ...(daily||comparisonMode()?{sourceVersion:'dispatch-deliveries'}:{}),
-        ...(distribution?{margin:0,viewportBounds:sw&&ne?{south:sw.getLat(),north:ne.getLat(),west:sw.getLng(),east:ne.getLng()}:null}:{})});
+        ...(distribution?{margin:0}:{})});
     if(picked){
       const i=points.findIndex(row=>row.lat===picked.lat&&row.lng===picked.lng);
       if(i!==-1){
@@ -374,7 +381,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       }
     }
     const showLabels=daily&&(level<=5||distribution&&(routes?.primary||level<=8))&&amountsToggle.getAttribute('aria-pressed')==='true';
-    const layout=distribution?dailyPinLayout(points,pixels,picked,compact,showLabels,dayAmount):null;
+    const layout=distribution?dailyPinLayout(points,pixels,picked,compact,showLabels,dayAmount,viewport):null;
     showDots(current,project,layout?.dots||[],pixels);
     const next=new Map();
     for (const row of layout?.pins||points) {
