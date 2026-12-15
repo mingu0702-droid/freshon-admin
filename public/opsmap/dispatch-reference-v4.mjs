@@ -133,12 +133,13 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
   const panel=document.createElement('section');
   panel.className='dispatch-v4-overlaps';
   panel.hidden=true;
-  panel.innerHTML='<header class="dispatch-v4-overlap-heading"><h2>우편번호 겹침 · 조정 후보</h2>'+
+  panel.innerHTML='<details class="dispatch-v4-overview"><summary>오산센터 전체 배송 현황</summary><dl></dl></details>'+
+    '<details class="dispatch-postal-fold"><summary>우편번호 겹침·조정 후보</summary><header class="dispatch-v4-overlap-heading">'+
     '<p class="dispatch-v4-overlap-status" role="status"></p></header>'+
     '<section class="dispatch-v4-selected-overlap" aria-label="선택 우편번호" hidden></section>'+
     '<div class="dispatch-v4-candidates" role="region" aria-label="우편번호 후보" tabindex="0"></div>'+
-    '<details class="dispatch-v4-overview"><summary>오산 배송 현황</summary><dl></dl></details>';
-  right.before(panel);
+    '</details>';
+  right.after(panel);
   const filters=roster.querySelector('.dispatch-v4-filters'), source=roster.querySelector('.dispatch-v4-source');
   const vehicleSearch=filters.querySelector('[name=route]'), areaSearch=filters.querySelector('[name=area]');
   const rangeFilters=filters.querySelector('.dispatch-v4-range-filters');
@@ -220,11 +221,12 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       button.setAttribute('aria-pressed',String(selected));
       button.dataset.direction=selected?(descending?'desc':'asc'):'';
     }
-    daySummary.hidden=!model;
+    daySummary.hidden=false;
     const totals=model?.sourceTotals;
     summaryValues.innerHTML=model?'<div><dt>확정호차</dt><dd>'+count(model.amountsVerified?rosterRows.length:null,'대')+
       '</dd></div><div><dt>배송건수</dt><dd>'+count(totals?.deliveryCount,'건')+
-      '</dd></div><div><dt>해당일 배송금액</dt><dd>'+money(totals?.amount)+'</dd></div>':'';
+      '</dd></div><div><dt>전체 배송금액</dt><dd>'+money(totals?.amount)+'</dd></div>'+
+      (!model.wmsScopeComplete?'<div><dt>회차 범위</dt><dd>전체 미확인</dd></div>':''):'';
   }
 
   function details(candidate) {
@@ -354,7 +356,10 @@ export function mountDispatchV4({left,right,readOverlaps,selectRoute,selectCandi
       table.replaceChildren();candidates.replaceChildren();rosterCount.textContent=source.textContent=summary.textContent=unassigned.textContent='';
     },
     setDay(next){
-      if(!next){clearCandidate();selectedVehicle='';}
+      if(!next){
+        clearCandidate();selectedVehicle='';
+        for(const fold of panel.querySelectorAll('details'))fold.open=false;
+      }
       model=next;rosterRows=dispatchDailyRoster(model);
       if(active){renderRoster();renderCandidates();}
     },

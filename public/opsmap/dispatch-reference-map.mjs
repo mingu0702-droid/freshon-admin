@@ -1,6 +1,6 @@
 import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
-import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4,coordinateReasons} from './dispatch-reference-v4.mjs?v=20261216-wms-list1';
+import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4,coordinateReasons} from './dispatch-reference-v4.mjs?v=20261216-wms-card2';
 
 const meters = km => Number.isFinite(km) ? new Intl.NumberFormat('ko-KR').format(Math.round(km*1000))+'m' : '미확인';
 const sourceClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',
@@ -103,7 +103,13 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   compareControl.hidden=true;
   compareControl.innerHTML='가상 이관 상대 호차<select aria-label="가상 이관 상대 호차"></select>';
   const compareSelect=compareControl.querySelector('select');
-  detail.before(compareControl);
+  const transfer=document.createElement('details');
+  transfer.className='dispatch-transfer';
+  transfer.innerHTML='<summary>가상 이관 검토</summary>';
+  const transferInfo=document.createElement('section');
+  transfer.append(compareControl,transferInfo);
+  details.append(transfer);
+  transfer.hidden=true;
   compareSelect.onchange=()=>{
     populateDayVehicles(primary.value,compareSelect.value);
     updateRoutes();
@@ -168,19 +174,20 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       ?(schedule.status==='VERIFIED'?'주 '+schedule.days.length+'회':'확인 주 '+schedule.days.length+'회 · 일부 미확인')
       :schedule?.status==='NO_DELIVERY'?'배정 없음':'미확인';
     const facts=[
-      ['고객코드',stop.customerCode],['주소',stop.address||
-        (registered?bridge.dispatchReferenceRegisteredAddress?.(stop.customerCode,stop.point):null)||'미확인'],
-      ...(stop.coordinateSource==='OFFICIAL_ADDRESS_BUILDING'?[['위치 근거','공식 건물 좌표 · 출입구 미확인']]:[]),
+      ['배송일',model.date],
       ['조회일 확정호차',route&&model.routeVerified?vehicleLabel(stop.vehicle):'미확인'],
       ['현재 기준호차',schedule?.stale?'이전 확인 '+vehicleLabel(schedule.vehicle):vehicleLabel(schedule?.vehicle||
         (registered?stop.vehicle:bridge.dispatchReferenceFixedVehicle?.(stop.customerCode)))],
-      ...(!stop.point?[['위치',coordinateReasons.get(stop.coordinateReason)||'검증 좌표 없음']]:[]),
-      ['우편번호',stop.postalCode||'미확인'],
       ['배송요일',knownDays+(schedule?.stale?' · 이전 확인':'')],
-      ['배송주기',cycle]
+      ['배송주기',cycle],
+      ['주소',stop.address||(registered?bridge.dispatchReferenceRegisteredAddress?.(stop.customerCode,stop.point):null)||'미확인'],
+      ['우편번호',stop.postalCode||'미확인'],
+      ...(stop.coordinateSource==='OFFICIAL_ADDRESS_BUILDING'?[['위치 근거','공식 건물 좌표 · 출입구 미확인']]:[]),
+      ...(!stop.point?[['위치',coordinateReasons.get(stop.coordinateReason)||'검증 좌표 없음']]:[])
     ];
     pinCard.innerHTML='<header><h3>'+escape(stop.name||stop.customerName||stop.customerCode)+'</h3>'+
       '<button type="button" data-pin-close aria-label="매장 상세 닫기">×</button></header>'+
+      '<div class="dispatch-day-code">'+escape(stop.customerCode)+'</div>'+
       '<div class="dispatch-day-amount"><span>해당일 배송금액</span><strong>'+money(amount)+'</strong></div>'+
       (pinCardMembers?.length>1?'<label>같은 위치 매장<select data-pin-member>'+
         pinCardMembers.map((row,index)=>'<option value="'+index+'"'+(row.dispatchKey===stop.dispatchKey?' selected':'')+'>'+
@@ -471,6 +478,20 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     queueMarkers();
   }
 
+  function vehicleSummary(route) {
+    if(!route)return '';
+    const c=route.deliveryCoverage;
+    const audit=route.detailSummary;
+    const qty=(v,unit='곳')=>Number.isSafeInteger(v)?v.toLocaleString('ko-KR')+unit:'미확인';
+    const fields=[['배송 사업장',c?.distinctCustomers??route.storeCount],['지도 표시 위치',c?.distinctLocations],
+      ['동일 위치 사업장',c?.sharedLocationCustomers],['좌표 미확인',c?.unlocatedCustomers]];
+    return '<section class="dispatch-day-route"><h3>'+escape(vehicleLabel(route.vehicle))+' 배송 현황</h3>'+
+      '<div><div>배송착수<strong>'+qty(c?.officialWaypoints,'착')+'</strong></div>'+
+      '<div>배송금액<strong>'+money(route.amount)+'</strong></div></div>'+
+      '<dl>'+fields.map(([k,v])=>'<div><dt>'+k+'</dt><dd>'+qty(v)+'</dd></div>').join('')+'</dl>'+
+      (audit&&(audit.difference||audit.missing||audit.duplicate||audit.unmatched||audit.invalid)?'<small>'+escape(detailText(route.detailSummary))+'</small>':'')+'</section>';
+  }
+
   function selectedRouteTotals(route) {
     if (!route) return '';
     const summary=route.detailSummary;
@@ -718,7 +739,10 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   function renderDetail() {
     const showBoardDetails=Boolean(routes?.primary||selection);
     details.toggleAttribute('data-v4-detail',boardMode()&&showBoardDetails);
-    compareControl.hidden=!boardMode()||!routes?.primary;
+    transfer.hidden=!boardMode();
+    compareControl.hidden=!routes?.primary;
+    transferInfo.replaceChildren();
+    if(boardMode()&&!routes?.primary)transferInfo.textContent='먼저 호차를 선택하세요.';
     if (period) return renderPeriodDetail();
     if (comparisonMode()) return screenReview.update({
       model:period?null:model,routes,deliveryRows,zip:model?postcode.value:'',selection,showDistance:showReviewDistance,
@@ -757,10 +781,14 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       detail.innerHTML='<p class="dispatch-empty">배송일을 조회하면 금액과 매장을 비교할 수 있습니다.</p>';
       return;
     }
-    const top=dailyProvenance()+'<div class="dispatch-totals">'+selectedRouteTotals(routes?.primary)+selectedRouteTotals(routes?.secondary)+
+    const selectedVehicle=selection&&!['registered','overlap'].includes(selection.dispatchRole)
+      ?model.vehicles.get(selection.vehicle):null;
+    const top=boardMode()?vehicleSummary(selectedVehicle||routes?.primary)+repeatedCustomerWarning():dailyProvenance()+'<div class="dispatch-totals">'+selectedRouteTotals(routes?.primary)+selectedRouteTotals(routes?.secondary)+
       '</div>'+sharedAreaDetail()+repeatedCustomerWarning();
     if (!selection) {
-      detail.innerHTML=top+'<p class="dispatch-empty">지도에서 배송 매장을 선택하세요.</p>';
+      detail.innerHTML=top+(boardMode()?'':'<p class="dispatch-empty">지도에서 배송 매장을 선택하세요.</p>');
+      if(boardMode()&&routes?.primary)transferInfo.innerHTML=sharedAreaDetail()+
+        (routes.secondary?'<p>이관할 매장을 선택하세요.</p>':'');
       return;
     }
     const source=routes[selection.dispatchSide]||model.vehicles.get(selection.vehicle), side=selection.dispatchSide==='primary'?'secondary':'primary', target=routes[side];
@@ -786,6 +814,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         '<p>최근접 500m와 금액 대조가 모두 확인된 매장만 계산합니다.</p>')+
       '<p class="dispatch-review"><strong>검토 필요</strong> · 목표 매출·실제 동선·적재량·배송시간 미확인</p></div>':'')+
       (!boardMode()&&selection.point?'<button class="dispatch-native-detail" type="button">현재 매장 상세</button>':'');
+    if(boardMode()&&routes?.primary){
+      const comparisonBox=detail.querySelector('.dispatch-simulation');
+      transferInfo.innerHTML=sharedAreaDetail();
+      if(comparisonBox)transferInfo.append(comparisonBox);
+    }
     const native=detail.querySelector('.dispatch-native-detail');
     if (native) native.onclick=()=>{
       document.body.classList.add('dispatch-standard-detail-open');
@@ -1067,6 +1100,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     requestKey=null;
     boardPostal=lastBoardFit=null;
     model=routes=comparisons=period=analysis=chosenArea=null;
+    transfer.open=false;
     board?.setDay(null);
     if(mapLegend)mapLegend.hidden=true;
     clearDispatchSelection();
