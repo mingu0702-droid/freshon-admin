@@ -24,7 +24,7 @@ const vehicleLabel=code=>/^\d+$/.test(code||'')?code+'호':code||'미확인';
 
 // Reserve screen space, never coordinates. Give every visible route an
 // opportunity for one number before filling gaps with its other stops.
-function dailyPinLayout(points,pixels,picked,compact,showLabels,amount,viewport){
+function dailyPinLayout(points,pixels,picked,compact,showLabels,amount,viewport,wide){
   const occupied=new Set(), labels=new Set(), pins=[], dots=[];
   function reserve({x,y},halfWidth,height,offset=0,force=false){
     const left=Math.floor((x-halfWidth)/12),right=Math.floor((x+halfWidth)/12);
@@ -55,7 +55,20 @@ function dailyPinLayout(points,pixels,picked,compact,showLabels,amount,viewport)
       places.get(vehicle).push(row);
     }
   }
-  const available=row=>reserve(pixels.get(row),compact?17:22,height);
+  // A nearby second number for the same route adds little at wide zoom.
+  // Keep that stop visible and clickable as a dot in its original colour.
+  const printed=new Map();
+  const available=row=>{
+    const pixel=pixels.get(row), vehicle=row.clusterRows?.[0]?.vehicle||row.vehicle;
+    const zone=wide?Math.floor(pixel.x/176)+':'+Math.floor(pixel.y/176):null;
+    if(wide&&printed.get(vehicle)?.has(zone))return false;
+    if(!reserve(pixel,compact?17:22,height))return false;
+    if(wide){
+      if(!printed.has(vehicle))printed.set(vehicle,new Set());
+      printed.get(vehicle).add(zone);
+    }
+    return true;
+  };
   const remaining=[];
   for(const group of [...places.values()].sort((a,b)=>a.length-b.length)){
     const representative=group.find(available);
@@ -381,7 +394,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       }
     }
     const showLabels=daily&&(level<=5||distribution&&(routes?.primary||level<=8))&&amountsToggle.getAttribute('aria-pressed')==='true';
-    const layout=distribution?dailyPinLayout(points,pixels,picked,compact,showLabels,dayAmount,viewport):null;
+    const layout=distribution?dailyPinLayout(points,pixels,picked,compact,showLabels,dayAmount,viewport,!routes?.primary&&level>=7):null;
     showDots(current,project,layout?.dots||[],pixels);
     const next=new Map();
     for (const row of layout?.pins||points) {
