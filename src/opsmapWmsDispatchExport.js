@@ -415,11 +415,16 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     return verifyManifestWorkbook(date,bytes,manifest[date]);
   }
   const jobs = new Map();
-  function readEntry(date,entry,store,timing){
+  // A three-day projection may still hold a verified pair after the four-file
+  // queue evicts it. Accept only objects verified by this reader for this exact release.
+  const verifiedKeys=new WeakMap();
+  function readEntry(date,entry,store,timing,prior){
     const expected=entry||manifest[date];
     const cacheKey=entry?[date,entry.sha256,entry.observedAt,entry.format].join('|'):date;
     const cached=jobs.get(cacheKey);
     if (cached) return measureWms(timing,'wmsArchiveReuse',()=>cached);
+    if (entry&&prior&&verifiedKeys.get(prior)===cacheKey)
+      return measureWms(timing,'wmsArchiveReuse',()=>prior);
     if (jobs.size>=4) jobs.delete(jobs.keys().next().value);
     const task=Promise.resolve().then(async()=>{
       let bytes;
@@ -437,7 +442,9 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
         bytes=Buffer.from(encoded,'base64');
       }
       const verified=await measureWms(timing,'wmsArchiveVerify',()=>verifyManifestRelease(date,bytes,expected));
-      return verified.roundId ? {...verified.data,roundId:verified.roundId} : verified.data;
+      const data=verified.roundId ? {...verified.data,roundId:verified.roundId} : verified.data;
+      if(entry)verifiedKeys.set(data,cacheKey);
+      return data;
     }).catch(error=>{
       if(jobs.get(cacheKey)===task)jobs.delete(cacheKey);
       throw error;
@@ -445,26 +452,26 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     jobs.set(cacheKey,task);
     return task;
   }
-  const read=async (date,timing)=>{
+  const read=async (date,timing,prior)=>{
     const failure=configurationFailure(date);
     if(!failure)return readEntry(date,undefined,undefined,timing);
     if(failure!=='WMS_EXPORT_DATE_NOT_APPROVED'||!indexes.length||!isStageWmsDay(date))return null;
     const [preferred,alternate]=await measureWms(timing,'wmsReleaseIndex',()=>seek(date));
     if(!preferred)return null;
-    try{return await readEntry(date,preferred.entry,preferred.store,timing);}
+    try{return await readEntry(date,preferred.entry,preferred.store,timing,prior);}
     catch(error){
       // A verified official supplement can fall back to MIS. A known newer
       // MIS correction must never fall back to the previous official stops.
       if(preferred.entry.format!==WMS_OFFICIAL_ROUND_FORMAT||!alternate)throw error;
-      try{return await readEntry(date,alternate.entry,alternate.store,timing);}
+      try{return await readEntry(date,alternate.entry,alternate.store,timing,prior);}
       catch{throw error;}
     }
   };
   read.dates=Object.keys(manifest??{}).filter(date=>dayKey.test(date));
   read.verifyWorkbook=verifyWorkbook;
-  read.addressEvidence=async (date,timing)=>{
+  read.addressEvidence=async (date,timing,prior)=>{
     const candidate=(await measureWms(timing,'wmsReleaseIndex',()=>seek(date))).find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
-    return candidate?readEntry(date,candidate.entry,candidate.store,timing):null;
+    return candidate?readEntry(date,candidate.entry,candidate.store,timing,prior):null;
   };
   read.availableDates=async()=>{
     const list=await releases();
