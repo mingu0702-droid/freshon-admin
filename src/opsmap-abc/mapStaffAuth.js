@@ -150,8 +150,14 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const started = performance.now();
     // Ordinary/background map reads do not manufacture employee activity.
     // Only the explicit same-origin activity check below renews the idle lease.
+    // Express strips the mounted private prefix on its intermediate auth pass.
+    const base='/api/map-phase2b/private';
+    const readPath=req.baseUrl?.endsWith(base)?base+req.path:req.path;
     const parallelContents=req.method==='GET'&&['/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
-      '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps'].includes(req.path);
+      '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps',
+      '/api/map-phase2b/private/customer-detail','/api/map-phase2b/private/customer-current-detail',
+      '/api/map-phase2b/private/driver-history','/api/map-phase2b/private/delivery-photos',
+      '/api/map-phase2b/private/delivery-photos/history'].includes(readPath);
     const onTiming=req.method==='POST'&&req.path==='/api/map-phase2b/private/address-lookup'
       ?(phase,ms)=>addStaffTiming(res,phase,ms):undefined;
     let session;try{session=await readSession(req,false,parallelContents,onTiming);}catch(error){return storeUnavailable(res,error);}
@@ -186,7 +192,9 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       && (req.get('sec-fetch-site') === 'same-origin' || req.get('origin') === configuration().origin);
     const prior = sessions.get(sessionKey(req, configuration()));
     const expired = Boolean(prior && (now() >= prior.expiresAt || now() >= prior.idleExpiresAt));
-    let session;try{session=await readSession(req,activity,!activity);}catch(error){return storeUnavailable(res,error);}
+    // Activity and passive reads require the same fresh proof and signed file.
+    // Overlap only those reads. Keep the write barrier, renewal CAS and readback.
+    let session;try{session=await readSession(req,activity,true);}catch(error){return storeUnavailable(res,error);}
     addStaffTiming(res, 'session', performance.now() - started);
     return res.json({ authenticated: Boolean(session), configured: configuration().ready,
       expiresAt: session?.expiresAt || null, idleExpiresAt: session?.idleExpiresAt || null,
