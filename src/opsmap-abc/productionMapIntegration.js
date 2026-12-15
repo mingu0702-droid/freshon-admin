@@ -241,14 +241,20 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
     const detailIdentity={customerCode,date:detailDate,view:storeView?'store':'notes'};
     const legacyLoader=()=>privateDetails.get(detailIdentity,{preferFresh:req.query.refresh==='1'||env.OPSMAP_PRIVATE_READER_ENABLED==='true',loader:async()=>{
       const upstreamStarted=performance.now();
-      let hub,observed=null;
+      let hub,observed=null,joined=false;
       try{
         const load=()=>callHub(storeView?'customerDetail':'staffCustomerDetail',storeView?{customerCode}:{customerCode,date:detailDate},{useCache:false,privateRead:true,addressLocationRead,...(storeView?{maxResponseBytes:65536,deadline:Date.now()+15000}:{})});
-        hub=await (storeView&&req.query.refresh!=='1'&&env.OPSMAP_PRIVATE_READER_ENABLED==='true'
-          ?pendingStoreReads.track(res,customerCode,load):load());
+        // Registry verification still bypasses the saved projection. It may
+        // reuse a live source read, never a completed or dated customer memo.
+        const verifying=stageStore&&req.query.verifyRegistry==='1';
+        const share=storeView&&!addressLocationRead&&(req.query.refresh!=='1'||verifying)&&env.OPSMAP_PRIVATE_READER_ENABLED==='true';
+        joined=Boolean(share&&pendingStoreReads.lookup(res,customerCode));
+        hub=await (share?pendingStoreReads.track(res,customerCode,load):load());
+        if(joined&&(hub?.ok!==true||hub.meta?.sourceBasis!=='CURRENT_CUSTOMER_LOOKUP'))
+          throw Object.assign(Error('HUB_INVALID_DETAIL_CONTRACT'),{failureType:'contract'});
       }
       catch(error){if(!storeView||error.sourceNotFound!==true||!readObservedStoreAddress)throw error;observed=await readObservedStoreAddress({customerCode,date:detailDate});if(!observed)throw error;hub={data:observed,meta:{sourceVersion:null}};}
-      finally{if(!res.headersSent)addStaffTiming(res,'upstream',performance.now()-upstreamStarted);}
+      finally{if(!res.headersSent)addStaffTiming(res,joined?'sharedWait':'upstream',performance.now()-upstreamStarted);}
       if(String(hub.data?.customerCode||'').toUpperCase()!==customerCode)throw new Error('HUB_INVALID_DETAIL_CONTRACT');
       const detail=(storeView?staffStoreDetail:staffCustomerDetail)(hub.data,{customerCode,date:storeView&&!observed?null:detailDate});
       if(observed)Object.assign(detail,{sourceBasis:'DATED_DELIVERY_LOOKUP',source:'Delivery Admin verified date',currentMasterState:'NOT_FOUND',sourceObservedAt:observed.sourceObservedAt});
