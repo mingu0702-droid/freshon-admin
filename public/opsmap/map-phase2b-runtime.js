@@ -4343,9 +4343,9 @@
         !input.disabled&&!input.readOnly&&!document.hidden&&box.matches(':hover')&&input.getClientRects().length&&
         !$('#searchState .spinner')&&(active!==input||input.selectionStart===input.selectionEnd);
     }
-    let hoverAttempt=0,pendingHover=null;
-    function begin(event){
-      if(timer!==undefined||event.pointerType!=='mouse'||event.buttons)return;
+    let hoverAttempt=0,pendingHover=null,mouseInside=false;
+    function begin(){
+      if(timer!==undefined||!mouseInside||!enabled||composing||document.hidden||!completedCodeQuery)return;
       if(searchFlight?.task){
         const flight=searchFlight;
         if(flight===pendingHover)return;
@@ -4354,11 +4354,10 @@
         flight.task.then(()=>{
           if(attempt!==hoverAttempt)return;
           pendingHover=null;
-          if(!searchFlight&&box.matches(':hover'))begin(event);
+          if(!searchFlight&&box.matches(':hover'))begin();
         },()=>{if(attempt===hoverAttempt)pendingHover=null;});
         return;
       }
-      if(!completedCodeQuery)return;
       const completed=completedCodeQuery;
       if(!eligible(completed))return;
       dismiss();hint.textContent='0.5초 후 자동삭제';hint.hidden=false;
@@ -4366,7 +4365,10 @@
       timer=setTimeout(()=>{
         if(!eligible(completed)){cancel();return;}
         // A visible window can be hovered while Excel owns keyboard focus.
-        if(document.hasFocus())input.focus({preventScroll:true});
+        if(document.hasFocus()){
+          input.focus({preventScroll:true});
+          if(document.activeElement!==input){cancel();return;}
+        }
         if(!eligible(completed)){cancel();return;}
         cancel();
         // Do not dispatch input. The normal blank-query handler removes the selected pin.
@@ -4384,11 +4386,20 @@
       input.value=deleted;deleted='';clear.hidden=false;
       render();notify('이전 검색어가 복원되었습니다.');
     };
-    // The pointer can already be inside on Enter, or over the embedded clear button.
-    for(const type of ['pointerenter','pointermove'])box.addEventListener(type,begin);
-    for(const type of ['pointerleave','pointercancel','pointerdown'])box.addEventListener(type,cancel);
-    window.addEventListener('blur',cancel);
-    input.addEventListener('blur',cancel);
+    // Keep mouse presence separate from the countdown. Enter can complete
+    // a search while the cursor has not moved since the original input click.
+    function leave(){mouseInside=false;cancel();}
+    function hover(event){
+      if(event.pointerType!=='mouse'||event.buttons){leave();return;}
+      mouseInside=true;
+      if(event.type!=='pointerup')begin();
+    }
+    for(const type of ['pointerenter','pointermove','pointerup'])box.addEventListener(type,hover);
+    for(const type of ['pointerleave','pointercancel','pointerdown'])box.addEventListener(type,leave);
+    // A foreground application change does not imply pointer exit.
+    // An in-page focus transfer, hidden tab, or another editor is distinct.
+    input.addEventListener('blur',event=>{if(event.relatedTarget)cancel();});
+    input.addEventListener('opsmap-query-complete',begin);
     input.addEventListener('keydown',cancel);
     input.addEventListener('compositionstart',()=>{composing=true;reset();});
     input.addEventListener('compositionend',()=>{composing=false;});
@@ -4436,7 +4447,11 @@
            (result==='matches'&&/^[A-Z]\d{3,}$/i.test(text)))){
         completedCodeQuery={id,value:$('#query').value};
       }
-      requestAnimationFrame(()=>{mark('frame');publish();});
+      const completed=completedCodeQuery;
+      requestAnimationFrame(()=>{
+        mark('frame');publish();
+        if(completed?.id===id&&completed===completedCodeQuery)$('#query').dispatchEvent(new Event('opsmap-query-complete'));
+      });
     }};
   }
 
