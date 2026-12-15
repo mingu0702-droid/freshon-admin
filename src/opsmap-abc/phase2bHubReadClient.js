@@ -138,6 +138,20 @@ function retryableHubError(error) {
   return error.failureType === "upstream" && Number(error.upstreamStatus) >= 500;
 }
 
+// The profile is logged on both success and failure. Only copy known numeric measurements.
+function recordDetailMetrics(profile, detail) {
+  const metric = value => Number.isFinite(value) && value >= 0 ? value : 0;
+  profile.sourceLookupMs = metric(detail?.lookupMs);
+  profile.sourceReadMs = metric(detail?.rowReadMs);
+  profile.sourceRows = metric(detail?.sourceRowReads);
+  profile.detailOpenMs = metric(detail?.openMs);
+  profile.detailNormalizeMs = metric(detail?.normalizeMs);
+  profile.detailSheetsReadMs = metric(detail?.sheetsReadMs);
+  profile.detailSheetsReadCalls = metric(detail?.sheetsReadCalls);
+  profile.detailDateMetadataReadMs = metric(detail?.dateMetadataReadMs);
+  profile.detailDateMetadataReads = metric(detail?.dateMetadataReads);
+}
+
 async function callHubUncached(action, params, key, privateRead = false, { deadline, signal, page, maxResponseBytes, addressLocationRead=false, endpoint } = {}) {
   const datedReader=endpoint.isolated&&action==='datedAssignments';
   const circuitKey=datedReader?'datedAssignments:stage-reader':endpoint.isolated&&action==='customerDetail'&&addressLocationRead?'customerDetail:address-location':action;
@@ -241,7 +255,8 @@ async function callHubUncached(action, params, key, privateRead = false, { deadl
         profile.afterHubMs=Math.max(0,Date.now()-generatedAt);
       }
       profile.responseBytes = responseText == null ? null : Buffer.byteLength(responseText);
-      if(sourceRead){profile.sourceReadMs=Number(json?.meta?.historyProfile?.readMs||0);profile.sourceLookupMs=Number(json?.meta?.historyProfile?.lookupMs||0);profile.sourceRows=Number(json?.meta?.historyProfile?.sourceRows||json?.meta?.sourceReadCount||0);}
+      if (action === 'customerDetail' || staffDetail) recordDetailMetrics(profile, json?.meta?.detailProfile);
+      else if(sourceRead){profile.sourceReadMs=Number(json?.meta?.historyProfile?.readMs||0);profile.sourceLookupMs=Number(json?.meta?.historyProfile?.lookupMs||0);profile.sourceRows=Number(json?.meta?.historyProfile?.sourceRows||json?.meta?.sourceReadCount||0);}
       if(action==='staffDriverHistory')for(const k of ['openMs','headerMs','selectMs','discoverMs','normalizeMs','metadataHits','headerHits','selectionHit'])profile['history'+k[0].toUpperCase()+k.slice(1)]=Number(json?.meta?.historyProfile?.[k]||0);
       if (json && typeof json === 'object') requestProfiles.set(json, profile);
       if (!json || typeof json.ok !== "boolean" || !json.meta) throw Object.assign(new Error("HUB_INVALID_CONTRACT"), { upstreamStatus: response.status, failureType: "contract" });
@@ -280,8 +295,8 @@ async function callHubUncached(action, params, key, privateRead = false, { deadl
       // Abort exceptions may be immutable. Preserve only a safe new error object.
       if(controller.signal.aborted && error.name !== 'AbortError')error=Object.assign(new Error('HUB_TIMEOUT'),{name:'AbortError'});
       lastError = error;
-      if(action==='routePlan')requestProfiles.set(error,profile);
-      if(sourceRead){requestProfiles.set(error,profile);console.warn(JSON.stringify({component:'hub-source-profile',action,...profile,totalMs:Date.now()-started,result:classifyHubFailure(error)}));}
+      if(sourceRead||action==='routePlan'||action==='customerDetail')requestProfiles.set(error,profile);
+      if(sourceRead)console.warn(JSON.stringify({component:'hub-source-profile',action,...profile,totalMs:Date.now()-started,result:classifyHubFailure(error)}));
       if (staffDetail) {
         profile.totalMs = Date.now()-started;
         if (controller.signal.aborted) {error=Object.assign(new Error('DETAIL_UPSTREAM_TIMEOUT'),{name:'AbortError'});lastError=error;}
