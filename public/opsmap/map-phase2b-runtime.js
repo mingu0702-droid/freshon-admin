@@ -3021,7 +3021,7 @@
         for(const [id,field,title] of [['adjacentExcludeNew','excludeNew','오산신규 제외'],['adjacentExcludeCheok','excludeCheok','척척 제외']]){
           const label=document.createElement('label'),box=document.createElement('input');
           label.style.cssText='display:flex;align-items:center;gap:4px;min-height:19px;color:#334155;font-size:12px;cursor:pointer;white-space:nowrap';
-          box.id=id;box.type='checkbox';box.style.cssText='margin:0;width:15px;height:15px;accent-color:#2052cb';
+          box.id=id;box.type='checkbox';box.style.cssText='flex:none;margin:0;width:15px;height:15px;min-height:15px;accent-color:#2052cb';
           box.onchange=()=>{
             if(!adjacent)return;
             clearSelection({preserveSearch:true,fast:true});
