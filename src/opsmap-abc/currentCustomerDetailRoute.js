@@ -65,7 +65,8 @@ export function mountCurrentCustomerDetailRoute(app,{requireStaff,previewEnabled
       if(result?.ok!==true||result.data?.customerCode!==customerCode||result.meta?.sourceBasis!=='CURRENT_CUSTOMER_LOOKUP')throw Object.assign(Error('HUB_INVALID_DETAIL_CONTRACT'),{failureType:'contract'});
       const data={...staffCustomerDetail(result.data,{customerCode,date:null}),sourceBasis:'CURRENT_CUSTOMER_LOOKUP'};
       if(!scope.canRespond())return;
-      return await requireStaff(req,res,()=>scope.canRespond()&&res.json({ok:true,data,meta:{cache:{cache:'LIVE_SOURCE',checkedAt:new Date().toISOString(),stale:false,currentness:'LIVE_SOURCE'}},error:null}));
+      const respond=()=>scope.canRespond()&&res.json({ok:true,data,meta:{cache:{cache:'LIVE_SOURCE',checkedAt:new Date().toISOString(),stale:false,currentness:'LIVE_SOURCE'}},error:null});
+      return await (res.locals.sendVerifiedDetail ? res.locals.sendVerifiedDetail(respond) : requireStaff(req,res,respond));
     }catch(error){if(!scope.canRespond())return;const failure=privateDetailFailure(error);return res.status(failure.status).json({ok:false,data:null,error:failure.code,meta:{failure}});}
     finally{scope.dispose();}
   });

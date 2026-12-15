@@ -63,6 +63,18 @@ test('automatic address verification and requested notes share only concurrent m
   assert.equal(calls-previous,3);
 });
 
+test('pending reads never cross employee, credential revision or customer, and never serve a completed read',async()=>{
+  const pending=createPendingStoreReads();
+  const employee=(key,version='v1')=>({locals:{sensitiveAuthenticated:true,staffSession:{key},staffCredentialVersion:version}});
+  const load=async()=>++count;
+  let count=0;
+  const read=(res,code='S990001')=>pending.track(res,code,load,new AbortController().signal);
+  const results=await Promise.all([read(employee('a')),read(employee('a')),read(employee('b')),
+    read(employee('a','v2')),read(employee('a'),'S990002')]);
+  assert.deepEqual(results,[1,1,2,3,4]);
+  assert.equal(await read(employee('a')),5);
+});
+
 test('client cancellation releases an abandoned read but keeps the other authorized subscriber alive', async()=>{
   const p=createPendingStoreReads(),res={locals:{sensitiveAuthenticated:true,staffSession:{key:'one'},staffCredentialVersion:'v1'}};
   const a=new AbortController(),b=new AbortController();

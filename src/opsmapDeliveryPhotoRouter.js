@@ -50,7 +50,18 @@ export function mountOpsmapDeliveryPhotoRoutes({ app, requireStaff, isSessionCur
     res.set('Cache-Control', 'private, no-store, max-age=0'); res.set('Pragma', 'no-cache');
     res.set('Vary', 'Cookie'); res.set('X-Content-Type-Options', 'nosniff');
     res.set('Cross-Origin-Resource-Policy', 'same-origin'); res.set('Referrer-Policy', 'no-referrer');
+    if (res.locals.sendVerifiedPhotoList && res.locals.sensitiveAuthenticated === true &&
+        isSessionCurrent(req, res.locals.staffSession?.key)) return next();
     return requireStaff(req, res, next);
+  };
+  const sendList = (req, res, sessionKey, data) => {
+    const respond = () => {
+      if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);
+      return res.json({ok:true, data});
+    };
+    // The nested gate rechecks the store before JSON delivery. Standalone
+    // photo routers must still authenticate at both ends of the read.
+    return res.locals.sendVerifiedPhotoList ? res.locals.sendVerifiedPhotoList(respond) : requireStaff(req, res, respond);
   };
   const handler = action => (req, res) => {
     if (active >= maxConcurrent) return failure(new DeliveryPhotoError('PHOTO_RATE_LIMITED', 429), res);
@@ -67,16 +78,15 @@ export function mountOpsmapDeliveryPhotoRoutes({ app, requireStaff, isSessionCur
     if (!(typeof enabled === 'function' ? enabled() === true : enabled === true)) throw new DeliveryPhotoError('PHOTO_SOURCE_DISABLED', 503);
     if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);
     const identity = validatePhotoQuery(req.query);
+    const started = performance.now();
     if ((identity.deliveryId || prepareDiscovery) && typeof prepareSource === 'function') {
       await prepareSource(identity, { signal });
       if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);
     }
     const data = await service.list(req.query, sessionKey, { signal });
+    res.set('Server-Timing', 'photo_list;dur=' + (performance.now() - started).toFixed(1));
     // Session can expire or be revoked while the upstream request is in flight.
-    await requireStaff(req, res, () => {
-      if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);
-      res.json({ok:true, data});
-    });
+    return sendList(req, res, sessionKey, data);
   }));
   app.get('/api/map-phase2b/private/delivery-photos/history', secure, handler(async (req, res, signal, sessionKey) => {
     if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);
@@ -88,10 +98,7 @@ export function mountOpsmapDeliveryPhotoRoutes({ app, requireStaff, isSessionCur
       observe('photo_history', performance.now() - started);
       res.set('Server-Timing', [...durations].map(([step, ms]) => `${step};dur=${ms.toFixed(1)}`).join(', '));
     }
-    await requireStaff(req, res, () => {
-      if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);
-      res.json({ok:true, data});
-    });
+    return sendList(req, res, sessionKey, data);
   }));
   app.get('/api/map-phase2b/private/delivery-photos/media/:id', secure, handler(async (req, res, signal, sessionKey) => {
     if (!isSessionCurrent(req, sessionKey)) throw new DeliveryPhotoError('STAFF_LOGIN_REQUIRED', 401);

@@ -286,10 +286,83 @@ test('production private mount keeps every detail check fresh even with a stripp
   const headers={origin,cookie:login.headers.get('set-cookie').split(';')[0]};
   const read=()=>fetch(base+'/private/customer-current-detail?customerCode=S970001',{headers});
   assert.equal((await read()).status,200);
-  assert.equal(checks.length,4);
+  assert.equal(checks.length,2,'one durable read before loading and one before delivery');
   for(const check of checks)assert.deepEqual(check,[true,false]);
   revoke=true;
   const denied=await read();
   assert.equal(denied.status,401);
   assert.equal((await denied.json()).error,'STAFF_LOGIN_REQUIRED');
+});
+
+test('detail gate brackets every source read with signed, fresh proofs and denies changes before delivery',async t=>{
+  const {mountProductionMapApi}=await import('../src/opsmap-abc/productionMapIntegration.js');
+  const g=github(),app=express(),router=express.Router(),origin='https://localhost:3000',password='fixture-password';
+  const env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'fixture',
+    OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43),MAP_STAFF_ID:'fixture',
+    MAP_STAFF_PASSWORD_HASH:await createStaffPasswordHash(password),MAP_STAFF_ORIGIN:origin,OPSMAP_STAGE_VERIFY_ONLY:'1',
+    OPSMAP_PRIVATE_READER_ENABLED:'true',OPSMAP_PRIVATE_DETAIL_CACHE_ENABLED:'0',OPSMAP_PREPARED_DETAILS_ENABLED:'0'};
+  const steps=[];
+  let time=Date.now(),denyProof=false,onRead;
+  const now=()=>time;
+  const store=createProductionStaffSessionStore({env,now,fetchImpl:async(url,options)=>{
+    if(!url.includes('/contents/')){
+      steps.push('proof');
+      if(denyProof)return Response.json({private:true,permissions:{push:false}});
+    }else steps.push(options.method||'GET');
+    return g.fetch(url,options);
+  }});
+  app.use('/opsmap',router);
+  app.use((req,res,next)=>req.path.startsWith('/api/')?router(req,res,next):next());
+  mountProductionMapApi(router,{authOptions:{env,sessionStore:store,now},normalizeCell:String,normalizeDateValue:String,
+    previewEnabled:()=>true,requireView:(_q,_r,next)=>next(),phase2bKstDate:()=>'2026-12-15',
+    callHub:async(_name,{customerCode},options)=>{
+      steps.push('source');
+      assert.equal(options.useCache,false);
+      assert.equal(options.privateRead,true);
+      await onRead?.();
+      return {ok:true,data:{customerCode},meta:{sourceBasis:'CURRENT_CUSTOMER_LOOKUP'}};
+    }});
+  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  t.after(()=>{server.close();server.closeAllConnections();});
+  const base='http://127.0.0.1:'+server.address().port+'/api/map-phase2b';
+  async function login(){
+    const r=await fetch(base+'/auth/login',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({id:'fixture',password})});
+    assert.equal(r.status,200);
+    return {origin,cookie:r.headers.get('set-cookie').split(';')[0]};
+  }
+  const paths=['customer-current-detail?','customer-detail?date=2026-12-15&view=store&','customer-detail?date=2026-12-15&'];
+  for(const path of paths){
+    const headers=await login();
+    const read=async(status,auth=headers)=>{
+      steps.length=0;
+      const r=await fetch(base+'/private/'+path+'customerCode=S970001',{headers:auth});
+      assert.equal(r.status,status);
+      assert.match(r.headers.get('cache-control'),/no-store/);
+      const body=await r.json();
+      if(status===200)assert.equal(body.data.customerCode,'S970001');
+      else assert.deepEqual(Object.keys(body),['error']);
+    };
+    await read(401,{origin});
+    assert.deepEqual(steps,[]);
+    for(let n=0;n<2;n++){
+      await read(200);
+      assert.deepEqual(steps,['proof','GET','source','proof','GET']);
+    }
+    onRead=()=>{denyProof=true;};
+    await read(503);
+    assert.deepEqual(steps,['proof','GET','source','proof','GET']);
+    denyProof=false;
+    onRead=()=>g.fail(true);
+    await read(503);
+    await read(503);
+    assert.ok(!steps.includes('source'));
+    g.fail(false);
+    onRead=()=>{time+=STAFF_IDLE_MS+1;};
+    await read(401);
+    const second=await login();
+    onRead=async()=>{const r=await fetch(base+'/auth/logout',{method:'POST',headers:second});assert.equal(r.status,200);};
+    await read(401,second);
+    assert.ok(steps.includes('source'));
+    onRead=undefined;
+  }
 });

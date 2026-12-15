@@ -40,7 +40,12 @@ export function mountMapStaffEntryGate(app, requireStaff, {isInlineSessionCurren
       res.json = value => checked(() => json(value));
       res.send = value => checked(() => send(value));
       res.locals.staffReadResponseGuard = true;
+      if(req.method==='GET'&&['/api/map-phase2b/private/customer-detail','/api/map-phase2b/private/customer-current-detail'].includes(req.path))
+        res.locals.sendVerifiedDetail=operation=>{res.locals.stageInlineStaffResponse=false;return checked(operation);};
       if(req.method==='GET'&&req.path==='/api/map-phase2b/private/driver-history')res.locals.sendVerifiedHistory=checked;
+      // Metadata only. Config and media streams retain their separate guards.
+      if(req.method==='GET'&&['/api/map-phase2b/private/delivery-photos','/api/map-phase2b/private/delivery-photos/history'].includes(req.path))
+        res.locals.sendVerifiedPhotoList=operation=>{res.locals.stageInlineStaffResponse=false;return checked(operation);};
       next();
     });
   });

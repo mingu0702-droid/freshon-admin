@@ -106,7 +106,13 @@ export function mountProductionMapApi(app,{
   app.use('/api/map-phase2b/private/driver-history',(req,res,next)=>historyDeadline(req,res,next,{milliseconds:readStoredStaffHistory?20000:5000}));
   // The entry gate authenticates these reads on ingress and again on response.
   app.use('/api/map-phase2b/private',(req,res,next)=>{
+    // Same-request check only. The entry gate owns both durable reads.
+    if(req.method==='GET'&&['/customer-detail','/customer-current-detail'].includes(req.path)&&
+        res.locals.staffReadResponseGuard===true&&res.locals.sensitiveAuthenticated===true&&
+        mapStaff.isSessionCurrent(req,res.locals.staffSession?.key))return next();
     if(req.method==='POST'&&req.path==='/customer-search/targeted'&&res.locals.staffReadResponseGuard===true)return next();
+    if(res.locals.sendVerifiedPhotoList&&res.locals.sensitiveAuthenticated===true&&
+        mapStaff.isSessionCurrent(req,res.locals.staffSession?.key))return next();
     if(req.method==='GET'&&['/driver-history','/dispatch-reference-day','/dispatch-reference-overlaps'].includes(req.path)&&
         res.locals.staffReadResponseGuard===true)return next();
     return stageOnly&&
@@ -269,7 +275,8 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
     if(storeView&&readApprovedCoordinateSearch){const coordinateSearch=await readApprovedCoordinateSearch(result.value);if(coordinateSearch)result.value={...result.value,coordinateSearch};}
     // Even a cache HIT must recheck the employee session. Plaintext is never
     // sent to public snapshots, browser persistent storage, or response caches.
-    return mapStaff.requireStaff(req,res,()=>res.set('Cache-Control','private, no-store').json({ok:true,data:result.value,meta:{cache:result.meta},error:null}));
+    const respond=()=>res.set('Cache-Control','private, no-store').json({ok:true,data:result.value,meta:{cache:result.meta},error:null});
+    return res.locals.sendVerifiedDetail ? res.locals.sendVerifiedDetail(respond) : mapStaff.requireStaff(req,res,respond);
   } catch (error) {
     const profile = hubRequestProfile(error);
     res.set('X-Detail-Upstream-Status', String(Number(profile.upstreamStatus) || 0));
