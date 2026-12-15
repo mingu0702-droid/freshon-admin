@@ -2324,7 +2324,7 @@
     const panel=document.createElement('section');
     panel.id='mapClusterPanel';panel.className='mapStoreChoices';
     const label=document.createElement('label');
-    label.htmlFor='mapStoreChoice';label.textContent=title+' · '+members.size+'개 매장';
+    label.htmlFor='mapStoreChoice';label.textContent=title+' · '+members.size+(adjacent?'개소':'개 매장');
     const select=document.createElement('select');
     select.id='mapStoreChoice';select.add(new Option('매장 선택',''));
     for(const [key,item] of members){
@@ -2340,7 +2340,7 @@
       activeMapPinKey=pinKey;
       clusterPanel=panel;$('#detail .detailBody').prepend(panel);
       select.focus({preventScroll:true});
-      if(pinOffset&&cameraOwner===mapCamera?.interaction())focusMapPoint(item,{pinOffset});
+      if(!adjacentCircle&&pinOffset&&cameraOwner===mapCamera?.interaction())focusMapPoint(item,{pinOffset});
     };
     panel.append(label,select);detail.querySelector('.detailBody').prepend(panel);
     activeMapPinKey=pinKey;clusterPanel=panel;
@@ -2453,6 +2453,7 @@
     if(index<0)return;
     // Give the single visible pin the selected member's identity and route,
     // while keeping the group's store picker available at the same coordinate.
+    if(adjacent?.pair&&pins[index].clusterVehicles?.length>1)return;
     const {clusterRows}=pins[index];
     const member=clusterRows.find(row=>row.customerCode===selected.customerCode);
     if(member)pins[index]={...member,clusterRows};
@@ -2575,11 +2576,12 @@
       }else if(kind==='franchise')selectStore(hit,target,false);
       else selectStoreMarker(hit,target,pinOffset);
       refreshMapPinSelection();
-      if(centerPin&&pinOffset)focusMapPoint(hit,{pinOffset});
+      if(!adjacentCircle&&centerPin&&pinOffset)focusMapPoint(hit,{pinOffset});
     };
   }
 
   function markerLayer(row,selected,assigned){
+    if(adjacent?.focusCodes&&markerHasStore(row,adjacent.focusCodes[0]))return 45;
     if(selected||assigned||row.virtual)return selected?40:assigned?25:15;
     if(state.mode==='BASE_60D'&&row.clusterKind==='location'&&state.map.getLevel()<=storeDetailLevel())return 6;
     return row.overviewRoutes||row.representativeUsesVisibleStore?6:row.clusterCount?3:5;
@@ -2898,6 +2900,7 @@
     const button=overlay.getContent?.();
     if(!button?.classList)return;
     if(entry.row)mapMarkerRows.set(button,entry.row);
+    if(entry.row&&(adjacent?.pair||button.dataset.side))styleAdjacentPin(button,entry.row);
     const selected=button.classList.contains('selected'),assigned=button.classList.contains('navAssigned');
     if(selected!==entry.selected){
       button.classList.toggle('selected',entry.selected);
@@ -2967,8 +2970,50 @@
 
   let adjacent=null,adjacentCircle=null;
   function dropAdjacentCircle(){
+    if(adjacent?.links){
+      for(const line of adjacent.links)line.setMap(null);
+      adjacent.links=null;
+    }
     adjacentCircle?.setMap(null);
     adjacentCircle=null;
+  }
+  function resetAdjacentPair(view){
+    view.backdrop?.setMap(null);
+    view.backdrop=view.pair=view.pairNeighbors=null;
+  }
+  function setAdjacentPair(view,group,items){
+    resetAdjacentPair(view);
+    if(!group)return;
+    view.pair=group;
+    // Build this display index only on the first comparison for the ledger.
+    view.contextIndex??=MapPeriodUi.spatialIndex(nightOperatingRows(view.source)
+      .filter(row=>!view.exclusion(row,view.center)&&hasVerifiedStageStorePoint(row)));
+    view.backdrop=view.backdropFactory(state.map);
+    if(!items)return;
+    // Reuse both directions of the sorted detail rows, including equal points.
+    const index=view.pairNeighbors=new Map();
+    function add(from,row,meters){
+      if(!index.has(from.customerCode))index.set(from.customerCode,[]);
+      index.get(from.customerCode).push({row,meters});
+    }
+    for(const {left,right,meters} of items){add(left,right,meters);add(right,left,meters);}
+  }
+  function styleAdjacentPin(button,row){
+    const group=adjacent?.pair;
+    if(!group){
+      if(button.dataset.side){delete button.dataset.side;delete button.dataset.focus;delete button.dataset.reversed;}
+      return;
+    }
+    const stores=row.clusterRows||[row];
+    const left=stores.some(r=>String(r.baseVehicle).trim()===group.left);
+    const right=stores.some(r=>String(r.baseVehicle).trim()===group.right);
+    const side=left&&right?'both':left?'base':'peer';
+    button.toggleAttribute('data-reversed',left&&right&&row.clusterVehicles?.[0]===group.right);
+    const codes=adjacent.focusCodes;
+    const focus=!codes?'pair':stores.some(r=>r.customerCode===codes[0])?'anchor':
+      stores.some(r=>codes.includes(r.customerCode))?'neighbor':'other';
+    if(button.dataset.side!==side)button.dataset.side=side;
+    if(button.dataset.focus!==focus)button.dataset.focus=focus;
   }
   function clearAdjacentFocus(){
     dropAdjacentCircle();
@@ -2981,23 +3026,41 @@
       strokeColor:'#245bdb',strokeWeight:2,strokeOpacity:.84,fillColor:'#3972f6',fillOpacity:.06});
     adjacentCircle.setMap(state.map);
   }
+  function showAdjacentLinks(row,matches,preferred){
+    if(adjacent.pair){
+      adjacent.focusCodes=[row.customerCode,...matches.map(m=>m.row.customerCode)];
+      adjacent.links=[];
+      const ends=new Set();
+      for(const {row:peer,meters} of matches){
+        const key=peer.lat+'|'+peer.lng;
+        if(!meters||ends.has(key))continue;
+        ends.add(key);
+        const line=new kakao.maps.Polyline({path:[markerPosition(row),markerPosition(peer)],
+          strokeColor:'#173e74',strokeWeight:peer===preferred?3:2,strokeOpacity:.82,strokeStyle:'shortdash'});
+        line.setMap(state.map);
+        adjacent.links.push(line);
+      }
+      refreshMapPinSelection();
+    }
+    drawAdjacentCircle(row);
+  }
   function adjacentDetail(row){
     dropAdjacentCircle();
     if(!adjacent?.grid)return;
     const anchor=adjacent.filter?.base||adjacent.filter?.peer;
-    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew,adjacent.excludeCheok)
+    const matches=adjacent.pairNeighbors?.get(row.customerCode)??adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew,adjacent.excludeCheok)
       .filter(item=>(!adjacent.pairCodes||adjacent.pairCodes.has(item.row.customerCode))&&
         (!anchor||row.baseVehicle===anchor||item.row.baseVehicle===anchor));
     if(!matches.length)return;
-    drawAdjacentCircle(row);
+    showAdjacentLinks(row,matches);
     const section=document.createElement('section');
     section.className='adjacentList';
     const heading=document.createElement('strong');
-    heading.textContent='인접 사업장 '+matches.length+'곳';
+    heading.textContent='인접 사업장 '+matches.length+'개소';
     section.append(heading);
     const list=document.createElement('div');
     list.innerHTML=matches.map(({row:item,meters},i)=>
-      `<button type="button" data-peer="${i}"><b>${esc(vehicleLabel(item.baseVehicle))}</b><span>${esc(item.customerName)}</span><span>${+meters.toFixed(1)}m</span></button>`).join('');
+      `<button type="button" data-peer="${i}" ${adjacent.pair?`data-side="${item.baseVehicle===adjacent.pair.left?'base':'peer'}"`:''}><b>${esc(vehicleLabel(item.baseVehicle))}</b><span>${esc(item.customerName)}</span><span>${+meters.toFixed(1)}m</span></button>`).join('');
     list.onclick=e=>{
       const target=e.target.closest('[data-peer]');
       if(target&&adjacent)selectStore(matches[Number(target.dataset.peer)].row,null,true);
@@ -3042,13 +3105,13 @@
   }
   function renderAdjacentRows(view,rows,count){
     view.rows=rows;
-    $('#adjacentResult').textContent='인접 사업장 '+rows.length.toLocaleString('ko-KR')+'곳 · '+count+'개 호차';
+    $('#adjacentResult').textContent='인접 사업장 '+rows.length.toLocaleString('ko-KR')+'개소 · '+count+'개 호차';
     renderStops(rows);
     renderPeriodStoreList(rows);
   }
   function fitAdjacentRows(rows,radius=0){
     const first=rows[0];
-    if(!radius&&rows.every(row=>row.lat===first.lat&&row.lng===first.lng)){
+    if(!radius&&!adjacent?.pair&&rows.every(row=>row.lat===first.lat&&row.lng===first.lng)){
       jumpToMapRegion(first,Math.min(state.map.getLevel(),MapViewPolicy.storeFocusLevel));
       return;
     }
@@ -3066,9 +3129,20 @@
     const map=$('#map').getBoundingClientRect(),card=$('#mapTopControls').getBoundingClientRect();
     if(map.width>card.width+250)padding[1]=Math.max(padding[1],Math.ceil(map.right-card.left)+36);
     else padding[0]=Math.max(padding[0],Math.min(Math.ceil(card.bottom-map.top)+48,map.height*.7));
-    moveMapForDrill(()=>state.map.setBounds(bounds,...padding));
+    moveMapForDrill(()=>{
+      const sdk=state.map;
+      sdk.setBounds(bounds,...padding);
+      // A 250 m scale bar is level 5. Keep the padded viewport center fixed
+      // when zooming out, and never zoom in past a wider fit.
+      if((adjacent?.pair||radius)&&sdk.getLevel()<5){
+        const [top,right,bottom,left]=padding;
+        const center=new kakao.maps.Point((map.width+left-right)/2,(map.height+top-bottom)/2);
+        sdk.setLevel(5,{anchor:sdk.getProjection().coordsFromContainerPoint(center),animate:false});
+      }
+    });
   }
   function displayAdjacentScope(view,fit=false){
+    resetAdjacentPair(view);
     const {base,peer}=view.filter||{};
     if(!base&&!peer){
       view.pairCodes=null;
@@ -3080,6 +3154,7 @@
     for(const group of view.grid.pairs(view.radius,view.excludeNew,view.excludeCheok)){
       if(base&&group.left!==base&&group.right!==base)continue;
       if(peer&&group.left!==peer&&group.right!==peer)continue;
+      if(base&&peer)setAdjacentPair(view,group.left===base?group:{...group,left:base,right:peer});
       routes.add(group.left);routes.add(group.right);
       for(const row of group.stores)rowsByCode.set(row.customerCode,row);
     }
@@ -3105,12 +3180,13 @@
     view.filter=filter;
     displayAdjacentScope(view,true);
   }
-  function chooseAdjacentPair(group){
+  function chooseAdjacentPair(group,items){
     const view=adjacent;
     if(!view?.grid)return;
     clearSelection({preserveSearch:true,fast:true});
     if(group){
       view.beforePair={center:state.map.getCenter(),level:state.map.getLevel(),moved:state.userMovedMap,limit:periodListLimit};
+      setAdjacentPair(view,group,items);
       const rows=[...group.stores];
       view.pairCodes=new Set(rows.map(row=>row.customerCode));
       periodListLimit=100;
@@ -3127,13 +3203,14 @@
     }
     displayAdjacentScope(view);
   }
-  function chooseAdjacentRelation({left,right}){
+  function chooseAdjacentRelation({left,right},side){
     if(!adjacent?.pairCodes?.has(left.customerCode)||!adjacent.pairCodes.has(right.customerCode))return;
     clearSelection({preserveSearch:true,fast:true});
-    adjacent.focusCodes=[left.customerCode,right.customerCode];
-    fitAdjacentRows([left,right],adjacent.radius);
+    const [anchor,peer]=side==='right'?[right,left]:[left,right];
+    const matches=adjacent.pairNeighbors.get(anchor.customerCode);
+    fitAdjacentRows([anchor,peer],adjacent.radius);
+    showAdjacentLinks(anchor,matches,peer);
     renderStops(adjacent.rows,{viewportOnly:true});
-    drawAdjacentCircle(left);
   }
   async function showAdjacent(fit=false){
     const view=adjacent;
@@ -3143,8 +3220,9 @@
     if(view.beforePair)periodListLimit=view.beforePair.limit;
     periodListLimit=Math.min(periodListLimit,100);
     view.beforePair=view.pairCodes=null;
+    resetAdjacentPair(view);
     if(view.source!==source||view.version!==version){
-      view.grid=null;view.grids.clear();view.version=version;view.source=source;
+      view.grid=null;view.contextIndex=null;view.grids.clear();view.version=version;view.source=source;
       view.panel?.update(null);
       if(view.rows.length){view.rows=[];renderStops([]);renderPeriodStoreList([]);}
     }
@@ -3154,15 +3232,16 @@
       if(!recentOperationsReport?.complete||!dateReady||!state.map||baseVehicleStatus!=='READY')throw Error('SCOPE');
       if(!view.grids.has(center)){
         output.textContent='인접 사업장 확인 중';
-        const [{routeGrid,filterPairs},{mountAdjacentPanel}]=await Promise.all([
+        const [{routeGrid,filterPairs,exclusion},{mountAdjacentPanel,createAdjacentBackdrop}]=await Promise.all([
           import('./adjacent-routes.mjs?v=20261216-filters'),
-          import('./adjacent-panel.mjs?v=20261216-filters')
+          import('./adjacent-panel.mjs?v=20261216-adjvisual')
         ]);
         if(!current())return;
         const grid=await routeGrid(nightOperatingRows(source),center,hasVerifiedStageStorePoint,current);
         if(!grid||!current())return;
         if(version!==adjacentVersion()||source!==allStores)return showAdjacent(fit);
         view.grids.set(center,grid);
+        view.backdropFactory=createAdjacentBackdrop;view.exclusion=exclusion;
         view.panel??=mountAdjacentPanel($('#adjacentOptions'),{
           vehicleLabel,esc,filterPairs,onFilter:filterAdjacentRoutes,
           onExpand:()=>{if(state.selected)clearSelection({preserveSearch:true,fast:true});},
@@ -3184,6 +3263,7 @@
     if(!adjacent)return;
     const {saved}=adjacent;
     clearSelection({preserveSearch:true,fast:true});
+    resetAdjacentPair(adjacent);
     adjacent.panel?.destroy();
     adjacent=null;
     for(const [node,was] of saved.locks)node.inert=was;
@@ -3328,7 +3408,7 @@
     const viewport=fit?null:mapViewport;
     const selectedVehicleStores=!adjacent&&!networkPlus&&!areaIndex&&showSelectedVehicleStores();
     const closeUp=level<=storeDetailLevel();
-    const detailedStores=selectedVehicleStores||closeUp;
+    const detailedStores=selectedVehicleStores||closeUp||Boolean(adjacent?.pair);
     const neighborhood=base&&!franchise&&!networkPlus&&detailedStores&&searchNeighborhood;
     if(neighborhood&&neighborhood.index!==activeIndex){
       neighborhood.stores=nearbyVerifiedStores(neighborhood.point,activeIndex);
@@ -3356,6 +3436,8 @@
       (!networkPlus||isNetworkPlus(state.selected));
     const selectedExtra=base&&selectedCode&&allowSelectedExtra&&!byCode.has(selectedCode)&&Number.isFinite(state.selected.lat)&&Number.isFinite(state.selected.lng)?state.selected:null;
     const projection=state.map.getProjection();
+    if(adjacent?.backdrop)adjacent.backdrop.paint(adjacent,mapViewport,markerViewportBounds(projection,mapViewport,8),
+      row=>projection.containerPointFromCoords(markerPosition(row)));
     const projectedPins=new Map();
     const projectPin=row=>{
       if(!projectedPins.has(row))projectedPins.set(row,projection.containerPointFromCoords(markerPosition(row)));
@@ -3455,6 +3537,10 @@
       while(detachedMarkers.size>detachedLimit)detachedMarkers.delete(detachedMarkers.keys().next().value);
     }, refreshMarkerSelection);
     const overlayMs=performance.now()-started-planMs;
+    if(adjacent?.pair||mapNode.hasAttribute('data-pair-active')){
+      mapNode.toggleAttribute('data-pair-active',Boolean(adjacent?.pair));
+      for(const {row,key} of entries)styleAdjacentPin(reconciled.next.get(key).value.getContent(),row);
+    }
     markerEntries = reconciled.next;
     state.overlays = [...markerEntries.values()].map(entry=>entry.value);
     if(franchiseViewport){
@@ -8616,12 +8702,12 @@
       $('#periodStoreListCount').textContent='미확인';panel.textContent=baseVehicleStatus==='ERROR'?'기준호차 조회 실패 · 센터 매장 수 확인 필요':'기준호차 확인 중 · 센터 매장 수 미확인';$('#periodListMore').hidden=true;return;
     }
     const visibleStores = periodListLimit ? stores.slice(0,periodListLimit) : [];
-    $("#periodStoreListCount").textContent = stores.length + "개 매장";
+    $("#periodStoreListCount").textContent = stores.length + (adjacent?"개소":"개 매장");
     const operationList=usesRecentOperations();
     panel.innerHTML = visibleStores.map(row => {
       const activity=operationList ? currentOperationDetail(row).evidence :
         row.visitCount===null?'방문횟수 미확인':(row.visitCount??row.history?.length??0)+'회';
-      return `<button class="resultItem periodStore${state.selected?.customerCode === row.customerCode ? " selected" : ""}" aria-pressed="${state.selected?.customerCode === row.customerCode}" data-period-store="${esc(row.customerCode)}"><span class="periodCode">${esc(row.customerCode)}</span><b>${esc(row.customerName || row.customerCode)}</b><span>${esc(row.lastDeliveryDate || "")} · ${esc(vehicleLabel(row.vehicle))}</span><span>${esc(row.driverName || "기사 미등록")} · ${esc(activity)}</span></button>`;
+      return `<button class="resultItem periodStore${state.selected?.customerCode === row.customerCode ? " selected" : ""}" aria-pressed="${state.selected?.customerCode === row.customerCode}" ${adjacent?.pair?`data-side="${row.baseVehicle===adjacent.pair.left?'base':'peer'}"`:''} data-period-store="${esc(row.customerCode)}"><span class="periodCode">${esc(row.customerCode)}</span><b>${esc(row.customerName || row.customerCode)}</b><span>${esc(row.lastDeliveryDate || "")} · ${esc(vehicleLabel(row.vehicle))}</span><span>${esc(row.driverName || "기사 미등록")} · ${esc(activity)}</span></button>`;
     }).join("") || `<p class="hint">${stores.length ? '검색하거나 지도 핀을 선택하세요. 전체 목록은 요청할 때만 표시합니다.' : '조회 조건에 맞는 매장이 없습니다.'}</p>`;
     $("#periodListMore").hidden = !periodListLimit || stores.length <= periodListLimit;
     const toggle=$('#togglePeriodList');if(toggle){toggle.textContent=periodListLimit?'접기':'펼치기';toggle.setAttribute('aria-expanded',String(!!periodListLimit));}

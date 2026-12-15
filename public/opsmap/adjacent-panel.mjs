@@ -1,3 +1,48 @@
+// One non-interactive canvas below the exact, selectable pair pins. The SDK
+// moves its pane while dragging. Only the visible area is repainted on idle.
+export function createAdjacentBackdrop(map){
+  const canvas=document.createElement('canvas');
+  canvas.className='adjacent-context';
+  canvas.style.cssText='position:absolute;pointer-events:none;opacity:.46;z-index:0';
+  canvas.setAttribute('aria-hidden','true');
+  const ctx=canvas.getContext('2d');
+  class Backdrop extends kakao.maps.AbstractOverlay {
+    onAdd(){this.getPanels().overlayLayer.append(canvas);}
+    onRemove(){canvas.remove();canvas.width=canvas.height=0;}
+    draw(){
+      if(!this.center)return;
+      const pt=this.getProjection().pointFromCoords(this.center);
+      canvas.style.left=Math.round(pt.x-canvas.width/2)+'px';
+      canvas.style.top=Math.round(pt.y-canvas.height/2)+'px';
+      canvas.hidden=map.getLevel()!==this.level;
+    }
+    paint(view,viewport,bounds,project){
+      const center=map.getCenter(),level=map.getLevel();
+      const stamp=[center.getLat(),center.getLng(),level,viewport.width,viewport.height].join('|');
+      if(this.stamp===stamp||!bounds)return;
+      this.stamp=stamp;this.center=center;this.level=level;
+      if(canvas.width!==viewport.width)canvas.width=viewport.width;
+      if(canvas.height!==viewport.height)canvas.height=viewport.height;
+      this.draw();
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.fillStyle='#77879a';ctx.strokeStyle='#fff';ctx.lineWidth=1.4;
+      const size=level<=5?7:level<=7?5:3;
+      ctx.beginPath();
+      view.contextIndex.query(bounds).forEach(row=>{
+        if(view.pairCodes.has(row.customerCode)||view.excludeNew&&row.baseVehicle==='오산신규'||
+          view.excludeCheok&&String(row.baseVehicle).startsWith('척'))return;
+        const {x,y}=project(row);
+        if(x<0||y<0||x>canvas.width||y>canvas.height)return;
+        ctx.moveTo(x,y);
+        ctx.arc(x,y-1.65*size,size,Math.PI*.8,Math.PI*2.2);
+        ctx.closePath();
+      });
+      ctx.fill();ctx.stroke();
+    }
+  }
+  const layer=new Backdrop();layer.setMap(map);return layer;
+}
+
 // Mounted only inside the active adjacent-route control. The grid and all
 // customer references belong to that one view of the verified ledger.
 export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,onExpand,onGroup,onRelation,onStore}){
@@ -6,7 +51,33 @@ export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,o
   root.innerHTML=`<style>
 .approvedShellCandidate.adjacent-mode #mapTopControls:has(#adjacentFold[aria-expanded="true"]){width:min(310px,calc(100vw - 44px))}
 #adjacentOptions #adjacentResult{padding:5px 0 1px}
-.adjacent-mode:has(#adjacentRelations>.pair-actions) #map .marker.approvedMarker.selected .pin{background-color:var(--pin);outline:2px solid #ad1457}
+.adjacent-mode{--adj-base:#1D4ED8;--adj-peer:#EA580C}
+.adjacent-mode #map .marker.approvedMarker[data-side=base]{--side:var(--adj-base)}
+.adjacent-mode #map .marker.approvedMarker[data-side=peer]{--side:var(--adj-peer)}
+.adjacent-mode #map .marker.approvedMarker[data-side=both]{--side:linear-gradient(225deg,var(--adj-base) 50%,var(--adj-peer) 50%)}
+.adjacent-mode #map .marker.approvedMarker[data-side=both][data-reversed]{--side:linear-gradient(225deg,var(--adj-peer) 50%,var(--adj-base) 50%)}
+.adjacent-mode #map .marker.approvedMarker[data-side=both] .pin{width:43px;height:43px}
+.adjacent-mode #map .marker.approvedMarker[data-side] .pin span{color:#fff;font-weight:800;text-shadow:0 1px 2px #1f293780}
+.adjacent-mode #map div:has(> button.marker[data-side]:is(:hover,:focus-visible)){z-index:65!important}
+.adjacent-mode #periodStoreList [data-side=base] .vehicleColorBadge,.adjacent-mode .adjacentList [data-side=base] b{--vehicle-color:var(--adj-base)!important;color:var(--adj-base)}
+.adjacent-mode #periodStoreList [data-side=peer] .vehicleColorBadge,.adjacent-mode .adjacentList [data-side=peer] b{--vehicle-color:var(--adj-peer)!important;color:var(--adj-peer)}
+#adjacentPanel .pair-totals b::before,#adjacentRelations .pair-edge b::before{content:'';display:inline-block;width:8px;height:8px;margin:0 5px 1px 0;background:var(--adj-base);border-radius:50%}
+#adjacentPanel .pair-totals>div+div b::before,#adjacentRelations .pair-edge b+b::before{background:var(--adj-peer)}
+#adjacentPanel .pair-edge b{color:#17202e}
+.adjacent-mode #map .marker.approvedMarker[data-side] .pin{background:var(--side);color:white;box-shadow:0 1px 4px #12335855}
+.adjacent-mode #map .marker.approvedMarker[data-side].selected .pin{outline:2px solid #152942;outline-offset:1px}
+.adjacent-mode #map .marker.approvedMarker[data-focus=other]{opacity:.44;filter:grayscale(1)}
+.adjacent-mode #map .marker.approvedMarker[data-focus=other]:hover{opacity:1;filter:none}
+.adjacent-mode #map .marker.approvedMarker[data-focus=neighbor] .pin{outline:2px solid #fff;box-shadow:0 0 0 4px #24304988}
+.adjacent-mode #map .marker.approvedMarker[data-focus=anchor] .pin{outline:3px solid #11284a;outline-offset:1px}
+.adjacent-mode #map .marker.approvedMarker[data-side] .pin:before{display:none!important}
+#adjacentPanel .pair-note{display:block;font-size:11px;color:#546882;padding:0 2px;text-align:left;white-space:nowrap}
+#adjacentPanel .pair-totals{display:grid;grid-template-columns:1fr 1fr;gap:6px;white-space:nowrap;text-align:left}
+#adjacentPanel .pair-totals>div{display:flex;justify-content:space-between;align-items:center;padding:6px 7px;background:#edf4ff;border-radius:6px;color:#124eb5}
+#adjacentPanel .pair-totals>div+div{background:#fff1e6;color:#a63e00}
+#adjacentPanel .pair-stats{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;padding:7px 4px;border-bottom:1px solid #dbe4f1}
+#adjacentPanel .pair-stats>span{display:flex;justify-content:space-between;color:#52647d;white-space:nowrap;font-size:11px;align-items:center}
+#adjacentPanel .pair-stats b{font-size:12px;color:#192f50}
 #adjacentPairs{grid-column:1/-1;min-width:0;color:#203556;font-size:12px;font-variant-numeric:tabular-nums}
 #adjacentPairs [hidden]{display:none!important}
 #adjacentPairs #adjacentFold{height:19px;min-height:19px;width:100%;padding:0;display:grid;place-items:center}
@@ -23,12 +94,10 @@ export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,o
 #adjacentPanel .pair-filters select:disabled{background:#f7f9fc;color:#687890}
 #adjacentPanel .pair-base{color:#174ba3;font-weight:700}
 #adjacentPanel .pair-peer{color:#344157;font-weight:600}
-#adjacentPanel .pair-heading strong{gap:9px}
-#adjacentPanel .pair-heading{background:#edf4ff;border-radius:5px}
-#adjacentPanel .pair-heading{display:flex;align-items:center;justify-content:space-between;padding:3px;font-size:12px}
-#adjacentPairs #adjacentRelations{max-height:min(34vh,310px);overflow:auto;overscroll-behavior:contain;margin-top:6px}
+#adjacentPanel .pair-heading{font-size:12px;margin-top:3px}
+#adjacentPairs #adjacentRelations{max-height:min(34vh,310px,max(80px,100dvh - 414px));overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;margin-top:6px}
 #adjacentPairs #adjacentRelations button{height:auto;text-align:left;font-size:12px;line-height:1.4}
-#adjacentPairs #adjacentRelations .pair-row,#adjacentRelations .pair-columns{box-sizing:border-box;width:100%;display:grid;align-items:center;grid-template-columns:1fr 1fr .93fr 1fr;gap:3px;padding:6px 5px;text-align:left;white-space:nowrap}
+#adjacentPairs #adjacentRelations .pair-row,#adjacentRelations .pair-columns{box-sizing:border-box;width:100%;display:grid;align-items:center;grid-template-columns:1fr 1fr 1.12fr 1fr;gap:3px;padding:6px 5px;text-align:left;white-space:nowrap}
 #adjacentPairs #adjacentRelations .pair-row{min-height:35px;border-radius:0;border-top:1px solid #e8eef6;font-weight:400}
 #adjacentRelations .pair-columns{position:sticky;top:0;z-index:1;background:#f4f6fa;color:#536480;font-size:11px;font-weight:600}
 #adjacentRelations .pair-columns span:nth-child(n+3),#adjacentRelations .pair-row:not(.pair-edge) span{text-align:right}
@@ -56,6 +125,7 @@ export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,o
         <option value="stores">인접 매장 많은 순</option>
       </select></label>
     </div>
+    <small class="pair-note">인접 사업장은 두 호차의 고유 사업장 합계입니다.</small>
   </div>
   <div data-pair hidden><button type="button" id="adjacentBack">‹ 인접호차 목록</button><div class="pair-heading"></div></div>
   <div id="adjacentRelations"></div>
@@ -67,10 +137,17 @@ export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,o
   const base=get('#adjacentBase'),peer=get('#adjacentPeer'),sort=get('#adjacentSort');
   let grid,radius,excludeNew,excludeCheok,group,items=[],shown=0,previous,active,lastPair;
   const badge=(route,role)=>`<b class="pair-${role}">${esc(vehicleLabel(route))}</b>`;
-  const title=g=>`<strong>${badge(g.left,'base')}${badge(g.right,'peer')}</strong>`;
+  function title(g){
+    const counts=new Map([[g.left,new Set()],[g.right,new Set()]]);
+    for(const row of g.stores)counts.get(String(row.baseVehicle).trim()).add(row.customerCode);
+    const side=(route,role)=>`<div><b>${role} ${esc(vehicleLabel(route))}</b><span>${counts.get(route).size}개소</span></div>`;
+    return `<div class="pair-totals">${side(g.left,'기준')}${side(g.right,'상대')}</div>
+      <div class="pair-stats"><span>인접 사업장<b>${g.stores.size}개소</b></span><span>인접 관계<b>${g.count.toLocaleString('ko-KR')}건</b></span>
+      <span>최단거리<b>${+g.min.toFixed(1)}m</b></span><span>적용 반경<b>${radius===1000?'1km':radius+'m'}</b></span></div>`;
+  }
   const name=row=>`<b title="${esc(row.customerName)} · ${esc(row.customerCode)}">${esc(row.customerName||row.customerCode)}</b>`;
   const summary=(g,i)=>`<button type="button" class="pair-row" data-index="${i}" aria-pressed="${lastPair===g.left+'|'+g.right}">
-    ${badge(g.left,'base')}${badge(g.right,'peer')}<span>${g.stores.size}곳</span><span>${+g.min.toFixed(1)}m</span></button>`;
+    ${badge(g.left,'base')}${badge(g.right,'peer')}<span>${g.stores.size}개소</span><span>${+g.min.toFixed(1)}m</span></button>`;
   function setRoutes(select,routes,value){
     const options='<option value="">전체</option>'+routes.map(route=>
       `<option value="${esc(route)}">${esc(vehicleLabel(route))}</option>`).join('');
@@ -108,12 +185,13 @@ export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,o
     unselect();
     find.hidden=!!group;head.hidden=!group;
     if(group){
-      get('.pair-heading').innerHTML=title(group)+`<span>${group.stores.size}곳 · ${group.count}건</span>`;
+      get('.pair-heading').innerHTML=title(group);
       items=grid.relations(group,radius);
     }
     const selected=group?undefined:filters();
     list.replaceChildren();
-    if(!group)list.innerHTML='<div class="pair-columns"><span>기준호차</span><span>상대호차</span><span>인접매장</span><span>최단거리</span></div>';
+    if(!group)get('.pair-heading').replaceChildren();
+    if(!group)list.innerHTML='<div class="pair-columns"><span>기준호차</span><span>상대호차</span><span>인접 사업장</span><span>최단거리</span></div>';
     shown=0;
     if(items.length)append(restore?.shown);
     else list.insertAdjacentHTML('beforeend','<p>해당 인접호차가 없습니다.</p>');
@@ -159,10 +237,10 @@ export function mountAdjacentPanel(host,{vehicleLabel,esc,filterPairs,onFilter,o
       previous={shown,top:list.scrollTop};
       group=item;lastPair=item.left+'|'+item.right;
       render();
-      onGroup(group);
+      onGroup(group,items);
       return;
     }
-    onRelation(item);
+    onRelation(item,e.target.closest('b')===button.querySelector('b:last-child')?'right':'left');
     unselect();
     active=button;
     active.setAttribute('aria-pressed','true');

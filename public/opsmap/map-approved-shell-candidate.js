@@ -408,10 +408,11 @@
     if(scope){
       const label={REGISTERED:'등록',AVAILABLE:'등록 자료',PUBLISHED:'게시본 등록'}[scope.source];
       const format=count=>count.toLocaleString('ko-KR');
+      const unit=document.body.classList.contains('adjacent-mode')?'개소':'곳';
       const text=scope.nightDispatch?[
-        scope.operating===null?'90일 확정배차 확인 중':'90일 확정배차 '+format(scope.operating)+'곳',
-        '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+'곳'),
-        ...(scope.operatingUnlinked>0?['등록 연결 미확인 '+format(scope.operatingUnlinked)+'곳']:[])
+        scope.operating===null?'90일 확정배차 확인 중':'90일 확정배차 '+format(scope.operating)+unit,
+        '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+unit),
+        ...(scope.operatingUnlinked>0?['등록 연결 미확인 '+format(scope.operatingUnlinked)+unit]:[])
       ].join(' · '):`${label} ${format(scope.registered)}곳 · 위치 확인 ${format(scope.located)}곳`;
       if(registrationScope.textContent!==text)registrationScope.textContent=text;
     }
@@ -434,11 +435,11 @@
       // Route controllers own status, coverage and metrics; the shell must not replace them.
     }else{
       const listCount=$('#periodStoreListCount').textContent, count=listCount.match(/^([\d,]+)/)?.[1];
-      const text=count? `조회 ${Number(count.replaceAll(',','')).toLocaleString('ko-KR')}곳` : listCount||'확인 중';
+      const text=count? `조회 ${Number(count.replaceAll(',','')).toLocaleString('ko-KR')}${document.body.classList.contains('adjacent-mode')?'개소':'곳'}` : listCount||'확인 중';
       if($('#totalBadge').textContent!==text)$('#totalBadge').textContent=text;
     }
     if($('#syncOperation').textContent!=='운행 새로고침')$('#syncOperation').textContent='운행 새로고침';
-    const countMatch=controllerCount.textContent.match(/^([\d,]+)/),countText=countMatch?countMatch[1]:controllerCount.textContent;if(displayCount.textContent!==countText)displayCount.textContent=countText;
+    const countMatch=controllerCount.textContent.match(/^([\d,]+)/),countText=countMatch?countMatch[1]+(document.body.classList.contains('adjacent-mode')?'개소':''):controllerCount.textContent;if(displayCount.textContent!==countText)displayCount.textContent=countText;
     const toggle=$('#togglePeriodList'),toggleText=toggle.getAttribute('aria-expanded')==='true'?'접기 −':'펼치기 ＋';if(toggle.textContent!==toggleText)toggle.textContent=toggleText;
     for(const [index,button] of [...$('#periodStoreList').querySelectorAll('[data-period-store]')].entries()){sourceCard(button,bridge.lookupStore(button.dataset.periodStore)[0],false);button.hidden=index>=visibleStoreLimit;}
     const listExpanded=toggle.getAttribute('aria-expanded')==='true';
