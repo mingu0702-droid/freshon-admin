@@ -355,7 +355,9 @@ export function createCoveragePanel({ workspace, header, openStore }) {
     const metrics=node('dl','');metrics.className='postal-dispatch-metrics';
     for(const [key,value] of rows)metrics.append(node('dt',key),node('dd',value));
     const split=inside!=null&&nearby?.nearby500>=inside
-      ?'이 우편번호 '+quantity(inside)+' · 다른 우편번호 '+quantity(nearby.nearby500-inside):'다른 우편번호 포함';
+      ?'이 우편번호 '+quantity(inside)+(nearby.unassigned500
+        ?' · 다른 우편번호 '+quantity(nearby.nearby500-inside-nearby.unassigned500)+' · 권역 대조 보류 '+quantity(nearby.unassigned500)
+        :' · 다른 우편번호 '+quantity(nearby.nearby500-inside)):'다른 우편번호 포함';
     card.append(heading,metrics,node('p',origin+' 기준 500m 이내 · '+split));
     if(data.summary.missingScopeDays)card.append(node('p','일부 날짜의 배차 자료를 확인하지 못했습니다.'));
     panel.replaceChildren(card);

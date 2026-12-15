@@ -94,15 +94,19 @@ export function projectPostalDispatchDensity(ledger, assignments, { days, center
   };
 }
 
-export function projectConfirmedPostalDensity(window, assignments, { days, center, areaSize }) {
+export function projectConfirmedPostalDensity(window, assignments, { days, center, areaSize, operatingPoints }) {
   const end=window.endDate, dates=datesFor(end,90).slice(-days), wanted=new Set(dates);
   const areas=new Map(), active=new Map(), observedDates=new Set();
+  const nearbyCodes=operatingPoints?new Set():null;
   let located=0, unlocated=0, observedScopeDays=0;
   for(const {date,centerKey,codes} of window.batches) {
     if(!wanted.has(date)||center!=='all'&&centerKey!==center)continue;
     observedDates.add(date);
     observedScopeDays++;
     for(const code of codes) {
+      // A validated location is usable for proximity even without polygon membership.
+      if(operatingPoints?.has(code) && (center==='all'||operatingPoints.get(code).center===centerKey))
+        nearbyCodes.add(code);
       // Only reuse a verified match within this one projection. A historical
       // dispatch at a different center must still count as unlocated.
       let match=active.get(code);
@@ -146,9 +150,10 @@ export function projectConfirmedPostalDensity(window, assignments, { days, cente
   }
   return {
     period:{days,start:dates[0],end}, publishedThrough:end, observedDays:observedDates.size,
-    summary:{located,unlocated,operatingStores:active.size,observedScopeDays,
+    summary:{located,unlocated,operatingStores:nearbyCodes?.size??active.size,observedScopeDays,
+      ...(nearbyCodes&&{postalStores:active.size}),
       missingScopeDays:days*(center==='all'?centers.length:1)-observedScopeDays},
-    areas,active,tones
+    areas,active,tones,...(nearbyCodes&&{nearbyCodes})
   };
 }
 
@@ -161,16 +166,18 @@ export function dispatchDistanceFrom([lat,lng]) {
   };
 }
 
-export function dispatchDistances(codes, points, location, radius=0) {
+export function dispatchDistances(codes, points, location, radius=0, postalMembers) {
   const distanceTo=dispatchDistanceFrom(location);
-  let nearest=Infinity, nearby500=0, nearby=0;
+  let nearest=Infinity, nearby500=0, nearby=0, unassigned500=0;
   for(const code of codes) {
     const point=points.get(code);
     if(!point)continue;
     const distance=distanceTo(point);
     nearest=Math.min(nearest,distance);
-    if(distance<=500)nearby500++;
+    if(distance<=500){nearby500++;if(postalMembers&&!postalMembers.has(code))unassigned500++;}
     if(radius&&distance<=radius)nearby++;
   }
-  return {nearest:Number.isFinite(nearest)?Math.round(nearest):null,nearby500,nearby:radius?nearby:null,radius};
+  const precision=postalMembers?10:1;
+  return {nearest:Number.isFinite(nearest)?Math.round(nearest*precision)/precision:null,nearby500,
+    ...(unassigned500&&{unassigned500}),nearby:radius?nearby:null,radius};
 }
