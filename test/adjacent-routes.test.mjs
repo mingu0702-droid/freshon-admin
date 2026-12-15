@@ -30,3 +30,9 @@ test('isolated exclusions and proof gate',async()=>{
     assert.equal((await build([a,b])).result(1000).rows.length,0);
   }
 });
+
+test('adjacent is Osan only and refuses other centers before scanning',async()=>{
+  for(const center of ['yeongnam','honam']){
+    await assert.rejects(routeGrid(null,center,()=>true),/ADJACENT_OSAN_ONLY/);
+  }
+});

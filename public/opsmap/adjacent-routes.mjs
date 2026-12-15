@@ -6,7 +6,7 @@ const cell=.012;
 const unit=p=>Math.floor(p/cell);
 const key=(x,y)=>y*20000+x;
 export function exclusion(row,center){
-  if(row.baseVehicleGroup!==center||row.centerGroup&&row.centerGroup!==center)return 'center';
+  if(center!=='osan'||row.baseVehicleGroup!==center||row.centerGroup&&row.centerGroup!==center)return 'center';
   if(/^N\+/i.test(String(row.customerName||'').normalize('NFKC').trim()))return 'plus';
   const route=String(row.baseVehicle||'').trim();
   if(isDedicatedRoute(route))return 'dedicated';
@@ -18,6 +18,7 @@ export function exclusion(row,center){
 }
 
 export async function routeGrid(source,center,verified,current=()=>true){
+  if(center!=='osan')throw new RangeError('ADJACENT_OSAN_ONLY');
   const cells=new Map(),byCode=new Map();
   function scan(item,visit){
     const {x,y,row}=item;

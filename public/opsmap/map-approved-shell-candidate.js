@@ -205,7 +205,9 @@
     options.append(button);
   }
   const adjacentResult=document.createElement('output');adjacentResult.id='adjacentResult';
-  options.append(adjacentResult);controls.append(adjacent,options);
+  const adjacentCenter=document.createElement('span');
+  adjacentCenter.id='adjacentCenter';adjacentCenter.textContent='오산센터';
+  options.append(adjacentResult);controls.append(adjacentCenter,adjacent,options);
   tabs.addEventListener('click',()=>bridge.leaveAdjacent(),true);
   mapTop.append(readout,controls);maparea.append(mapTop);
   const boundaryToggle=$('#legalBoundaryToggle'),boundaryStatus=$('#legalBoundaryStatus');

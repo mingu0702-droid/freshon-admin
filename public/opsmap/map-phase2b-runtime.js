@@ -2950,7 +2950,7 @@
       if(!recentOperationsReport?.complete||!dateReady||!state.map||baseVehicleStatus!=='READY')throw Error('SCOPE');
       if(!view.grids.has(center)){
         output.textContent='인접 사업장 확인 중';
-        const {routeGrid}=await import('./adjacent-routes.mjs');
+        const {routeGrid}=await import('./adjacent-routes.mjs?v=20261216-osan');
         if(!current())return;
         const grid=await routeGrid(nightOperatingRows(source),center,hasVerifiedStageStorePoint,current);
         if(!grid||!current())return;
@@ -3009,12 +3009,11 @@
   }
   function chooseAdjacent(center,radius){
     if(!adjacent)return false;
-    const fit=!!center&&center!==adjacent.center;
-    if(!fit&&(!radius||radius===adjacent.radius))return true;
+    if(center||![100,300,500,1000].includes(radius)||radius===adjacent.radius)return true;
     clearSelection({preserveSearch:true,fast:true});
-    adjacent.center=center||adjacent.center;adjacent.radius=radius||adjacent.radius;
+    adjacent.radius=radius;
     adjacent.grid=null;adjacent.rows=[];periodListLimit=0;
-    adjacentControls();void showAdjacent(fit);return true;
+    adjacentControls();void showAdjacent();return true;
   }
   let showNetworkPlus = false;
   let networkPlusCache, networkPlusPreviousView;

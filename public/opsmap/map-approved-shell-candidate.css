@@ -465,7 +465,8 @@ body.approvedShellCandidate:is(.dispatch-reference-open,.daily-mode,.franchise-m
 .approvedShellCandidate #adjacentOptions[hidden],.daily-mode #adjacentToggle,
 .adjacent-mode :is(#networkPlusToggle,#vehicleQuickFilter,#mapReset,#centers [data-source-center="all"]){display:none!important}
 .approvedShellCandidate.adjacent-mode #mapTopControls{display:grid;grid-template-columns:1fr auto;gap:0;width:264px;background:#fff;border:0;border-radius:9px;box-shadow:0 0 0 1px #d7dfec,0 2px 9px #1c376322;pointer-events:auto;overflow:hidden}
-.approvedShellCandidate.adjacent-mode #mapTopControls #centers{display:flex;gap:0;padding:3px}
+#adjacentCenter,.approvedShellCandidate.adjacent-mode #mapTopControls #centers{display:none!important}
+.approvedShellCandidate.adjacent-mode #mapTopControls #adjacentCenter{display:flex!important;align-items:center;padding-left:14px;font-size:13px;font-weight:700;color:#174fc4}
 .approvedShellCandidate.adjacent-mode #mapTopControls button{flex:1;border:0;box-shadow:none;border-radius:6px;background:white;color:#334155;min-height:34px}
 .approvedShellCandidate.adjacent-mode #mapTopControls button.active{background:#eaf1ff;color:#174fc4}
 .approvedShellCandidate.adjacent-mode #mapTopControls #adjacentToggle{background:#2052cb;color:white;min-height:40px;border-radius:0}
