@@ -22,6 +22,57 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, ch=>({'&':'&amp;
 const color = {primary:'#1767d4', secondary:'#dc6714', overlap:'#008f85', overview:'#1767d4'};
 const vehicleLabel=code=>/^\d+$/.test(code||'')?code+'호':code||'미확인';
 
+// Reserve screen space, never coordinates. Give every visible route an
+// opportunity for one number before filling gaps with its other stops.
+function dailyPinLayout(points,pixels,picked,compact,showLabels,amount,viewport){
+  const occupied=new Set(), labels=new Set(), pins=[], dots=[];
+  function reserve({x,y},halfWidth,height,offset=0,force=false){
+    const left=Math.floor((x-halfWidth)/12),right=Math.floor((x+halfWidth)/12);
+    const top=Math.floor((y-height-offset)/12),bottom=Math.floor((y-offset)/12);
+    if(!force)for(let line=top;line<=bottom;line++)for(let col=left;col<=right;col++)
+      if(occupied.has(line*65536+col))return false;
+    for(let line=top;line<=bottom;line++)for(let col=left;col<=right;col++)occupied.add(line*65536+col);
+    return true;
+  }
+  const height=compact?44:56;
+  const places=new Map();
+  for(const row of points){
+    const pixel=pixels.get(row);
+    if(row===picked){
+      reserve(pixels.get(row),54,88,0,true);
+      pins.push(row);
+    }else if(pixel.x<22||pixel.x>viewport.width-22||pixel.y<height||pixel.y>=viewport.height-1){
+      // Kakao clips a CustomOverlay at the bottom edge, while a projected
+      // dot at the same coordinate remains visible and clickable.
+      dots.push(row);
+    }else if(row.clusterVehicles?.length>1){
+      // Distinct routes at one building keep their shared-location picker.
+      reserve(pixels.get(row),22,54,0,true);
+      pins.push(row);
+    }else{
+      const vehicle=row.clusterRows?.[0]?.vehicle||row.vehicle;
+      if(!places.has(vehicle))places.set(vehicle,[]);
+      places.get(vehicle).push(row);
+    }
+  }
+  const available=row=>reserve(pixels.get(row),compact?17:22,height);
+  const remaining=[];
+  for(const group of [...places.values()].sort((a,b)=>a.length-b.length)){
+    const representative=group.find(available);
+    if(representative)pins.push(representative);
+    for(const row of group)if(row!==representative)remaining.push(row);
+  }
+  for(const row of remaining)(available(row)?pins:dots).push(row);
+  if(showLabels){
+    for(const row of dots)reserve(pixels.get(row),5,10,-5,true);
+    for(const row of pins){
+      if(row!==picked&&!row.clusterRows&&Number.isSafeInteger(amount(row))&&
+          reserve(pixels.get(row),54,26,height+12))labels.add(row);
+    }
+  }
+  return {pins,dots,labels};
+}
+
 export function mountDispatchReference({workspace, sidebar, bridge, readDay, readPeriod, readOutline, readOverlaps, screenReview}) {
   const controls = document.createElement('details');
   controls.className='dispatch-controls';
@@ -193,7 +244,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       '<div class="dispatch-day-amount"><span>해당일 배송금액</span><strong>'+money(amount)+'</strong></div>'+
       (pinCardMembers?.length>1?'<label>같은 위치 매장<select data-pin-member>'+
         pinCardMembers.map((row,index)=>'<option value="'+index+'"'+(row.dispatchKey===stop.dispatchKey?' selected':'')+'>'+
-          escape((row.name||row.customerName)+' · '+row.customerCode)+'</option>').join('')+'</select></label>':'')+
+          escape(vehicleLabel(row.vehicle)+' · '+(row.name||row.customerName)+' · '+row.customerCode)+'</option>').join('')+'</select></label>':'')+
       '<dl>'+facts.map(([label,value])=>'<div><dt>'+escape(label)+'</dt><dd>'+escape(value)+'</dd></div>').join('')+'</dl>';
     pinCard.querySelector('[data-pin-close]').onclick=()=>{
       const marker=[...markers.values()].find(item=>item.button.getAttribute('aria-pressed')==='true');
@@ -229,6 +280,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   }
 
   function clearMarkers() {
+    clearDots();
     for (const {overlay} of markers.values()) overlay.setMap(null);
     markers.clear();
   }
@@ -241,32 +293,110 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     polygonBounds.clear();
   }
 
+  // A daily dispatch location is exact even on a country-wide view. Reuse
+  // the same location groups on pan. Only the number/amount layout is local.
+  let dotLayer;
+  function clearDots(){
+    dotLayer?.overlay.setMap(null);
+    dotLayer=null;
+  }
+
+  function pickLocation(row){
+    const members=row.clusterRows;
+    if(!members)return activateItem(row);
+    controls.open=true;
+    selectStop(members[0],{members});
+    pinCard.querySelector('[data-pin-member]')?.focus({preventScroll:true});
+  }
+
+  // One SDK overlay for all small stops. Its origin follows the map while
+  // dragging, and the circles stay at their real projected coordinates.
+  function showDots(current,project,dots,pixels){
+    if(!dots.length){clearDots();return;}
+    const create=type=>document.createElementNS('http://www.w3.org/2000/svg',type);
+    const anchor=current.getCenter(), origin=project.containerPointFromCoords(anchor);
+    if(!dotLayer){
+      const surface=create('svg');
+      surface.classList.add('dispatch-route-dots');
+      surface.setAttribute('width','1');
+      surface.setAttribute('height','1');
+      const overlay=new (sdk().CustomOverlay)({position:anchor,content:surface,xAnchor:0,yAnchor:0,zIndex:45,clickable:false});
+      dotLayer={surface,overlay,nodes:new Map()};
+      overlay.setMap(current);
+    }else dotLayer.overlay.setPosition(anchor);
+    const {nodes,surface}=dotLayer, next=new Map();
+    const fragment=document.createDocumentFragment();
+    for(const row of dots){
+      const {x,y}=pixels.get(row), key=row.clusterKey||row.dispatchKey;
+      let circle=nodes.get(key);
+      if(!circle){
+        const stop=row.clusterRows?.[0]||row;
+        circle=create('circle');
+        circle.setAttribute('r','4.5');
+        circle.setAttribute('fill',stop.routeColor);
+        circle.dataset.dispatchVehicle=stop.vehicle;
+        circle.dataset.dispatchMembers=String(row.clusterRows?.length||1);
+        if(row.customerCode)circle.dataset.dispatchCustomer=row.customerCode;
+        const title=create('title');
+        title.textContent=row.clusterRows?row.clusterRows.map(member=>vehicleLabel(member.vehicle)+' · '+member.customerName).join(' / '):
+          vehicleLabel(stop.vehicle)+' · '+stop.customerName;
+        circle.append(title);
+        circle.onclick=event=>{event.stopPropagation();sdk().event.preventMap?.();pickLocation(row);};
+        fragment.append(circle);
+      }
+      circle.setAttribute('cx',x-origin.x);
+      circle.setAttribute('cy',y-origin.y);
+      next.set(key,circle);
+    }
+    for(const [key,circle] of nodes)if(!next.has(key))circle.remove();
+    surface.append(fragment);
+    dotLayer.nodes=next;
+  }
+
   function renderMarkers() {
     frame=null;
     if (!isOpen() || !map() || !sdk()) return;
     const current=map(), level=current.getLevel();
     const project=current.getProjection();
     if (!project || !mapNode) return;
-    const picked=boardMode()&&selection?.point?selection:null;
-    // Reserve a marker for the selected customer. Same-location peers stay in the picker.
-    const candidates=picked?markerRows.filter(r=>r.lat!==picked.lat||r.lng!==picked.lng):markerRows;
-    const points=window.MapViewPolicy.stableClusters(candidates, row=>project.containerPointFromCoords(
-      new (sdk().LatLng)(row.lat,row.lng)), level, '', {width:mapNode.clientWidth,height:mapNode.clientHeight},
-      {mode:'DATE_ROUTE',grouping:boardMode()&&(boardPostal||routes?.primary)||level<=5?'locations':'territory',maxMarkers:picked?179:180,
-        ...(comparisonMode()?{sourceVersion:'dispatch-deliveries'}:{})});
-    if(picked)points.push(picked);
-    const showLabels=boardMode()&&level<=5&&amountsToggle.getAttribute('aria-pressed')==='true';
+    const daily=boardMode(), picked=daily&&selection?.point?selection:null;
+    const distribution=daily&&!boardPostal&&!routes?.secondary;
+    const compact=distribution&&level>=6;
+    const pixels=new Map(),viewport={width:mapNode.clientWidth,height:mapNode.clientHeight};
+    // Kakao's geographic bounds can exclude points that project to the
+    // first or last visible pixel. The SDK's actual pixel is authoritative.
+    const points=window.MapViewPolicy.stableClusters(markerRows,row=>{
+      const pixel=project.containerPointFromCoords(new (sdk().LatLng)(row.lat,row.lng));
+      if(distribution)pixels.set(row,pixel);
+      return pixel;
+    },level,'',viewport,
+      {mode:'DATE_ROUTE',grouping:daily||level<=5?'locations':'territory',maxMarkers:180,
+        ...(daily||comparisonMode()?{sourceVersion:'dispatch-deliveries'}:{}),
+        ...(distribution?{margin:0}:{})});
+    if(picked){
+      const i=points.findIndex(row=>row.lat===picked.lat&&row.lng===picked.lng);
+      if(i!==-1){
+        pixels.set(picked,pixels.get(points[i]));
+        points[i]=picked;
+      }
+    }
+    const showLabels=daily&&(level<=5||distribution&&(routes?.primary||level<=8))&&amountsToggle.getAttribute('aria-pressed')==='true';
+    const layout=distribution?dailyPinLayout(points,pixels,picked,compact,showLabels,dayAmount,viewport):null;
+    showDots(current,project,layout?.dots||[],pixels);
     const next=new Map();
-    for (const row of points) {
+    for (const row of layout?.pins||points) {
       const members=row.clusterRows||[row];
       const selected=members.some(member=>member.dispatchKey===selection?.dispatchKey);
       const key=row===picked?'picked|'+row.dispatchKey:row.clusterKey || row.dispatchKey;
       const existing=markers.get(key);
       const rendering=existing || makeMarker(row,members);
       rendering.button.classList.toggle('selected',selected);
-      const value=boardMode()&&members.length===1&&(selected||showLabels)?dayAmount(row):null;
+      rendering.button.classList.toggle('dispatch-pin-compact',compact&&!selected);
+      if(row===picked)rendering.button.dataset.dispatchMembers=String(pinCardMembers?.length||1);
+      const label=selected||(layout?layout.labels.has(row):showLabels);
+      const value=daily&&members.length===1&&label?dayAmount(row):null;
       if(Number.isSafeInteger(value))rendering.button.dataset.stopAmount=money(value);
-      else if(boardMode()&&selected)rendering.button.dataset.stopAmount='금액 미확인';
+      else if(daily&&selected)rendering.button.dataset.stopAmount='금액 미확인';
       else delete rendering.button.dataset.stopAmount;
       if (comparisonMode()) rendering.button.toggleAttribute('data-transfer-draft',
         members.some(member=>transferKeys.has(member.dispatchKey)));
@@ -283,10 +413,12 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const isGroup=members.length>1;
     const mixed=isGroup&&!members.every(member=>member.vehicle===members[0].vehicle);
     const role=members[0].dispatchRole==='overview'?'overview':mixed?'overlap':members[0].dispatchRole;
-    const groupedRoutes=boardMode()&&isGroup&&role==='overview'&&row.clusterKind!=='location'
-      ?new Set(members.map(member=>member.vehicle)).size:null;
-    const text=isGroup&&!(boardMode()&&routes?.primary&&!mixed)?String(groupedRoutes??members.length):members[0].vehicle;
-    const title=isGroup?(groupedRoutes!==null?groupedRoutes+'대 호차 · 확대':members.length+(period?'개 배송 지역':'개 배송 매장')):
+    const shared=boardMode()&&row.clusterKind==='location';
+    const sharedRoutes=shared?[...new Map(members.map(member=>[member.vehicle,member])).values()]:[];
+    const text=shared?sharedRoutes.slice(0,2).map(member=>member.vehicle).join('\n'):
+      isGroup?String(members.length):members[0].vehicle;
+    const title=isGroup?(shared?sharedRoutes.map(member=>vehicleLabel(member.vehicle)).join(' · ')+' · ':'')+
+      members.length+(period?'개 배송 지역':'개 배송 매장'):
       (row.dispatchRole==='registered'?'기준 ':'')+row.vehicle+'호 · '+row.customerName+
       (row.customerCode?' · '+row.customerCode:'');
     const button=bridge.dispatchReferencePin(row,{color:role==='overlap'?color.overlap:members[0].routeColor||color[role],label:text,title,
@@ -297,22 +429,25 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
           if (role!=='overview'&&map().getLevel()>5) map().setLevel(5);
         } else {
           controls.open=true;
-          if(boardMode()) {
-            selectStop(members[0],{members});
-            pinCard.querySelector('[data-pin-member]')?.focus({preventScroll:true});
-          } else if(comparisonMode()) screenReview.showSharedLocation(members);
+          if(boardMode())pickLocation(row);
+          else if(comparisonMode()) screenReview.showSharedLocation(members);
           else {
             renderStoreList(members);
             stores.querySelector('button')?.focus({preventScroll:true});
           }
         }
       }});
+    if(sharedRoutes.length>1&&!boardPostal){
+      const pin=button.querySelector('.pin');
+      if(pin)pin.style.backgroundImage='linear-gradient(225deg,'+
+        sharedRoutes[0].routeColor+' 50%,'+sharedRoutes[1].routeColor+' 50%)';
+    }
     button.dataset.dispatchRole=role;
     if(members.some(member=>member.dispatchOverlap==='inside'))button.dataset.dispatchOverlap='inside';
     else if(members.some(member=>member.dispatchOverlap==='outside'))button.dataset.dispatchOverlap='outside';
     else if(members.some(member=>member.dispatchOverlap==='registered'))button.dataset.dispatchOverlap='registered';
     else if(members.some(member=>member.dispatchOverlap==='unknown'))button.dataset.dispatchOverlap='unknown';
-    if(comparisonMode())button.dataset.dispatchMembers=String(members.length);
+    if(boardMode()||comparisonMode())button.dataset.dispatchMembers=String(members.length);
     if (members.some(member=>member.dispatchCandidate)) button.dataset.dispatchCandidate='';
     if (!isGroup&&row.customerCode) button.dataset.dispatchCustomer=row.customerCode;
     if (!isGroup&&row.dispatchArea) button.dataset.dispatchArea=row.dispatchArea;
@@ -460,7 +595,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         return;
       }
       const pixel=projection.containerPointFromCoords(point);
-      if(pixel.x>=45&&pixel.x<=view.width-45&&pixel.y>=54&&pixel.y<=view.height-32) return;
+      const side=boardMode()?60:45;
+      if(pixel.x>=side&&pixel.x<=view.width-side&&pixel.y>=(boardMode()?92:54)&&pixel.y<=view.height-32) return;
       map().panTo(point);
     });
     queueMarkers();

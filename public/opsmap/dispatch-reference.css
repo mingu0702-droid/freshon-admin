@@ -425,3 +425,8 @@ body[data-dispatch-v4] .dispatch-details>.dispatch-detail-body{padding:0 10px}
 .dispatch-v4-overlaps>details>summary,.dispatch-transfer>summary{padding:12px 4px;cursor:pointer;font-weight:650}
 .dispatch-v4-overlaps>details[open],.dispatch-transfer[open]{padding-bottom:12px}
 .dispatch-transfer>section{padding:0 8px}
+
+.dispatch-reference-open .dispatch-map-pin.dispatch-pin-compact{transform-origin:50% 100%;scale:.78}
+.dispatch-route-dots{display:block;overflow:visible;pointer-events:none}
+.dispatch-route-dots circle{pointer-events:visiblePainted;cursor:pointer;stroke:white;stroke-width:1.2}
+.dispatch-route-dots circle:hover{stroke:#12223f;stroke-width:2}

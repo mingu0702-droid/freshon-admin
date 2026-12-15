@@ -9,6 +9,7 @@ const origin='https://dispatch-v4.test', day='2026-11-28', previous='2026-11-27'
 import {officialDay,officialPeriod} from '../src/opsmapWmsAmountWindow.js';
 import {dispatchPeriodDates} from '../src/opsmapDispatchPeriod.js';
 const amountCase=process.argv.includes('--amount-window');
+const distributionCase=process.argv.includes('--distribution');
 const entryCase=process.argv.includes('--entry-order');
 const sampleIndex=new Map(dispatchPeriodDates(day,7).map(date=>[date,{date,observedAt:date+'T10:12:00Z',sha256:'a'.repeat(64)}]));
 function amountDay(date) {
@@ -84,6 +85,31 @@ function daily(date) {
     amounts:{source,date,observedAt:date+'T10:12:00Z',state:'VERIFIED',vehicles,sourceTotals:{
       amount:vehicles.reduce((sum,r)=>sum+r.amount,0),deliveryCount:vehicles.reduce((sum,r)=>sum+r.deliveryCount,0)}}};
 }
+
+// Browser-only fixture. Each stop is generated locally; no operational data.
+function distributionDay(date){
+  const data=daily(date), rows=[], vehicles=[];
+  for(let k=0;k<62;k++){
+    const vehicle=String(201+k), count=k===0?25:k===1?4:28, detailRows=[];
+    for(let i=0;i<count;i++){
+      const customerCode='S'+(100000+k*100+i), amount=10000+i;
+      const index=k*28+i, c=k===0&&i===1?0:index;
+      let lat=37.48+(Math.floor(c/42)-20)*.00147;
+      let lng=127.05+(c%42-21)*.00145;
+      if(k===1){lat=36+i*.43;lng=127.2+i*.26;}
+      if((k===2||k===3)&&!i){lat=37.4806;lng=127.0506;}
+      rows.push({vehicle,customerCode,customerName:'검증 전용 '+index,lat,lng,coordinateVerified:true,postalCode:'01234'});
+      detailRows.push({customerCode,amount});
+    }
+    vehicles.push({vehicle,amount:detailRows.reduce((sum,r)=>sum+r.amount,0),deliveryCount:count,
+      uniqueCustomerCount:count,detailState:'VERIFIED',detailRows});
+  }
+  data.route.rows=rows;
+  data.amounts.vehicles=vehicles;
+  data.amounts.sourceTotals={amount:vehicles.reduce((sum,r)=>sum+r.amount,0),deliveryCount:rows.length};
+  return data;
+}
+
 const model=createDispatchReference(daily(day),[],day);
 assert.equal(dispatchDailyRoster(model).length,110);
 assert.deepEqual(['waypointCount','deliveryCount','uniqueCustomerCount'].map(key=>model.vehicles.get('201')[key]),[2,3,3]);
@@ -142,7 +168,7 @@ async function verify(){
         if(failDay)return interceptor.fulfill({status:503,json:{state:'UNAVAILABLE'}});
         if(dayGate)await dayGate;
         const date=url.searchParams.get('date');
-        return interceptor.fulfill({json:amountCase?amountDay(date):daily(date)});
+        return interceptor.fulfill({json:amountCase?amountDay(date):distributionCase?distributionDay(date):daily(date)});
       }
       if(amountCase&&url.pathname.endsWith('dispatch-reference-period')){
         return interceptor.fulfill({json:amountPeriod(url.searchParams.get('end'),Number(url.searchParams.get('days')))});
@@ -178,6 +204,125 @@ async function verify(){
   const overlap=page.locator('.dispatch-v4-overlaps');
   const row=vehicle=>roster.locator('[data-dispatch-v4-route="'+vehicle+'"]');
   const postal=code=>overlap.locator('[data-dispatch-v4-postal="'+code+'"]');
+  if(distributionCase){
+    const payload=distributionDay(day);
+    const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const dataRows=payload.route.rows;
+    const map=page.locator('#map');
+    const apiCount=()=>requests.filter(([url])=>url.includes('/api/')).length;
+    await tab.click();
+    await row('201').waitFor();
+    releaseOverview();
+    await postal('01234').waitFor({state:'attached'});
+    const calls=apiCount();
+    await page.evaluate(()=>window.originalMap.setCenter(new kakao.maps.LatLng(37.48,127.05)));
+    const inspect=async(vehicle='')=>{
+      await settle();
+      const result=await page.evaluate(({rows,vehicle})=>{
+        const map=window.originalMap, projection=map.getProjection(), root=document.querySelector('#map');
+        const exact=new Map(), groups=new Map();
+        for(const r of rows){
+          if(vehicle&&vehicle!==r.vehicle)continue;
+          const p=projection.containerPointFromCoords(new kakao.maps.LatLng(r.lat,r.lng));
+          if(p.x<0||p.y<0||p.x>root.clientWidth||p.y>root.clientHeight)continue;
+          exact.set(r.customerCode,p);
+          const key=r.lat+'|'+r.lng;
+          groups.set(key,(groups.get(key)??0)+1);
+        }
+        const labels=[...root.querySelectorAll('.dispatch-map-pin')];
+        const dots=[...root.querySelectorAll('.dispatch-route-dots circle')];
+        const area=root.getBoundingClientRect();
+        let maxError=0,missing=0;
+        for(const dot of dots){
+          const p=exact.get(dot.dataset.dispatchCustomer);
+          if(!p){
+            if(dot.dataset.dispatchMembers==='1')missing++;
+            continue;
+          }
+          const rect=dot.getBoundingClientRect();
+          maxError=Math.max(maxError,Math.hypot(rect.x+rect.width/2-area.x-p.x,rect.y+rect.height/2-area.y-p.y));
+        }
+        return {level:map.getLevel(),stops:exact.size,expectedPlaces:groups.size,visible:labels.length+dots.length,
+          members:[...labels,...dots].reduce((sum,b)=>sum+Number(b.dataset.dispatchMembers),0),
+          dotCount:dots.length,labelCount:labels.length,missing,maxError,
+          numericLabels:labels.every(b=>/^(2\d\d)(\n2\d\d)?$/.test(b.textContent.trim()))};
+      },{rows:dataRows,vehicle});
+      assert.equal(result.visible,result.expectedPlaces,JSON.stringify(result));
+      assert.equal(result.members,result.stops);
+      assert.equal(result.missing,0);
+      assert(result.maxError<1,JSON.stringify(result));
+      assert(result.numericLabels);
+      return result;
+    };
+    for(const level of [9,8,7,6]){
+      await page.evaluate(level=>window.originalMap.setLevel(level),level);
+      const stats=await inspect();
+      console.log('Local fixture',stats);
+      assert(stats.labelCount&&stats.dotCount);
+      if(level>=8)assert(stats.visible>180);
+    }
+    const shared=map.locator('[data-dispatch-members="2"]').filter({hasText:'203'});
+    await shared.click();
+    const picker=page.locator('[data-pin-member]');
+    assert.equal(await picker.locator('option').count(),2);
+    await picker.selectOption('1');
+    await page.locator('.dispatch-pin-card').filter({hasText:'S100300'}).waitFor();
+    await inspect();
+    await row('201').click();
+    const dense=await inspect('201');
+    assert.equal(dense.visible,24);
+    assert.equal(dense.stops,25);
+    assert.equal(await page.locator('.dispatch-stores [data-stop-key]').count(),25);
+    const colocated=map.locator('[data-dispatch-members="2"]');
+    await colocated.click();
+    await picker.selectOption('1');
+    const amount=map.locator('.dispatch-map-pin.selected');
+    await amount.filter({hasText:'201'}).waitFor();
+    await settle();
+    assert.equal(await amount.getAttribute('data-stop-amount'),'10,001원');
+    const toggle=page.locator('.dispatch-label-toggle');
+    await toggle.click();
+    await settle();
+    assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+    assert.equal(await amount.getAttribute('data-stop-amount'),'10,001원');
+    await toggle.click();
+    await settle();
+    assert.equal(await map.locator('[data-stop-amount]').count(),1);
+    await row('202').click();
+    assert.equal((await inspect('202')).visible,4);
+    await toggle.click();
+    await settle();
+    assert.equal(await map.locator('[data-stop-amount]').count(),4,'sparse labels remain usable even at long-route zoom');
+    await toggle.click();
+    await page.evaluate(()=>window.originalMap.setLevel(14));
+    assert.equal((await inspect('202')).visible,4);
+    await row('201').click();
+    await page.evaluate(()=>window.originalMap.setLevel(7));
+    assert.equal((await inspect('201')).visible,24);
+    const dot=map.locator('.dispatch-route-dots circle[data-dispatch-customer]').last();
+    const code=await dot.getAttribute('data-dispatch-customer');
+    await dot.click();
+    await page.locator('.dispatch-pin-card').filter({hasText:code}).waitFor();
+    await page.locator('#mapReset').click();
+    await page.evaluate(()=>{window.originalMap.setCenter(new kakao.maps.LatLng(37.48,127.05));window.originalMap.setLevel(8);});
+    await inspect();
+    for(let i=0;i<10;i++){
+      const area=await map.boundingBox();
+      await page.mouse.move(area.x+40,area.y+70);
+      await page.mouse.wheel(0,i%2?-120:120);
+      await settle();
+      await page.mouse.down();
+      await page.mouse.move(area.x+40+(i%2?-10:10),area.y+70, {steps:3});
+      await page.mouse.up();
+      await inspect();
+    }
+    assert.equal(apiCount(),calls,'map controls do not read the ledger');
+    await page.locator('#modePeriod').click();
+    assert.equal(await map.locator('.dispatch-route-dots,.dispatch-map-pin').count(),0);
+    assert.deepEqual(errors,[]);
+    console.log('PASS: exact viewport counts, same-place picker, amounts, long route, ten wheel/drags, no extra API');
+    return;
+  }
   if(entryCase){
     const dayCount=()=>requests.filter(([endpoint])=>endpoint.endsWith('dispatch-reference-day')).length;
     const nextDay=()=>page.waitForResponse(r=>r.url().includes('/dispatch-reference-day?'));
