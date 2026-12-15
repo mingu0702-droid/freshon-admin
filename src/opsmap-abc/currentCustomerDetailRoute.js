@@ -1,8 +1,8 @@
 import {addStaffTiming} from './staffLatency.js';
 import {staffCustomerDetail} from './mapStaffDetail.js';
 import {createPrivateDetailReadScope,privateDetailFailure} from './privateDetailRequest.js';
-// Only join the same live, authenticated master read already started by
-// the address panel. Never share transformed, fallback or completed values.
+// Join a concurrent master read in either order. Each HTTP handler still
+// validates and projects its own response. No fallback or settled data is kept.
 export function createPendingStoreReads(){
   const pending=new Map();
   function identity(res,customerCode){
@@ -11,15 +11,37 @@ export function createPendingStoreReads(){
       ? JSON.stringify([session,res.locals.staffCredentialVersion,customerCode]) : null;
   }
   return {
-    track(res,customerCode,load){
+    track(res,customerCode,load,signal){
       const key=identity(res,customerCode);
-      if(!key)return load();
-      if(pending.has(key))return pending.get(key);
-      const task=Promise.resolve().then(load).finally(()=>pending.delete(key));
-      pending.set(key,task);
-      return task;
+      if(!key)return load(signal);
+      if(signal?.aborted)return Promise.reject(signal.reason);
+      let read=pending.get(key);
+      if(!read){
+        const controller=new AbortController();
+        const clients=new Map();
+        const release=()=>{if(pending.get(key)===read)pending.delete(key);};
+        const task=Promise.resolve().then(()=>load(controller.signal)).finally(()=>{
+          release();
+          for(const [client,abort] of clients)client.removeEventListener('abort',abort);
+          clients.clear();
+        });
+        read={task,controller,clients,release,addressPending:false};
+        pending.set(key,read);
+      }
+      // Closing the notes panel cannot abort a live address update or a
+      // second authorized reader. Drop an abandoned read before a new click.
+      if(!signal)read.addressPending=true;
+      else if(!read.clients.has(signal)){
+        const abort=()=>{
+          read.clients.delete(signal);
+          if(!read.addressPending&&!read.clients.size){read.release();read.controller.abort();}
+        };
+        read.clients.set(signal,abort);
+        signal.addEventListener('abort',abort,{once:true});
+      }
+      return read.task;
     },
-    lookup(res,customerCode){return pending.get(identity(res,customerCode));}
+    lookup(res,customerCode){return pending.get(identity(res,customerCode))?.task;}
   };
 }
 
@@ -33,11 +55,13 @@ export function mountCurrentCustomerDetailRoute(app,{requireStaff,previewEnabled
     const scope=createPrivateDetailReadScope(req,res,{deadline:Date.now()+15000});
     try{
       const started=performance.now();
-      const pending=req.query.refresh==='1'?null:pendingStoreReads?.lookup(res,customerCode);
+      const shared=req.query.refresh==='1'?null:pendingStoreReads;
+      const joined=shared?.lookup(res,customerCode);
+      const load=signal=>callHub('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:scope.deadline,signal});
       let result;
       try{
-        result=await (pending??callHub('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:scope.deadline,signal:scope.signal}));
-      }finally{addStaffTiming(res,pending?'sharedWait':'upstream',performance.now()-started);}
+        result=await (shared?shared.track(res,customerCode,load,scope.signal):load(scope.signal));
+      }finally{addStaffTiming(res,joined?'sharedWait':'upstream',performance.now()-started);}
       if(result?.ok!==true||result.data?.customerCode!==customerCode||result.meta?.sourceBasis!=='CURRENT_CUSTOMER_LOOKUP')throw Object.assign(Error('HUB_INVALID_DETAIL_CONTRACT'),{failureType:'contract'});
       const data={...staffCustomerDetail(result.data,{customerCode,date:null}),sourceBasis:'CURRENT_CUSTOMER_LOOKUP'};
       if(!scope.canRespond())return;

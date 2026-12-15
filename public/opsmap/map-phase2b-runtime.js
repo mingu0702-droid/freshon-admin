@@ -3730,6 +3730,7 @@
     const routeMode = state.mode === "DATE_ROUTE";
     const vehicle = normalizeVehicle(row.vehicle);
     const detailDriver=storeDriverDetail(row);
+    const readAddress=!skipEnrich&&row.customerCode&&!row.initialSearchRow;
     const registeredCenter=!routeMode&&(row.staffRegistrationOnly||row.raw?.nationalRegistry)&&
       ({osan:'오산센터',yeongnam:'영남센터',honam:'호남센터'})[registrationCenter(row,true)];
     const detailCenter=registeredCenter||window.MapLocationContract?.dispatchCenter(row).label||'담당 센터 미확인';
@@ -3746,7 +3747,7 @@
     $("#detail").innerHTML = `<div class="detailHead"><button id="detailClose" class="detailClose" aria-label="닫기">×</button><div class="code">${esc(row.customerCode || "신규 주소")}</div><div class="storeName">${esc(row.customerName || "선택 위치")}</div>
         ${navigationPointActions(row)}</div>
       <div class="detailBody">
-        <dl class="dotDetailFacts"><dt>담당 센터</dt><dd>${esc(detailCenter)}</dd><dt hidden>주소 권역</dt><dd id="detailAddressRegion" hidden>${esc(detailAddressRegion)}</dd><dt>${routeMode?"확정호차":"기준호차"}</dt><dd${routeMode?'':' id="detailBaseVehicle"'}>${esc(routeMode?vehicleLabel(vehicle)||'선택일 편성 없음':MapPeriodUi.baseVehicleLabel(row))}</dd><dt id="detailDeliveryDaysLabel"${weekdaysHidden}>배송요일</dt><dd id="detailDeliveryDaysValue"${weekdaysHidden} data-weekday-state="${schedule?.status||'UNKNOWN'}" title="${schedule?.stale?'이전 확인 배차표 기준':''}">${esc(deliveryDays)}</dd><dt id="detailDriverLabel">${esc(detailDriver.label)}</dt><dd id="detailDriver" title="${esc(detailDriver.title)}" data-source="${esc(detailDriver.source)}">${esc(detailDriver.text)}</dd><dt>주소</dt><dd><span id="detailBasicAddress" data-state="loading">${esc(row.address||'주소 확인 중…')}</span> <small id="detailAddressStatus" hidden></small></dd><dt id="detailAddressLabel">상세주소</dt><dd id="detailAddressValue">미확인</dd>
+        <dl class="dotDetailFacts"><dt>담당 센터</dt><dd>${esc(detailCenter)}</dd><dt hidden>주소 권역</dt><dd id="detailAddressRegion" hidden>${esc(detailAddressRegion)}</dd><dt>${routeMode?"확정호차":"기준호차"}</dt><dd${routeMode?'':' id="detailBaseVehicle"'}>${esc(routeMode?vehicleLabel(vehicle)||'선택일 편성 없음':MapPeriodUi.baseVehicleLabel(row))}</dd><dt id="detailDeliveryDaysLabel"${weekdaysHidden}>배송요일</dt><dd id="detailDeliveryDaysValue"${weekdaysHidden} data-weekday-state="${schedule?.status||'UNKNOWN'}" title="${schedule?.stale?'이전 확인 배차표 기준':''}">${esc(deliveryDays)}</dd><dt id="detailDriverLabel">${esc(detailDriver.label)}</dt><dd id="detailDriver" title="${esc(detailDriver.title)}" data-source="${esc(detailDriver.source)}">${esc(detailDriver.text)}</dd><dt>주소</dt><dd><span id="detailBasicAddress" data-state="loading">${esc(row.address||'주소 확인 중…')}</span> <small id="detailAddressStatus" hidden></small></dd><dt id="detailAddressLabel">상세주소</dt><dd id="detailAddressValue">${readAddress?'확인 중…':'미확인'}</dd>
         ${usesNightDispatchOperating()&&!routeMode&&!row.virtual?'<dt>최근 배송일</dt><dd id="detailRecentOperationDate"></dd>':''}</dl>
         ${!franchiseView&&!routeMode&&state.virtual?temporaryDistanceActions():''}
         <div class="staffActions"><button id="staffNotes" aria-expanded="false" aria-controls="staffAuxContent">출입·배송정보</button><button id="staffHistory" aria-expanded="false" aria-controls="staffAuxContent">배송기사이력</button></div>
@@ -3794,7 +3795,7 @@
     if(!franchiseView&&!routeMode&&state.virtual&&!unlocated)measureTemporaryDistance(state.virtual,row);
     if(!franchiseView&&!routeMode&&state.virtual)bindTemporaryDistanceActions();
     trace?.mark('detail');
-    if (!skipEnrich && row.customerCode&&!row.initialSearchRow) {
+    if (readAddress) {
       if (trace) afterSearchPaint(()=>{if(state.selected===row)void enrichStoreDetail(row,element);});
       else enrichStoreDetail(row, element);
     }
@@ -3823,11 +3824,12 @@
     if(pending)return pending;
     const started=performance.now();
     const params=new URLSearchParams({view:'store',customerCode:row.customerCode,date});
-    if(refresh)params.set('refresh','1');
+    if(refresh){params.set('refresh','1');params.set('verifyRegistry','1');}
     const request=fetchJson('/api/map-phase2b/private/customer-detail?'+params,{channel:'store-detail:'+key,timeout:17000})
       .then(payload=>{
         if(document.body.dataset.mapStaffState==='authenticated'&&storeDetailFlights.get(key)===request&&
-            Phase2bUi.storeDetailMatches(payload.data,row.customerCode,date)){
+            Phase2bUi.storeDetailMatches(payload.data,row.customerCode,date)&&
+            payload.meta?.cache?.stale!==true&&(!refresh||hasLatestStoreAddress(payload))){
           if(storeDetailMemory.size>=48)storeDetailMemory.delete(storeDetailMemory.keys().next().value);
           storeDetailMemory.set(key,{payload,expires:Date.now()+60_000});
         }
@@ -3868,8 +3870,8 @@
         const detailAddressLabel=$('#detailAddressLabel'),detailAddressValue=$('#detailAddressValue');
         if(detailAddressLabel&&detailAddressValue){
           const unconfirmed=stage&&exact.detailAddressState==='UNOBSERVED';
-          detailAddressLabel.hidden=detailAddressValue.hidden=!detailAddress&&!unconfirmed;
-          detailAddressValue.textContent=detailAddress||(unconfirmed?'미확인':'');
+          detailAddressLabel.hidden=detailAddressValue.hidden=!detailAddress&&!unconfirmed&&!checking;
+          detailAddressValue.textContent=detailAddress||(checking?'확인 중…':unconfirmed?'미확인':'');
         }
         facts.dataset.deliveryPattern=exact.deliveryPattern||'';facts.dataset.detailAddressState=exact.detailAddressState||'';
         facts.dataset.sourceBasis=exact.sourceBasis||'';facts.dataset.sourceDate=exact.sourceDate||'';
@@ -3898,6 +3900,8 @@
       const address=$('#detailBasicAddress');
       if(address&&address.dataset.state!=='ready'&&!row.address){address.textContent='주소를 확인하지 못했습니다.';address.dataset.state='error';addressStatus('unverified');}
       else addressStatus('unverified');
+      const missing=$('#detailAddressValue');
+      if(missing?.textContent==='확인 중…')missing.textContent='미확인';
       positionDetailPopup();
     }
   }
