@@ -5434,14 +5434,30 @@
   function renderVehicleQuickFilter(selected) {
     const quick = $('#vehicleQuickFilter');
     if (!quick) return;
-    quick.hidden = !selected.length;
-    const chips = $('#vehicleQuickChips'), key = JSON.stringify(selected);
-    if (chips.dataset.selected === key) return;
-    chips.dataset.selected = key;
-    chips.innerHTML = selected.map(vehicle => `<button type="button" class="vehicleChip" data-remove-vehicle="${esc(vehicle)}" aria-label="${esc(vehicleLabel(vehicle))} 선택 해제">${esc(vehicleLabel(vehicle))} ×</button>`).join('');
-    chips.querySelectorAll('button').forEach(chip => {
-      chip.onclick = () => applyVehicleFilter(selectedVehicles().filter(vehicle => vehicle !== chip.dataset.removeVehicle));
-    });
+    const all=allVehiclesSelected || (state.centerFilter && !$('#vehicleQuery').value.trim() &&
+      visibleVehicleItems().every(item=>{
+        const input=item.querySelector('input');
+        return input.checked || state.mode==='BASE_60D'&&optionalNewVehicle(input.value);
+      }));
+    quick.hidden=!selected.length||Boolean(all);
+    const chips=$('#vehicleQuickChips'),key=quick.hidden?'':JSON.stringify(selected);
+    if(chips.dataset.selected===key)return;
+    chips.dataset.selected=key;
+    chips.replaceChildren();
+    if(quick.hidden)return;
+    const paint=expanded=>{
+      chips.innerHTML = (expanded?selected:selected.slice(0,2)).map(vehicle => `<button type="button" class="vehicleChip" data-remove-vehicle="${esc(vehicle)}" aria-label="${esc(vehicleLabel(vehicle))} 선택 해제">${esc(vehicleLabel(vehicle))} ×</button>`).join('');
+      chips.querySelectorAll('button').forEach(chip => {
+        chip.onclick = () => applyVehicleFilter(selectedVehicles().filter(vehicle => vehicle !== chip.dataset.removeVehicle));
+      });
+      if(selected.length>2){
+        const more=document.createElement('button');
+        more.type='button';more.textContent=expanded?'접기':'외 '+(selected.length-2)+'개';
+        more.setAttribute('aria-expanded',String(expanded));more.onclick=()=>paint(!expanded);
+        chips.append(more);
+      }
+    };
+    paint(false);
   }
 
   function refreshVehicleUi(run, { preserveSearch = false } = {}) {

@@ -455,3 +455,7 @@
 @keyframes opsClearProgress{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @media(prefers-reduced-motion:reduce){.unifiedSearchInput.autoCounting:after{animation:none}}
 .approvedShellCandidate .unifiedSearchField:has(+ #autoClearHint:not([hidden])) #results.unifiedSearchResults:not([hidden]){top:calc(100% + 27px)}
+
+.approvedShellCandidate .maparea>#mapReset{position:absolute;right:14px;bottom:36px;z-index:12;width:38px;height:38px;display:grid;place-items:center;background:white;color:#334155;border:1px solid #d6deec;border-radius:8px;box-shadow:0 2px 5px #192f501a}
+@media(max-width:700px){.approvedShellCandidate .maparea>#mapReset{display:none}}
+body.approvedShellCandidate:is(.franchise-mode,.shadow-coverage-open) .maparea>#mapReset{display:none}

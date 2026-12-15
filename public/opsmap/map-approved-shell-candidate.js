@@ -186,7 +186,10 @@
   const readout=document.createElement('div');readout.id='mapTopReadout';readout.append(context);
   const controls=document.createElement('div');controls.id='mapTopControls';controls.className='row';
   const mapReset=$('#mapReset');mapReset.addEventListener('click',()=>queueMicrotask(syncCenterButtons));
-  controls.append(centers,$('#networkPlusToggle'),mapReset);mapTop.append(readout,controls);maparea.append(mapTop);
+  mapReset.setAttribute('aria-label','지도 초기화');mapReset.title='지도 초기화';
+  mapReset.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 11 12 3l9 8v10h-6v-7H9v7H3z"/></svg>';
+  maparea.append(mapReset);
+  controls.append(centers,$('#networkPlusToggle'));mapTop.append(readout,controls);maparea.append(mapTop);
   const boundaryToggle=$('#legalBoundaryToggle'),boundaryStatus=$('#legalBoundaryStatus');
   if(boundaryToggle&&boundaryStatus){
     const boundaryTools=document.createElement('div');
@@ -198,8 +201,7 @@
   toolbarSize.observe(mapTop);
   window.addEventListener('pagehide',event=>{if(!event.persisted)toolbarSize.disconnect();},{once:true});
   const quickVehicles=document.createElement('div');quickVehicles.id='vehicleQuickFilter';quickVehicles.hidden=true;quickVehicles.setAttribute('role','group');quickVehicles.setAttribute('aria-label','선택 호차');
-  quickVehicles.innerHTML='<div id="vehicleQuickChips"></div><button id="clearMapVehicleFilter" type="button" aria-label="호차 필터 전체 해제">전체보기</button>';
-  quickVehicles.querySelector('button').onclick=()=>$('#clearVehicles').click();
+  quickVehicles.innerHTML='<div id="vehicleQuickChips"></div>';
   readout.append(quickVehicles);
   const mapBottom=document.createElement('div');mapBottom.className='mapbottom';const legend=$('.legend');legend.classList.add('vehicleLegend');legend.replaceChildren();mapBottom.append(legend);maparea.append(mapBottom);
   bridge.setGeneralLegend(legend.innerHTML);
