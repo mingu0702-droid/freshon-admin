@@ -98,7 +98,8 @@ export function dispatchOverlapDetail(value,overview,expected) {
 export function dispatchDailyRoster(model) {
   const result=[];
   for (const route of model?.vehicles.values()??[]) {
-    if(!route.wmsConfirmed||route.vehicle==='미배정')continue;
+    const dispatchOnly=model.routeVerified&&!model.amountsVerified&&route.stops.length>0;
+    if((!route.wmsConfirmed&&!dispatchOnly)||route.vehicle==='미배정')continue;
     const areas=new Map();
     for(const {deliveryArea} of route.stops) if(deliveryArea) areas.set(deliveryArea,(areas.get(deliveryArea)||0)+1);
     const area=[...areas].sort((a,b)=>b[1]-a[1]||collator.compare(a[0],b[0]))[0]?.[0]??null;

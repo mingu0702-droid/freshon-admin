@@ -473,6 +473,17 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     const candidate=(await measureWms(timing,'wmsReleaseIndex',()=>seek(date))).find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
     return candidate?readEntry(date,candidate.entry,candidate.store,timing,prior):null;
   };
+  // The signed publication indexes are already cached and coalesced by readWmsIndex.
+  // Never infer an official round from a legacy workbook or an MIS supplement.
+  read.officialCalendar=async()=>{
+    if(indexes.length!==2)return null;
+    const list=await releases();
+    if(list.some(result=>result.status!=='fulfilled'))return null;
+    const other=new Map(list[0].value.entries.map(entry=>[entry.date,Date.parse(entry.observedAt)]));
+    return new Map(list[1].value.entries.filter(entry=>
+      entry.format===WMS_OFFICIAL_ROUND_FORMAT && !Object.hasOwn(manifest,entry.date) &&
+      !(other.get(entry.date)>Date.parse(entry.observedAt))).map(entry=>[entry.date,entry]));
+  };
   read.availableDates=async()=>{
     const list=await releases();
     const dates=list.flatMap(result=>result.status==='fulfilled'?result.value.entries.map(entry=>entry.date):[]);

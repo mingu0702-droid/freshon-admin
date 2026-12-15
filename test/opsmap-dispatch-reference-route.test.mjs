@@ -145,12 +145,14 @@ test('period evidence separates dispatch, completion and an amount-only day with
   const result=summarizeDispatchPeriod(period,new Set(['101','108']),'completed');
   assert.deepEqual(result.verified,[date]);
   assert.deepEqual(result.completed,[date]);
-  assert.deepEqual(result.wms,[amountDay]);
+  assert.deepEqual(result.wms,[]);
+  assert.equal(period.amountWindow.ready,false);
+  assert.equal(period.amountWindow.missingDays.length,7);
   assert.deepEqual(result.osanScoped,[date]);
   assert.deepEqual(result.exportScoped,[]);
   assert.equal(result.unavailable.length,6);
   assert.equal(result.areas[0].members.get('101').stops,1);
-  assert.deepEqual(result.vehicles.get('101').trend,[[amountDay,12000]]);
+  assert.deepEqual(result.vehicles.get('101').trend,[]);
   assert.equal(period.dates.find(day=>day.date===amountDay).routes,undefined);
   assert.equal(sourceReads,0);
 });
@@ -221,9 +223,10 @@ test('tomorrow only reads the verified WMS archive and refuses delivery or futur
   const data=await answer.json();
   assert.equal(data.route.state,'VERIFIED');
   assert.equal(data.route.source,'WMS_CONFIRMED_DISPATCH_FRESHON_JSON');
-  assert.equal(data.amounts.vehicles[0].amount,10);
-  assert.deepEqual(data.amounts.sourceTotals,{amount:10,deliveryCount:2});
-  assert.deepEqual(createDispatchReference(data,[],tomorrow).sourceTotals,{amount:10,deliveryCount:2});
+  // A FreshOn-only archive still confirms dispatch but cannot supply official WMS amounts.
+  assert.equal(data.amounts.state,'UNAVAILABLE');
+  assert.deepEqual(data.amounts.vehicles,[]);
+  assert.equal(createDispatchReference(data,[],tomorrow).sourceTotals,null);
   assert.equal(data.route.rows.length,1);
   const conflicting={...data,amounts:{...data.amounts,sourceTotals:{amount:9,deliveryCount:2}}};
   assert.equal(createDispatchReference(conflicting,[],tomorrow).sourceTotals,null);

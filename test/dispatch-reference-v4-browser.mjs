@@ -6,6 +6,23 @@ import {dispatchDailyRoster,dispatchOverlapDetail,dispatchOverlapOverview,dispat
 import {createDispatchReference} from '../public/opsmap/dispatch-reference.mjs';
 
 const origin='https://dispatch-v4.test', day='2026-11-28', previous='2026-11-27';
+import {officialDay,officialPeriod} from '../src/opsmapWmsAmountWindow.js';
+import {dispatchPeriodDates} from '../src/opsmapDispatchPeriod.js';
+const amountCase=process.argv.includes('--amount-window');
+const sampleIndex=new Map(dispatchPeriodDates(day,7).map(date=>[date,{date,observedAt:date+'T10:12:00Z',sha256:'a'.repeat(64)}]));
+function amountDay(date) {
+  const data=daily(date);
+  if(date===day)for(const pair of [data.route,data.amounts]){
+    pair.source='WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND';
+    pair.roundId='a'.repeat(32);
+  }
+  return officialDay(data,sampleIndex,day);
+}
+function amountPeriod(end,days){
+  const dates=dispatchPeriodDates(end,days).map(date=>({date,state:'VERIFIED',routes:{'201':[1,1,[]]},
+    neighbors:[],wmsVerified:true,amounts:[['201',10000]],officialRound:true,amountObservedAt:sampleIndex.get(date)?.observedAt}));
+  return officialPeriod({contract:'opsmap-dispatch-period-v1',center:'osan',start:dates[0].date,end,days,dates},sampleIndex,sampleIndex,day);
+}
 const assets=new URL('../public/opsmap/',import.meta.url);
 const fixture=await fs.readFile(new URL('./fixtures/opsmap-dispatch-preview-map.js',import.meta.url),'utf8');
 const meta={contract:'opsmap-dispatch-overlaps-v1',state:'VERIFIED',center:'osan',version:'a'.repeat(64),
@@ -120,7 +137,11 @@ async function verify(){
       requests.push([url.pathname,url.search,interceptor.request().method()]);
       if(url.pathname.endsWith('dispatch-reference-day')){
         if(dayGate)await dayGate;
-        return interceptor.fulfill({json:daily(url.searchParams.get('date'))});
+        const date=url.searchParams.get('date');
+        return interceptor.fulfill({json:amountCase?amountDay(date):daily(date)});
+      }
+      if(amountCase&&url.pathname.endsWith('dispatch-reference-period')){
+        return interceptor.fulfill({json:amountPeriod(url.searchParams.get('end'),Number(url.searchParams.get('days')))});
       }
       if(url.pathname.endsWith('dispatch-reference-overlaps')){
         if(overlapState==='UNAVAILABLE')return interceptor.fulfill({status:503,json:{state:'UNAVAILABLE'}});
@@ -154,6 +175,30 @@ async function verify(){
   const postal=code=>overlap.locator('[data-dispatch-v4-postal="'+code+'"]');
   await tab.click();
   await row('310').waitFor();
+  if(amountCase){
+    releaseOverview();
+    const status=page.locator('.dispatch-status'), form=page.locator('.dispatch-date');
+    assert(await status.isVisible());
+    assert.match(await status.innerText(),/공식 배송금액 보관 2026-11-22 ~ 2026-11-28/);
+    assert.match(await row('201').locator('.dispatch-v4-amount').innerText(),/원/);
+    await form.locator('[name=date]').fill(previous);
+    await status.filter({hasText:'해당일 금액 검증 미완료'}).waitFor();
+    assert.equal(await row('201').locator('.dispatch-v4-amount').innerText(),'미확인');
+    await row('201').click();
+    await page.locator('.dispatch-stores [data-stop-key]').first().waitFor();
+    await form.locator('[name=date]').fill(day);
+    await row('201').locator('.dispatch-v4-amount').filter({hasText:'원'}).waitFor();
+    await form.locator('[name=mode]').selectOption('period');
+    const info=page.locator('.dispatch-detail-body');
+    await info.filter({hasText:'공식 배송금액 7일 확인'}).waitFor({state:'attached'});
+    await form.locator('[name=days]').selectOption('30');
+    await status.filter({hasText:'금액 분석 준비 중'}).waitFor();
+    assert.match(await info.textContent(),/자료 미확보 23일/);
+    assert.doesNotMatch(await info.textContent(),/10,000원|일별 공식 배송금액/);
+    assert.deepEqual(errors,[]);
+    console.log('PASS: official day, unavailable history, complete week, incomplete month');
+    return;
+  }
   // A signed-in archive reader gets both the board and the comparison module.
   // Reproduce the lagging overlap response and a selection reset from the base map.
   await row('201').click();
