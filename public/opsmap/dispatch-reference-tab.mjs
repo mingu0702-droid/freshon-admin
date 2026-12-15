@@ -23,10 +23,42 @@ if (tabs && sidebar && bridge) {
     if (!response.ok || !session()) throw Object.assign(Error('DISPATCH_REFERENCE_UNAVAILABLE'),{status:!session()?401:response.status});
     return response.json();
   }
-  async function readDay(date,{signal}) {
+  async function fetchDay(date,{signal}) {
     const result=await read('dispatch-reference-day',{date},signal,comparisonEnabled?45_000:15_000);
     if (result.contract!=='opsmap-dispatch-reference-v1'||result.date!==date||result.center!=='osan') throw Error('DISPATCH_REFERENCE_DAY_INVALID');
     return result;
+  }
+  // Start only on a signed-in WMS click. Never retain a result across closures.
+  let firstDay, activeDay;
+  function cancelFirstDay(){
+    firstDay?.controller.abort();
+    firstDay=null;
+  }
+  function startFirstDay(){
+    const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+    const controller=new AbortController();
+    const promise=fetchDay(date,controller);
+    firstDay={date,controller,promise};
+    // Keep even an early failure for the form to report once. A new fetch
+    // must follow an explicit retry, not the completion of module loading.
+    promise.catch(()=>{});
+  }
+  function readDay(date,{signal}) {
+    let promise;
+    if(firstDay?.date===date && session()){
+      const pending=firstDay;
+      firstDay=null;
+      if(signal.aborted)pending.controller.abort();
+      else signal.addEventListener('abort',()=>pending.controller.abort(),{once:true});
+      promise=pending.promise;
+    } else {
+      cancelFirstDay();
+      promise=fetchDay(date,{signal});
+    }
+    const entry=activeDay={date,promise};
+    const clear=()=>{if(activeDay===entry)activeDay=null;};
+    promise.then(clear,clear);
+    return promise;
   }
   async function readPeriod(end,days,{signal}) {
     const result=await read('dispatch-reference-period',{end,days},signal,90_000);
@@ -39,7 +71,14 @@ if (tabs && sidebar && bridge) {
     const result=await read('shadow-coverage/postal/outline',{id},signal,comparisonEnabled?40_000:15_000);
     return result.data?.id===id?result.data:null;
   }
-  function readOverlaps({date,postalCode,version,signal}) {
+  async function readOverlaps({date,postalCode,version,signal}) {
+    if(!postalCode){
+      // Board invalidates prior evidence synchronously before requesting the day.
+      await Promise.resolve();
+      if(activeDay?.date===date)await activeDay.promise;
+      signal.throwIfAborted();
+      if(!session())throw Object.assign(Error('DISPATCH_REFERENCE_UNAVAILABLE'),{status:401});
+    }
     return read('dispatch-reference-overlaps',postalCode?{date,postalCode,version}:{date},signal,45_000);
   }
 
@@ -70,6 +109,8 @@ if (tabs && sidebar && bridge) {
   }
 
   function close(restoreView=true) {
+    cancelFirstDay();
+    activeDay=null;
     opening=null;
     tab.removeAttribute('aria-busy');
     if (!previous) return;
@@ -92,9 +133,12 @@ if (tabs && sidebar && bridge) {
           rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261216-wms-card2',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
-        const {mountDispatchReference}=await import('./dispatch-reference-map.mjs?v=20261216-amount-window');
-        if (opening!==attempt||!session()) return;
-        const createReview=comparisonEnabled?(await import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail')).createDispatchScreenReview:null;
+        startFirstDay();
+        const [{mountDispatchReference},review]=await Promise.all([
+          import('./dispatch-reference-map.mjs?v=20261216-amount-window'),
+          comparisonEnabled?import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail'):null,
+        ]);
+        const createReview=review?.createDispatchScreenReview;
         if (opening!==attempt||!session()) return;
         const screenReview=createReview?.({bridge,readFixedArea});
         feature=mountDispatchReference({workspace,sidebar,bridge,readDay,readPeriod,readOutline,screenReview,

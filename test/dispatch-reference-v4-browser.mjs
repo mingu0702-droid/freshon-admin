@@ -9,6 +9,7 @@ const origin='https://dispatch-v4.test', day='2026-11-28', previous='2026-11-27'
 import {officialDay,officialPeriod} from '../src/opsmapWmsAmountWindow.js';
 import {dispatchPeriodDates} from '../src/opsmapDispatchPeriod.js';
 const amountCase=process.argv.includes('--amount-window');
+const entryCase=process.argv.includes('--entry-order');
 const sampleIndex=new Map(dispatchPeriodDates(day,7).map(date=>[date,{date,observedAt:date+'T10:12:00Z',sha256:'a'.repeat(64)}]));
 function amountDay(date) {
   const data=daily(date);
@@ -124,6 +125,8 @@ async function verify(){
   page.setDefaultTimeout(10000);
   const errors=[],requests=[];
   let overlapState='VERIFIED',detailStatus=0,dayGate,detailGate,outlineGate;
+  let moduleReady,failDay=entryCase;
+  const moduleGate=new Promise(resolve=>{moduleReady=resolve;});
   let releaseOverview;
   const lateOverview=new Promise(resolve=>{releaseOverview=resolve;});
   page.on('pageerror',error=>errors.push(error.message));
@@ -136,6 +139,7 @@ async function verify(){
     if(url.pathname.startsWith('/api/')){
       requests.push([url.pathname,url.search,interceptor.request().method()]);
       if(url.pathname.endsWith('dispatch-reference-day')){
+        if(failDay)return interceptor.fulfill({status:503,json:{state:'UNAVAILABLE'}});
         if(dayGate)await dayGate;
         const date=url.searchParams.get('date');
         return interceptor.fulfill({json:amountCase?amountDay(date):daily(date)});
@@ -164,6 +168,7 @@ async function verify(){
       }
       return interceptor.fulfill({json:{data:null}});
     }
+    if(entryCase&&url.pathname.endsWith('dispatch-reference-map.mjs'))await moduleGate;
     const asset=await fs.readFile(new URL(url.pathname.slice(1),assets));
     return interceptor.fulfill({contentType:url.pathname.endsWith('.css')?'text/css':'application/javascript',body:asset});
   });
@@ -173,6 +178,55 @@ async function verify(){
   const overlap=page.locator('.dispatch-v4-overlaps');
   const row=vehicle=>roster.locator('[data-dispatch-v4-route="'+vehicle+'"]');
   const postal=code=>overlap.locator('[data-dispatch-v4-postal="'+code+'"]');
+  if(entryCase){
+    const dayCount=()=>requests.filter(([endpoint])=>endpoint.endsWith('dispatch-reference-day')).length;
+    const nextDay=()=>page.waitForResponse(r=>r.url().includes('/dispatch-reference-day?'));
+    const overviewUrls=()=>requests.filter(([endpoint])=>endpoint.endsWith('dispatch-reference-overlaps'));
+    const next=nextDay();
+    await tab.click();
+    assert.equal((await next).status(),503,'day starts without waiting for module loading');
+    moduleReady();
+    await page.locator('.dispatch-status').filter({hasText:'다시 조회하세요'}).waitFor();
+    assert.equal(dayCount(),1,'a failed prefetch cannot trigger a second date read');
+    assert.equal(overviewUrls().length,0);
+    failDay=false;
+    let release;
+    dayGate=new Promise(resolve=>{release=resolve;});
+    const awaitingDay=page.waitForRequest(r=>r.url().includes('/dispatch-reference-day?'));
+    await page.getByRole('button',{name:'조회',exact:true}).click();
+    await awaitingDay;
+    assert.equal(overviewUrls().length,0);
+    dayGate=null;
+    await page.getByLabel('배송일').fill(previous);
+    await row('201').getByText('20,000원',{exact:true}).waitFor();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const fits=await page.evaluate(()=>window.cameraFits.length);
+    release();
+    releaseOverview();
+    await postal('01234').waitFor({state:'attached'});
+    assert.equal(overviewUrls().length,1);
+    assert.equal(overviewUrls()[0][1],'?date='+previous);
+    assert.equal(dayCount(),3);
+    assert.equal(await page.evaluate(()=>window.cameraFits.length),fits,'late results cannot move the new date view');
+    assert.equal(await roster.getByText('10,000원',{exact:true}).count(),0);
+    for(const exit of ['tab','logout']){
+      dayGate=new Promise(resolve=>{release=resolve;});
+      const pending=page.waitForRequest(r=>r.url().includes('/dispatch-reference-day?'));
+      if(exit==='tab')await page.getByLabel('배송일').fill(day);
+      else await tab.click();
+      const req=await pending;
+      const aborted=page.waitForEvent('requestfailed',{predicate:other=>other===req});
+      if(exit==='tab')await page.locator('#modePeriod').click();
+      else await page.evaluate(()=>{window.MapStaffEntry.session=()=>null;window.purge();});
+      await aborted;
+      release();
+      assert.equal(await roster.getByRole('button').count(),0);
+      assert.equal(overviewUrls().length,1);
+    }
+    assert.deepEqual(errors,[]);
+    console.log('PASS: early day request, no implicit retry, deferred overview, superseded date, tab exit, logout');
+    return;
+  }
   await tab.click();
   await row('310').waitFor();
   if(amountCase){
@@ -443,17 +497,15 @@ async function verify(){
   const lookup=page.getByRole('button',{name:'조회',exact:true});
   await lookup.click();
   await lookup.click();
+  assert.equal(requests.slice(beforeDuplicate).filter(([route])=>route.endsWith('dispatch-reference-overlaps')).length,0);
+  releaseDay();
   await postal('01234').click();
   await page.locator('[data-dispatch-customer="S9010"]').waitFor();
-  await overlap.getByText('WMS 확인 필요',{exact:true}).first().waitFor();
   await waitForBoundaryFit('01234');
-  await resetCameraFits();
-  releaseDay();
   await overlap.getByText('당일 배차 없음',{exact:true}).waitFor();
   const buffered=requests.slice(beforeDuplicate);
   assert.equal(buffered.filter(([route])=>route.endsWith('dispatch-reference-day')).length,1);
   assert.equal(buffered.filter(([route,query])=>route.endsWith('dispatch-reference-overlaps')&&!query.includes('postalCode=')).length,1);
-  assert.deepEqual(await cameraFits(),[],'late WMS results preserve the focused boundary without a fleet fit');
   assert.equal(await postal('01234').getAttribute('aria-expanded'),'true');
   assert.equal(await roster.getByRole('button').count(),110);
   await page.setViewportSize({width:390,height:844});
