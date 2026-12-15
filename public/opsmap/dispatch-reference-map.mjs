@@ -1,6 +1,6 @@
 import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
-import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4,coordinateReasons} from './dispatch-reference-v4.mjs?v=20261216-wms-card2';
+import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4,coordinateReasons} from './dispatch-reference-v4.mjs?v=20261216-amount-window';
 
 const meters = km => Number.isFinite(km) ? new Intl.NumberFormat('ko-KR').format(Math.round(km*1000))+'m' : '미확인';
 const sourceClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',
@@ -658,7 +658,10 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   function renderPeriodDetail() {
     if (!analysis) return;
     const {verified,unavailable,completed,partialCompleted,wms,exportScoped,osanScoped,areas,neighbors}=analysis;
-    const official=new Set(period.dates.filter(day=>day.wmsVerified&&day.officialRound).map(day=>day.date));
+    const amountsReady=period.amountWindow?.ready===true;
+    const missing=period.amountWindow?.missingDays??[];
+    const absent=period.amountWindow?.absentDays??[];
+    const unverified=missing.filter(date=>!absent.includes(date));
     const selection=[...vehicles.selectedOptions].map(option=>option.value);
     const area=areas.find(entry=>entry.zip===chosenArea);
     const list=(items,show)=>items.length?'<ul>'+items.map(show).join('')+'</ul>':'<p class="dispatch-empty">확인 자료 없음</p>';
@@ -667,8 +670,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       '<p>WMS 확인 범위 '+exportScoped.length+'일 · 오산 원장 검증 '+osanScoped.length+'일</p>'+
       '<p>배송완료 상태 확인 '+completed.length+'일'+(partialCompleted.length?' · 일부 확인 '+partialCompleted.length+'일':'')+
       ' · 미확인 '+(period.days-completed.length-partialCompleted.length)+'일</p>'+
-      '<p>금액 자료 '+wms.length+' / '+period.days+'일 · 미확인 '+(period.days-wms.length)+'일</p>'+
-      '<p>공식 회차 '+official.size+'일 · 기타 금액 자료 '+(wms.length-official.size)+'일</p>';
+      (amountsReady?'<p>공식 배송금액 '+wms.length+'일 확인</p>':
+        '<details><summary>금액 분석 준비 중'+(absent.length?' · 자료 미확보 '+absent.length+'일':'')+
+        (unverified.length?' · 검증 미완료 '+unverified.length+'일':'')+'</summary>'+
+        (absent.length?'<p>미확보 '+escape(absent.join(' · '))+'</p>':'')+
+        (unverified.length?'<p>검증 미완료 '+escape(unverified.join(' · '))+'</p>':'')+'</details>');
     const evidence=unavailable.length?'<details><summary>미확인 날짜 '+unavailable.length+'일</summary><p>'+
       escape(unavailable.join(' · '))+'</p></details>':'';
     const areaInfo=area?'<section><h3>우편번호 '+escape(area.zip)+'</h3><p>동일 날짜 복수 호차 배송 '+area.overlapDays+'일</p>'+
@@ -686,7 +692,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         '<p>'+changes+'</p>'+(added.length?'<p>추가 '+escape(added.join(', '))+'</p>':'')+
         (removed.length?'<p>제외 '+escape(removed.join(', '))+'</p>':'')+
         (group.unknown?'<p>우편번호 미확인 '+group.unknown+'건</p>':'')+
-        '<h4>일별 확인 금액</h4>'+list(trend,([day,amount])=>'<li>'+escape(day)+' · '+(official.has(day)?'공식':'기타')+' · '+money(amount)+'</li>')+'</details>';
+        (amountsReady?'<h4>일별 공식 배송금액</h4>'+list(trend,([day,amount])=>'<li>'+escape(day)+' · '+money(amount)+'</li>'):'')+'</details>';
     }).join('');
     const basis=periodBasis.value==='completed'?'배송완료 확인':'확정 배차';
     detail.innerHTML='<h3>오산 기간별 배송 분석</h3>'+interval+evidence+'<p>지도 집계 · '+basis+'</p>'+areaInfo+nearby+totals;
@@ -1132,6 +1138,17 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     renderDetail();
   }
 
+  function amountStatus(range) {
+    if(range?.state!=='INDEXED')return (range?.state==='EMPTY'?'공식 배송금액 미확보':'공식 배송금액 보관 기간 확인 불가')+
+      (range?.ready===false?' · 금액 분석 준비 중':'');
+    const gaps=range.missing;
+    return ['공식 배송금액 보관 '+range.first+' ~ '+range.last,
+      gaps.length&&('미확보 '+gaps.slice(0,3).join(', ')+(gaps.length>3?' 외 '+(gaps.length-3)+'일':'')),
+      range.todayPending&&'오늘 미게시',range.day==='CLOSED'&&'정상 휴무 · 배차 없음',
+      range.day==='UNVERIFIED'&&'해당일 금액 검증 미완료',range.day==='MISSING'&&'해당일 금액 미확보',
+      range.ready===false&&'금액 분석 준비 중'].filter(Boolean).join(' · ');
+  }
+
   form.onsubmit=async event=>{
     event.preventDefault();
     const prior=[primary.value,secondary.value];
@@ -1154,7 +1171,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         const available=summarizeDispatchPeriod(period,new Set()).vehicles;
         periodVehicles=[...available.keys()].sort((a,b)=>a.localeCompare(b,'ko',{numeric:true}));
         populatePeriodVehicles(new Set(['101','208'].every(vehicle=>available.has(vehicle))?['101','208']:periodVehicles.slice(0,2)));
-        status.textContent=available.size?'호차를 선택하면 확인된 배송지역이 지도에 표시됩니다.':'조회 기간에 확인된 배차 자료가 없습니다.';
+        status.textContent=amountStatus(value.amountWindow)+(available.size?'':' · 조회 기간 배차 미확인');
         choices.hidden=!available.size;
         updatePeriod();
         return;
@@ -1163,11 +1180,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       model.overlapExcludedCustomers=board?.excludedCustomers();
       board?.setDay(model);
       if (!model.routeVerified && !model.vehicles.size) {
-        status.textContent=selectedDate>today?'내일 게시된 확정 배차가 아직 없습니다.':'선택한 배송일의 확정 배차 미확인 · WMS 금액 미확인';
+        status.textContent=amountStatus(value.amountWindow)+' · 확정 배차 미확인';
         return;
       }
       status.textContent=
-        [!model.routeVerified&&'확정 배차 미확인',!model.amountsVerified&&'같은 배송일 WMS 금액 미확인',
+        [amountStatus(value.amountWindow),!model.routeVerified&&'확정 배차 미확인',
           model.amountsVerified&&!model.wmsScopeComplete&&'공식 회차 완전성 미확인'].filter(Boolean).join(' · ');
       dayVehicles=[...model.vehicles.values()].filter(route=>boardMode()&&model.amountsVerified?
         route.wmsConfirmed&&route.vehicle!=='미배정':route.stops.length).sort((a,b)=>a.vehicle.localeCompare(b.vehicle,'ko',{numeric:true}));

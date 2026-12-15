@@ -1,3 +1,4 @@
+import {officialDay,officialPeriod,verifiedAmountDay} from './opsmapWmsAmountWindow.js';
 import { archivedDatedDispatch } from './datedDeliveryContract.js';
 import { measureWms, projectOpsmapWmsDispatch, withVerifiedWmsAddresses } from './opsmapWmsDispatchExport.js';
 import { WMS_OFFICIAL_ROUND_SOURCE } from './stageWmsOfficialRound.js';
@@ -218,25 +219,29 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       amounts:{...(amounts?.date===date ? amounts : unavailableAmounts(date)), ...(wmsFailure?{exportFailure:wmsFailure}:{})}};
   }
   read.dayExport=dayExport;
+  read.officialCalendar=()=>readWmsExport?.officialCalendar?.()??null;
   read.day=(date,timing)=>read(date,getPublication(),false,false,false,timing);
   read.dated=(date,timing)=>read(date,getPublication(),true,false,false,timing);
   read.archiveOnly=(date,timing)=>read(date,getPublication(),false,false,true,timing);
 
   const dayJobs=new Map();
-  function periodDay(date,publication) {
-    const key=(publication?.generation??'')+'|'+date;
+  function periodDay(date,publication,release) {
+    const key=[publication?.generation,date,release?.sha256,release?.observedAt].join('|');
     const cached=dayJobs.get(key);
     const archivedCoordinates=getArchivedCoordinates?.()??null;
     if (cached&&cached.archivedCoordinates===archivedCoordinates&&cached.until>Date.now()) return cached.promise;
     if (dayJobs.size>=180) dayJobs.delete(dayJobs.keys().next().value);
-    const promise=read(date,publication,false,true).then(projectDispatchPeriodDay);
+    const promise=read(date,publication,false,true).then(day=>({
+      ...projectDispatchPeriodDay(day),amountObservedAt:verifiedAmountDay(day,release)?day.amounts.observedAt:null
+    }));
     const entry={until:Date.now()+60_000,promise,archivedCoordinates};
     dayJobs.set(key,entry);
     const expire=()=>{if (dayJobs.get(key)===entry) dayJobs.delete(key);};
     promise.then(result=>{if(result.state!=='VERIFIED'&&!result.completed) expire();},expire);
     return promise;
   }
-  read.period=async (end,days)=>{
+  read.period=async (end,days,asOf=end)=>{
+    const calendar=await read.officialCalendar();
     const publication=getPublication();
     const dates=dispatchPeriodDates(end,days);
     const indexed=Array.isArray(publication?.dispatchDates)?new Set(publication.dispatchDates):null;
@@ -250,11 +255,12 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     await Promise.all(Array.from({length:Math.min(eligible.length,3)},async ()=>{
       while (position<eligible.length) {
         const {date,index}=eligible[position++];
-        result[index]=await periodDay(date,publication);
+        result[index]=await periodDay(date,publication,calendar?.get(date));
       }
     }));
     if (getPublication()?.generation!==publication?.generation) throw Error('DISPATCH_PERIOD_PUBLICATION_CHANGED');
-    return {contract:'opsmap-dispatch-period-v1',center:CENTER,end,days,start:dates[0],dates:result};
+    const period={contract:'opsmap-dispatch-period-v1',center:CENTER,end,days,start:dates[0],dates:result};
+    return officialPeriod(period,calendar,await read.officialCalendar(),asOf);
   };
   return read;
 }
@@ -276,8 +282,9 @@ export function mountOpsmapDispatchReference(app,{requireStaff, read, readOverla
     }
     try {
       const timing=res.locals.staffTiming;
-      const result = await (date===tomorrow?read.archiveOnly(date,timing):source==='dated'&&read.dated?read.dated(date,timing):
+      const day = await (date===tomorrow?read.archiveOnly(date,timing):source==='dated'&&read.dated?read.dated(date,timing):
         read.day?read.day(date,timing):read(date));
+      const result=officialDay(day,await read.officialCalendar?.(),current);
       if (res.destroyed || res.writableEnded) return;
       return withDayStaff(req,res,()=>{
         onDay?.(result);
@@ -294,7 +301,7 @@ export function mountOpsmapDispatchReference(app,{requireStaff, read, readOverla
     if (!exactDay(end)||end>today()||typeof days!=='string'||!DISPATCH_PERIODS.some(period=>String(period)===days)||
         Object.keys(req.query).length!==2) return res.status(400).json({error:'DISPATCH_REFERENCE_PERIOD_INVALID'});
     try {
-      const result=await read.period(end,Number(days));
+      const result=await read.period(end,Number(days),today());
       if (res.destroyed||res.writableEnded) return;
       return requireStaff(req,res,()=>res.json(result));
     } catch {

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import XLSX from 'xlsx';
+import {officialDay} from '../src/opsmapWmsAmountWindow.js';
 import { createStageWmsDispatchExportReader, parseOpsmapWmsDispatchExport, projectOpsmapWmsDispatch,
   sealOpsmapWmsDispatchExport, publishStageWmsDispatchExport, publishStageWmsOfficialRound,
   withVerifiedWmsAddresses } from '../src/opsmapWmsDispatchExport.js';
@@ -474,8 +475,12 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   const department=createOpsmapDispatchReferenceReader({getPublication:()=>null,readWmsExport:staged});
   const result=await department.period(date3,7);
   const selected=result.dates.find(day=>day.date===date3);
-  assert.equal(selected.wmsVerified,true);
-  assert.deepEqual(selected.amounts,[['101',500],['208',900]]);
+  assert.equal(result.amountWindow.ready,false);
+  assert.equal(selected.state,'VERIFIED');
+  assert.equal(selected.wmsVerified,false);
+  assert.deepEqual(selected.amounts,[]);
+  assert.deepEqual((await department(date3)).amounts.vehicles.filter(v=>v.vehicle!=='미배정')
+    .map(v=>[v.vehicle,v.amount]),[['101',500],['208',900]]);
 
   const idx=files.get('release-index-v1.json');
   files.set('release-index-v1.json',{...idx,value:{...idx.value,tag:'0'.repeat(64)}});
@@ -581,7 +586,8 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal(verifiedDay.vehicles.get('101').waypointCount,null);
   const analyzed=(await jsonReference.period(date5,7)).dates.find(day=>day.date===date5);
   assert.equal(analyzed.dispatchScope,'WMS_EXPORT');
-  assert.equal(analyzed.wmsVerified,true);
+  assert.equal(analyzed.wmsVerified,false);
+  assert.deepEqual(analyzed.amounts,[]);
   beforeJson=events.length;
   assert.equal((await submit(date5)).state,'VERIFIED_NOOP');
   assert.equal(events.length,beforeJson);
@@ -665,6 +671,9 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal(pairedDay.route.observedAt,pairedDay.amounts.observedAt);
   assert.equal(pairedDay.route.roundId,pairedDay.amounts.roundId);
   assert.equal(pairedDay.route.roundId,archivePair.roundId);
+  const calendar=await pairProjection.officialCalendar();
+  assert.deepEqual([...calendar.keys()],[pairDate]);
+  assert.equal(officialDay(pairedDay,calendar,pairDate).amountWindow.day,'VERIFIED');
   const pairedView=createDispatchReference(pairedDay,[],pairDate);
   assert.equal(pairedView.wmsScopeComplete,true);
   assert.equal(pairedView.vehicles.get('101').waypointCount,1);
@@ -694,6 +703,7 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   const officialIndex=files.get('official-round-index-v1.json');
   files.set('official-round-index-v1.json',{...officialIndex,value:{...officialIndex.value,tag:'0'.repeat(64)}});
   assert.equal((await reader(pairedEnv)(pairDate)).total,1501);
+  assert.equal(await reader(pairedEnv).officialCalendar(),null);
   files.set('official-round-index-v1.json',officialIndex);
   const officialFile=[...files.keys()].find(key=>key.startsWith('official-round-'+pairDate+'-')&&
     files.get(key).value.observedAt==='2026-11-29T12:02:00.000Z');
