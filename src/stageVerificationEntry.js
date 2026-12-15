@@ -1000,7 +1000,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
             readHead:async()=> (await syncStorage.nationalRegistry.readHead()).value,
             readAsset:scope=>postalCoverage?.dispatchOverlapPostcodes(scope)
           }),
-          readDedicatedCodes:async date=>dedicatedWmsCustomerCodes(await readWmsExport(date),date),
+          readDedicatedCodes:async date=>dedicatedWmsCustomerCodes(await read.dayExport(date),date),
           readPostalEvidence:createDispatchPostalEvidenceReader({env:stage,appRoot:coverageAppRoot})
         });
         const readOverlaps=async (scope,timing)=>{

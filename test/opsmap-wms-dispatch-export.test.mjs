@@ -787,3 +787,47 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   files.set('release-index-v1.json',{...jsonIndex,value:{...jsonIndex.value,entries:withoutType}});
   await assert.rejects(reader()(date5),{code:'WMS_EXPORT_RELEASE_INDEX_INVALID'});
 });
+
+test('a held projection can reuse only this reader’s exact verified release after archive eviction',async t=>{
+  const {sealStageWmsExportIndex,stageWmsReleaseFile}=await import('../src/stageWmsExportIndex.js');
+  const key=Buffer.alloc(32,0x31);
+  const env={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,
+    OPSMAP_STAGE_WMS_DISPATCH_EXPORT_APPROVED:'1',OPSMAP_STAGE_WMS_DISPATCH_EXPORTS_JSON:'{}',
+    OPSMAP_STAGE_WMS_DISPATCH_EXPORT_ARCHIVE_REF:'b'.repeat(40),
+    OPSMAP_STAGE_WMS_DISPATCH_EXPORT_ARCHIVE_KEY_B64:key.toString('base64'),OPSMAP_SHADOW_GITHUB_READ_TOKEN:'fixture'};
+  const entries=[],files=new Map();
+  function add(day,amount){
+    const rows=input().map(row=>row[0]===date||row[0]==='20261123'?[day,...row.slice(1)]:row);
+    rows[1][3]=String(amount);
+    const {manifest,archive}=sealOpsmapWmsDispatchExport(workbook(rows),{date:day,observedAt,key});
+    const entry={...manifest,date:day};
+    files.set(stageWmsReleaseFile(entry),archive);
+    return entry;
+  }
+  for(let i=23;i<=27;i++)entries.push(add('2026-11-'+i,450));
+  let reads=0;
+  const fetchImpl=async url=>{
+    const name=new URL(url).pathname.split('/').pop();
+    if(name==='freshon-cache')return Response.json({private:true});
+    if(name==='release-index-v1.json')return Response.json(sealStageWmsExportIndex(entries,key));
+    reads++;
+    return Response.json(files.get(name));
+  };
+  const source=createStageWmsDispatchExportReader({env,fetchImpl});
+  const pub={generation:'g',registry:new Map()};
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readWmsExport:source});
+  const first=await read.day(date);
+  assert.equal(first.amounts.vehicles[0].detailRows[0].amount,450);
+  for(const entry of entries.slice(1))await source(entry.date);
+  assert.equal(reads,5);
+  const [again,dedicated]=await Promise.all([read.day(date),read.dayExport(date)]);
+  assert.strictEqual(again,first);
+  assert.equal(dedicated.date,date);
+  assert.equal(reads,5);
+  const now=Date.now();
+  t.mock.method(Date,'now',()=>now+31_000);
+  entries[0]=add(date,451);
+  const corrected=await read.day(date);
+  assert.equal(corrected.amounts.vehicles[0].detailRows[0].amount,451);
+  assert.equal(reads,6);
+});

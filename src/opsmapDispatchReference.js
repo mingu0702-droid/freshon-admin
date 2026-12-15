@@ -29,6 +29,7 @@ function exactDay(value) {
 export function createOpsmapDispatchReferenceReader({getPublication, readAmounts, readPostcodes, readWmsExport, readDated,
   readRetainedDated, retainedDatedDates, readCurrentRegistry, officialBuildings, getArchivedCoordinates}) {
   const modelCache=new Map();
+  const dayExport=(date,timing)=>readWmsExport?.(date,timing,modelCache.get(date)?.export);
   async function withPostcodes(rows,publication) {
     const codes=[...new Set(rows.filter(row=>row.addressMatches).map(row=>row.customerCode))];
     return codes.length&&readPostcodes
@@ -122,7 +123,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       (missingVerifiedPoint&&(canRecover||archivedCoordinates)||
         wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash)));
     const [addressEvidence,currentRegistry]=await Promise.all([
-      supplemental?measureWms(timing,'wmsAddressEvidence',()=>readWmsExport.addressEvidence(date,timing)).catch(()=>undefined):undefined,
+      supplemental?measureWms(timing,'wmsAddressEvidence',()=>readWmsExport.addressEvidence(date,timing,modelCache.get(date)?.addressEvidence)).catch(()=>undefined):undefined,
       canRecover?measureWms(timing,'wmsCoordinateRegistry',readCurrentRegistry).catch(()=>null):null
     ]);
     const registryVersion=currentRegistry?.ref?.version??null;
@@ -180,7 +181,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
 
   async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false,timing) {
     let wmsFailure = null;
-    const wms = await measureWms(timing,'wmsExport',()=>readWmsExport?.(date,timing)).catch(error=>{
+    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;
     });
@@ -216,6 +217,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
         ...(projectionFailure?{projectionFailure}:{})},
       amounts:{...(amounts?.date===date ? amounts : unavailableAmounts(date)), ...(wmsFailure?{exportFailure:wmsFailure}:{})}};
   }
+  read.dayExport=dayExport;
   read.day=(date,timing)=>read(date,getPublication(),false,false,false,timing);
   read.dated=(date,timing)=>read(date,getPublication(),true,false,false,timing);
   read.archiveOnly=(date,timing)=>read(date,getPublication(),false,false,true,timing);
