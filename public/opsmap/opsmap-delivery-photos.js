@@ -516,10 +516,11 @@
     currentVisitKey = visitKey;
     currentHost.setAttribute('aria-label', '납품 사진');
     const owner = current = createController({ host: currentHost });
-    node('h3', '납품 사진', currentHost); node('p', '직원 인증 후 배송일별 사진을 조회합니다.', currentHost, 'deliveryPhotoStatus');
-    const button = node('button', '납품 사진 조회', currentHost); button.type = 'button';
+    const tools=detail.querySelector('.storeTools');
+    if(tools)tools.before(currentHost);
+    const button = node('button', '납품 사진', currentHost); button.type = 'button'; button.setAttribute('aria-label','납품 사진 조회');
     button.onclick = () => { if(current===owner) void owner.open({customerCode:row.customerCode,date,visitKey}); };
-    const historyButton = node('button', '과거 사진 조회', currentHost); historyButton.type = 'button';
+    const historyButton = node('button', '과거 사진', currentHost); historyButton.type = 'button'; historyButton.setAttribute('aria-label','과거 사진 조회');
     historyButton.onclick = () => { if(current===owner) void owner.open({customerCode:row.customerCode, history:true}); };
   }
   function schedule() { if (observing) return; observing = true; queueMicrotask(() => { observing = false; mountSelection(); }); }

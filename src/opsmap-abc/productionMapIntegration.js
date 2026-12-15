@@ -8,7 +8,7 @@ import {createMapStaffAuth} from './mapStaffAuth.js';
 import {mountMapStaffEntryGate} from './mapStaffEntryGate.js';
 import {staffLatency,addStaffTiming,addHubReadTiming} from './staffLatency.js';
 import {staffCustomerDetail,staffStoreDetail} from './mapStaffDetail.js';
-import {mountCurrentCustomerDetailRoute} from './currentCustomerDetailRoute.js';
+import {mountCurrentCustomerDetailRoute,createPendingStoreReads} from './currentCustomerDetailRoute.js';
 import {validatePeriod,selectPeriodStores,compactPeriodStores,readStaffDriverHistory} from './mapPeriod.js';
 import {mapReadFailure} from './mapReadFailure.js';
 import {historyDeadline} from './readDeadline.js';
@@ -115,7 +115,8 @@ export function mountProductionMapApi(app,{
       (req.method==='GET'&&['/dated-delivery','/manual-pins/projection'].includes(req.path))||(req.method==='POST'&&req.path==='/address-lookup'))
     ? requireStageRead(req,res,next) : mapStaff.requireStaff(req,res,next);
   });
-  mountCurrentCustomerDetailRoute(app,{requireStaff:mapStaff.requireStaff,previewEnabled,callHub,env});
+  const pendingStoreReads=createPendingStoreReads();
+  mountCurrentCustomerDetailRoute(app,{requireStaff:mapStaff.requireStaff,previewEnabled,callHub,env,pendingStoreReads});
   app.get('/api/map-phase2b/private/map-sdk-config',async(req,res)=>{
     const javascriptKey=String(env.KAKAO_MAP_JAVASCRIPT_KEY||'').trim();
     const coverageState=getShadowCoverageState?.();
@@ -241,7 +242,11 @@ app.get("/api/map-phase2b/private/customer-detail", async (req, res) => {
     const legacyLoader=()=>privateDetails.get(detailIdentity,{preferFresh:req.query.refresh==='1'||env.OPSMAP_PRIVATE_READER_ENABLED==='true',loader:async()=>{
       const upstreamStarted=performance.now();
       let hub,observed=null;
-      try{hub=await callHub(storeView?'customerDetail':'staffCustomerDetail',storeView?{customerCode}:{customerCode,date:detailDate},{useCache:false,privateRead:true,addressLocationRead,...(storeView?{maxResponseBytes:65536,deadline:Date.now()+15000}:{})});}
+      try{
+        const load=()=>callHub(storeView?'customerDetail':'staffCustomerDetail',storeView?{customerCode}:{customerCode,date:detailDate},{useCache:false,privateRead:true,addressLocationRead,...(storeView?{maxResponseBytes:65536,deadline:Date.now()+15000}:{})});
+        hub=await (storeView&&req.query.refresh!=='1'&&env.OPSMAP_PRIVATE_READER_ENABLED==='true'
+          ?pendingStoreReads.track(res,customerCode,load):load());
+      }
       catch(error){if(!storeView||error.sourceNotFound!==true||!readObservedStoreAddress)throw error;observed=await readObservedStoreAddress({customerCode,date:detailDate});if(!observed)throw error;hub={data:observed,meta:{sourceVersion:null}};}
       finally{if(!res.headersSent)addStaffTiming(res,'upstream',performance.now()-upstreamStarted);}
       if(String(hub.data?.customerCode||'').toUpperCase()!==customerCode)throw new Error('HUB_INVALID_DETAIL_CONTRACT');

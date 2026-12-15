@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 const endpoints = new Set([
   '/api/map-phase2b/auth/login', '/api/map-phase2b/auth/session', '/api/map-phase2b/auth/logout',
+  '/api/map-phase2b/private/customer-current-detail',
   '/api/map-phase2b/private/customer-detail', '/api/map-phase2b/private/driver-history', '/api/map-phase2b/preview/detail', '/api/map-phase2b/preview/route-plan',
   '/api/map-phase2b/private/dispatch-reference-day', '/api/map-phase2b/private/dispatch-reference-overlaps'
 ]);

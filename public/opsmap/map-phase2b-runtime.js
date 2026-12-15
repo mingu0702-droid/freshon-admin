@@ -544,13 +544,11 @@
     status.hidden=!notice;
   }
   function refreshRecentOperationDetail() {
-    if (!usesRecentOperations() || !state.selected?.customerCode || state.selected.virtual) return;
+    if (!usesNightDispatchOperating() || !state.selected?.customerCode || state.selected.virtual) return;
     const date = $('#detailRecentOperationDate');
-    const evidence = $('#detailRecentOperationEvidence');
-    if (!date || !evidence) return;
-    const recent = currentOperationDetail(state.selected);
-    date.textContent = recent.date==='90일 전수 확인'?'최근 90일':recent.date;
-    evidence.textContent = recent.evidence==='이력 미확인'?'배송이력 확인 필요':recent.evidence;
+    if (!date) return;
+    const day=recentOperationsReport?.latest.get(state.selected.customerCode);
+    date.textContent=day ? day.replaceAll('-','.') : recentOperationsState==='loading'?'확인 중':'미확인';
   }
   function refreshRecentOperations() {
     if (!usesRecentOperations() || document.body.dataset.mapStaffState !== 'authenticated') return;
@@ -2101,6 +2099,7 @@
   }
 
   function releaseMapHandlers() {
+    closeQuickRoute();
     mapGestureEvents?.abort();mapGestureEvents=null;
     mapObserver?.disconnect();mapObserver=null;
     if(resizeFrame!==null){cancelAnimationFrame(resizeFrame);resizeFrame=null;}
@@ -2181,6 +2180,16 @@
       const owner=state.map;
       const userGesture=()=>{if(state.map!==owner)return;mapCamera?.userGesture();state.userMovedMap=true;state.fitRequested=false;};
       mapGestureEvents=new AbortController();
+      const capture={capture:true,signal:mapGestureEvents.signal};
+      $('#map').addEventListener('contextmenu',openQuickRoute,capture);
+      document.addEventListener('pointerdown',e=>{
+        if(quickRoutePin&&!quickRouteMenu.contains(e.target))closeQuickRoute();
+      },capture);
+      document.addEventListener('keydown',e=>{
+        if(quickRoutePin&&e.key==='Escape'){e.preventDefault();e.stopPropagation();closeQuickRoute();}
+      },capture);
+      for(const type of ['resize','map-navigation-context-changed','map-navigation-logout','pagehide','blur'])
+        window.addEventListener(type,closeQuickRoute,{signal:mapGestureEvents.signal});
       for(const type of ['wheel','pointerdown','touchstart'])$('#map').addEventListener(type,userGesture,{passive:true,signal:mapGestureEvents.signal});
       const layoutListener={capture:true,passive:true,signal:mapGestureEvents.signal};
       window.addEventListener('scroll',scheduleTemporaryRemoveButtons,layoutListener);
@@ -2197,6 +2206,8 @@
         startMotion();
         if(Date.now()>=state.suppressMapEventsUntil){userGesture();auditMapFrames(owner,'zoom');}
       });
+      listen('center_changed',closeQuickRoute);
+      listen('zoom_start',closeQuickRoute);
       listen('center_changed',scheduleTemporaryRemoveButtons);
       listen('zoom_changed',scheduleTemporaryRemoveButtons);
       listen('idle',()=>{
@@ -2249,6 +2260,7 @@
   }
 
   function clearSelection({preserveSearch=false,fast=false}={}) {
+    closeQuickRoute();
     dropAdjacentCircle();
     const hadRecentSearchPoint = usesRecentOperations() && Boolean(recentOperationsSearchCode);
     const hadSharedStorePin=state.mode==='BASE_60D'&&state.selected?.customerCode&&state.overlays.some(overlay=>{
@@ -2289,6 +2301,7 @@
   }
 
   function closeClusterPanel(){
+    closeQuickRoute();
     clusterPanel?.remove();clusterPanel=null;
   }
 
@@ -2394,7 +2407,7 @@
     }
   }
 
-  function selectStoreMarker(row,element,pinOffset){
+  function storesAtPin(row){
     // A selected/nav-protected store can sit above its same-location cluster.
     // Let that real pin expose the complete customer-code group as well.
     if(state.mode==='BASE_60D'&&row.customerCode&&Number.isFinite(row.lat)&&Math.abs(row.lat)<=90&&Number.isFinite(row.lng)&&Math.abs(row.lng)<=180){
@@ -2404,9 +2417,15 @@
         if(!item.customerCode||item.virtual||item.representative||item.nearbyVehicle||item.clusterCount||item.lat!==row.lat||item.lng!==row.lng)continue;
         const code=String(item.customerCode);if(codes.has(code))continue;codes.add(code);members.push(item);
       }
-      if(members.length>1){
-        showStoreChoices(members,'같은 위치 매장',markerPinKey(row),pinOffset);return;
-      }
+      return members;
+    }
+    return [row];
+  }
+
+  function selectStoreMarker(row,element,pinOffset){
+    const members=storesAtPin(row);
+    if(members.length>1){
+      showStoreChoices(members,'같은 위치 매장',markerPinKey(row),pinOffset);return;
     }
     selectStore(row,element,false);
   }
@@ -2468,6 +2487,57 @@
       if(distance<best){target=candidate;best=distance;}
     }
     return target;
+  }
+
+  let quickRouteMenu,quickRoutePin;
+  function closeQuickRoute(){
+    if(!quickRoutePin)return;
+    quickRoutePin=null;
+    quickRouteMenu.remove();
+    quickRouteMenu.replaceChildren();
+    delete quickRouteMenu.dataset.code;
+  }
+  function openQuickRoute(event){
+    let pin=event.target.closest?.('.marker.store:not(.dispatch-map-pin)');
+    if(!pin||!window.MapNavigation||state.mode!=='BASE_60D'||franchiseView||dispatchReferenceFitsMap||
+        document.body.classList.contains('manualPinEditing')||document.body.dataset.mapStaffState!=='authenticated'||
+        event.pointerType==='touch'||!matchMedia('(any-pointer:fine)').matches)return;
+    pin=storeLocationClickTarget(event,pin,mapMarkerRows.get(pin));
+    const row=mapMarkerRows.get(pin);
+    if(!row||row.overviewRoutes||row.representative||row.virtual||row.nearbyVehicle)return;
+    const members=row.clusterRows||(!row.clusterCount&&row.customerCode?storesAtPin(row):[]);
+    if(!members.length)return;
+    event.preventDefault();event.stopPropagation();
+    closeQuickRoute();
+    if(members.length>1||row.clusterCount){
+      showStoreChoices(members,row.clusterKind==='location'||!row.clusterCount?'같은 위치 매장':'묶음 매장',markerPinKey(row));
+      return;
+    }
+    if(!window.MapNavigationLookup.located(row))return;
+    if(!quickRouteMenu){
+      quickRouteMenu=document.createElement('section');
+      quickRouteMenu.id='quickRouteMenu';
+      quickRouteMenu.setAttribute('aria-label','매장 경로 지정');
+      quickRouteMenu.onclick=e=>{
+        const role=e.target.closest('button')?.dataset.navPick;
+        if(!role)return;
+        const source=mapMarkerRows.get(quickRoutePin);
+        if(quickRoutePin?.isConnected&&source?.customerCode===quickRouteMenu.dataset.code&&
+          document.body.dataset.mapStaffState==='authenticated'&&!source.clusterCount&&!source.overviewRoutes)
+          window.MapNavigation.choosePoint(role,source);
+        closeQuickRoute();
+      };
+    }
+    quickRoutePin=pin;
+    quickRouteMenu.dataset.code=row.customerCode;
+    quickRouteMenu.innerHTML='<strong>'+esc(row.customerName||row.customerCode)+'</strong>'+navigationPointActions(row);
+    document.body.append(quickRouteMenu);
+    const box=pin.getBoundingClientRect(),map=$('#map').getBoundingClientRect();
+    const {width,height}=quickRouteMenu.getBoundingClientRect();
+    const left=Math.max(map.left+5,Math.min(box.left+(box.width-width)/2,map.right-width-5));
+    const above=box.top-height-6;
+    const top=Math.max(map.top+5,Math.min(above<map.top+5?box.bottom+6:above,map.bottom-height-5));
+    Object.assign(quickRouteMenu.style,{top:top+'px',left:left+'px'});
   }
 
   function bindMapMarkerSelection(button,row,kind){
@@ -3546,7 +3616,7 @@
     if (row.coordinateEvidence === 'DELIVERY_COMPLETION_GPS') return '배송 완료 위치 · 출입구 확인 필요';
     if (row.coordinateSource === 'BUILDING_VERIFIED' && row.coordinateEvidence === 'BUILDING_LOCATION') return '공공 데이터로 확인한 건물 위치';
     if (row.coordinateSource === 'ADDRESS_REPRESENTATIVE' && row.coordinateEvidence === 'ADDRESS_LOCATION') return '공공 데이터의 주소 대표 위치';
-    if (row.coordinateSource === 'VERIFIED_STORE_POINT') return '확인된 매장 위치';
+    if (row.coordinateSource === 'VERIFIED_STORE_POINT') return '';
     if (['KAKAO_ADDRESS_LIVE','KAKAO_BUILDING_EXACT_ADDRESS','KAKAO_VERIFIED_BUILDING','KAKAO_ADDRESS_REVALIDATION'].includes(row.coordinateSource)) return '주소 기준 위치';
     if (row.coordinateSource === 'HISTORICAL_GPS_SAME_BUILDING') return '동일 주소의 저장 위치';
     return '';
@@ -3557,12 +3627,12 @@
     body.querySelectorAll('.coordinateEvidence,.coordinateWarning').forEach(node => node.remove());
     const unlocated = row.coordinateStatus === 'CONFLICT' || numberOrNull(row.lat) === null || numberOrNull(row.lng) === null;
     const text = unlocated ? '위치 확인 필요' : coordinateEvidenceLabel(row);
-    body.querySelectorAll('[data-nav-pick]').forEach(button => button.disabled = !window.MapNavigationLookup?.located(row));
+    $('#detail').querySelectorAll('[data-nav-pick]').forEach(button => button.disabled = !window.MapNavigationLookup?.located(row));
     if (!text) return;
     const node = document.createElement('div');
     node.className = unlocated ? 'coordinateWarning' : 'coordinateEvidence';
     node.textContent = text;
-    const actions = body.querySelector('.mobileActions');
+    const actions = body.querySelector('.staffActions');
     if (actions) body.insertBefore(node, actions); else body.append(node);
   }
 
@@ -3673,18 +3743,19 @@
     $("#detailSection").toggleAttribute('data-temporary-inspection',!franchiseView&&!routeMode&&Boolean(state.virtual));
     $("#detail").className = "detailCard";
     if($("#detail").contains($("#staffAuxContent")))$("#detailSection").append($("#staffAuxContent"));
-    $("#detail").innerHTML = `<div class="detailHead"><button id="detailClose" class="detailClose" aria-label="닫기">×</button><div class="code">${esc(row.customerCode || "신규 주소")}</div><div class="storeName">${esc(row.customerName || "선택 위치")}</div></div>
+    $("#detail").innerHTML = `<div class="detailHead"><button id="detailClose" class="detailClose" aria-label="닫기">×</button><div class="code">${esc(row.customerCode || "신규 주소")}</div><div class="storeName">${esc(row.customerName || "선택 위치")}</div>
+        ${navigationPointActions(row)}</div>
       <div class="detailBody">
-        <dl class="dotDetailFacts"><dt>담당 센터</dt><dd>${esc(detailCenter)}</dd><dt hidden>주소 권역</dt><dd id="detailAddressRegion" hidden>${esc(detailAddressRegion)}</dd><dt>${routeMode?"확정호차":"기준호차"}</dt><dd${routeMode?'':' id="detailBaseVehicle"'}>${esc(routeMode?vehicleLabel(vehicle)||'선택일 편성 없음':MapPeriodUi.baseVehicleLabel(row))}</dd><dt id="detailDeliveryDaysLabel"${weekdaysHidden}>배송요일</dt><dd id="detailDeliveryDaysValue"${weekdaysHidden} data-weekday-state="${schedule?.status||'UNKNOWN'}" title="${schedule?.stale?'이전 확인 배차표 기준':''}">${esc(deliveryDays)}</dd><dt id="detailDriverLabel">${esc(detailDriver.label)}</dt><dd id="detailDriver" title="${esc(detailDriver.title)}" data-source="${esc(detailDriver.source)}">${esc(detailDriver.text)}</dd><dt>주소</dt><dd><span id="detailBasicAddress" data-state="loading">${esc(row.address||'주소 확인 중…')}</span> <small id="detailAddressStatus"${row.address?'':' hidden'}>최신 주소 확인 중…</small></dd><dt id="detailAddressLabel" hidden>상세주소</dt><dd id="detailAddressValue" hidden></dd></dl>
-
-        ${usesRecentOperations()&&!row.virtual?'<dl class="dotDetailFacts"><dt>최근 운영 확인일</dt><dd id="detailRecentOperationDate"></dd><dt>확인 근거</dt><dd id="detailRecentOperationEvidence"></dd></dl>':''}
-        ${navigationPointActions(row)}
+        <dl class="dotDetailFacts"><dt>담당 센터</dt><dd>${esc(detailCenter)}</dd><dt hidden>주소 권역</dt><dd id="detailAddressRegion" hidden>${esc(detailAddressRegion)}</dd><dt>${routeMode?"확정호차":"기준호차"}</dt><dd${routeMode?'':' id="detailBaseVehicle"'}>${esc(routeMode?vehicleLabel(vehicle)||'선택일 편성 없음':MapPeriodUi.baseVehicleLabel(row))}</dd><dt id="detailDeliveryDaysLabel"${weekdaysHidden}>배송요일</dt><dd id="detailDeliveryDaysValue"${weekdaysHidden} data-weekday-state="${schedule?.status||'UNKNOWN'}" title="${schedule?.stale?'이전 확인 배차표 기준':''}">${esc(deliveryDays)}</dd><dt id="detailDriverLabel">${esc(detailDriver.label)}</dt><dd id="detailDriver" title="${esc(detailDriver.title)}" data-source="${esc(detailDriver.source)}">${esc(detailDriver.text)}</dd><dt>주소</dt><dd><span id="detailBasicAddress" data-state="loading">${esc(row.address||'주소 확인 중…')}</span> <small id="detailAddressStatus" hidden></small></dd><dt id="detailAddressLabel">상세주소</dt><dd id="detailAddressValue">미확인</dd>
+        ${usesNightDispatchOperating()&&!routeMode&&!row.virtual?'<dt>최근 배송일</dt><dd id="detailRecentOperationDate"></dd>':''}</dl>
         ${!franchiseView&&!routeMode&&state.virtual?temporaryDistanceActions():''}
-        <div class="staffActions"><button id="staffNotes" aria-expanded="false" aria-controls="staffAuxContent">출입배송정보 ▸</button><button id="staffHistory" aria-expanded="false" aria-controls="staffAuxContent">최근 배송기사이력 ▸</button></div>
-        ${!routeMode && row.history?.length ? `<div class="periodRecent">최근배송 ${esc(row.lastDeliveryDate)} · ${row.visitCount===null?'전체 기간 횟수 미확인':(row.visitCount??row.history.length)+'회 이력'}</div>` : ""}
-        <div class="mobileActions"><button id="mobileMapView" class="primary">매장 위치 중심으로 보기</button><button id="mobileRouteView" class="ghost">${esc(vehicleLabel(vehicle) || "선택 호차")} 운행동선</button></div>
+        <div class="staffActions"><button id="staffNotes" aria-expanded="false" aria-controls="staffAuxContent">출입·배송정보</button><button id="staffHistory" aria-expanded="false" aria-controls="staffAuxContent">배송기사이력</button></div>
+        <details class="storeTools"><summary>기타 기능</summary>
+          <div class="mobileActions"><button id="mobileMapView" type="button">지도 중심 이동</button><button id="mobileRouteView" type="button">해당 호차 운행동선</button></div>
+        </details>
         <div id="nearWrap"></div>
       </div>`;
+    $("#detailSection").scrollTop=0;
     if(franchiseView)franchiseLayer?.decorateDetail?.($('#detail'),row);
     refreshRecentOperationDetail();
     refreshCoordinateEvidence(row);
@@ -3708,11 +3779,17 @@
     if(adjacent)adjacentDetail(row);
     if ((routeMode || row.virtual) && numberOrNull(row.lat) !== null && numberOrNull(row.lng) !== null) renderNearest(row);
     $("#mobileMapView")?.addEventListener("click", () => {showMobileMap();if(Number.isFinite(row.lat)&&Number.isFinite(row.lng))focusMapPoint(row);});
-    $("#mobileRouteView")?.addEventListener("click", () => {
-      if (vehicle && [...$("#mobileVehicle").options].some((option) => option.value === vehicle)) $("#mobileVehicle").value = vehicle;
-      setSelectedVehicles(vehicle ? [vehicle] : []); refreshVehicleUi(true);
-      showMobileMap(); activateSheet("runs");
-    });
+    const routeButton=$("#mobileRouteView");
+    const assigned=routeMode?vehicle:normalizeVehicle(row.baseVehicle||baseVehicles.get(row.customerCode)?.baseVehicle);
+    const day=routeMode?state.selectedDate:usesNightDispatchOperating()&&recentOperationsReport?.latest.get(row.customerCode);
+    routeButton.disabled=!assigned||!day||!OpsmapDaily.day(day)||day>maxDailyDate();
+    if(!routeButton.disabled)routeButton.title=day+' · '+vehicleLabel(assigned);
+    routeButton.onclick=()=>{
+      if(adjacent)leaveAdjacent();
+      showMobileMap();
+      void changeSelectedDate(day,{vehicles:[assigned],centerFilter:recentOperationsCenter(row),scope:'selected'});
+      if(innerWidth<=760)activateSheet("runs");
+    };
     if(!unlocated&&!trace&&!keepView)focusMapPoint(row,{zoom:focus});
     if(!franchiseView&&!routeMode&&state.virtual&&!unlocated)measureTemporaryDistance(state.virtual,row);
     if(!franchiseView&&!routeMode&&state.virtual)bindTemporaryDistanceActions();
@@ -3766,9 +3843,9 @@
     const current=()=>requestId===state.detailRequestId&&state.mode===detailMode&&state.selected?.customerCode===row.customerCode&&
       (detailMode!=='DATE_ROUTE'||state.selected?.vehicle===detailVehicle)&&document.body.dataset.mapStaffState==='authenticated';
     const status=$('#detailAddressStatus');
-    const addressStatus=(text,state)=>{
+    const addressStatus=state=>{
       if(!status)return;
-      status.textContent=text;status.hidden=!text;
+      status.hidden=true;
       if(status.dataset)status.dataset.currentness=state;
     };
     const detailDate=storeDetailDate(row);
@@ -3782,9 +3859,9 @@
       const facts=$('#detail .dotDetailFacts');
       const address=$('#detailBasicAddress');
       if(address){address.textContent=exact.address||'주소 미확인';address.dataset.state=exact.address?'ready':'unknown';}
-      if(checking)addressStatus('최신 주소 확인 중…','checking');
-      else if(stage&&exact.address&&!hasLatestStoreAddress(payload))addressStatus('최신 주소 미확인','unverified');
-      else addressStatus('',hasLatestStoreAddress(payload)?'confirmed':'unknown');
+      if(checking)addressStatus('checking');
+      else if(stage&&exact.address&&!hasLatestStoreAddress(payload))addressStatus('unverified');
+      else addressStatus(hasLatestStoreAddress(payload)?'confirmed':'unknown');
       const regionNode=$('#detailAddressRegion');if(regionNode)regionNode.textContent=exact.addressRegion||window.MapLocationContract?.addressRegion(exact.address)||'주소 권역 미확인';
       if(facts){
         const detailAddress=String(exact.detailAddress||'').trim();
@@ -3819,8 +3896,8 @@
     } catch (error) {
       if (isSilentRequestError(error) || !current()) return;
       const address=$('#detailBasicAddress');
-      if(address&&address.dataset.state!=='ready'&&!row.address){address.textContent='주소를 확인하지 못했습니다.';address.dataset.state='error';addressStatus('','unverified');}
-      else addressStatus('최신 주소 미확인','unverified');
+      if(address&&address.dataset.state!=='ready'&&!row.address){address.textContent='주소를 확인하지 못했습니다.';address.dataset.state='error';addressStatus('unverified');}
+      else addressStatus('unverified');
       positionDetailPopup();
     }
   }
