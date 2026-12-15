@@ -133,7 +133,7 @@ if (tabs && sidebar && bridge) {
         if (!stylesheet.isConnected) document.head.append(stylesheet);
         startFirstDay();
         const [{mountDispatchReference},review]=await Promise.all([
-          import('./dispatch-reference-map.mjs?v=20261216-amount-window'),
+          import('./dispatch-reference-map.mjs?v=20261216-wide'),
           comparisonEnabled?import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail'):null,
         ]);
         const createReview=review?.createDispatchScreenReview;
