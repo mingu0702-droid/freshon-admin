@@ -252,9 +252,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const candidates=picked?markerRows.filter(r=>r.lat!==picked.lat||r.lng!==picked.lng):markerRows;
     const points=window.MapViewPolicy.stableClusters(candidates, row=>project.containerPointFromCoords(
       new (sdk().LatLng)(row.lat,row.lng)), level, '', {width:mapNode.clientWidth,height:mapNode.clientHeight},
-      {mode:'DATE_ROUTE',grouping:boardMode()&&(boardPostal||routes?.primary)||level<=5?'locations':'territory',maxMarkers:picked?179:180,
+      {mode:'DATE_ROUTE',grouping:boardMode()&&(boardPostal||routes?.primary||!period&&level<=8)||level<=5?'locations':'territory',maxMarkers:picked?179:180,
         ...(comparisonMode()?{sourceVersion:'dispatch-deliveries'}:{})});
     if(picked)points.push(picked);
+    const compact=boardMode()&&!period&&level>=6&&level<=8&&!routes?.primary&&!boardPostal;
+    const occupied=new Set(), shownRoutes=new Set();
     const showLabels=boardMode()&&level<=5&&amountsToggle.getAttribute('aria-pressed')==='true';
     const next=new Map();
     for (const row of points) {
@@ -264,6 +266,21 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       const existing=markers.get(key);
       const rendering=existing || makeMarker(row,members);
       rendering.button.classList.toggle('selected',selected);
+      // Keep a route number at a real stop and shrink crowded neighbours to colour dots.
+      let dot=false;
+      if(compact&&!selected){
+        const {x,y}=project.containerPointFromCoords(new (sdk().LatLng)(row.lat,row.lng));
+        const col=Math.floor(x/30),line=Math.floor(y/32);
+        const cell=col+':'+line;
+        const route=members[0].vehicle;
+        dot=occupied.has(cell)&&shownRoutes.has(route)&&members.length===1;
+        occupied.add(cell);shownRoutes.add(route);
+      }
+      const style=rendering.button.style;
+      style.transformOrigin='50% 100%';
+      style.scale=compact&&!selected?(dot?'0.32':'0.78'):'';
+      const number=rendering.button.querySelector('.dispatch-pin-number');
+      if(number)number.style.visibility=dot?'hidden':'';
       const value=boardMode()&&members.length===1&&(selected||showLabels)?dayAmount(row):null;
       if(Number.isSafeInteger(value))rendering.button.dataset.stopAmount=money(value);
       else if(boardMode()&&selected)rendering.button.dataset.stopAmount='금액 미확인';
@@ -271,7 +288,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
       if (comparisonMode()) rendering.button.toggleAttribute('data-transfer-draft',
         members.some(member=>transferKeys.has(member.dispatchKey)));
       rendering.button.setAttribute('aria-pressed',String(selected));
-      rendering.overlay.setZIndex?.(selected?62:50);
+      rendering.overlay.setZIndex?.(selected?62:dot?45:50);
       if (!existing) rendering.overlay.setMap(current);
       next.set(key,rendering);
     }
@@ -285,7 +302,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     const role=members[0].dispatchRole==='overview'?'overview':mixed?'overlap':members[0].dispatchRole;
     const groupedRoutes=boardMode()&&isGroup&&role==='overview'&&row.clusterKind!=='location'
       ?new Set(members.map(member=>member.vehicle)).size:null;
-    const text=isGroup&&!(boardMode()&&routes?.primary&&!mixed)?String(groupedRoutes??members.length):members[0].vehicle;
+    const text=isGroup&&!(boardMode()&&!mixed&&(routes?.primary||row.clusterKind==='location'))?String(groupedRoutes??members.length):members[0].vehicle;
     const title=isGroup?(groupedRoutes!==null?groupedRoutes+'대 호차 · 확대':members.length+(period?'개 배송 지역':'개 배송 매장')):
       (row.dispatchRole==='registered'?'기준 ':'')+row.vehicle+'호 · '+row.customerName+
       (row.customerCode?' · '+row.customerCode:'');
