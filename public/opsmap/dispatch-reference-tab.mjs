@@ -39,7 +39,9 @@ if (tabs && sidebar && bridge) {
     const controller=new AbortController();
     const promise=fetchDay(date,controller);
     firstDay={date,controller,promise};
-    promise.catch(()=>{if(firstDay?.promise===promise)firstDay=null;});
+    // Keep even an early failure for the form to report once. A new fetch
+    // must follow an explicit retry, not the completion of module loading.
+    promise.catch(()=>{});
   }
   function readDay(date,{signal}) {
     let promise;
@@ -73,7 +75,7 @@ if (tabs && sidebar && bridge) {
     if(!postalCode){
       // Board invalidates prior evidence synchronously before requesting the day.
       await Promise.resolve();
-      if(activeDay?.date===date)await activeDay.promise.catch(()=>{});
+      if(activeDay?.date===date)await activeDay.promise;
       signal.throwIfAborted();
       if(!session())throw Object.assign(Error('DISPATCH_REFERENCE_UNAVAILABLE'),{status:401});
     }
