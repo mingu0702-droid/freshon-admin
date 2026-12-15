@@ -418,9 +418,10 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
   // A three-day projection may still hold a verified pair after the four-file
   // queue evicts it. Accept only objects verified by this reader for this exact release.
   const verifiedKeys=new WeakMap();
+  const releaseKeyFor=(date,entry)=>entry?[date,entry.sha256,entry.observedAt,entry.format].join('|'):date;
   function readEntry(date,entry,store,timing,prior){
     const expected=entry||manifest[date];
-    const cacheKey=entry?[date,entry.sha256,entry.observedAt,entry.format].join('|'):date;
+    const cacheKey=releaseKeyFor(date,entry);
     const cached=jobs.get(cacheKey);
     if (cached) return measureWms(timing,'wmsArchiveReuse',()=>cached);
     if (entry&&prior&&verifiedKeys.get(prior)===cacheKey)
@@ -452,13 +453,24 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     jobs.set(cacheKey,task);
     return task;
   }
-  const read=async (date,timing,prior)=>{
+  let evidencePending=false;
+  const read=async (date,timing,prior,prefetchEvidence=false)=>{
     const failure=configurationFailure(date);
     if(!failure)return readEntry(date,undefined,undefined,timing);
     if(failure!=='WMS_EXPORT_DATE_NOT_APPROVED'||!indexes.length||!isStageWmsDay(date))return null;
     const [preferred,alternate]=await measureWms(timing,'wmsReleaseIndex',()=>seek(date));
     if(!preferred)return null;
-    try{return await readEntry(date,preferred.entry,preferred.store,timing,prior);}
+    const cold=prefetchEvidence===true&&!prior&&!jobs.has(releaseKeyFor(date,preferred.entry));
+    const primary=readEntry(date,preferred.entry,preferred.store,timing,prior);
+    // Only overlap a cold map day with its signed address supplement. The
+    // projection still checks need and reselects the current signed revision.
+    if(cold&&!evidencePending&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT&&
+        alternate?.entry.format===FRESHON_JSON_WMS_FORMAT){
+      evidencePending=true;
+      const done=()=>{evidencePending=false;};
+      readEntry(date,alternate.entry,alternate.store,timing).then(done,done);
+    }
+    try{return await primary;}
     catch(error){
       // A verified official supplement can fall back to MIS. A known newer
       // MIS correction must never fall back to the previous official stops.
