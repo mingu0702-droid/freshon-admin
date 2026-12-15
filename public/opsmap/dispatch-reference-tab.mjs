@@ -130,12 +130,12 @@ if (tabs && sidebar && bridge) {
     try {
       if (!feature) {
         stylesheet ||= Object.assign(document.createElement('link'),{
-          rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261216-wms-card2',import.meta.url),
+          rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261216-wms-distribution',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
         startFirstDay();
         const [{mountDispatchReference},review]=await Promise.all([
-          import('./dispatch-reference-map.mjs?v=20261216-amount-window'),
+          import('./dispatch-reference-map.mjs?v=20261216-wms-distribution'),
           comparisonEnabled?import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail'):null,
         ]);
         const createReview=review?.createDispatchScreenReview;
