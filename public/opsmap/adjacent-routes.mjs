@@ -32,6 +32,10 @@ export async function routeGrid(source,center,verified,current=()=>true){
       }
     }
   }
+  // The three minima describe the other end of each edge. Checkbox
+  // changes need no new distance scan, even for stores losing their only peer.
+  const eligible=(item,radius,newOff,cheokOff)=>!(newOff&&item.kind===1||cheokOff&&item.kind===2)&&
+    (item.nearest[0]<=radius||!newOff&&item.nearest[1]<=radius||!cheokOff&&item.nearest[2]<=radius);
   let start=performance.now();
   for(const row of source){
     if(performance.now()-start>8){
@@ -41,13 +45,11 @@ export async function routeGrid(source,center,verified,current=()=>true){
     }
     if(!row.customerCode||byCode.has(row.customerCode)||exclusion(row,center)||!verified(row))continue;
     const route=String(row.baseVehicle).trim();
-    const item={row,route,x:unit(row.lng),y:unit(row.lat),min:Infinity,regularMin:Infinity,isNew:route==='오산신규'};
+    const item={row,route,x:unit(row.lng),y:unit(row.lat),nearest:[Infinity,Infinity,Infinity],
+      kind:route==='오산신규'?1:route.startsWith('척')?2:0};
     scan(item,(other,m)=>{
-      item.min=Math.min(item.min,m);other.min=Math.min(other.min,m);
-      if(!item.isNew&&!other.isNew){
-        item.regularMin=Math.min(item.regularMin,m);
-        other.regularMin=Math.min(other.regularMin,m);
-      }
+      item.nearest[other.kind]=Math.min(item.nearest[other.kind],m);
+      other.nearest[item.kind]=Math.min(other.nearest[item.kind],m);
     });
     const id=key(item.x,item.y);
     if(!cells.has(id))cells.set(id,[]);
@@ -57,13 +59,18 @@ export async function routeGrid(source,center,verified,current=()=>true){
   // Calculated only on demand. Keep at most two summary sets per ledger,
   // never all store-to-store edges for all routes and conditions.
   const summaries=new Map();
-  function pairs(radius,excludeNew=false){
-    const cacheKey=radius+':'+Number(excludeNew);
-    if(summaries.has(cacheKey))return summaries.get(cacheKey);
+  function pairs(radius,excludeNew=false,excludeCheok=false){
+    const all=allPairs(radius);
+    if(!excludeNew&&!excludeCheok)return all;
+    const allowed=route=>!(excludeNew&&route==='오산신규'||excludeCheok&&route.startsWith('척'));
+    return all.filter(g=>allowed(g.left)&&allowed(g.right));
+  }
+  function allPairs(radius){
+    if(summaries.has(radius))return summaries.get(radius);
     const groups=new Map();
     const compare=new Intl.Collator('ko',{numeric:true}).compare;
     for(const item of byCode.values()){
-      if((excludeNew?item.regularMin:item.min)>radius)continue;
+      if(!eligible(item,radius,false,false))continue;
       scan(item,(other,meters)=>{
         if(meters>radius)return;
         const key=item.route+'|'+other.route;
@@ -77,12 +84,12 @@ export async function routeGrid(source,center,verified,current=()=>true){
         group.count++;
         group.stores.add(item.row);group.stores.add(other.row);
         group.min=Math.min(group.min,meters);
-      },other=>item.route<other.route&&!(excludeNew&&other.isNew));
+      },other=>item.route<other.route);
     }
     const list=[...groups.values()].sort((a,b)=>b.stores.size-a.stores.size||a.min-b.min||
       compare(a.left,b.left)||compare(a.right,b.right));
     if(summaries.size>=2)summaries.delete(summaries.keys().next().value);
-    summaries.set(cacheKey,list);
+    summaries.set(radius,list);
     return list;
   }
   function relations(group,radius){
@@ -99,15 +106,17 @@ export async function routeGrid(source,center,verified,current=()=>true){
   }
   return {
     size:byCode.size,pairs,relations,
-    result(radius,excludeNew=false){
+    result(radius,excludeNew=false,excludeCheok=false){
       const rows=[],vehicles=new Set();
-      for(const {row,route,min,regularMin} of byCode.values())if((excludeNew?regularMin:min)<=radius){rows.push(row);vehicles.add(route);}
+      for(const item of byCode.values())if(eligible(item,radius,excludeNew,excludeCheok)){
+        rows.push(item.row);vehicles.add(item.route);
+      }
       return {rows,count:vehicles.size};
     },
-    neighbors(code,radius,excludeNew=false){
+    neighbors(code,radius,excludeNew=false,excludeCheok=false){
       const item=byCode.get(code),list=[];
-      if(item&&!(excludeNew&&item.isNew))scan(item,({row,isNew},meters)=>{
-        if(meters<=radius&&!(excludeNew&&isNew))list.push({row,meters});
+      if(item&&eligible(item,radius,excludeNew,excludeCheok))scan(item,({row,kind},meters)=>{
+        if(meters<=radius&&!(excludeNew&&kind===1||excludeCheok&&kind===2))list.push({row,meters});
       });
       return list.sort((a,b)=>a.meters-b.meters||a.row.customerCode.localeCompare(b.row.customerCode));
     }
@@ -124,4 +133,28 @@ export function matchingPairs(groups,query){
     for(const row of g.stores)if(normalize(row.customerName).includes(term))return true;
     return false;
   });
+}
+
+// Orient a view of the cached undirected groups. Never rewrite the shared group
+// or its customer set when the right-hand route becomes the selected base.
+const natural=new Intl.Collator('ko',{numeric:true}).compare;
+const category=route=>route==='오산신규'?3:route.startsWith('척')?2:route.startsWith('용')?1:0;
+const byVehicle=(a,b)=>category(a)-category(b)||natural(a,b)||a.localeCompare(b);
+export function filterPairs(groups,{base='',peer='',sort='number',query=''}={}){
+  const routes=new Set();
+  for(const g of groups){routes.add(g.left);routes.add(g.right);}
+  const bases=[...routes].sort(byVehicle);
+  if(base&&!routes.has(base)){base='';peer='';}
+  const candidates=base?groups.filter(g=>g.left===base||g.right===base):groups;
+  const peers=base?candidates.map(g=>g.left===base?g.right:g.left).sort(byVehicle):bases;
+  if(!peers.includes(peer))peer='';
+  const items=[];
+  for(const g of matchingPairs(candidates,query)){
+    if(peer&&g.left!==peer&&g.right!==peer)continue;
+    const flip=base?g.right===base:peer?g.left===peer:byVehicle(g.left,g.right)>0;
+    items.push(flip?{...g,left:g.right,right:g.left}:g);
+  }
+  items.sort((a,b)=>(sort==='stores'?b.stores.size-a.stores.size||a.min-b.min:
+    sort==='distance'?a.min-b.min:0)||byVehicle(a.left,b.left)||byVehicle(a.right,b.right));
+  return {bases,peers,base,peer,items};
 }

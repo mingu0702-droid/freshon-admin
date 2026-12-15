@@ -2984,8 +2984,10 @@
   function adjacentDetail(row){
     dropAdjacentCircle();
     if(!adjacent?.grid)return;
-    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew)
-      .filter(item=>!adjacent.pairCodes||adjacent.pairCodes.has(item.row.customerCode));
+    const anchor=adjacent.filter?.base||adjacent.filter?.peer;
+    const matches=adjacent.grid.neighbors(row.customerCode,adjacent.radius,adjacent.excludeNew,adjacent.excludeCheok)
+      .filter(item=>(!adjacent.pairCodes||adjacent.pairCodes.has(item.row.customerCode))&&
+        (!anchor||row.baseVehicle===anchor||item.row.baseVehicle===anchor));
     if(!matches.length)return;
     drawAdjacentCircle(row);
     const section=document.createElement('section');
@@ -3014,18 +3016,24 @@
     if(view){
       const heading=$('#adjacentCenter');
       if(!heading.querySelector('input')){
-        const label=document.createElement('label'),box=document.createElement('input');
-        label.style.cssText='display:flex;align-items:center;gap:4px;margin-left:auto;padding:6px 9px;color:#334155;font-size:12px;cursor:pointer;white-space:nowrap';
-        box.id='adjacentExcludeNew';box.type='checkbox';box.style.cssText='margin:0;width:15px;height:15px;accent-color:#2052cb';
-        box.onchange=()=>{
-          if(!adjacent)return;
-          clearSelection({preserveSearch:true,fast:true});
-          adjacent.excludeNew=box.checked;
-          void showAdjacent();
-        };
-        label.append(box,'오산신규 제외');heading.append(label);
+        const options=document.createElement('span');
+        options.style.cssText='display:grid;gap:2px;margin-left:auto;padding:4px 9px';
+        for(const [id,field,title] of [['adjacentExcludeNew','excludeNew','오산신규 제외'],['adjacentExcludeCheok','excludeCheok','척척 제외']]){
+          const label=document.createElement('label'),box=document.createElement('input');
+          label.style.cssText='display:flex;align-items:center;gap:4px;min-height:19px;color:#334155;font-size:12px;cursor:pointer;white-space:nowrap';
+          box.id=id;box.type='checkbox';box.style.cssText='margin:0;width:15px;height:15px;accent-color:#2052cb';
+          box.onchange=()=>{
+            if(!adjacent)return;
+            clearSelection({preserveSearch:true,fast:true});
+            adjacent[field]=box.checked;
+            void showAdjacent();
+          };
+          label.append(box,title);options.append(label);
+        }
+        heading.append(options);
       }
-      heading.querySelector('input').checked=!!view.excludeNew;
+      $('#adjacentExcludeNew').checked=!!view.excludeNew;
+      $('#adjacentExcludeCheok').checked=!!view.excludeCheok;
       for(const b of $$('#centers button,#adjacentOptions [data-radius]')){
         const active=b.dataset.sourceCenter===view.center||Number(b.dataset.radius)===view.radius;
         b.setAttribute('aria-pressed',String(active));b.classList.toggle('active',active);
@@ -3060,6 +3068,43 @@
     else padding[0]=Math.max(padding[0],Math.min(Math.ceil(card.bottom-map.top)+48,map.height*.7));
     moveMapForDrill(()=>state.map.setBounds(bounds,...padding));
   }
+  function displayAdjacentScope(view,fit=false){
+    const {base,peer}=view.filter||{};
+    if(!base&&!peer){
+      view.pairCodes=null;
+      const result=view.grid.result(view.radius,view.excludeNew,view.excludeCheok);
+      renderAdjacentRows(view,result.rows,result.count);
+      return;
+    }
+    const rowsByCode=new Map(),routes=new Set();
+    for(const group of view.grid.pairs(view.radius,view.excludeNew,view.excludeCheok)){
+      if(base&&group.left!==base&&group.right!==base)continue;
+      if(peer&&group.left!==peer&&group.right!==peer)continue;
+      routes.add(group.left);routes.add(group.right);
+      for(const row of group.stores)rowsByCode.set(row.customerCode,row);
+    }
+    const rows=[...rowsByCode.values()];
+    view.pairCodes=new Set(rowsByCode.keys());
+    if(fit&&rows.length)fitAdjacentRows(rows);
+    renderAdjacentRows(view,rows,routes.size);
+  }
+  function filterAdjacentRoutes(filter){
+    const view=adjacent;
+    if(!view?.grid)return;
+    clearSelection({preserveSearch:true,fast:true});
+    if(filter.base||filter.peer){
+      view.beforeFilter??={center:state.map.getCenter(),level:state.map.getLevel(),moved:state.userMovedMap,limit:periodListLimit};
+      periodListLimit=100;
+    }else if(view.beforeFilter){
+      const prior=view.beforeFilter;
+      periodListLimit=prior.limit;
+      moveMapForDrill(()=>state.map.jump(prior.center,prior.level,{animate:false}));
+      state.userMovedMap=prior.moved;
+      view.beforeFilter=null;
+    }
+    view.filter=filter;
+    displayAdjacentScope(view,true);
+  }
   function chooseAdjacentPair(group){
     const view=adjacent;
     if(!view?.grid)return;
@@ -3080,8 +3125,7 @@
       moveMapForDrill(()=>state.map.jump(prior.center,prior.level,{animate:false}));
       state.userMovedMap=prior.moved;
     }
-    const result=view.grid.result(view.radius,view.excludeNew);
-    renderAdjacentRows(view,result.rows,result.count);
+    displayAdjacentScope(view);
   }
   function chooseAdjacentRelation({left,right}){
     if(!adjacent?.pairCodes?.has(left.customerCode)||!adjacent.pairCodes.has(right.customerCode))return;
@@ -3110,9 +3154,9 @@
       if(!recentOperationsReport?.complete||!dateReady||!state.map||baseVehicleStatus!=='READY')throw Error('SCOPE');
       if(!view.grids.has(center)){
         output.textContent='인접 사업장 확인 중';
-        const [{routeGrid,matchingPairs},{mountAdjacentPanel}]=await Promise.all([
-          import('./adjacent-routes.mjs?v=20261216-pairs'),
-          import('./adjacent-panel.mjs?v=20261216-pairs')
+        const [{routeGrid,filterPairs},{mountAdjacentPanel}]=await Promise.all([
+          import('./adjacent-routes.mjs?v=20261216-filters'),
+          import('./adjacent-panel.mjs?v=20261216-filters')
         ]);
         if(!current())return;
         const grid=await routeGrid(nightOperatingRows(source),center,hasVerifiedStageStorePoint,current);
@@ -3120,16 +3164,16 @@
         if(version!==adjacentVersion()||source!==allStores)return showAdjacent(fit);
         view.grids.set(center,grid);
         view.panel??=mountAdjacentPanel($('#adjacentOptions'),{
-          vehicleColor,vehicleLabel,esc,matchingPairs,
+          vehicleLabel,esc,filterPairs,onFilter:filterAdjacentRoutes,
           onExpand:()=>{if(state.selected)clearSelection({preserveSearch:true,fast:true});},
           onGroup:chooseAdjacentPair,onRelation:chooseAdjacentRelation,onStore:row=>selectStore(row,null,true)
         });
       }
       view.grid=view.grids.get(center);
-      const result=view.grid.result(radius,view.excludeNew);
-      view.panel.update(view.grid,radius,view.excludeNew);
-      if(fit&&result.rows.length)requestMapFit();
-      renderAdjacentRows(view,result.rows,result.count);
+      view.filter=view.panel.update(view.grid,radius,view.excludeNew,view.excludeCheok);
+      if(!view.filter?.base&&!view.filter?.peer)view.beforeFilter=null;
+      if(fit)requestMapFit();
+      displayAdjacentScope(view);
     }catch(error){
       if(!current())return;
       view.panel?.update(null);view.rows=[];view.grid=null;renderStops([]);renderPeriodStoreList([]);
