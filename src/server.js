@@ -67,6 +67,8 @@ if(opsmapArchiveSite(process.env)==='primary'){
       error:/^OPSMAP_PRIMARY_[A-Z_]+$/.test(error.message||'')?error.message:'OPSMAP_PRIMARY_PREFLIGHT_FAILED'}));
   }
 }
+// A failed primary mount must not reach the legacy HTML catch-all for readiness.
+app.get('/opsmap/readyz',(_req,res)=>res.set('Cache-Control','no-store').status(503).end());
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, callback) => callback(null, uploadDir),

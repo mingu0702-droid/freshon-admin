@@ -11,7 +11,7 @@ import {mountProductionMapApi} from './opsmap-abc/productionMapIntegration.js';
 import {callHub as hubRead} from './opsmap-abc/phase2bHubReadClient.js';
 import {createFixedVehicleCache} from './opsmap-abc/fixedVehicleCache.js';
 import {createSnapshotTransfer,sendSnapshotTransfer} from './opsmapTransferVersion.js';
-import {createMapStartupReader,mountMapStartup,scheduledPublicationFailed} from './opsmapMapStartup.js';
+import {createMapStartupReader,mountMapStartup,mountOperatingReadiness,scheduledPublicationFailed} from './opsmapMapStartup.js';
 import {createOperatingRegistrationView} from './opsmapOperatingRegistrationView.js';
 import {opsmapArchiveSite,PRIMARY_ORIGIN} from './stageScope.js';
 import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
@@ -561,6 +561,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   },readNationalScope:async()=>{
     return stageNationalRegistryScope(await readScheduleRegistry());
   },readNationalCompletion:receipt=>readStageNationalRegistryCompletion(syncStorage.nationalRegistry,receipt)});
+  let startupReader;
   // Start after listen and reuse the same in-flight, read-only load as user queries.
   if(archiveSite) app.once('opsmap-stage-listening',()=>{
     void remotePostal?.verifyReference();
@@ -582,10 +583,20 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       if(generationRestore.status().state!=='NOT_CONFIGURED') {
         fileRestorePending ??= generationRestore.refresh().finally(()=>{fileRestorePending=null;});
       }
-      void Promise.resolve(refreshBaseline()).then(auditRegionalCoordinates);
-      void refreshScheduled();
+      const baseline=refreshBaseline();
+      void Promise.resolve(baseline).then(auditRegionalCoordinates);
+      const scheduled=refreshScheduled();
       // Refresh the registry head on the existing poll so staff search can use verified rows in memory.
-      if(primary)void readStaffRegistry().catch(()=>{});
+      if(primary){
+        const registry=readStaffRegistry().catch(()=>null);
+        // Use the existing refresh cycle for recovery. A health probe must not
+        // download, decrypt, or start another attempt on its own.
+        if(startupReader&&!startupReader.operatingReady()){
+          void Promise.allSettled([baseline,scheduled,fileRestorePending,snapshotPending,registry]).then(()=>{
+            if(!startupReader.operatingReady()&&selectSnapshot(snapshot))return startupReader(true);
+          }).catch(()=>{});
+        }
+      }
       else void coordinateRegistry?.refresh?.();
       auditRegionalCoordinates();
     };
@@ -609,6 +620,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   app.disable('x-powered-by');
   app.get('/api/health',(_req,res)=>res.json({ok:true,scope:primary?'primary':'stage',release:/^[a-f0-9]{40}$/.test(stage.RENDER_GIT_COMMIT || '') ? stage.RENDER_GIT_COMMIT : null}));
   app.get(['/','/index.html','/map-phase2b-preview.html'],(_req,res)=>res.redirect(302,'/opsmap/'));
+  if(primary)mountOperatingReadiness(app,{operatingReady:()=>startupReader?.operatingReady()});
   app.use('/opsmap',router);
   app.use((req,res,next)=>req.path.startsWith('/api/') ? router(req,res,next) : next());
   router.use(compression({filter(req,res){
@@ -645,10 +657,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     });
   // This endpoint checks the durable staff session before and after its read.
   // Mount it ahead of the legacy page gates so those checks are not repeated.
-  if(exactStageService||primary&&nationalRegistry) mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
-    scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
-    recovery:exactStageService?snapshotRecovery:undefined,
-    restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:createMapStartupReader({
+  if(exactStageService||primary&&nationalRegistry) {
+    startupReader=createMapStartupReader({
     readSnapshot,readRegistry:readStaffRegistry,readOperating:readNightOperating,operatingOnly:primary,
     readFixed:knownVersion=>fixed.get(null,{knownVersion}),projectSnapshot,
     prepareAddresses:primary?async(saved,registry)=>{
@@ -656,7 +666,12 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     }:undefined,
     snapshotMeta:saved=>({...phase2bSnapshotMeta(saved),sourceGeneration:saved.sourceGeneration,
       sourceRunId:saved.sourceRunId||null,osanDeliveryThrough:saved.osanDeliveryThrough,recovery:'READY'})
-  })});
+    });
+    mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
+      scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
+      recovery:exactStageService?snapshotRecovery:undefined,
+      restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:startupReader});
+  }
   const readStageStoreDetail = createStageStoreDetails({now,publication:()=>{
     const active=validation.active();
     if (!active) return null;

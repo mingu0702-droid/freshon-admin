@@ -162,8 +162,17 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     }
     return readScope(full, false);
   }
+  // Only a validated, serialized operating response can open the primary readiness gate.
+  read.operatingReady=()=>Boolean(operating.saved?.compressed?.length);
   read.searchIndex=readSearchIndex;
   return read;
+}
+
+export function mountOperatingReadiness(app,read) {
+  // Never start a read from the public probe. The previous verified projection
+  // remains serviceable if a later refresh fails.
+  app.get('/opsmap/readyz',(_req,res)=>res.set('Cache-Control','no-store')
+    .status(read.operatingReady()?204:503).end());
 }
 
 export function scheduledPublicationFailed(successAt,failureAt) {
