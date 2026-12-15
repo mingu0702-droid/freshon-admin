@@ -172,6 +172,8 @@ function projectedDatedBuilding(row, entry, current, officialBuildings, isManual
   return {lat:point.lat,lng:point.lng,coordinateSource:'OFFICIAL_ADDRESS_BUILDING'};
 }
 
+function observationDay(value){return Math.floor((Date.parse(value)+9*3600_000)/86400_000);}
+
 export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map(),
   {currentRegistry,officialBuildings,isManualProtected,archivedCoordinates}={}) {
   const rows = [];
@@ -251,7 +253,6 @@ export function withVerifiedWmsAddresses(primary, evidence) {
   if(primary?.source!==WMS_OFFICIAL_ROUND_SOURCE||primary.sourceComplete!==true||
       evidence?.source!==FRESHON_JSON_WMS_SOURCE||evidence.sourceComplete!==true||
       primary.date!==evidence.date||!isStageWmsDay(primary.date)||primary.center!=='osan'||evidence.center!==primary.center) return primary;
-  const observationDay=value=>Math.floor((Date.parse(value)+9*3600_000)/86400_000);
   if(observationDay(primary.observedAt)!==observationDay(evidence.observedAt)) return primary;
   const officialCounts=new Map(), freshonStops=new Map(), freshonRoutes=new Set();
   for(const {details} of primary.vehicles)for(const {customerCode} of details)
@@ -453,6 +454,9 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     jobs.set(cacheKey,task);
     return task;
   }
+  // Hold only the same map request's signed supplement until projection, even
+  // on rejection or four-entry cache eviction. Never reuse across revisions.
+  const overlaps=new WeakMap();
   let evidencePending=false;
   const read=async (date,timing,prior,prefetchEvidence=false)=>{
     const failure=configurationFailure(date);
@@ -460,30 +464,36 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     if(failure!=='WMS_EXPORT_DATE_NOT_APPROVED'||!indexes.length||!isStageWmsDay(date))return null;
     const [preferred,alternate]=await measureWms(timing,'wmsReleaseIndex',()=>seek(date));
     if(!preferred)return null;
-    const cold=prefetchEvidence===true&&!prior&&!jobs.has(releaseKeyFor(date,preferred.entry));
+    const cold=prefetchEvidence&&typeof prefetchEvidence==='object'&&!prior&&!jobs.has(releaseKeyFor(date,preferred.entry));
     const primary=readEntry(date,preferred.entry,preferred.store,timing,prior);
     // Only overlap a cold map day with its signed address supplement. The
     // projection still checks need and reselects the current signed revision.
     if(cold&&!evidencePending&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT&&
-        alternate?.entry.format===FRESHON_JSON_WMS_FORMAT){
+        alternate?.entry.format===FRESHON_JSON_WMS_FORMAT&&
+        observationDay(preferred.entry.observedAt)===observationDay(alternate.entry.observedAt)){
       evidencePending=true;
       const done=()=>{evidencePending=false;};
-      readEntry(date,alternate.entry,alternate.store,timing).then(done,done);
+      const task=readEntry(date,alternate.entry,alternate.store,timing);
+      overlaps.set(prefetchEvidence,{key:releaseKeyFor(date,alternate.entry),task});
+      task.then(done,done);
     }
     try{return await primary;}
     catch(error){
       // A verified official supplement can fall back to MIS. A known newer
       // MIS correction must never fall back to the previous official stops.
       if(preferred.entry.format!==WMS_OFFICIAL_ROUND_FORMAT||!alternate)throw error;
-      try{return await readEntry(date,alternate.entry,alternate.store,timing,prior);}
+      try{return await (overlaps.get(prefetchEvidence)?.task??readEntry(date,alternate.entry,alternate.store,timing,prior));}
       catch{throw error;}
     }
   };
   read.dates=Object.keys(manifest??{}).filter(date=>dayKey.test(date));
   read.verifyWorkbook=verifyWorkbook;
-  read.addressEvidence=async (date,timing,prior)=>{
+  read.addressEvidence=async (date,timing,prior,primary,overlap)=>{
     const candidate=(await measureWms(timing,'wmsReleaseIndex',()=>seek(date))).find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
-    return candidate?readEntry(date,candidate.entry,candidate.store,timing,prior):null;
+    if(!candidate||primary&&observationDay(primary.observedAt)!==observationDay(candidate.entry.observedAt))return null;
+    const pending=overlaps.get(overlap);
+    if(pending?.key===releaseKeyFor(date,candidate.entry))return pending.task;
+    return readEntry(date,candidate.entry,candidate.store,timing,prior);
   };
   // The signed publication indexes are already cached and coalesced by readWmsIndex.
   // Never infer an official round from a legacy workbook or an MIS supplement.

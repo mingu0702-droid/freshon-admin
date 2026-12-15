@@ -111,7 +111,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       ...(includeCompleted?{completedCoverage:complete?'VERIFIED':'PARTIAL'}:{})};
   }
 
-  async function projectWmsDay(date,verifiedExport,publication,includeCompleted,timing) {
+  async function projectWmsDay(date,verifiedExport,publication,includeCompleted,timing,overlap) {
     let wms=verifiedExport;
     const archivedCoordinates=getArchivedCoordinates?.()??null;
     const missingVerifiedPoint=Boolean(publication?.registry&&wms.source===WMS_OFFICIAL_ROUND_SOURCE&&wms.sourceComplete===true&&
@@ -124,7 +124,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       (missingVerifiedPoint&&(canRecover||archivedCoordinates)||
         wms.vehicles.some(({vehicle,details})=>vehicle!=='미배정'&&details.some(row=>!row.addressHash)));
     const [addressEvidence,currentRegistry]=await Promise.all([
-      supplemental?measureWms(timing,'wmsAddressEvidence',()=>readWmsExport.addressEvidence(date,timing,modelCache.get(date)?.addressEvidence)).catch(()=>undefined):undefined,
+      supplemental?measureWms(timing,'wmsAddressEvidence',()=>readWmsExport.addressEvidence(date,timing,modelCache.get(date)?.addressEvidence,verifiedExport,overlap)).catch(()=>undefined):undefined,
       canRecover?measureWms(timing,'wmsCoordinateRegistry',readCurrentRegistry).catch(()=>null):null
     ]);
     const registryVersion=currentRegistry?.ref?.version??null;
@@ -180,9 +180,10 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     return (await entry.task).result;
   }
 
-  async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false,timing) {
+  async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false,timing,mapDay=false) {
     let wmsFailure = null;
-    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,!includeCompleted&&!!publication?.registry&&!modelCache.has(date))).catch(error=>{
+    const overlap=mapDay&&publication?.registry&&readCurrentRegistry&&!modelCache.has(date)?{}:null;
+    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;
     });
@@ -192,7 +193,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     }
     let projectionFailure = null;
     if (wms?.date===date && wms.center===CENTER) try {
-      return await projectWmsDay(date,wms,publication,includeCompleted,timing);
+      return await projectWmsDay(date,wms,publication,includeCompleted,timing,overlap);
     } catch {
       projectionFailure='PROJECTION_FAILED';
       // A registry/projection error can still leave verified amounts intact.
@@ -220,7 +221,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
   }
   read.dayExport=dayExport;
   read.officialCalendar=()=>readWmsExport?.officialCalendar?.()??null;
-  read.day=(date,timing)=>read(date,getPublication(),false,false,false,timing);
+  read.day=(date,timing)=>read(date,getPublication(),false,false,false,timing,true);
   read.dated=(date,timing)=>read(date,getPublication(),true,false,false,timing);
   read.archiveOnly=(date,timing)=>read(date,getPublication(),false,false,true,timing);
 

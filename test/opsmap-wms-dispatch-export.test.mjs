@@ -761,6 +761,33 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal(correctedProjection.amounts.vehicles[0].waypointCount,2);
   assert.equal((await reader()(pairDate)).total,552);
   assert.deepEqual(counters().slice(0,2),beforePairCorrection.slice(0,2));
+  // Exercise the real signed readers. A map day must overlap downloads, but
+  // archive-only verification and a failed supplement must not cause retries.
+  for(const mode of ['map','failed','archive']){
+    const seen=[];
+    let active=0,peak=0;
+    const source=createStageWmsDispatchExportReader({env:pairedEnv,fetchImpl:async(url,options)=>{
+      const file=new URL(url).pathname.split('/').pop();
+      if(!file.includes(pairDate))return fetchImpl(url,options);
+      seen.push(file);
+      peak=Math.max(peak,++active);
+      await new Promise(resolve=>setImmediate(resolve));
+      active--;
+      return mode==='failed'&&file===activeMISFile?new Response(null,{status:503}):fetchImpl(url,options);
+    }});
+    const pub={generation:'g',registry:new Map()};
+    const rr=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readWmsExport:source,readCurrentRegistry:async()=>null});
+    const result=await (mode==='archive'?rr.archiveOnly(pairDate):rr.day(pairDate));
+    assert.equal(result.amounts.sourceTotals.amount,345);
+    assert.equal(peak,mode==='archive'?1:2);
+    assert.equal(seen.filter(file=>file===activeMISFile).length,1);
+    assert.equal(seen.length,2);
+    if(mode==='map'){
+      const next=await rr.day(pairDate);
+      assert.strictEqual(next,result);
+      assert.equal(seen.length,2);
+    }
+  }
   const officialOnlyDay='2026-12-01';
   await upPair({round:officialRound(officialOnlyDay,'2026-11-30T12:00:00.000Z','1aaabbbb'),date:officialOnlyDay});
   assert.equal(await reader()(officialOnlyDay),null);
