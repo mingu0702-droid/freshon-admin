@@ -25,7 +25,7 @@ function declaration(name){
 // interface stubs here and are exercised by the independent full-browser QA.
 const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','rankLocalStoreNames','startupStoreRowsReady','waitForStartupStoreRows','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
  'closeUnifiedSearchResults','invalidateUnifiedSearch','clearUnifiedSearch','selectUnifiedSearchStore','applyUnifiedSearchCoordinateGuard',
- 'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','afterSearchPaint','startSearchTrace','search','searchFailureMessage','executePeriodSearch','searchPeriod'].map(declaration).join('\n');
+ 'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','targetedSearchRow','afterSearchPaint','startSearchTrace','search','searchFailureMessage','executePeriodSearch','searchPeriod'].map(declaration).join('\n');
 function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddress}={}){
  const nodes=new Map(),selected=[],fallback=[],queries=[],requests=new Map();let resets=0,tempClears=0;
  const node=key=>{if(!nodes.has(key))nodes.set(key,{dataset:{},value:'',hidden:true,html:'',replaceChildren(){this.html='';this.buttons=[];},setAttribute(k,v){this[k]=v;},dispatchEvent(){},get innerHTML(){return this.html;},set innerHTML(v){this.html=v;this.buttons=[...v.matchAll(/data-result="(\d+)"/g)].map(m=>({dataset:{result:m[1]}}));}});return nodes.get(key);};
@@ -380,6 +380,32 @@ test('approved keyword search preserves exact customer matches and carries parti
  assert.equal(partial.fallback[0].options.customerMatchState,'UNCONFIRMED');
 });
 
+// The station suffix takes the broad-location path (4d500d8c). Exercise
+// the deferred matcher, then separately check ordinary partial keywords.
+test('primary station searches resolve the original query locally for complete, partial and pinned registries',async()=>{
+ for(const mode of ['complete','partial','pinned','unpinned']){
+  const pinned=mode==='pinned',operating=pinned||mode==='unpinned';
+  const registered=store(operating?'S990086':'S990085','합성역 매장','서울 합성구 역앞길 20');
+  const f=fixture({rows:[registered]});
+  let fullReads=0;
+  Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true,nationalRegistrySource:'VERIFIED',
+   document:{body:{dataset:{mapStaffState:'authenticated'}}},initialRequestId:1,
+   customerRegistry:{currentVersion:()=> 'c'.repeat(64),operatingOnly:()=>operating,merge:rows=>rows,
+    summary:()=>({status:'ready',complete:mode==='complete'})},
+   loadVerifiedRegisteredMap:async()=>{fullReads++;}});
+  if(pinned)f.context.generalRegistryRows.set(registered.customerCode,registered);
+  f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
+  await f.context.searchPeriod('합성역');
+  assert.equal(f.fallback.length,1,mode);
+  assert.equal(f.fallback[0].text,'합성역',mode);
+  const matches=await f.fallback[0].options.findLocalCandidates();
+  assert.deepEqual(Array.from(matches,row=>row.customerCode),[registered.customerCode],mode);
+  assert.equal(f.selected.length,0,mode);
+  assert.equal(f.queries.length,0,mode);
+  assert.equal(fullReads,0,mode);
+ }
+});
+
 test('primary keyword searches reuse only a complete ready national registry before requesting places',async()=>{
  const registered=store('S990085','합성역 매장','서울 합성구 역앞길 20');
  for(const complete of [true,false]){
@@ -387,28 +413,37 @@ test('primary keyword searches reuse only a complete ready national registry bef
   Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true,
    customerRegistry:{currentVersion:()=> 'registry',operatingOnly:()=>false,merge:rows=>rows,summary:()=>({status:'ready',complete})}});
   f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
-  await f.context.searchPeriod('합성역');
+  // A local name would bypass the keyword picker. Use a partial place
+  // keyword from this same shop's address without a broad-location suffix.
+  await f.context.searchPeriod('역앞');
   assert.equal(f.queries.length,complete?0:1);
   assert.equal(f.fallback[0].options.registeredMatches[0].customerCode,registered.customerCode);
  }
 });
 
-test('a first keyword search skips the full download only when the pinned matches are already loaded',async()=>{
+test('a first keyword search resolves unpinned matches via targeted rows without a full download',async()=>{
  const registered=store('S990086','합성역 매장','서울 합성구 역앞길 20');
  const version='c'.repeat(64);
  for(const available of [true,false]){
-  const f=fixture({rows:[registered],remote:async()=>({ok:true,data:{version,customerCodes:[registered.customerCode]}})});
-  let fullReads=0,operating=true;
+  // 69f2b15b replaced the single full registry read for a missing match
+  // with one targeted row in the verified keyword response.
+  const f=fixture({rows:available?[registered]:[],remote:async()=>({ok:true,data:{version,
+   customerCodes:[registered.customerCode],rows:available?[]:[registered]}})});
+  let fullReads=0,operating=true,targetedRows=0;
+  const parseTargeted=f.context.targetedSearchRow;
+  f.context.targetedSearchRow=row=>{targetedRows++;return parseTargeted(row);};
   Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true,nationalRegistrySource:'VERIFIED',
    document:{body:{dataset:{mapStaffState:'authenticated'}}},initialRequestId:1,
    customerRegistry:{currentVersion:()=>version,operatingOnly:()=>operating,merge:rows=>rows,summary:()=>({status:'ready',complete:!operating})},
    loadVerifiedRegisteredMap:async()=>{fullReads++;operating=false;}});
   if(available)f.context.generalRegistryRows.set(registered.customerCode,registered);
   f.context.window.KAKAO_MAP_CONFIG={allowExternalAddressLookup:true,allowExternalPlaceLookup:true};
-  await f.context.searchPeriod('합성역');
-  assert.equal(fullReads,available?0:1);
+  await f.context.searchPeriod('역앞');
+  assert.equal(targetedRows,available?0:1);
+  assert.equal(fullReads,0);
   assert.equal(f.queries.length,1);
   assert.equal(f.queries[0].options.headers['x-map-known-registry'],version);
+  assert.equal(f.queries[0].options.headers['x-map-customer-rows'],'1');
   assert.equal(f.fallback[0].options.registeredMatches[0].customerCode,registered.customerCode);
  }
 });
