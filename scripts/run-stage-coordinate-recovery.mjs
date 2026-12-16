@@ -66,6 +66,8 @@ async function main(){
   };
   if(Object.values(config).some(value=>!value))throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
   const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
+  // 보완 색인 변경은 해당 주소의 evidenceRevision만 갱신한다.
+  const {representativeIndex:unusedIndex,...baseSource}=source;
   const providerApproved=env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED==='1';
   let geoapifyCalls=0;
   const geoapifyExecution={id:randomUUID(),until:started+420_000};
@@ -243,7 +245,7 @@ async function main(){
   } : null;
   const readOperating=()=>createNightDispatchOperatingReader({archive:dispatchArchive})();
   const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
-    reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
+    reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(baseSource),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
     jusoEnabled:!!juso,jusoCalls,jusoResults,providerHolds,providerReviewed,setupMs,deadlineReached,timing}));

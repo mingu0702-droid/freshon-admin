@@ -53,7 +53,23 @@ export function confirmedRecoveryStops({official,freshon}, date){
   return output;
 }
 
+import {withAddressRepresentatives} from './opsmapAddressRepresentativeSupplement.js';
+
 export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd()}={}){
+  const base=await openBaseCatalog(source,appRoot);
+  const config=source.representativeIndex;
+  if(!config)return base;
+  if(!path.isAbsolute(config.file||'')||!syncHash(config.sha256))throw Error('ADDRESS_PROOF_CONFIG');
+  let file=config.file;
+  if(file!=='/etc/secrets/opsmap-coordinate-recovery-addresses.json'){
+    const folder=await privateCoverageDirectory(path.dirname(file),appRoot);
+    file=await realpath(path.join(folder,path.basename(file)));
+    if(path.dirname(file)!==folder)throw Error('ADDRESS_PROOF_PATH');
+  }
+  return withAddressRepresentatives(base,await boundedRead(file,512*1024),config.sha256);
+}
+
+async function openBaseCatalog(source,appRoot){
   const settings=source?.officialCoordinateIndex??source;
   if(!path.isAbsolute(settings?.file||'')||!syncHash(settings?.sha256))throw Error('COORDINATE_CATALOG_CONFIG');
   if(!source.officialCoordinateIndex)return withOfficialBuildingSupplement(await openPublicAddressCatalog(settings,{appRoot}));

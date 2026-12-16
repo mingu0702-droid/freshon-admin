@@ -108,7 +108,7 @@ def verify_building(key, lot, postcode, hints, postal_rows, businesses):
     return mode, (r[13], point)
 
 
-def review_archives(targets, postal, commerce, postal_sha, commerce_sha):
+def review_archives(targets, postal, commerce, postal_sha, commerce_sha, *, representatives=False):
     """누락분의 승인된 검색 키만 대조한다. 두 파일은 호출자가 고정한 공개 스냅샷이다."""
     import csv
     import hashlib
@@ -164,5 +164,13 @@ def review_archives(targets, postal, commerce, postal_sha, commerce_sha):
                         raise ValueError('BUSINESS_ROW')
                     if b[29] in wanted:
                         businesses[b[29]].append(b)
-    return {code: verify_building(t['key'], t['lot'], t['postal'], t['hints'], candidates[code], businesses)
-            for code, t in targets.items()}
+    result = {}
+    for code, t in targets.items():
+        decision = verify_building(t['key'], t['lot'], t['postal'], t['hints'], candidates[code], businesses)
+        if representatives and not decision[1]:
+            from opsmap_address_representatives import address_review
+            fallback = address_review(t, candidates[code], businesses)
+            if fallback[1]:
+                decision = fallback
+        result[code] = decision
+    return result

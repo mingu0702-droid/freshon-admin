@@ -31,6 +31,26 @@ class PostalEvidence(unittest.TestCase):
     def test_same_id(self):
         self.assertEqual(self.check(rows=[self.r, self.r], data=[self.b, self.b]), ('EXACT', (self.r[13], (37, 127))))
 
+    def test_address_fallback(self):
+        from opsmap_address_representatives import address_review
+        self.b[19] = '3' * 10 + '100050002'
+        t = dict(key='가상도합성시모의구합성로12-3', lot=False, postal='12345')
+        def decide(row, other, target=t):
+            return address_review(target, [self.r, other], {self.r[13]: [row]})[1]
+        self.assertEqual(decide(self.b, self.other)['scope'], 'ROAD')
+        self.assertEqual(decide(self.b, self.other, dict(t, lot=True, key='가상도합성시모의구합성동5-2'))['scope'], 'LOT')
+        self.assertIsNone(decide(self.b, updated(self.other, 21, '6')))
+        self.assertIsNone(decide(self.b, self.other, dict(t, postal='12346')))
+        for i in (17, 19, 20, 22, 23, 25, 26, 27, 28, 29, 33, 37, 38):
+            self.assertIsNone(decide(updated(self.b, i, '0'), self.other))
+
+    def test_representative_is_an_observed_point(self):
+        from opsmap_address_representatives import choose_observation
+        a, b, c = (37, 127), (37, 127.0001), (37, 127.0008)
+        self.assertEqual(choose_observation({a: 40, b: 1, c: 1})[0], b)
+        self.assertEqual(choose_observation({c: 1, b: 1, a: 40})[0], b)
+        self.assertIsNone(choose_observation({}))
+
     def test_ambiguous(self):
         for rows in ([self.r, self.other], [self.other, self.r]):
             self.assertEqual(self.check(rows=rows), ('MULTIPLE', None))

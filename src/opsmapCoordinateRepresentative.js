@@ -1,9 +1,10 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
-import {approvedFixedAddressSource, officialAddressKey} from './opsmapOfficialAddressLookup.js';
+import {approvedFixedAddressSource, approvedOfficialAddressSource, officialAddressKey} from './opsmapOfficialAddressLookup.js';
 
 const PNU = /^[0-9]{10}[12](?!0000)[0-9]{8}$/;
 const legalParcel = value => typeof value === 'string' && PNU.test(value);
 export const REPRESENTATIVE_POLICY = 'address-representative-v2';
+export const DISPLAY_REPRESENTATIVE_POLICY = 'address-representative-v3';
 export const representativeTypes = Object.freeze({
   ADDRESS: {coordinateSource:'ADDRESS_REPRESENTATIVE', coordinateAccuracy:'ADDRESS_APPROXIMATE', measurementKind:'ADDRESS_LOCATION'},
   BUILDING: {coordinateSource:'BUILDING_VERIFIED', coordinateAccuracy:'BUILDING', measurementKind:'BUILDING_LOCATION'},
@@ -15,9 +16,11 @@ export function validRepresentative(point) {
   const value = point?.representative;
   if (!value || !Object.hasOwn(representativeTypes, value.kind)) return false;
   const type = representativeTypes[value.kind];
+  const displayAddress = value.policy === DISPLAY_REPRESENTATIVE_POLICY && value.kind === 'ADDRESS' &&
+    approvedOfficialAddressSource(point.sourceDataset);
   if (point.coordinateSource !== type.coordinateSource || point.coordinateAccuracy !== type.coordinateAccuracy ||
       point.measurementKind !== type.measurementKind || !approvedFixedAddressSource(point.evidenceSource, point.sourceDataset) ||
-      value.policy !== REPRESENTATIVE_POLICY || !officialAddressKey(value.normalizedAddress) ||
+      (value.policy !== REPRESENTATIVE_POLICY && !displayAddress) || !officialAddressKey(value.normalizedAddress) ||
       /[\u0000-\u001f]|비밀번호|보안키|공동현관|(?:01[016789])[- ]?\d{3,4}[- ]?\d{4}/i.test(value.normalizedAddress) ||
       value.normalizedAddressHash !== coordinateAddressHash(value.normalizedAddress)) return false;
   const fields = ['kind','identifier','normalizedAddress','normalizedAddressHash','license','sourceCrs','policy'];
