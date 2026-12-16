@@ -13,6 +13,10 @@
     target.replaceChildren(); target.removeAttribute('title');
     target.dataset.state = value.state || 'UNREGISTERED';
     target.dataset.source = value.meta?.source || '';
+    if (value.state === 'DEDICATED') {
+      target.textContent = '특수호차 · 정규 기사 조회 대상 아님';
+      return;
+    }
     if (value.state === 'NO_FIXED_DRIVER') {
       target.textContent = '고정기사 없음';
       return;
@@ -33,6 +37,9 @@
     function clear() { generation++; controller?.abort(); current = ''; saved = null; savedAt = 0; pending = null; const target = getTarget(); if (target) target.replaceChildren(); }
     async function load(context) {
       if (!context) { clear(); render({ state: 'ASSIGNMENT_UNCONFIRMED' }); return; }
+      if (context.context === 'BASE' && root.MapFixedDeliveryWeekdays?.isDedicatedRoute?.(context.vehicle)) {
+        clear(); render({ state: 'DEDICATED' }); return;
+      }
       const identity = JSON.stringify(context);
       if (identity === current && saved && Date.now()-savedAt < refreshMs) { render(saved); return; }
       if (identity === current && pending) { render({ state: 'LOADING' }); return pending; }

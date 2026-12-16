@@ -529,6 +529,9 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       return staffStoreDetail(response?.data,{customerCode:code,date:null});
     }});
   const app = express(), router = express.Router();
+  // Production manual pins stay on their original authenticated router.
+  // Expose only an in-process reader, never an HTTP route or a template local.
+  if(primary) app.readManualPinScope = () => operatingRegistry?.read();
   const transferAccounting = primary && createOpsmapTransferAccounting({service:'main',now});
   if(transferAccounting)app.use(transferAccounting.middleware);
   mountOpsmapWmsOfficialRoundHandoff(app,{env:stage,clock:opsmapScheduleConfig(stage),fetchImpl,now});
