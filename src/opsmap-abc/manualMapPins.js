@@ -20,7 +20,7 @@ export function manualPinRenderMountVerified(env,readMountInfo=()=>fsSync.readFi
   return readMountInfo().split('\n').some(line=>{const [left,right]=line.split(' - ');if(!right)return false;const mount=decode(left.split(' ')[4]||''),kind=right.split(' ')[0];return mount===actualRoot&&!['overlay','tmpfs','ramfs','proc','sysfs','devtmpfs','squashfs'].includes(kind);});
  }catch{return false;}
 }
-export function createManualMapPins({env=process.env,appRoot,readCustomer,readCurrentCustomer=readCustomer,readCoordinate=()=>null,now=Date.now,store:providedStore,backupStore:providedBackup,authorizeWrite}={}){
+export function createManualMapPins({env=process.env,appRoot,readCustomer,readProjectionScope,readCurrentCustomer=readCustomer,readCoordinate=()=>null,now=Date.now,store:providedStore,backupStore:providedBackup,authorizeWrite}={}){
  const file=env.OPSMAP_MANUAL_PIN_STORE_FILE,configured=Boolean((file||providedStore)&&typeof readCustomer==='function');
  let store=providedStore,backup=providedBackup;
  if(configured&&!store){
@@ -51,8 +51,32 @@ export function createManualMapPins({env=process.env,appRoot,readCustomer,readCu
    current:record?.current||null,addressChanged:Boolean(record?.current&&record.current.originalAddressHash!==customer.originalAddressHash),previousCoordinate:previousPoint(code),history:(record?.history||[]).slice(-20).reverse(),canWrite:canWrite(),actorLabel:'공유계정 수정',addressRegion:customer.addressRegion||null};
  });}
  async function projection(){if(!configured||!store)return [];return store.transaction(async state=>{
-  const rows=[];for(const [code,r]of Object.entries(container(state).customers)){verify(r,code);if(!r.current)continue;const customer=await source(code),matched=r.current.originalAddressHash===customer.originalAddressHash;
-   rows.push({customerCode:code,revision:r.revision,originalAddressHash:r.current.originalAddressHash,currentAddressHash:customer.originalAddressHash,
+  const rows=[], active=new Map();
+  for(const [code,r] of Object.entries(container(state).customers)){
+   verify(r,code);
+   if(r.current)active.set(code,r);
+  }
+  if(!active.size)return rows;
+  // Read the same verified, coordinate-enriched registry as the staff map once.
+  // Never substitute an old snapshot or a Customer memo for a missing current binding.
+  const bindings=new Map();
+  if(readProjectionScope){
+   const scope=await readProjectionScope();
+   if(!scope?.registry?.rows?.length || !(scope.codes instanceof Set) ||
+      !scope.dispatchVersion || scope.registry.dispatchVersion!==scope.dispatchVersion)
+    throw failure('MANUAL_PIN_REGISTRY_UNAVAILABLE',503);
+   for(const code of active.keys())if(!scope.codes.has(code))active.delete(code);
+   for(const row of scope.registry.rows){
+    if(!active.has(row.customerCode))continue;
+    const address=location(row.basicAddress);
+    if(row.lifecycle==='ACTIVE'&&address&&coordinateAddressHash(address)===row.addressHash)
+     bindings.set(row.customerCode,row.addressHash);
+   }
+  }
+  for(const [code,r] of active){
+   const currentAddressHash=readProjectionScope ? bindings.get(code) || null : (await source(code)).originalAddressHash;
+   const matched=Boolean(currentAddressHash)&&r.current.originalAddressHash===currentAddressHash;
+   rows.push({customerCode:code,revision:r.revision,originalAddressHash:r.current.originalAddressHash,currentAddressHash,
     coordinateSource:'MANUAL_PIN',coordinateAccuracy:verificationAccuracy[r.current.verificationKind]||'MANUAL',coordinateEvidence:r.current.verificationKind||'MANUAL_CONFIRMATION',
     resolutionStatus:matched?'MANUAL_CONFIRMED':'ADDRESS_CHANGED_REVIEW_REQUIRED',latitude:matched?r.current.latitude:null,longitude:matched?r.current.longitude:null,updatedAt:r.current.updatedAt});}
   return rows;
