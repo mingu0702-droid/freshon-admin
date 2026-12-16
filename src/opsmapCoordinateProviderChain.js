@@ -1,3 +1,35 @@
+// Only the authenticated customer request can qualify for a short retry.
+// Login, redirects and unclassified failures keep the normal review interval.
+class CustomerFetchFailure extends Error {}
+export function recoveryCustomerFetch(fetchImpl) {
+  return async (url, options) => {
+    let response;
+    try {
+      response = await fetchImpl(url, options);
+    } catch (error) {
+      const code = error?.cause?.code ?? error?.code;
+      if (error?.name === 'TimeoutError' || ['ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT'].includes(code))
+        throw new CustomerFetchFailure('SOURCE_TIMEOUT');
+      if (['ECONNRESET','ECONNREFUSED','EAI_AGAIN','ENETUNREACH','UND_ERR_SOCKET'].includes(code))
+        throw new CustomerFetchFailure('SOURCE_NETWORK');
+      throw new CustomerFetchFailure('SOURCE_UNAVAILABLE');
+    }
+    // Let the existing session handler process login pages and redirects.
+    if (response.headers.get('content-type')?.includes('text/html')) return response;
+    if (response.status >= 500 || [403,429].includes(response.status)) {
+      await response.body?.cancel();
+      throw new CustomerFetchFailure(response.status === 429 ? 'SOURCE_RATE_LIMITED' :
+        response.status === 403 ? 'SOURCE_AUTH_REQUIRED' : 'SOURCE_5XX');
+    }
+    return response;
+  };
+}
+
+export function recoveryCustomerFailure(error) {
+  if (error instanceof CustomerFetchFailure) return error.message;
+  return error?.code === 'NATIONAL_REGISTRY_AUTH_REQUIRED' ? 'SOURCE_AUTH_REQUIRED' : 'SOURCE_UNAVAILABLE';
+}
+
 export async function reviewCoordinateSources(input, providers) {
   const checked=[];
   for (const [provider,lookup] of providers) {

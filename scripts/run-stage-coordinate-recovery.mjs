@@ -13,7 +13,7 @@ import {createStageNationalRegistryReader,createStageNationalRegistryStorage,cre
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
 import {createJusoCoordinateReview} from '../src/opsmapJusoCoordinateReview.js';
 import {definitiveJusoReview} from '../src/opsmapCoordinateRecoveryQueue.js';
-import {reviewCoordinateSources} from '../src/opsmapCoordinateProviderChain.js';
+import {reviewCoordinateSources,recoveryCustomerFetch,recoveryCustomerFailure} from '../src/opsmapCoordinateProviderChain.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
 import {syncDigest,syncHash} from '../src/opsmapSyncGeneration.js';
@@ -181,7 +181,7 @@ async function main(){
     env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1'&&checked.some(entry=>entry.provider==='juso'&&
       definitiveJusoReview(entry.status))}));
   const providers=[['juso',reviewJuso],['geoapify',reviewGeoapify],['kakao',kakaoReview],['delivery',readDelivery]];
-  const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env})?.readCustomerLogistics;
+  const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env,fetchImpl:recoveryCustomerFetch(fetch)})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
     if(Date.now()>=providerStartDeadline){deadlineReached=true;return false;}
     setupMs??=Date.now()-started;
@@ -191,8 +191,8 @@ async function main(){
     let failure;
     try {
       customer=await measure('freshon',()=>readCustomerLogistics(target.row.customerCode));
-    } catch {
-      failure='SOURCE_UNAVAILABLE';
+    } catch (error) {
+      failure=recoveryCustomerFailure(error);
     }
     const fail=status=>saveReview({
       customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate

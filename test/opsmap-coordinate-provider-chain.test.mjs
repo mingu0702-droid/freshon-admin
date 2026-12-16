@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createJusoCoordinateReview,JUSO_COORDINATE_SOURCE} from '../src/opsmapJusoCoordinateReview.js';
-import {reviewCoordinateSources} from '../src/opsmapCoordinateProviderChain.js';
+import {reviewCoordinateSources,recoveryCustomerFetch,recoveryCustomerFailure} from '../src/opsmapCoordinateProviderChain.js';
 import {storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 import {createFixedCoordinateResolver} from '../src/fixedStoreCoordinates.js';
 import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
@@ -11,6 +11,31 @@ const env={OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED:'1',OPSMAP_JUSO_
   OPSMAP_JUSO_FREE_QUOTA_CONFIRMED:'1',OPSMAP_JUSO_COORDINATE_CRS:'EPSG:5179',OPSMAP_JUSO_DAILY_LIMIT:'100',
   OPSMAP_JUSO_ADDRESS_API_KEY:'address-fixture',OPSMAP_JUSO_COORDINATE_API_KEY:'coordinate-fixture'};
 const input={address:'경기도 오산시 경기대로 1',postcode:'18101',verifiedLotAddress:'경기도 오산시 오산동 3'};
+test('customer transport distinguishes transient failures without modifying login or retrying a request',async()=>{
+  for(const [outcome,status] of [
+    [new Response(null,{status:503}),'SOURCE_5XX'],
+    [new DOMException('','TimeoutError'),'SOURCE_TIMEOUT'],
+    [Object.assign(Error(),{cause:{code:'ECONNRESET'}}),'SOURCE_NETWORK'],
+    [new Response(null,{status:403}),'SOURCE_AUTH_REQUIRED'],
+    [new Response(null,{status:429}),'SOURCE_RATE_LIMITED'],
+    [Error('unexpected'),'SOURCE_UNAVAILABLE']
+  ]){
+    let calls=0;
+    const fetchCustomer=recoveryCustomerFetch(async()=>{
+      calls++;
+      if(outcome instanceof Error)throw outcome;
+      return outcome;
+    });
+    await assert.rejects(fetchCustomer(),error=>recoveryCustomerFailure(error)===status);
+    assert.equal(calls,1);
+  }
+  for(const response of [new Response(null,{status:401}),new Response(null,{status:302}),
+      new Response(null,{status:503,headers:{'content-type':'text/html'}}),Response.json({})]){
+    assert.equal(await recoveryCustomerFetch(async()=>response)(),response);
+  }
+  assert.equal(recoveryCustomerFailure(Error('SOURCE_5XX')),'SOURCE_UNAVAILABLE');
+  assert.equal(recoveryCustomerFailure(Object.assign(Error(),{code:'NATIONAL_REGISTRY_AUTH_REQUIRED'})),'SOURCE_AUTH_REQUIRED');
+});
 const exact={roadAddrPart1:input.address,jibunAddr:input.verifiedLotAddress,zipNo:'18101',admCd:'1234567890',
   rnMgtSn:'123456789012',udrtYn:'0',buldMnnm:'1',buldSlno:'0',bdMgtSn:'1234567890123456789012345'};
 function result(rows) {
