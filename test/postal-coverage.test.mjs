@@ -412,7 +412,7 @@ test('WMS reads share the verified assignment index and reject stale generations
   });
   const timing={};
   const [daily,overlap]=await Promise.all([runtime.dispatchPostcodes(['S1234','S5678','S9999'],generation,timing),
-    runtime.dispatchOverlapPostcodes({generation,registry:'c'.repeat(64)})]);
+    runtime.dispatchOverlapPostcodes({generation,registry:'c'.repeat(64)}),runtime.prepareDispatchPostcodes(generation)]);
   assert.deepEqual(daily,new Map([['S1234','01234']]));
   assert.deepEqual(overlap.postcodes,daily);
   assert.equal(reads,1);

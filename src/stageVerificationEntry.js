@@ -1001,6 +1001,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           },
           officialBuildings:{resolve:query=>wmsOfficialBuildings?.resolve(query)??supplementalOfficialIndex?.resolve(query)??null,
             resolveSha256:hash=>wmsOfficialBuildings?.resolveSha256(hash)??supplementalOfficialIndex?.resolveSha256(hash)??null},
+          preparePostcodes:generation=>postalCoverage?.prepareDispatchPostcodes?.(generation),
           readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,
         });
         const readDispatchOverlaps=createOpsmapDispatchOverlapsReader({

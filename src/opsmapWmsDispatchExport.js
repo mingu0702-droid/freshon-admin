@@ -466,6 +466,8 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     if(!preferred)return null;
     const cold=prefetchEvidence&&typeof prefetchEvidence==='object'&&!prior&&!jobs.has(releaseKeyFor(date,preferred.entry));
     const primary=readEntry(date,preferred.entry,preferred.store,timing,prior);
+    // Only a signed official map day may overlap the existing assignment read.
+    if(cold&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT)prefetchEvidence.preparePostcodes?.();
     // Only overlap a cold map day with its signed address supplement. The
     // projection still checks need and reselects the current signed revision.
     if(cold&&!evidencePending&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT&&
