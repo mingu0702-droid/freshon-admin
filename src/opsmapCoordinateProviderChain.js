@@ -33,6 +33,7 @@ export function recoveryCustomerFailure(error) {
 const reservationReasons = new Set(['SAME_ADDRESS_COOLDOWN','INTERNAL_DAILY_LIMIT','RESERVED_ADDRESS_LIMIT',
   'RESERVATION_CONFLICT','RESERVATION_FAILED','PROVIDER_BACKOFF','EXECUTION_BUSY','RESERVATION_INVALID']);
 const blockedReasons = new Set(['HTTP_429','PROVIDER_BACKOFF']);
+const countReasons = new Set(['INVALID_TOTAL','MISSING_ROWS','FIRST_PAGE_ONLY','OVER_LIMIT','ROW_COUNT_MISMATCH']);
 const geoRejections = new Set(['NO_RESULT','NOT_KOREAN_BUILDING','LOW_BUILDING_CONFIDENCE',
   'POSTCODE_MISMATCH','SOURCE_UNVERIFIED','POINT_INVALID','ROAD_OR_DISTRICT_MISMATCH','MIXED_REJECTIONS']);
 
@@ -59,7 +60,10 @@ export async function reviewCoordinateSources(input, providers) {
     const reason=reasons?.has(result?.reason)||buildingReason?result.reason:null;
     const retryNotBefore=result?.retryNotBefore;
     const dated=reasons&&Number.isSafeInteger(retryNotBefore)&&retryNotBefore>0&&retryNotBefore<=8.64e15;
-    checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore})});
+    const countIssue=provider==='juso'&&status==='NON_UNIQUE_RESULT'&&countReasons.has(result.countStatus)&&
+      ['ADDRESS','COORDINATE'].includes(result.countStage);
+    checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore}),
+      ...(countIssue&&{countStage:result.countStage,countStatus:result.countStatus})});
     if (status==='REVIEW_ONLY'&&result.candidate) return {status,candidate:result.candidate,checked};
   }
   return {status:'NO_VERIFIED_CANDIDATE',checked};

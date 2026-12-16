@@ -9,6 +9,15 @@ const attrs=Object.keys(checks);
 const buildingId=/^\d{25}$/;
 const zip=value=>String(value??'').replace(/^(\d{3})-(\d{2})$/,'$1$2');
 
+// 비교에만 사용한다. 등록 원문·검색어·예약 해시와 공통 주소 키는 그대로 둔다.
+export function jusoComparisonKey(address) {
+  const key=officialAddressKey(address);
+  if (!key) return null;
+  return key.replace(/^전남광주(?:통합특별시)?(?=(?:동|서|남|북|광산)구)/,'광주광역시')
+    .replace(/^전남광주(?:통합특별시)?(?=(?:목포|여수|순천|나주|광양)시|(?:담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안)군)/,'전라남도')
+    .replace(/(\d)[.ㆍ](?=\d)/g,'$1·');
+}
+
 async function responseRows(response) {
   if (!response.ok) {
     await response.body?.cancel();
@@ -23,9 +32,14 @@ async function responseRows(response) {
   }
   const {results}=JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (String(results?.common?.errorCode)!=='0') return {status:'PROVIDER_REJECTED',rows:[]};
-  const count=Number(results.common.totalCount);
+  const raw=results.common.totalCount;
+  const count=typeof raw==='number'||typeof raw==='string'&&/^\d+$/.test(raw)?Number(raw):NaN;
   const rows=Array.isArray(results.juso)?results.juso:[];
-  if (!Number.isSafeInteger(count)||count!==rows.length||count>10) return {status:'NON_UNIQUE_RESULT',rows:[]};
+  const countStatus=!Number.isSafeInteger(count)||count<0?'INVALID_TOTAL':
+    !Array.isArray(results.juso)&&count>0?'MISSING_ROWS':
+    count>10&&rows.length===10?'FIRST_PAGE_ONLY':count>10?'OVER_LIMIT':
+    count!==rows.length?'ROW_COUNT_MISMATCH':null;
+  if (countStatus) return {status:'NON_UNIQUE_RESULT',countStatus,rows:[]};
   return {status:count?'FOUND':'NO_RESULT',rows};
 }
 
@@ -48,7 +62,7 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
   return async function review({address,postcode,verifiedLotAddress,signal,onAttempt}) {
     if(blocked)return {status:'QUOTA_BLOCKED',reason:'PROVIDER_BACKOFF'};
     const prepared=prepareRecoveryCoordinateAddress(address);
-    const expected=officialAddressKey(prepared.query), postal=zip(postcode);
+    const expected=jusoComparisonKey(prepared.query), postal=zip(postcode);
     if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
       return {status:'ADDRESS_UNVERIFIED'};
     try{
@@ -67,9 +81,9 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
         return response;
       };
       let search=await lookupAddress(prepared.query);
-      const lotKey=officialAddressKey(verifiedLotAddress);
+      const lotKey=jusoComparisonKey(verifiedLotAddress);
       const currentRows=response=>response.rows.filter(row=>String(row.hstryYn??'0')==='0');
-      const keyFor=row=>officialAddressKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr);
+      const keyFor=row=>jusoComparisonKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr);
       if(prepared.addressKind==='ROAD'&&lotKey&&lotKey!==expected&&
           (search.status==='NO_RESULT'||search.status==='FOUND'&&!currentRows(search).some(row=>keyFor(row)===expected))){
         const lot=prepareRecoveryCoordinateAddress(verifiedLotAddress);
@@ -79,17 +93,19 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
           else if(alternate.status==='QUOTA_BLOCKED')return {status:alternate.status,reason:'HTTP_429'};
         }
       }
-      if (search.status!=='FOUND') return {status:search.status,...(search.status==='QUOTA_BLOCKED'&&{reason:'HTTP_429'})};
+      if (search.status!=='FOUND') return {status:search.status,...(search.status==='QUOTA_BLOCKED'&&{reason:'HTTP_429'}),
+        ...(search.countStatus&&{countStatus:search.countStatus,countStage:'ADDRESS'})};
       const current=currentRows(search);
       const exactAddress=current.filter(row=>keyFor(row)===expected);
       const withoutNumber=key=>key?.replace(/\d+(?:-\d+)?$/,'');
       const sameStreet=current.some(row=>withoutNumber(keyFor(row))===withoutNumber(expected));
       const exactPostal=exactAddress.filter(row=>zip(row.zipNo)===postal);
-      const exactLot=exactPostal.filter(row=>!lotKey||officialAddressKey(row.jibunAddr)===lotKey);
+      const exactLot=exactPostal.filter(row=>!lotKey||jusoComparisonKey(row.jibunAddr)===lotKey);
       const identifiable=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
         buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
+      if (identifiable.length!==exactLot.length) return {status:'BUILDING_UNVERIFIED',reason:'BUILDING_IDENTITY_INCOMPLETE'};
       const matched=[...new Map(identifiable.map(row=>[
-        [row.bdMgtSn,...attrs.map(key=>String(row[key])),officialAddressKey(row.jibunAddr)].join('|'),row
+        [row.bdMgtSn,...attrs.map(key=>String(row[key])),jusoComparisonKey(row.roadAddrPart1),jusoComparisonKey(row.jibunAddr)].join('|'),row
       ])).values()];
       if (matched.length!==1) {
         const reason=!current.length?'HISTORICAL_ADDRESS_ONLY':!exactAddress.length?(sameStreet?'BUILDING_NUMBER_MISMATCH':'ADDRESS_MISMATCH'):
@@ -101,7 +117,8 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       const fields=Object.fromEntries(attrs.map(key=>[key,String(found[key])]));
       const lookup=await request('addrCoordApi.do',{...fields,confmKey:coordKey,currentPage:1,countPerPage:10},signal);
       if(lookup.status==='QUOTA_BLOCKED'){blocked=true;return {status:lookup.status,reason:'HTTP_429'};}
-      if (lookup.status!=='FOUND') return {status:lookup.status};
+      if (lookup.status!=='FOUND') return {status:lookup.status,
+        ...(lookup.countStatus&&{countStatus:lookup.countStatus,countStage:'COORDINATE'})};
       const points=lookup.rows.filter(row=>row.bdMgtSn===found.bdMgtSn&&attrs.every(key=>String(row[key])===fields[key]));
       if (points.length!==1) return {status:'COORDINATE_IDENTITY_UNVERIFIED'};
       const [{entX,entY}]=points, x=Number(entX),y=Number(entY);

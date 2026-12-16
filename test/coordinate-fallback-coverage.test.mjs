@@ -53,6 +53,49 @@ async function exercise({respond=()=>reply([]), jusoAllowed=true, geoAllowed=tru
   return {calls,review};
 }
 
+for (const [total,rows,countStatus] of [[11,Array(10).fill(exact),'FIRST_PAGE_ONLY'],
+  [2,[exact],'ROW_COUNT_MISMATCH'],[null,[],'INVALID_TOTAL'],[11,[exact],'OVER_LIMIT'],[1,null,'MISSING_ROWS']]) {
+  test('정부 검색 응답 건수 판별 · '+countStatus,async()=>{
+    const {calls,review}=await exercise({respond:()=>reply(rows,total),geoAllowed:false});
+    assert.equal(calls.juso,1);
+    assert.deepEqual(review.checked[0],{provider:'juso',status:'NON_UNIQUE_RESULT',countStatus,countStage:'ADDRESS'});
+    assert.equal(review.candidate,undefined);
+  });
+}
+
+test('주소 응답 중복과 실제 출입구 복수는 구분한다',async()=>{
+  const entrance={...exact,entX:'1000000',entY:'2000000'};
+  const {calls,review}=await exercise({respond:n=>reply(n===1?[exact,exact]:[entrance,{...entrance,entY:'2000001'}]),geoAllowed:false});
+  assert.equal(calls.juso,2);
+  assert.equal(review.checked[0].status,'COORDINATE_IDENTITY_UNVERIFIED');
+  assert.equal(review.candidate,undefined);
+});
+test('주소 후보 중 식별자 누락 행이 섞이면 다른 행을 임의로 채택하지 않는다',async()=>{
+  const {calls,review}=await exercise({respond:()=>reply([exact,{...exact,bdMgtSn:''}]),geoAllowed:false});
+  assert.equal(calls.juso,1);
+  assert.equal(review.checked[0].reason,'BUILDING_IDENTITY_INCOMPLETE');
+  assert.equal(review.candidate,undefined);
+});
+test('좌표 응답 건수 차이는 주소 응답과 별도로 남긴다',async()=>{
+  const {review}=await exercise({respond:n=>n===1?reply([exact]):reply([],1),geoAllowed:false});
+  assert.equal(review.checked[0].countStage,'COORDINATE');
+  assert.equal(review.checked[0].countStatus,'ROW_COUNT_MISMATCH');
+  assert.equal(review.candidate,undefined);
+});
+test('행정구역 명칭과 숫자 도로명 구분 기호만 다르고 건물과 우편번호가 같은 경우',async()=>{
+  const input={address:'전남광주 나주시 합성3.1로 11'};
+  const match={...exact,roadAddrPart1:'전남광주통합특별시 나주시 합성3·1로 11',jibunAddr:'전남광주통합특별시 나주시 합성동 3'};
+  const {review,calls}=await exercise({input,respond:n=>reply([n===1?match:{...match,entX:'1000000',entY:'2000000'}])});
+  assert.equal(review.candidate?.source,'juso');
+  assert.equal(calls.geo,0);
+  assert.notEqual(officialAddressKey(input.address),officialAddressKey(match.roadAddrPart1));
+  for (const roadAddrPart1 of ['전남 나주시 합성31로 11','전남 나주시 합성3·1로 11-2','전남 순천시 합성3·1로 11']) {
+    const no=await exercise({input,respond:()=>reply([{...match,roadAddrPart1}]),geoAllowed:false});
+    assert.equal(no.calls.juso,1);
+    assert.equal(no.review.candidate,undefined);
+  }
+});
+
 for(const [status,reason,respond,allowed] of [
   ['NO_RESULT',null,()=>reply([]),true],
   ['NON_UNIQUE_RESULT',null,()=>reply([exact],2),true],

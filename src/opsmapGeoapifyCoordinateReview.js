@@ -1,5 +1,6 @@
 import {setTimeout as sleep} from 'node:timers/promises';
 import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
+import {jusoComparisonKey} from './opsmapJusoCoordinateReview.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {GEOAPIFY_BUILDING_DATASET,GEOAPIFY_BUILDING_EVIDENCE,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest} from './opsmapSyncGeneration.js';
@@ -233,7 +234,7 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
     const addressKey=officialAddressKey(customer.basicAddress);
     const verifiedJuso=publishJuso && candidate?.source==='juso' && candidate.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API &&
       candidate.measurementKind==='BUILDING_ENTRANCE' && /^\d{25}$/.test(candidate.buildingId||'') &&
-      [candidate.canonicalRoad,candidate.canonicalLot].some(address=>officialAddressKey(address)===addressKey);
+      [candidate.canonicalRoad,candidate.canonicalLot].some(address=>jusoComparisonKey(address)===jusoComparisonKey(customer.basicAddress));
     const verifiedGeoapify=publishGeoapify && candidate?.source==='openstreetmap' &&
       candidate.providerUrl==='https://www.geoapify.com/' && candidate.providerAttribution==='Geoapify' &&
       /^(?:ODbL|Open Database License)$/i.test(candidate.license??'') && /OpenStreetMap/i.test(candidate.attribution??'') &&
