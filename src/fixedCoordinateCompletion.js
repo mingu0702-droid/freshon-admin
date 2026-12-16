@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {approvedFixedAddressSource, officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {representativeTypes, validRepresentative} from './opsmapCoordinateRepresentative.js';
-import {hasFixedCoordinatePoint,createFixedCoordinateResolver,reviseFixedCoordinateLedger,
+import {hasFixedCoordinatePoint,isRepresentativePoint,createFixedCoordinateResolver,reviseFixedCoordinateLedger,
   validateFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 const sha=v=>createHash('sha256').update(v).digest('hex');
 const digest=v=>sha(JSON.stringify(v));
@@ -14,8 +14,15 @@ const needsCoordinate = row => !hasFixedCoordinatePoint(row) || row.addressChang
   row.coordinateStatus === 'CONFLICT' || row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED';
 const protectedPoint = (row,manualCodes) => {
   const code = row.customerCode || row.code;
-  return code === 'S191541' || manualCodes.has(code) || row.coordinateSource === 'MANUAL_PIN';
+  return code === 'S191541' || manualCodes.has(code) || row.manualProtected === true || row.coordinateSource === 'MANUAL_PIN';
 };
+function permitsPromotion(row,ledger,hash) {
+  if(!isRepresentativePoint(row)||row.reviewAddressChanged||needsCoordinate(row))return false;
+  const latest=ledger.records[row.customerCode||row.code]?.at(-1),previous=latest?.point;
+  return isRepresentativePoint(previous)&&latest.rollbackOf===null&&previous.addressHash===hash&&row.coordinateSource===previous.coordinateSource&&
+    Number(row.lat??row.latitude)===previous.lat&&Number(row.lng??row.longitude)===previous.lng&&
+    [row.currentAddressHash,row.coordinateAddressHash,row.originalAddressHash,row.addressHash].every(h=>!h||h===hash);
+}
 const validAddress = address => typeof address === 'string' && address.length <= 500 && !sensitive(address) && !!coordinateAddressHash(address);
 const prefix=(a,b)=>Object.entries(a.records).every(([code,h])=>
   JSON.stringify(b.records[code]?.slice(0,h.length))===JSON.stringify(h));
@@ -43,7 +50,8 @@ export async function completeFixedCoordinatesFromCatalog(options, catalog) {
   const customers = [];
   for (const row of rows) {
     const address = addressOf(row);
-    if (row.registered !== false && !protectedPoint(row,manualCodes) && needsCoordinate(row) && validAddress(address)) {
+    if (row.registered !== false && !protectedPoint(row,manualCodes) &&
+        (needsCoordinate(row)||isRepresentativePoint(row)&&permitsPromotion(row,ledger,coordinateAddressHash(address))) && validAddress(address)) {
       addresses.add(address);
       customers.push({customerCode:row.customerCode || row.code,address,postalCode:row.postalCode});
     }
@@ -58,7 +66,7 @@ export function completeFixedCoordinates({stores,ledger,index,manualRows=[],now=
   const updatedAt=new Date(now()).toISOString();
   const resolved=createFixedCoordinateResolver(ledger,{manualRows}).join(stores);
   const manualCodes=new Set(manualRows.map(row=>row.customerCode));
-  const rows=[],replacements=[],decisions=[],seen=new Set();
+  const rows=[],replacements=[],promotions=[],decisions=[],seen=new Set();
   const record=(code,hash,status)=>decisions.push({customerCode:code,addressHash:hash||null,status});
   for(const row of resolved){
     const code=row.customerCode||row.code;
@@ -75,11 +83,16 @@ export function completeFixedCoordinates({stores,ledger,index,manualRows=[],now=
     if(row.currentAddressHash && row.currentAddressHash!==hash){
       record(code,hash,'REVIEW_ADDRESS_BINDING');continue;
     }
-    if(!needsCoordinate(row)){
+    const promotion=permitsPromotion(row,ledger,hash);
+    if(!needsCoordinate(row)&&!promotion){
       record(code,hash,'PRESERVED_EXISTING');continue;
     }
-    if(rows.length+replacements.length>=maxChanges){record(code,hash,'DEFERRED_BATCH_LIMIT');continue;}
+    if(rows.length+replacements.length+promotions.length>=maxChanges){record(code,hash,'DEFERRED_BATCH_LIMIT');continue;}
     const evidence=index.resolve(address,code);
+    if(promotion&&(evidence?.measurementKind!=='BUILDING_LOCATION'||evidence.evidenceSource!=='OFFICIAL_ADDRESS_DATA'||
+        !Object.hasOwn(evidence,'customerAddressHash'))){
+      record(code,hash,'PRESERVED_EXISTING');continue;
+    }
     if(!evidence){record(code,hash,index.status?.(address) || 'PENDING_OFFICIAL_COVERAGE');continue;}
     const key=officialAddressKey(address), observedAt=evidence.datasetDate+'T00:00:00.000Z';
     const fromCatalog=Object.hasOwn(evidence,'customerAddressHash');
@@ -105,6 +118,13 @@ export function completeFixedCoordinates({stores,ledger,index,manualRows=[],now=
       ...(type?{representative:evidence.representative}:{})};
     if (evidence.representative && !validRepresentative(point)) throw Error('FIXED_COMPLETION_REPRESENTATIVE');
     const previous=ledger.records[code]?.at(-1)?.point;
+    if(promotion){
+      if(Date.parse(point.observedAt)<Date.parse(previous.observedAt)){
+        record(code,hash,'PRESERVED_EXISTING');continue;
+      }
+      promotions.push({point,currentAddressHash:hash,expectedEvidenceSha256:previous.evidenceSha256});
+      record(code,hash,'PROMOTED_BUILDING');continue;
+    }
     if(previous){
       if(previous.addressHash===hash){record(code,hash,'REVIEW_EXISTING_EVIDENCE');continue;}
       if(previous.coordinateSource==='MANUAL_PIN'){record(code,hash,'PRESERVED_MANUAL');continue;}
@@ -119,7 +139,7 @@ export function completeFixedCoordinates({stores,ledger,index,manualRows=[],now=
     // Equal coordinates are not duplicate customers. Each address/building
     // identity above is independently verified; stores retain separate codes.
   }
-  const next=reviseFixedCoordinateLedger(ledger,{expectedRevision:ledger.revision,rows,replacements,updatedAt});
+  const next=reviseFixedCoordinateLedger(ledger,{expectedRevision:ledger.revision,rows,replacements,promotions,updatedAt});
   const accepted=new Set([...rows,...replacements.map(item=>item.point)].map(point=>point.customerCode));
   const safeRows=stores.map(row=>{
     const code=row.customerCode||row.code, hash=coordinateAddressHash(addressOf(row));
@@ -136,6 +156,7 @@ export function completeFixedCoordinates({stores,ledger,index,manualRows=[],now=
   const active=joined.filter(row=>row.registered!==false);
   return {ledger:next,stores:joined,decisions,summary:{registered:active.length,
     located:active.filter(hasFixedCoordinatePoint).length,added:rows.length,rebound:replacements.length,
+    ...(promotions.length&&{promoted:promotions.length}),
     pending:active.filter(row=>!hasFixedCoordinatePoint(row)).length,
     sourceCalls:0,byStatus:Object.fromEntries([...new Set(decisions.map(x=>x.status))]
       .map(status=>[status,decisions.filter(x=>x.status===status).length]))}};

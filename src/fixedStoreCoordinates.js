@@ -99,11 +99,14 @@ export function readFixedCoordinateLedger(bytes, expectedSha256) {
   return ledger;
 }
 
-export function reviseFixedCoordinateLedger(ledger, {expectedRevision, rows = [], replacements = [], rollbacks = [], updatedAt} = {}) {
+const representatives = new Set(['ADDRESS_REPRESENTATIVE','PARCEL_REPRESENTATIVE','CAMPUS_REPRESENTATIVE']);
+export const isRepresentativePoint = point => representatives.has(point?.coordinateSource);
+
+export function reviseFixedCoordinateLedger(ledger, {expectedRevision, rows = [], replacements = [], promotions = [], rollbacks = [], updatedAt} = {}) {
   const current = validateFixedCoordinateLedger(ledger);
   if (current.revision !== expectedRevision) throw Error('FIXED_COORDINATE_CAS');
   if (!validTime(updatedAt) || !Array.isArray(rows) || !Array.isArray(replacements) || !Array.isArray(rollbacks) ||
-      rows.length + replacements.length + rollbacks.length > 10_000) throw Error('FIXED_COORDINATE_INPUT');
+      !Array.isArray(promotions) || rows.length + replacements.length + promotions.length + rollbacks.length > 10_000) throw Error('FIXED_COORDINATE_INPUT');
   const revision = current.revision + 1;
   const records = {...current.records};
   const seen = new Set();
@@ -136,6 +139,19 @@ export function reviseFixedCoordinateLedger(ledger, {expectedRevision, rows = []
         previous.addressHash!==expectedAddressHash || !HASH.test(currentAddressHash||'') ||
         point.addressHash!==currentAddressHash || currentAddressHash===expectedAddressHash ||
         !point.verifiedAt || Date.parse(point.verifiedAt)>Date.parse(updatedAt)) throw Error('FIXED_COORDINATE_REBIND_CONFLICT');
+    append(code,point,null);
+  }
+  // 등록주소를 바꾸는 교체와 같은 주소의 정밀도 승급을 분리한다.
+  for (const {point,currentAddressHash,expectedEvidenceSha256} of promotions) {
+    const code=point?.customerCode;
+    register(code);
+    checkPoint(point,code);
+    const latest=records[code]?.at(-1), previous=latest?.point;
+    if (!isRepresentativePoint(previous) || latest.rollbackOf!==null || previous.addressHash!==currentAddressHash ||
+        point.addressHash!==currentAddressHash || previous.evidenceSha256!==expectedEvidenceSha256 ||
+        point.coordinateSource!=='BUILDING_VERIFIED' || point.evidenceSource!=='OFFICIAL_ADDRESS_DATA' ||
+        !point.sourceDatasetSha256 || Date.parse(point.observedAt)<Date.parse(previous.observedAt) ||
+        Date.parse(point.verifiedAt)>Date.parse(updatedAt)) throw Error('FIXED_COORDINATE_PROMOTION_CONFLICT');
     append(code,point,null);
   }
   for (const {customerCode:code, toRevision, currentAddressHash} of rollbacks) {
@@ -201,8 +217,17 @@ export function createFixedCoordinateResolver(ledger, {manualRows = []} = {}) {
       const hash = rowAddressHash(row);
       const point = get(row.customerCode || row.code, hash);
       if (!point || row.addressChanged === true || row.coordinateStatus === 'CONFLICT' ||
-          row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' ||
-          point.coordinateSource !== 'MANUAL_PIN' && (hasFixedCoordinatePoint(row) || row.coordinateSource === 'MANUAL_PIN')) return row;
+          row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED') return row;
+      if(point.coordinateSource!=='MANUAL_PIN'){
+        if(row.coordinateSource==='MANUAL_PIN'||row.manualProtected)return row;
+        if(hasFixedCoordinatePoint(row)){
+          // 직전 원장의 대표좌표를 그린 행만 새 검증 건물 위치로 갱신한다.
+          if(!isRepresentativePoint(row)||point.coordinateSource!=='BUILDING_VERIFIED'||row.reviewAddressChanged)return row;
+          const history=ledger.records[point.customerCode], prior=history.at(-2)?.point;
+          if(history.at(-1).rollbackOf!==null||prior?.addressHash!==hash||prior.coordinateSource!==row.coordinateSource||
+             prior.lat!==Number(row.lat??row.latitude)||prior.lng!==Number(row.lng??row.longitude))return row;
+        }
+      }
       const {lat, lng, coordinateSource, coordinateAccuracy, measurementKind} = point;
       return {...row, lat, lng, coordinateSource, coordinateAccuracy, coordinateStatus:'CONFIRMED',
         coordinateEvidence:measurementKind, originalAddressHash:hash,

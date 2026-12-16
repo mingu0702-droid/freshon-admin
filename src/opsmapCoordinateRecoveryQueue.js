@@ -3,7 +3,7 @@ import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
 import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
-import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
+import {createFixedCoordinateResolver, hasFixedCoordinatePoint, isRepresentativePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
 
 export const definitiveJusoReview=status=>['NO_RESULT','NON_UNIQUE_RESULT','BUILDING_UNVERIFIED','COORDINATE_IDENTITY_UNVERIFIED'].includes(status);
@@ -142,7 +142,8 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const code = recoveryCustomerCode(row.customerCode || row.code);
     const hash = coordinateAddressHash(addressOf(row));
     const point = resolver.get(code, hash);
-    if (!point || row.currentAddressHash && row.currentAddressHash !== hash) return row;
+    if (!point || row.currentAddressHash && row.currentAddressHash !== hash ||
+        point.coordinateSource!=='MANUAL_PIN'&&(row.manualProtected||row.coordinateSource==='MANUAL_PIN'))return row;
     const changed = row.addressChanged || row.reviewAddressChanged || row.coordinateStatus === 'CONFLICT' ||
       row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' || old.bindings?.[code] && old.bindings[code] !== hash;
     if (!changed && hasFixedCoordinatePoint(row)) return row;
@@ -177,7 +178,31 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   }
   const picked = ready.sort((a, b) => a.job.attempts - b.job.attempts ||
     a.job.firstSeen.localeCompare(b.job.firstSeen) || a.code.localeCompare(b.code)).slice(0, limit);
-  let ledger = snapshot.ledger, recovered = 0;
+  // 일반 누락 복구 후 빈 슬롯에서만 기존 로컬 색인을 확인한다.
+  // 미확보 목록이나 외부 요청 대기열에는 대표좌표를 추가하지 않는다.
+  const promotionChecks={}, promotions=new Map();
+  for(const row of stores){
+    if(!isRepresentativePoint(row)||row.manualProtected||row.registered===false||
+        row.lifecycle&&row.lifecycle!=='ACTIVE')continue;
+    const code=recoveryCustomerCode(row.customerCode||row.code);
+    const hash=plan.bindings[code];
+    if(!hash||plan.targets.has(code)||manualCodes.has(code)||code==='S191541')continue;
+    const last=snapshot.ledger.records[code]?.at(-1);
+    if(!isRepresentativePoint(last?.point)||last.rollbackOf!==null||last.point.addressHash!==hash)continue;
+    const address=addressOf(row);
+    const revision=catalog.evidenceRevision?.(address,row);
+    if(!revision&&!catalog.canResolve)continue;
+    const key=syncDigest([hash,last.point.evidenceSha256,input.evidenceVersion,revision||null,row.postalCode||null]);
+    if(old.promotionChecks?.[code]===key){
+      promotionChecks[code]=key;
+    }else if(!revision&&!catalog.canResolve(address,row)){
+      promotionChecks[code]=key;
+    }else if(picked.length<limit){
+      promotions.set(code,key);
+      picked.push({code,target:{row}});
+    }
+  }
+  let ledger = snapshot.ledger, recovered = 0, promoted = 0;
   if (picked.length) {
     try {
       const result = await completeFixedCoordinatesFromCatalog({
@@ -185,6 +210,11 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       }, catalog);
       ledger = result.ledger;
       for (const decision of result.decisions) {
+        if(promotions.has(decision.customerCode)){
+          if(decision.status==='PROMOTED_BUILDING')promoted++;
+          else promotionChecks[decision.customerCode]=promotions.get(decision.customerCode);
+          continue;
+        }
         const job = jobs[decision.customerCode];
         job.status = decision.status;
         if (decision.status.startsWith('RESOLVED_') || decision.status === 'ADDRESS_CHANGED_REBOUND') {
@@ -198,6 +228,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     } catch (error) {
       if (!transientErrors.has(error?.code)) throw error;
       for (const {code} of picked) {
+        if(promotions.has(code))continue;
         const job = jobs[code];
         job.attempts++;
         job.status = job.attempts === maxAttempts ? 'RETRY_EXHAUSTED' : 'RETRY_PENDING';
@@ -235,9 +266,10 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   const metrics = {registered:plan.eligibleStores, located:plan.locatedStores + recovered,
     missing:plan.eligibleStores - plan.locatedStores - recovered, unresolved:Object.keys(jobs).length + plan.unkeyed,
     todayNew:(old.date === date ? old.metrics?.todayNew ?? 0 : 0) + newlyMissing,
-    todayRecovered, lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
+    todayRecovered, ...(promoted&&{promoted}), lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
   const checkpoint = {date, todayRecovered, lastRecoveryAt:metrics.lastRecoveryAt, bindings:plan.bindings, jobs, metrics,
     registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion,
+    ...(Object.keys(promotionChecks).length&&{promotionChecks}),
     ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint}),...(old.geoapify&&{geoapify:old.geoapify}),...(old.juso&&{juso:old.juso}),
     ...(old.providerReviews&&{providerReviews:old.providerReviews})};
   async function commitCheckpoint(){
