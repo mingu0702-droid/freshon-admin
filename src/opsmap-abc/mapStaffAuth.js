@@ -153,7 +153,9 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     // Express strips the mounted private prefix on its intermediate auth pass.
     const base='/api/map-phase2b/private';
     const readPath=req.baseUrl?.endsWith(base)?base+req.path:req.path;
-    const parallelContents=req.method==='GET'&&['/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
+    // Charter rates are mounted on the /opsmap router. Keep both full
+    // write barriers, but read the signed file alongside the repository proof.
+    const parallelContents=req.method==='GET'&&['/api/charter-rates','/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
       '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps',
       '/api/map-phase2b/private/customer-detail','/api/map-phase2b/private/customer-current-detail',
       '/api/map-phase2b/private/driver-history','/api/map-phase2b/private/delivery-photos',
