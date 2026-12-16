@@ -274,7 +274,8 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
         candidates.set(confirmedVehicle,list);
       }
       const driver=confirmedVehicle && state!=='CANCELLED' ? rosterDriver(task,date,center,id,env.MAP_STAFF_SESSION_SECRET) : null;
-      rows.push({taskId:String(task.id),customerCode,vehicle:confirmedVehicle,state,event,driver});
+      const deliveryAddressHash=coordinateAddressHash(field(task.location?.address,task.customerAddress,task.address,task.customer?.address));
+      rows.push({taskId:String(task.id),customerCode,vehicle:confirmedVehicle,state,event,driver,deliveryAddressHash});
       if(state==='CANCELLED')continue;
       const vehicle = confirmedVehicle || '미확인';
       const customer = task.customer || {}, location = task.location || {};
@@ -299,8 +300,9 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
 
   function prepareContract(value) {
     const {date,sourceObservation:{pages,rawRows,duplicateRows}}=value.legacy;
-    const rows=value.rows.map(({taskId,customerCode,vehicle,state,event,driver})=>
-      ({deliveryId:deliveryTaskId(taskId),deliveryDate:date,customerCode,vehicle,state,...event,...driver}));
+    const rows=value.rows.map(({taskId,customerCode,vehicle,state,event,driver,deliveryAddressHash})=>
+      ({deliveryId:deliveryTaskId(taskId),deliveryDate:date,customerCode,vehicle,state,...event,...driver,
+        ...(deliveryAddressHash?{deliveryAddressHash}:{})}));
     rows.sort((a,b)=>a.deliveryId.localeCompare(b.deliveryId));
     const byVehicle=new Map();
     for(const row of rows)if(row.vehicle) {

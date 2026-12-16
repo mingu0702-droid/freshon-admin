@@ -102,16 +102,20 @@
         if (row.lifecycle === 'ACTIVE' && row.addressHash != null && row.addressHash !== currentHash) throw failure('CUSTOMER_REGISTRY_ADDRESS_HASH_INVALID');
         const search = row.lifecycle === 'ACTIVE' ? await coordinateSearch(row.coordinateSearch ?? row.raw?.coordinateSearch, row.customerCode, currentHash) : undefined;
         const location = row.verifiedLocation;
+        const displayOnly = location?.displayOnly === true && row.nationalRegistry === true &&
+          row.coordinateRecoverySource === recoverySource && ['ADDRESS', 'CAMPUS'].includes(location.kind);
         if (location !== undefined && (row.lifecycle !== 'ACTIVE' || !(registrationCenters.has(row.centerGroup) || row.nationalRegistry===true&&row.centerGroup==='osan') ||
           !location || location.addressHash !== currentHash || !Number.isFinite(location.lat) || !Number.isFinite(location.lng) ||
           location.lat < 33 || location.lat > 39.5 || location.lng < 124 || location.lng > 132 ||
-          !['BUILDING', 'PARCEL', 'ADDRESS'].includes(location.kind))) throw failure('CUSTOMER_REGISTRY_LOCATION_INVALID');
+          (location.displayOnly !== undefined && !displayOnly) ||
+          (!displayOnly && !['BUILDING', 'PARCEL', 'ADDRESS'].includes(location.kind)))) throw failure('CUSTOMER_REGISTRY_LOCATION_INVALID');
         // Never copy private detail fields, provider coordinates, visits, or notes from a bulk response.
         return Object.freeze({customerCode: row.customerCode, customerName: row.customerName || '', basicAddress: row.basicAddress || '',
           addressHash: currentHash, ...(search ? {coordinateSearch: search} : {}),
           ...(row.centerGroup ? {centerGroup: row.centerGroup} : {}),
           ...(row.nationalRegistry===true ? {nationalRegistry:true} : {}),
-          ...(location ? {verifiedLocation: Object.freeze({addressHash:currentHash,lat:location.lat,lng:location.lng,kind:location.kind}),
+          ...(location ? {verifiedLocation: Object.freeze({addressHash:currentHash,lat:location.lat,lng:location.lng,kind:location.kind,
+            ...(displayOnly?{displayOnly:true}:{})}),
             ...(row.nationalRegistry===true&&row.coordinateRecoverySource===recoverySource?{coordinateRecoverySource:recoverySource}:{})} : {}),
           sourceUpdatedAt: row.sourceUpdatedAt || '', lifecycle: row.lifecycle});
       }
@@ -302,7 +306,8 @@
         if (record.verifiedLocation && (row.lat == null || row.lng == null)) {
           const {lat,lng,kind,addressHash} = record.verifiedLocation;
           Object.assign(row, {lat,lng,latitude:lat,longitude:lng,originalAddressHash:addressHash,
-            coordinateAddressHash:addressHash,coordinateSource:'STAGE_REGISTERED_OFFICIAL',coordinateAccuracy:kind,
+            coordinateAddressHash:addressHash,coordinateSource:'STAGE_REGISTERED_OFFICIAL',
+            coordinateAccuracy:record.verifiedLocation.displayOnly && kind==='ADDRESS'?'ADDRESS_APPROXIMATE':kind,
             coordinateEvidence:'STAGE_REGISTRY_POINT',coordinateStatus:'CONFIRMED',
             addressChanged:false,resolutionStatus:'',
             ...(record.coordinateRecoverySource===recoverySource?{coordinateRecoverySource:recoverySource}:{})});

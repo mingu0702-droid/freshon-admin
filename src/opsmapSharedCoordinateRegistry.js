@@ -1,13 +1,15 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {createFixedCoordinateResolver, GEOAPIFY_BUILDING_EVIDENCE, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
+import {DISPLAY_REPRESENTATIVE_POLICY} from './opsmapCoordinateRepresentative.js';
 
 const centers = new Set(['osan', 'yeongnam', 'honam']);
 const restoredKinds = new Map([
   ['BUILDING_VERIFIED', 'BUILDING'],
   ['CORRECTED_ADDRESS_VERIFIED', 'ADDRESS'],
   ['ADDRESS_REPRESENTATIVE', 'ADDRESS'],
-  ['PARCEL_REPRESENTATIVE', 'PARCEL']
+  ['PARCEL_REPRESENTATIVE', 'PARCEL'],
+  ['CAMPUS_REPRESENTATIVE', 'CAMPUS']
 ]);
 const recoveredSource = 'SHARED_FIXED_COORDINATE_LEDGER';
 const pinnedSnapshots = new WeakMap();
@@ -70,9 +72,12 @@ export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPu
           unresolved(existing) || existing?.addressHash === addressHash && hasFixedCoordinatePoint(existing)) return row;
       const point = resolver.get(customerCode, addressHash);
       const kind = restoredKinds.get(point?.coordinateSource);
-      if (!kind || coordinateAddressHash(basicAddress) !== addressHash ||
-          !['OFFICIAL_ADDRESS_DATA','OFFICIAL_PARCEL_DATA',GEOAPIFY_BUILDING_EVIDENCE].includes(point.evidenceSource)) return row;
-      const verifiedLocation = {addressHash, lat:point.lat, lng:point.lng, kind};
+      if (!kind || coordinateAddressHash(basicAddress) !== addressHash) return row;
+      // The resolver has validated the full evidence and dataset before this projection.
+      const campus = kind === 'CAMPUS' && point.representative?.kind === 'CAMPUS' && point.evidenceSource === 'OPEN_ADDRESS_DATA';
+      if (!campus && !['OFFICIAL_ADDRESS_DATA','OFFICIAL_PARCEL_DATA',GEOAPIFY_BUILDING_EVIDENCE].includes(point.evidenceSource)) return row;
+      const displayOnly = campus || point.representative?.policy === DISPLAY_REPRESENTATIVE_POLICY;
+      const verifiedLocation = {addressHash, lat:point.lat, lng:point.lng, kind, ...(displayOnly ? {displayOnly:true} : {})};
       added.push([customerCode, verifiedLocation]);
       return {...row, verifiedLocation, coordinateRecoverySource:recoveredSource};
     });

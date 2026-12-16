@@ -360,7 +360,7 @@
     if (currentHash && savedHash && currentHash !== savedHash) return false;
     const sameText = currentAddress && savedAddress && currentAddress.normalize('NFKC').replace(/\s+/g,' ').trim() === savedAddress.normalize('NFKC').replace(/\s+/g,' ').trim();
     if (currentAddress && savedAddress && !sameText) return false;
-    const requiresProof = ['STAGE_REGISTRY_POINT','DELIVERY_COMPLETION_GPS','BUILDING_LOCATION','ADDRESS_LOCATION'].includes(saved.coordinateEvidence);
+    const requiresProof = ['STAGE_REGISTRY_POINT','DELIVERY_COMPLETION_GPS','BUILDING_LOCATION','ADDRESS_LOCATION','PARCEL_LOCATION','CAMPUS_LOCATION'].includes(saved.coordinateEvidence);
     return !requiresProof || Boolean(sameText || currentHash && currentHash === savedHash);
   }
 
@@ -1399,7 +1399,16 @@
     if (!saved.scopes.size) return;
     const scopes=[...saved.scopes.values()];
     const rows=(verifiedRows||OpsmapDaily.rosterRows(scopes)).map(row=>{
-      const point=coordinateByCode.get(row.customerCode)||generalRegistryRows.get(row.customerCode);
+      const snapshot=coordinateByCode.get(row.customerCode), registered=generalRegistryRows.get(row.customerCode);
+      let point=snapshot||registered;
+      if(registered?.coordinateRecoverySource==='SHARED_FIXED_COORDINATE_LEDGER'&&
+          registered.coordinateSource==='STAGE_REGISTERED_OFFICIAL'&&
+          (!snapshot||!hasMapCoordinates(snapshot)&&snapshot.coordinateSource!=='MANUAL_PIN'&&
+            snapshot.coordinateStatus!=='CONFLICT'&&snapshot.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED')){
+        if(!hasVerifiedStageStorePoint(registered)||row.deliveryAddressHash!==registered.originalAddressHash||
+            registered.customerRegistryAddressHash!==registered.originalAddressHash) return row;
+        point=registered;
+      }
       if (!point||point.customerRegistryStatus==='DELETED') return row;
       const conflict=point.coordinateStatus==='CONFLICT';
       return {...row,customerName:point.customerName||point.name,address:point.address||point.customerAddress,
@@ -3867,7 +3876,13 @@
   function coordinateEvidenceLabel(row) {
     if (numberOrNull(row.lat) === null || numberOrNull(row.lng) === null) return '';
     if (row.coordinateSource === 'MANUAL_PIN') return '사용자 수동 확정 위치 · 원본 주소 보존';
-    if (row.coordinateSource === 'STAGE_REGISTERED_OFFICIAL') return row.coordinateAccuracy==='BUILDING'?'공식 건물 위치':'공식 주소 대표 위치';
+    if (row.coordinateSource === 'STAGE_REGISTERED_OFFICIAL') {
+      if (row.coordinateAccuracy==='CAMPUS') return '단지 기준 위치';
+      if (row.coordinateAccuracy==='PARCEL') return '지번 기준 위치';
+      return row.coordinateAccuracy==='BUILDING'?'공식 건물 위치':'공식 주소 대표 위치';
+    }
+    if (row.coordinateSource === 'CAMPUS_REPRESENTATIVE' && row.coordinateEvidence === 'CAMPUS_LOCATION') return '단지 기준 위치';
+    if (row.coordinateSource === 'PARCEL_REPRESENTATIVE' && row.coordinateEvidence === 'PARCEL_LOCATION') return '지번 기준 위치';
     if (row.coordinateEvidence === 'DELIVERY_COMPLETION_GPS') return '배송 완료 위치 · 출입구 확인 필요';
     if (row.coordinateSource === 'BUILDING_VERIFIED' && row.coordinateEvidence === 'BUILDING_LOCATION') return '공공 데이터로 확인한 건물 위치';
     if (row.coordinateSource === 'ADDRESS_REPRESENTATIVE' && row.coordinateEvidence === 'ADDRESS_LOCATION') return '공공 데이터의 주소 대표 위치';
@@ -6450,6 +6465,11 @@
       /^(?:SGIS|KAKAO)_ADMINISTRATIVE_REFERENCE$/.test(point?.coordinateSource||point?.raw?.coordinateSource||''));
   }
 
+  function displayOnlyRepresentative(row) {
+    return row?.coordinateSource==='STAGE_REGISTERED_OFFICIAL' &&
+      (row.coordinateAccuracy==='ADDRESS_APPROXIMATE'||row.coordinateAccuracy==='CAMPUS');
+  }
+
   function newAreaCoordinate(row, {fixedOnly=false}={}) {
     if (!row||administrativeReference(row)) return null;
     const point = {...row};
@@ -7067,7 +7087,7 @@
       totals.registered++;
       const registered=store.customerCode===code&&store.customerName
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
-      const mapPoint=current?(hasVerifiedStageStorePoint(registered)?registered:null):
+      const mapPoint=displayOnlyRepresentative(registered)?null:current?(hasVerifiedStageStorePoint(registered)?registered:null):
         newAreaCoordinate(registered,{fixedOnly:true});
       // Lazily loaded building evidence is for comparison, not a published map pin.
       const point=mapPoint||(operating&&current?newAreaLocality?.verifiedBuilding(registered):null);
@@ -7307,6 +7327,7 @@
   }
 
   function judgeNewAreaPoint(row, point, batch, verifiedLocations) {
+    if(displayOnlyRepresentative(point)) point=null;
     if(administrativeReference(row)||administrativeReference(point)){
       return {...row,lat:null,lng:null,decision:'검토',lookupStatus:'DEFERRED',
         lookupState:'SOURCE_NOT_COVERED',reason:'행정구역 대표 위치 · 실제 주소 확인 필요'};

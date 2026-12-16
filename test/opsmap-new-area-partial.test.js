@@ -253,6 +253,18 @@ test('production fixes the map and area checks to verified dispatch customers',a
   assert.equal(f.judgeNewAreaPoint(input,registry[0]).decision,'검토');
 });
 
+test('새 주소·단지 대표점은 단독 배송 판정 근거에서 제외하고 기존 주소·지번 판정은 보존한다',()=>{
+  const f=fixture(), request={address:near.address},point={lat:near.lat,lng:near.lng};
+  for(const coordinateAccuracy of ['CAMPUS','ADDRESS_APPROXIMATE','ADDRESS','PARCEL']){
+    const store={...near,coordinateSource:'STAGE_REGISTERED_OFFICIAL',coordinateAccuracy};
+    f.setup([],{},[store]);
+    const usable=['ADDRESS','PARCEL'].includes(coordinateAccuracy);
+    assert.equal(f.judgeNewAreaPoint(request,point).decision==='O',usable);
+    assert.equal(f.judgeNewAreaPoint(request,store).decision==='O',usable);
+    assert.equal(f.judgeNewAreaPoint(request,store).lookupStatus,usable?'SUCCESS':'DEFERRED');
+  }
+});
+
 test('temporary, invalid, deleted and delivery-only coordinates cannot provide 500 m eligibility',()=>{
   const f=fixture();
   f.setup([],{},[{...near,coordinateSource:'KAKAO_ADDRESS_LIVE'},

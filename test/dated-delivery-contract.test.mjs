@@ -5,6 +5,7 @@ import {validateOpsmapSyncDay} from '../src/opsmapSyncGeneration.js';
 import {createStageDatedDeliveryReader} from '../src/stageDatedDelivery.js';
 import {STAGE_ORIGIN,STAGE_SERVICE} from '../src/stageScope.js';
 import {stageNearbyDispatchDay} from '../src/stageAbValidation.js';
+import {coordinateAddressHash} from '../src/opsmap-abc/opsmapAutoCoordinates.js';
 
 const date='2026-11-11', at=(time)=>`${date}T${time}:00+09:00`;
 const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,
@@ -12,6 +13,17 @@ const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,
 const task=(id,vehicle,details={})=>({id,deliveryDate:date,customer:{erpCode:`S${id}`},carrier:{fixedNo:vehicle},status:'COMPLETED',...details});
 const record=(taskId,time,details={})=>({id:200+taskId,taskId,status:'COMPLETED',eventSource:'DRIVER_APP',eventAt:at(time),...details});
 const page=(content,totalElements=content.length,number=0)=>Response.json({content,totalElements,totalPages:Math.ceil(totalElements/300),number});
+
+test('일자별 실시간·보관 배차는 같은 배송지 해시만 전달하고 주소를 노출하지 않는다',async()=>{
+  const address='경기도 합성시 합성로 171';
+  const read=createStageDatedDeliveryReader({env,fetchImpl:()=>page([task(1,'101',{location:{address}})])});
+  const live=await read.readContract(date,'osan',null);
+  const retained=archivedDatedDispatch(await read.readObservation(date),{center:'osan',vehicle:'101'});
+  for(const payload of [live,retained]){
+    assert.equal(payload.rows[0].deliveryAddressHash,coordinateAddressHash(address));
+    assert.equal(JSON.stringify(payload).includes(address),false);
+  }
+});
 
 test('keeps delivery stops distinct from proven driver events including an individual completion at 17:00',async()=>{
   const rows=[task(1,'101',{taskStatusRecords:[record(1,'17:00',{completeTypeText:'직접 전달'})]}),

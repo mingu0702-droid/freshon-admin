@@ -9,6 +9,9 @@ import {GEOAPIFY_BUILDING_DATASET,GEOAPIFY_BUILDING_EVIDENCE,reviseFixedCoordina
 import {projectOpsmapWmsDispatch} from '../src/opsmapWmsDispatchExport.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressSha256} from '../src/opsmapOfficialAddressLookup.js';
 import {WMS_OFFICIAL_ROUND_SOURCE} from '../src/stageWmsOfficialRound.js';
+import {OFFICIAL_BUSINESS_SOURCE,OFFICIAL_BUILDING_SOURCE,OPEN_BUILDING_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
+import {DISPLAY_REPRESENTATIVE_POLICY,REPRESENTATIVE_POLICY,representativeTypes} from '../src/opsmapCoordinateRepresentative.js';
+import {resolvePreservedAddressBatch,targetedRegisteredCustomers} from '../src/privateCustomerSearch.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const seed = {schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
@@ -126,4 +129,77 @@ test('coordinate reads do not block base reads, retain valid points on outage, a
   await reader.refresh();
   assert.equal(await reader.read(),recovered);
   assert.equal(readCount,3);
+});
+
+function representativePoint(row,kind='ADDRESS',policy=DISPLAY_REPRESENTATIVE_POLICY) {
+  const campus=kind==='CAMPUS', parcel='4136010100101000002';
+  return proof(row,{...representativeTypes[kind],evidenceSource:campus?'OPEN_ADDRESS_DATA':'OFFICIAL_ADDRESS_DATA',
+    sourceDataset:campus?OPEN_BUILDING_SOURCE:OFFICIAL_BUSINESS_SOURCE,sourceDatasetSha256:'d'.repeat(64),
+    representative:{policy,kind,normalizedAddress:row.basicAddress,normalizedAddressHash:row.addressHash,
+      sourceCrs:'EPSG:4326',...(campus
+        ?{identifier:'OSM:way:90',license:'ODbL-1.0',parcelIds:[parcel],officialReference:'https://example.invalid/test'}
+        :{identifier:'PNU:'+parcel,license:'PUBLIC_DATA_UNRESTRICTED'})}});
+}
+
+test('새 주소 정책은 기존 증빙과 구분하고 단지 및 출처별 증빙 요건을 유지한다',()=>{
+  const row=customer(990100),p=representativePoint(row);
+  assert.doesNotThrow(()=>update(empty,[{...p,sourceDataset:OFFICIAL_BUILDING_SOURCE,representative:{
+    ...p.representative,identifier:'BUILDING:'+'1'.repeat(25)}}]));
+  for(const other of [{...p,sourceDataset:OFFICIAL_ADDRESS_COORDINATE_API},
+    {...p,representative:{...p.representative,identifier:'PNU:111'}},
+    {...p,representative:{...p.representative,normalizedAddressHash:'e'.repeat(64)}},
+    representativePoint(row,'CAMPUS'),representativePoint(row,'BUILDING')]){
+    assert.throws(()=>update(empty,[other]),/FIXED_COORDINATE_EVIDENCE/);
+  }
+});
+
+test('공통 주소와 단지 대표점은 직원 지도에 연결하고 과거 주소·업무 판정에는 단독 적용하지 않는다',async()=>{
+  const a=customer(990101,'osan','경기도 합성시 합성동 100-2'),b=customer(990102),old=customer(990103);
+  const base=published([a,b,old]);
+  const ledger=update(empty,[representativePoint(a),representativePoint(b,'CAMPUS',REPRESENTATIVE_POLICY),
+    representativePoint(old,'ADDRESS',REPRESENTATIVE_POLICY)]);
+  const reader=createSharedCoordinateRegistry({baseReader:{read:async()=>base},recoveryStore:{read:async()=>({ledger})}});
+  await reader.refresh();
+  const recovery=await reader.read(), version=recovery.ref.version;
+  assert.deepEqual(recovery.rows.map(r=>[r.verifiedLocation.kind,!!r.verifiedLocation.displayOnly]),
+    [['ADDRESS',true],['CAMPUS',true],['ADDRESS',false]]);
+  const runtime={crypto:globalThis.crypto,TextEncoder,structuredClone,AbortController};
+  runInNewContext(await readFile(new URL('../public/opsmap/customer-registry.js',import.meta.url),'utf8'),runtime);
+  const registry=runtime.MapCustomerRegistry.create({authenticated:()=>true});
+  const page={contract:'customer-registry-v1',version,sourceVersion:version,mode:'FULL',complete:true,
+    deletionPolicy:'EXPLICIT_ONLY',afterCursor:null,nextCursor:null,total:3,rows:recovery.rows.map(r=>({...r,nationalRegistry:true}))};
+  await assert.rejects(registry.installVerifiedComplete({...page,rows:page.rows.map(r=>({...r,coordinateRecoverySource:undefined}))},()=>true));
+  await registry.installVerifiedComplete(page,()=>true);
+  const mapped=new Map(registry.merge([]).map(r=>[r.customerCode,r]));
+  assert.deepEqual([...mapped.values()].map(r=>r.coordinateAccuracy),['ADDRESS_APPROXIMATE','CAMPUS','ADDRESS']);
+  const queries=base.rows.map(r=>[r.customerCode]);
+  const targets=targetedRegisteredCustomers({groups:queries},recovery,{rows:[]},version);
+  assert.deepEqual(targets.groups.map(r=>r.rows[0].lat),[37.03,37.03,37.03]);
+  const decisions=resolvePreservedAddressBatch(queries,{rows:[]},null,{master:recovery});
+  assert.deepEqual(decisions.map(r=>r.status),['STORED_COORDINATE_UNVERIFIED','STORED_COORDINATE_UNVERIFIED','STORED']);
+  const day='2026-12-08';
+  const wms={date:day,observedAt:day+'T01:00:00Z',source:WMS_OFFICIAL_ROUND_SOURCE,sourceComplete:true,
+    center:'osan',total:300,deliveryCount:3,vehicles:[{vehicle:'126',amount:300,deliveryCount:3,
+      waypointCount:3,detailTotal:300,difference:0,details:[
+        {customerCode:a.customerCode,amount:100,addressHash:a.addressHash},
+        {customerCode:b.customerCode,amount:100,addressHash:b.addressHash},
+        {customerCode:b.customerCode,amount:100,addressHash:'f'.repeat(64),freshonOfficialAddressSha256:officialAddressSha256(b.basicAddress)}
+      ]}]};
+  const projected=projectOpsmapWmsDispatch(wms,new Map(),undefined,{currentRegistry:recovery});
+  assert.deepEqual(projected.route.rows.map(r=>r.lat),[37.03,37.03,null]);
+  assert.equal(projected.amounts.vehicles[0].amount,300);
+  const script=await readFile(new URL('../public/opsmap/map-phase2b-runtime.js',import.meta.url),'utf8');
+  const section=(begin,end)=>script.slice(script.indexOf('  function '+begin+'('),script.indexOf('  function '+end+'('));
+  const context={generalRegistryRows:mapped,coordinateByCode:new Map([[a.customerCode,{lat:null,lng:null}]]),
+    numberOrNull:n=>n,installDaily:payload=>{context.dated=payload.data;}};
+  runInNewContext(section('hasMapCoordinates','staffRegistrationScope')+section('installRoster','ensureRosterCoordinates')+
+    section('coordinateEvidenceLabel','refreshCoordinateEvidence'),context);
+  for(const row of [a,b]){
+    const r=mapped.get(row.customerCode);
+    assert(context.hasVerifiedStageStorePoint(r));
+    assert.match(context.coordinateEvidenceLabel(r),row===b?/단지/:/주소 대표/);
+    context.installRoster({date:day,scopes:new Map([['osan',{}]])},
+      [row.addressHash,'f'.repeat(64),null].map(deliveryAddressHash=>({customerCode:row.customerCode,deliveryAddressHash})));
+    assert.deepEqual(context.dated.map(x=>x.lat),[37.03,undefined,undefined]);
+  }
 });

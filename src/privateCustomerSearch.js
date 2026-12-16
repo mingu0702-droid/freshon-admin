@@ -113,7 +113,8 @@ function stageMasterSnapshot(master) {
   if (!code(row?.customerCode)) continue;
   registered.set(row.customerCode,row);
   if (row.lifecycle!=='ACTIVE') continue;
-  const point=row.verifiedLocation?.addressHash===row.addressHash&&/^[a-f0-9]{64}$/.test(row.addressHash||'') ? safePoint(row.verifiedLocation) : null;
+  // The batch decision path drops accuracy metadata. Retain the match without promoting a display-only point.
+  const point=!row.verifiedLocation?.displayOnly&&row.verifiedLocation?.addressHash===row.addressHash&&/^[a-f0-9]{64}$/.test(row.addressHash||'') ? safePoint(row.verifiedLocation) : null;
   rows.push({customerCode:row.customerCode,address:row.basicAddress,...point});
  }
  const value={snapshot:{rows},registered};
@@ -265,7 +266,8 @@ export function targetedRegisteredCustomers(request,registry,snapshot,version,{s
    const coordinates=current.verifiedLocation?.addressHash===current.addressHash?safePoint(current.verifiedLocation):null;
    return [{customerCode,customerName:sensitiveText.test(current.customerName??'')?customerCode:current.customerName,
      address,addressHash:current.addressHash,centerGroup:current.centerGroup,nationalRegistry:true,
-     ...(coordinates&&{...coordinates,coordinateStatus:'CONFIRMED',coordinateSource:'STAGE_REGISTERED_OFFICIAL'})}];
+     ...(coordinates&&{...coordinates,coordinateStatus:'CONFIRMED',coordinateSource:'STAGE_REGISTERED_OFFICIAL',
+       ...(current.verifiedLocation.displayOnly?{coordinateAccuracy:current.verifiedLocation.kind==='CAMPUS'?'CAMPUS':'ADDRESS_APPROXIMATE'}:{})})}];
   }
   const rows=snapshotIndex(snapshot).byCode.get(customerCode)??[];
   if(rows.length!==1)return [];

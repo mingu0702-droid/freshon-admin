@@ -221,9 +221,10 @@ export function archivedDatedDispatch(day,{center,vehicle,generation,sourceRunId
   const saved=day?.dispatch?.sources.find(([id])=>id===sourceId);
   if (!saved) return null;
   const [,pages,rawRows,duplicateRows]=saved;
-  const rows=day.tasks.flatMap(([deliveryId,customerCode,assigned,,,state],index)=>{
+  const rows=day.tasks.flatMap(([deliveryId,customerCode,assigned,,deliveryAddressHash,state],index)=>{
     const event=day.dispatch.events[index];
-    return event[0]===sourceId?[{deliveryId,deliveryDate:day.date,customerCode,vehicle:assigned||null,state,...unpackDatedEvent(event)}]:[];
+    return event[0]===sourceId?[{deliveryId,deliveryDate:day.date,customerCode,vehicle:assigned||null,state,...unpackDatedEvent(event),
+      ...(deliveryAddressHash?{deliveryAddressHash}:{})}]:[];
   });
   return datedDispatchView({date:day.date,center,sourceId,vehicle,rows:vehicle?rows.filter(row=>row.vehicle===vehicle):rows,
     source:datedDispatchSource(rows,{pages,rawRows,duplicateRows}),
