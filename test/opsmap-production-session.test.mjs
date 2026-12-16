@@ -232,6 +232,11 @@ test('activity and detail checks keep the full write barrier and require fresh p
   }}});
   const app=express(),paths=['customer-detail','customer-current-detail','driver-history','delivery-photos','delivery-photos/history'];
   app.use('/auth',auth.router);
+  const {mountCharterRates}=await import('../src/opsmapCharterRates.js');
+  const router=express.Router();
+  let ratesReads=0;
+  mountCharterRates(router,{requireStaff:auth.requireStaff,read:async()=>{ratesReads++;return {snapshot:{version:'fixture'}};}});
+  app.use('/opsmap',router);
   for(const path of paths)app.get('/api/map-phase2b/private/'+path,auth.requireStaff,auth.requireStaff,(_q,res)=>res.json({ok:true}));
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -257,7 +262,16 @@ test('activity and detail checks keep the full write barrier and require fresh p
     denied=proofs+2;
     assert.equal((await privateRead(path)).status,503);
   }
-  assert.equal(checks.length,2+4*paths.length);
+  const rates=()=>fetch(base+'/opsmap/api/charter-rates',{headers});
+  const readsBefore=g.requests.length;
+  assert.equal((await rates()).status,200);
+  assert.equal(g.requests.length-readsBefore,4,'two independent proof + signed contents checks');
+  denied=proofs+2;
+  const response=await rates();
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).snapshot,undefined);
+  assert.equal(ratesReads,2);
+  assert.equal(checks.length,2+4*(paths.length+1));
   for(const options of checks)assert.deepEqual(options,[true,false]);
   assert.equal(putCount(),2);
 });
