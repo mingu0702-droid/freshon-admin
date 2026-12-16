@@ -111,8 +111,6 @@ export function mountProductionMapApi(app,{
         res.locals.staffReadResponseGuard===true&&res.locals.sensitiveAuthenticated===true&&
         mapStaff.isSessionCurrent(req,res.locals.staffSession?.key))return next();
     if(req.method==='POST'&&req.path==='/customer-search/targeted'&&res.locals.staffReadResponseGuard===true)return next();
-    if(res.locals.sendVerifiedPhotoList&&res.locals.sensitiveAuthenticated===true&&
-        mapStaff.isSessionCurrent(req,res.locals.staffSession?.key))return next();
     if(req.method==='GET'&&['/driver-history','/dispatch-reference-day','/dispatch-reference-overlaps'].includes(req.path)&&
         res.locals.staffReadResponseGuard===true)return next();
     return stageOnly&&

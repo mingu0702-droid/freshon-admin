@@ -230,7 +230,7 @@ test('activity and detail checks keep the full write barrier and require fresh p
     checks.push([options.parallelContents,options.parallelValidation]);
     return store.get(key,revision,options);
   }}});
-  const app=express(),paths=['customer-detail','customer-current-detail','driver-history','delivery-photos','delivery-photos/history'];
+  const app=express(),paths=['customer-detail','customer-current-detail','driver-history'];
   app.use('/auth',auth.router);
   for(const path of paths)app.get('/api/map-phase2b/private/'+path,auth.requireStaff,auth.requireStaff,(_q,res)=>res.json({ok:true}));
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});

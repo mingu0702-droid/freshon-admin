@@ -39,7 +39,6 @@ import {recentOperationsBaseline} from './stageRecentOperationsManifest.js';
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from './stageNightDispatchArchive.js';
 import {createStageStoreDetails} from './stageStoreDetails.js';
 import {redactPublicData} from './publicDataSecurity.js';
-import {createStageOperationalPhotoExtension} from './opsmapStagePhotos.js';
 import {mountShadowCoverage} from './shadowCoverage/routes.js';
 import {createStagePostalAssets} from './shadowCoverage/stagePostalAssets.js';
 import {stageCurrentPostalRegistrationReader} from './shadowCoverage/postalCurrentRegistrationAsset.js';
@@ -492,7 +491,6 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       row.baseVehicleSource==='FIXED_DISPATCH_PRIMARY' && /^[a-f0-9]{64}$/.test(row.baseVehicleVersion || '')).map(row=>row.baseVehicleGroup));
     return groups.size===1 ? [...groups][0] : null;
   }});
-  const photos = createStageOperationalPhotoExtension({env:stage,fetchImpl,defaultDate:today});
   const fixedBaseline = stage.OPSMAP_STAGE_FIXED_MASTER_FILE ? createFixedVehicleFileStore({env:stage}) : {
     async load() {return (await masterStore.read('fixed-vehicle-projection-v1.json')).value;}
   };
@@ -934,7 +932,6 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         readRunId:generation=>{const active=validation.active();return active?.generation===generation?active.scheduled?.state.runId || null:null;},
         readPreservedMap:()=>{const saved=selectSnapshot(snapshot);return saved && {count:saved.rows.length,asOf:saved.latestDate};}});
       manual.mount(binding);
-      photos.mount(binding);
       mountPrivateCustomerSearch({app:router,requireStaff,readSnapshot,allowPreservedBatch:true,operatingOnly:primary,
         readKeywordRegistry:primary?async()=>{
           const scope=await operatingRegistry?.read();

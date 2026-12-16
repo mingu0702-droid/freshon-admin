@@ -156,8 +156,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const parallelContents=req.method==='GET'&&['/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
       '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps',
       '/api/map-phase2b/private/customer-detail','/api/map-phase2b/private/customer-current-detail',
-      '/api/map-phase2b/private/driver-history','/api/map-phase2b/private/delivery-photos',
-      '/api/map-phase2b/private/delivery-photos/history'].includes(readPath);
+      '/api/map-phase2b/private/driver-history'].includes(readPath);
     const onTiming=req.method==='POST'&&req.path==='/api/map-phase2b/private/address-lookup'
       ?(phase,ms)=>addStaffTiming(res,phase,ms):undefined;
     let session;try{session=await readSession(req,false,parallelContents,onTiming);}catch(error){return storeUnavailable(res,error);}

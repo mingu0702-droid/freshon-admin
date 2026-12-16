@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 export class DeliveryPhotoError extends Error {
   constructor(code, status = 503, detail = {}) { super(code); this.code = code; this.status = status;
@@ -256,77 +256,6 @@ export function createDeliveryAdminPhotoSource({ requestJson, fetchImage, listDe
         !history && ref.kind === INSIDE_PHOTO_KIND ? reviewedInsidePhoto(identity, attachment, entry.image) : null;
       if (!asset || asset.fingerprint !== ref.fingerprint) fail('PHOTO_NOT_FOUND', 404);
       return bounded(fetchImage(asset.url.href, { method: 'GET', redirect: 'error', credentials: 'omit', signal }), signal);
-    }
-  };
-}
-
-export function createDeliveryPhotoService({ source = null, enabled = false, now = Date.now, maxHandles = 128, handleTtlMs = 5 * 60000 } = {}) {
-  const handles = new Map();
-  function ready() {
-    if (!(typeof enabled === 'function' ? enabled() === true : enabled === true)) fail('PHOTO_SOURCE_DISABLED', 503);
-    if (!source?.list || !source?.openMedia) fail('SOURCE_UNAVAILABLE', 503);
-  }
-  function prune() { for (const [key, value] of handles) if (now() >= value.expiresAt) handles.delete(key); }
-  function publishPhoto(photo, row, sessionKey) {
-    if (!PHOTO_KINDS.has(photo.kind) || (DELIVERY_PHOTO_KINDS.includes(photo.kind) && !validDeliveryId(photo.recordId))) fail('UNVERIFIED', 503);
-    while (handles.size >= maxHandles) handles.delete(handles.keys().next().value);
-    const id = randomBytes(24).toString('base64url');
-    handles.set(id, {sessionKey, identity:{customerCode:row.customerCode, date:row.date, deliveryId:row.deliveryId},
-      ref:photo.ref, expiresAt:now() + handleTtlMs});
-    const url = `/api/map-phase2b/private/delivery-photos/media/${id}`;
-    return {id, kind:photo.kind, thumbnailUrl:url, url, ...(DELIVERY_PHOTO_KINDS.includes(photo.kind) ? {recordId:String(photo.recordId)} : {})};
-  }
-  function publish(rows, identity, sessionKey, history = false) {
-    if (!Array.isArray(rows) || rows.length > 32) fail('INVALID_PHOTO_RESPONSE', 502);
-    prune();
-    return rows.map(row => {
-      if (row.customerCode !== identity.customerCode || !deliveryDate(row.date) || (identity.date && row.date !== identity.date)
-        || !/^\d{1,20}$/.test(row.deliveryId) || (identity.deliveryId && row.deliveryId !== identity.deliveryId)) fail('DELIVERY_IDENTITY_MISMATCH', 409);
-      if (!['READY', 'EMPTY', 'UNVERIFIED'].includes(row.status) || !Array.isArray(row.photos) || row.photos.length > 40
-        || (history && (row.status !== 'READY' || !row.photos.length))) fail('INVALID_PHOTO_RESPONSE', 502);
-      return { customerCode: row.customerCode, date: row.date, deliveryId: row.deliveryId,
-        notes: history ? '' : cleanText(row.notes, 4000), status: row.status, photos: row.photos.map(photo => {
-          if (history && (photo.kind !== FRONT_DOOR_PHOTO_KIND || photo.ref?.history !== true)) fail('UNVERIFIED', 503);
-          return publishPhoto(photo, row, sessionKey);
-        }) };
-    });
-  }
-  return {
-    async list(query, sessionKey, { signal } = {}) {
-      ready(); const identity = validatePhotoQuery(query);
-      if (!sessionKey) fail('STAFF_LOGIN_REQUIRED', 401);
-      const rows = await bounded(source.list(identity, { signal }), signal);
-      return { customerCode: identity.customerCode, deliveries:publish(rows, identity, sessionKey) };
-    },
-    async listHistory(query, sessionKey, {signal, observe} = {}) {
-      ready();
-      if (Object.keys(query).some(key => key !== 'customerCode' && (key !== 'cursor' || !source.readIndexedHistory)) ||
-          (query.cursor !== undefined && (typeof query.cursor !== 'string' || !/^[a-f0-9]{64}\.\d{1,8}$/.test(query.cursor)))) {
-        fail('INVALID_PHOTO_REQUEST', 400);
-      }
-      const identity = validatePhotoQuery(query);
-      if (!sessionKey) fail('STAFF_LOGIN_REQUIRED', 401);
-      if (source.readIndexedHistory) {
-        const started = performance.now();
-        let page;
-        try { page = await bounded(source.readIndexedHistory({customerCode:identity.customerCode, cursor:query.cursor}), signal); }
-        finally { observe?.('photo_index', performance.now() - started); }
-        const {state, scope, items, counts, nextCursor} = page;
-        prune();
-        return {customerCode:identity.customerCode, mode:'INDEXED', state, scope, counts, nextCursor,
-          items:items.map(({date, deliveryId, customerCode, photo}) => ({date, deliveryId,
-            photo:publishPhoto(photo, {date, deliveryId, customerCode}, sessionKey)}))};
-      }
-      if (typeof source.listHistory !== 'function') fail('SOURCE_UNAVAILABLE', 503);
-      const history = await bounded(source.listHistory(identity, {signal, observe}), signal);
-      if (history?.coverage !== 'INCOMPLETE') fail('INVALID_PHOTO_RESPONSE', 502);
-      return {customerCode:identity.customerCode, coverage:history.coverage, deliveries:publish(history.deliveries, identity, sessionKey, true)};
-    },
-    async openMedia(id, sessionKey, { signal } = {}) {
-      ready(); prune();
-      const handle = handles.get(id);
-      if (!handle || !sessionKey || handle.sessionKey !== sessionKey) fail('PHOTO_NOT_FOUND', 404);
-      return bounded(source.openMedia(handle.identity, handle.ref, { signal }), signal);
     }
   };
 }

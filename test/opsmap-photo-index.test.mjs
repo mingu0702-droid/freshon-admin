@@ -2,16 +2,10 @@ import assert from 'node:assert/strict';
 import fs, { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createOpsmapPhotoIndex, createPhotoIndexCollector } from '../src/opsmapPhotoIndex.js';
 import { createOperationalPhotoExtension } from '../src/opsmapOperationalPhotos.js';
-import { mountProductionPhotoBinding } from '../src/opsmapProductionPhotos.js';
-import { PRIMARY_ORIGIN, PRIMARY_SERVICE } from '../src/stageScope.js';
-import { createHash } from 'node:crypto';
-import { DeliveryPhotoError, createDeliveryPhotoService } from '../src/opsmapDeliveryPhotos.js';
-import { chromium } from 'playwright';
-import express from 'express';
+import { DeliveryPhotoError } from '../src/opsmapDeliveryPhotos.js';
 
 const today = '2026-11-13', oldDay = '2025-10-01', proof = 'a'.repeat(64);
 const now = () => Date.parse(today + 'T03:00:00Z');
@@ -180,29 +174,8 @@ test('a mounted legacy index preserves delivery photos and keeps inspection-only
   assert.deepEqual(page.counts, {[front]:1,[inside]:0});
   assert.equal(page.state, 'COLLECTING');
   assert.equal((await readFile(mounted)).length, legacy);
-  const preservation=JSON.stringify({schema:1,destination:PRIMARY_ORIGIN,legacyRegistryChecked:1,legacyFixedChecked:1,
-    legacyRegistryVerified:true,legacyRegistryUnconfirmed:0,legacyFixedUnconfirmed:0,stagePinsUnconfirmed:0,
-    ...Object.fromEntries(['operationsArchive','wmsArchive','legacySnapshotArchive','legacyAuthArchive',
-      'legacyPinsArchive','stagePinsArchive'].map(field=>[field,'a'.repeat(40)]))});
-  const app=express();
-  mountProductionPhotoBinding({app,env:{RENDER_SERVICE_ID:PRIMARY_SERVICE,RENDER_EXTERNAL_URL:PRIMARY_ORIGIN,
-    OPSMAP_PRIMARY_CUTOVER_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_APPROVED:'1',OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN:'fixture-only',
-    OPSMAP_PRIMARY_PRESERVATION_JSON:preservation,
-    OPSMAP_PRIMARY_PRESERVATION_SHA256:createHash('sha256').update(preservation).digest('hex'),
-    OPSMAP_PHOTO_HISTORY_DIRECTORY:'/etc/secrets',OPSMAP_PRODUCTION_PHOTOS_ENABLED:'1'},previewEnabled:()=>true,
-    requireStaff(req,res,next){res.locals.staffSession={key:'fixture-staff'};next();},isSessionCurrent:()=>true});
-  const server=app.listen(0,'127.0.0.1');
-  t.after(()=>new Promise(resolve=>server.close(resolve)));
-  await new Promise(resolve=>server.once('listening',resolve));
-  const url=`http://127.0.0.1:${server.address().port}/api/map-phase2b/private/delivery-photos/history?customerCode=${code}`;
-  const productionResponse=await fetch(url);
-  const body=await productionResponse.json();
-  assert.equal(productionResponse.status,200,JSON.stringify(body.error));
-  assert.equal(body.data.items.length,1);
   linkedTarget=path.resolve(directory,'..','outside-history.json');
-  const rejected=await fetch(url);
-  assert.equal(rejected.status,503);
-  assert.equal((await rejected.json()).error.indexReason,'FILE_LINK');
+  await assert.rejects(reader.read({customerCode:code}),{code:'PHOTO_HISTORY_INDEX_INVALID',indexReason:'FILE_LINK'});
   linkedTarget=mounted;
   const data = JSON.parse(await readFile(mounted, 'utf8'));
   data.tasks[0].photos.shift();
@@ -212,7 +185,7 @@ test('a mounted legacy index preserves delivery photos and keeps inspection-only
   assert.equal(inspections.state, 'COLLECTING');
 });
 
-test('actual parser shape keeps types distinct, list never hits upstream, and alias media rechecks old identity', async t => {
+test('archive parser keeps types distinct and rechecks task identity without a media route', async t => {
   const {index} = await fixture(t);
   const calls = [];
   let session = true, upstreamCode = alias;
@@ -238,114 +211,15 @@ test('actual parser shape keeps types distinct, list never hits upstream, and al
     from:today, through:today, mode:'incremental'};
   await collect(input);
   assert.deepEqual(calls, ['/api/bali/task/10','/api/bali/task/10/status-record']);
-  let mediaChecks = 0;
-  const service = createDeliveryPhotoService({enabled:true, source:{list:()=>[], readIndexedHistory:index.read,
-    openMedia(identity, ref) { mediaChecks++; assert.deepEqual(identity, {customerCode:alias,date:today,deliveryId:'10'});
-      assert.equal(ref.kind, inside); return extension.readIndexTask(identity); }
-  }});
-  const before = calls.length;
-  const list = await service.listHistory({customerCode:code}, 'staff');
+  const list = await index.read({customerCode:code});
   assert.equal(list.state, 'COMPLETE');
   assert.deepEqual(list.counts, {[front]:1,[inside]:1});
-  assert.doesNotMatch(JSON.stringify(list), /static\.chabyulhwa|token=temp|fingerprint|S200/);
-  assert.equal(calls.length, before);
-  const id = list.items.find(item => item.photo.kind === inside).photo.id;
-  await assert.rejects(service.openMedia(id, 'different-staff'), {code:'PHOTO_NOT_FOUND'});
-  await service.openMedia(id, 'staff');
-  assert.equal(mediaChecks, 1);
+  assert.equal(calls.length, 2);
   upstreamCode = code;
-  await assert.rejects(service.openMedia(id, 'staff'), {code:'DELIVERY_IDENTITY_MISMATCH'});
+  await assert.rejects(extension.readIndexTask({customerCode:alias,date:today,deliveryId:'10'}),{code:'DELIVERY_IDENTITY_MISMATCH'});
   session = false;
   await collect(input);
-  const saved = await service.listHistory({customerCode:code}, 'staff');
+  const saved = await index.read({customerCode:code});
   assert.equal(saved.state, 'AUTH_REQUIRED');
   assert.deepEqual(saved.counts, list.counts);
-});
-
-test('staff HTTP index and existing media route share authorization and proxy only on demand', async t => {
-  const {index} = await fixture(t);
-  const calls = [];
-  const extension = createOperationalPhotoExtension({enabled:true, hasMemorySession:() => true, readIndexedHistory:index.read,
-    async rawRequest(request) {
-      calls.push(request.endsWith('/status-record') ? 'record' : 'task');
-      return request.endsWith('/status-record') ? Response.json([{id:700, status:'COMPLETED', completeType:'BASIC', completeTypeText:'매장안', taskAttachments:[
-        {type:'INSIDE_PRODUCT',typeText:'상품을 잘 적치하셨나요? - 매장 안', images:[{url:'https://static.chabyulhwa.com/c?signature=temporary'}]}
-      ]}]) : Response.json({id:10, customer:{erpCode:code}, carrier:{enteringDatedAt:today + 'T00:00:00+09:00'}});
-    },
-    async imageFetch(_url, options) {
-      calls.push('image');
-      assert.equal(options.credentials, 'omit');
-      return new Response(new Uint8Array([1,2,3]), {headers:{'Content-Type':'image/jpeg'}});
-    }
-  });
-  const collect = createPhotoIndexCollector({index, readTask:extension.readIndexTask,
-    async readHubCandidates() { return [stub(code, today, '10')]; }
-  });
-  await collect({plan:plan(), from:today, through:today, mode:'initial'});
-  const app = express();
-  extension.mount({app, previewEnabled:() => true, requireStaff(req,res,next) {
-    if (!req.headers['x-fixture-staff']) return res.sendStatus(401);
-    res.locals.staffSession = {key:req.headers['x-fixture-staff'], expiresAt:Date.now()+60000, idleExpiresAt:Date.now()+60000};
-    return next();
-  }, isSessionCurrent:() => true});
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const url = origin + '/api/map-phase2b/private/delivery-photos/history?customerCode=' + code;
-  assert.equal((await fetch(url)).status, 401);
-  const headers = {'x-fixture-staff':'first'};
-  const list = await fetch(url, {headers});
-  assert.equal(list.status, 200);
-  assert.match(list.headers.get('cache-control'), /no-store/);
-  const {data} = await list.json();
-  assert.equal(data.counts[inside], 1);
-  assert.deepEqual(calls, ['task','record']);
-  const media = origin + data.items[0].photo.url;
-  assert.equal((await fetch(media,{headers:{'x-fixture-staff':'second'}})).status, 404);
-  const loaded = await fetch(media, {headers});
-  assert.equal(loaded.status, 200);
-  assert.deepEqual(new Uint8Array(await loaded.arrayBuffer()), new Uint8Array([1,2,3]));
-  assert.deepEqual(calls, ['task','record','task','record','image']);
-});
-
-test('browser lists both indexed types without loading media and keeps list on upstream auth failure', async () => {
-  const browser = await chromium.launch({headless:true});
-  try {
-    const page = await browser.newPage();
-    await page.route('https://fixture.example/**', route => route.fulfill({contentType:'text/html', body:'<section id="photos"></section>'}));
-    await page.goto('https://fixture.example/');
-    await page.addScriptTag({path:fileURLToPath(new URL('../public/opsmap/opsmap-delivery-photos.js', import.meta.url))});
-    await page.evaluate(async ({code, front, inside, today}) => {
-      window.mediaCalls = 0;
-      window.historyFailure = null;
-      const photo = (kind, id) => ({id,kind,recordId:'9',url:`/api/map-phase2b/private/delivery-photos/media/${id}`});
-      const data = {mode:'INDEXED', customerCode:code, state:'AUTH_REQUIRED', scope:{from:today,through:today,missingDays:1},
-        counts:{[front]:1,[inside]:1}, nextCursor:null, items:[{date:today,deliveryId:'10',photo:photo(front,'fakeFront1')},
-          {date:today,deliveryId:'10',photo:photo(inside,'fakeCold12')}]};
-      window.controller = MapDeliveryPhotos.createController({host:document.querySelector('#photos'), async fetcher(route) {
-        if (route.endsWith('/auth/session')) return Response.json({authenticated:true, expiresAt:Date.now()+60000, idleExpiresAt:Date.now()+60000});
-        if (route.includes('/history?')) return window.historyFailure
-          ? Response.json({ok:false,error:{code:'PHOTO_TIMEOUT'}}, {status:window.historyFailure}) : Response.json({ok:true,data});
-        window.mediaCalls++;
-        return Response.json({ok:false,error:{code:'UPSTREAM_AUTH_REQUIRED'}}, {status:502});
-      }});
-      await window.controller.open({customerCode:code, history:true});
-    }, {code,front,inside,today});
-    assert.equal(await page.evaluate(() => window.mediaCalls), 0);
-    await page.getByRole('button',{name:`${today} · 사진 확대`}).last().click();
-    await page.getByText('사진 파일 인증이 필요합니다.',{exact:true}).waitFor();
-    assert.equal(await page.evaluate(() => window.mediaCalls), 1);
-    assert.equal(await page.getByRole('heading',{name:'매장 문 앞 납품 사진 · 1장'}).count(), 1);
-    assert.equal(await page.getByRole('heading',{name:'매장 안 납품 사진 · 1장'}).count(), 1);
-    await page.getByRole('button',{name:'확대 사진 닫기'}).click();
-    await page.evaluate(() => { window.historyFailure = 504; });
-    await page.getByRole('button',{name:'다시 조회',exact:true}).click();
-    await page.getByText('과거 이력 갱신 실패 · 마지막 확인 목록입니다.').waitFor();
-    assert.equal(await page.getByRole('button',{name:`${today} · 사진 확대`}).count(), 2);
-    await page.evaluate(() => { window.historyFailure = 401; });
-    await page.getByRole('button',{name:'다시 조회',exact:true}).click();
-    await page.getByText('직원 인증이 만료되었습니다.',{exact:false}).waitFor();
-    assert.equal(await page.getByRole('button',{name:`${today} · 사진 확대`}).count(), 0);
-  } finally { await browser.close(); }
 });

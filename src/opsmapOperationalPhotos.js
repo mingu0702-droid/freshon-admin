@@ -1,8 +1,6 @@
 import {createSharedInflightRead} from './sharedInflightRead.js';
 import {createDeliveryAdminPhotoSource, DeliveryPhotoError, deliveryDate, validatePhotoQuery, validDeliveryId} from './opsmapDeliveryPhotos.js';
 import {createDeliveryAdminPhotoTransport, DELIVERY_ADMIN_PHOTO_CATEGORY_MAP, DELIVERY_ADMIN_PHOTO_HOSTS, deliveryPhotoUpstreamError} from './opsmapDeliveryAdminTransport.js';
-import {mountOpsmapDeliveryPhotoRoutes} from './opsmapDeliveryPhotoRouter.js';
-import {createDeliveryPhotoHistoryReader} from './opsmapDeliveryPhotoHistory.js';
 export {createOperationalPhotoTaskReader} from './opsmapOperationalPhotoTaskReader.js';
 
 const fail = (code, status = 503) => { throw new DeliveryPhotoError(code, status); };
@@ -52,11 +50,10 @@ export function createOperationalPhotoMetadataReader({readTaskRows, defaultDate,
   };
 }
 
-// Operational access replaces the old single-record trial allowance. Existing
-// staff/session checks, exact identity checks, stream limits and host checks remain.
+// Archive tool only. No employee web routes or media handles.
 export function createOperationalPhotoExtension({enabled = false, rawRequest,
-  hasMemorySession, prepareSession, prepareHistorySession = false, prepareMediaSession = false, canPrepareSource, listDeliveryMetadata,
-  onSourceVerified, readIndexedHistory, deliveryOnly = false, reviewedInsidePhotoProofs, imageFetch = globalThis.fetch} = {}) {
+  hasMemorySession, prepareSession, canPrepareSource, listDeliveryMetadata,
+  onSourceVerified, deliveryOnly = false, reviewedInsidePhotoProofs, imageFetch = globalThis.fetch} = {}) {
   const isEnabled = () => typeof enabled === 'function' ? enabled() === true : enabled === true;
   const hasSession = () => isEnabled() && typeof hasMemorySession === 'function' && hasMemorySession() === true;
   const ensureSession = async (identity, {signal} = {}) => {
@@ -90,33 +87,6 @@ export function createOperationalPhotoExtension({enabled = false, rawRequest,
   const photoSource = createDeliveryAdminPhotoSource({...transport, requestJson, listDeliveryMetadata: metadata,
     categoryMap: DELIVERY_ADMIN_PHOTO_CATEGORY_MAP, allowedImageHosts: DELIVERY_ADMIN_PHOTO_HOSTS, readTaskStatusRecords:true, deliveryOnly,
     reviewedInsidePhotoProofs, onIdentityVerified:onSourceVerified});
-  const readHistory = createDeliveryPhotoHistoryReader({
-    searchFrontDoorTasks:transport.searchFrontDoorTasks, listHistoryRecord:photoSource.listHistoryRecord
-  });
-  const source = {
-    ...photoSource,
-    readIndexedHistory,
-    async openMedia(identity, ref, options) {
-      if (prepareMediaSession) await ensureSession(identity, options);
-      return photoSource.openMedia(identity, ref, options);
-    },
-    async list(identity, options) {
-      const rows = await photoSource.list(identity, options);
-      onSourceVerified?.();
-      return rows;
-    },
-    async listHistory(identity, options) {
-      if (prepareHistorySession) {
-        const started = performance.now();
-        try { await ensureSession(identity, options); }
-        finally { options.observe?.('photo_session', performance.now() - started); }
-      }
-      if (!hasSession()) throw new DeliveryPhotoError('UPSTREAM_AUTH_REQUIRED', 502, {stage:'source-session'});
-      const history = await readHistory(identity, options);
-      onSourceVerified?.();
-      return history;
-    }
-  };
   return {
     async readIndexTask({customerCode, date, deliveryId} = {}, options) {
       const identity = validatePhotoQuery({customerCode, date, deliveryId});
@@ -126,8 +96,5 @@ export function createOperationalPhotoExtension({enabled = false, rawRequest,
       return row;
     },
     diagnostics: () => ({enabled: isEnabled(), sourceSession: hasSession(), metadataConfigured: typeof listDeliveryMetadata === 'function'}),
-    mount: ({app, requireStaff, isSessionCurrent, previewEnabled}, {historyOnly = false} = {}) => mountOpsmapDeliveryPhotoRoutes({app, requireStaff, isSessionCurrent, historyOnly,
-      source, enabled: () => isEnabled() && previewEnabled() === true, prepareSource: ensureSession,
-      prepareDiscovery: true, timeoutMs: 15000, maxConcurrent: 3, maxImageBytes: 4 * 1024 * 1024})
   };
 }

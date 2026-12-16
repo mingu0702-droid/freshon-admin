@@ -1,10 +1,8 @@
 import {deliveryDate, DeliveryPhotoError} from './opsmapDeliveryPhotos.js';
 import {deliveryPhotoUpstreamError} from './opsmapDeliveryAdminTransport.js';
 import {createOperationalPhotoExtension, createOperationalPhotoMetadataReader, createOperationalPhotoTaskReader} from './opsmapOperationalPhotos.js';
-import {mountDeliveryPhotoConfig} from './opsmapDeliveryPhotoRouter.js';
 import {createStageDeliveryAdminPhotoSession, STAGE_DELIVERY_ORIGIN} from './opsmapStageDeliveryAdminSession.js';
 import {opsmapArchiveSite} from './stageScope.js';
-import {createOpsmapPhotoIndex} from './opsmapPhotoIndex.js';
 const DAY_MS = 86400000;
 const validSecret = (value, max) => typeof value === 'string' && value.length <= max && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value);
 // Exact attachment-and-image proofs from the two reviewed Stage deliveries.
@@ -34,18 +32,6 @@ export function createStageOperationalPhotoExtension({env = process.env, fetchIm
   const id = dedicatedAccount ? env.OPSMAP_STAGE_DELIVERY_PHOTO_ID : env.DELIVERY_ADMIN_ID;
   const password = dedicatedAccount ? env.OPSMAP_STAGE_DELIVERY_PHOTO_PASSWORD : env.DELIVERY_ADMIN_PASSWORD;
   const approvedStage = Boolean(opsmapArchiveSite(env));
-  const historyDirectory = approvedStage ? env.OPSMAP_PHOTO_HISTORY_DIRECTORY : null;
-  const historyIndex = historyDirectory ? createOpsmapPhotoIndex({
-    directory:historyDirectory, now, allowMountedLinks:historyDirectory === '/etc/secrets'
-  }) : null;
-  const readIndexedHistory = approvedStage ? async query => {
-    if (!historyIndex) throw new DeliveryPhotoError('PHOTO_HISTORY_NOT_CONFIGURED', 503, {stage:'source-index'});
-    try { return await historyIndex.read(query); }
-    catch (error) {
-      if (error instanceof DeliveryPhotoError) throw error;
-      throw new DeliveryPhotoError('PHOTO_HISTORY_INDEX_UNAVAILABLE', 503, {stage:'source-index'});
-    }
-  } : undefined;
   const account = accountMode && approvedStage && validSecret(id, 256) && validSecret(password, 1024)
     ? createStageDeliveryAdminPhotoSession({id, password, fetchImpl, now}) : null;
   const cookie = accountMode ? '' : String(env.OPSMAP_STAGE_DELIVERY_PHOTO_COOKIE || '').trim();
@@ -73,9 +59,9 @@ export function createStageOperationalPhotoExtension({env = process.env, fetchIm
   const extension = createOperationalPhotoExtension({
     enabled, rawRequest:account || cookieConfigured ? rawRequest : undefined,
     hasMemorySession:account?.hasSession ?? (() => cookieConfigured), prepareSession:account?.prepareSession,
-    canPrepareSource:() => Boolean(account), prepareHistorySession:Boolean(account), prepareMediaSession:Boolean(account),
+    canPrepareSource:() => Boolean(account),
     listDeliveryMetadata, imageFetch:fetchImpl, deliveryOnly:true,
-    readIndexedHistory, reviewedInsidePhotoProofs:approvedStage ? reviewedInsidePhotoProofs : undefined,
+    reviewedInsidePhotoProofs:approvedStage ? reviewedInsidePhotoProofs : undefined,
     onSourceVerified:() => {
       if (account) account.markVerified();
       else if (legacyState !== 'AUTH_REQUIRED') legacyState = 'VERIFIED';
@@ -84,15 +70,10 @@ export function createStageOperationalPhotoExtension({env = process.env, fetchIm
   const diagnostics = () => {
     const sourceAuth = accountMode ? account?.sourceState() ?? 'NOT_CONFIGURED' : legacyState;
     return {enabled:enabled(), cookieConfigured, sourceSession:enabled() && sourceAuth === 'VERIFIED', sourceAuth, metadataConfigured:true,
-      indexedHistoryConfigured:Boolean(historyDirectory),
       ...(accountMode ? {authMode:'APPROVED_ACCOUNT', credentialsConfigured:Boolean(account)} : {})};
   };
   return {
     diagnostics,
-    readIndexTask:extension.readIndexTask,
-    mount(binding) {
-      mountDeliveryPhotoConfig(binding, diagnostics);
-      return extension.mount(binding);
-    }
+    readIndexTask:extension.readIndexTask
   };
 }

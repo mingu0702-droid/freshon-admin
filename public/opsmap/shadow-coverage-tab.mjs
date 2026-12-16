@@ -76,7 +76,7 @@ if (tabs && workspace && period && daily) {
       if (dockedStore?.code === row.code) return true;
       releaseStore();
       const focus = document.activeElement;
-      // Reuse the authenticated live card, including its photo/history handlers.
+      // Reuse the authenticated live card, including its driver history handler.
       // Move just this node and put it back before the normal workspace reopens.
       if (!bridge.selectDispatchReferenceStore?.(row.code,row)) return false;
       const placeholder = document.createComment('postal-store-card');

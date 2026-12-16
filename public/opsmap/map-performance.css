@@ -168,11 +168,9 @@
 #detail .detailHead .navPickActions { order:2; margin:5px 0 3px }
 #detail .detailHead [data-nav-feedback] { order:3; margin:0 }
 #detail .detailHead [data-nav-feedback]:empty { display:none }
-#detail .detailBody .deliveryPhotos { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;border:0;margin:6px 0;padding:0 }
-#detail .deliveryPhotos>button,#detail .storeTools .mobileActions>button {
+#detail .storeTools .mobileActions>button {
   margin:0; width:auto; min-height:35px; border:1px solid #dce4ee; background:white; color:#233957; font:inherit; border-radius:7px;
 }
-#detail .deliveryPhotos>:not(button) {grid-column:1/-1}
 #detail .storeTools {margin:12px 0 0;border:0;border-top:1px solid #e2e8f2;padding-top:8px}
 #detail .storeTools summary {cursor:pointer;font-weight:600;padding:3px;color:#536984}
 #detail .storeTools[open] .mobileActions {display:grid!important;gap:5px;margin-top:8px}
