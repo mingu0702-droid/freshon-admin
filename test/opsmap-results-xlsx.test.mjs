@@ -116,12 +116,16 @@ test('approval copy and download preserve blank rows, quotes, line breaks, km ze
   const ui=globalThis.MapPeriodUi;
   const item={originalAddress:'서울 "본점"',originalCustomer:'1층\n안쪽',address:'서울',decision:'O',nearestStore:'A "본점"\n1층',nearestDistance:0,fixedNearbyWeekdays:'월~토'};
   const rows=[item,{originalAddress:'',originalCustomer:''},item,
-    {...item,address:'부산 중구',fixedNearbyWeekdays:['화','목','토']},
+    {...item,address:'부산 중구',fixedNearbyWeekdays:['화','목','토'],areaCenter:'yeongnam'},
     {...item,address:'제주도',decision:'X',reason:'제주도'},
-    {...item,address:'전북특별자치도',decision:'X',reason:'아파트'},
+    {...item,address:'전북특별자치도',decision:'X',reason:'아파트',actualDispatchCenter:{state:'LATEST_VERIFIED',code:'013'}},
     {...item,decision:'X',reason:'배송동선 맞지 않음'},
     {...item,decision:'검토',reason:'500m 초과 · 500m 안에 있을 수 있는 운영 매장 좌표 미확인 1곳',nearestDistanceMeters:793}];
   const date='2026-01-02',detailRows=ui.areaExportRows(rows,date);
+  // The regional column requires an area decision or verified dispatch evidence.
+  const addressOnly=[{...rows[3],areaCenter:undefined},{...rows[5],actualDispatchCenter:undefined}];
+  assert.deepEqual(ui.areaPasteRows(ui.areaExportRows(addressOnly,date),date,'decision'),
+    [['O','화목토','1-2',''],['X','아파트','1-2','']]);
   const {detail,archive}=await openResults({workflow:'area',detailHeadings:areaHeaders,detailRows,applyDate:date});
   const decisions=ui.areaPasteRows(detailRows,date,'decision');
   assert.deepEqual(decisions,[['O','','1-2',''],['','','',''],['O','','1-2',''],['O','화목토','1-2','영남권'],
