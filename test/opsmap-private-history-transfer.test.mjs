@@ -128,7 +128,8 @@ test('the actual history panel retains one scoped result briefly and forgets it 
     body:new Element(),head:new Element(),createElement:()=>new Element()
   });
   const sessions={authenticated:true,expiresAt:Date.now()+600000,idleExpiresAt:Date.now()+600000};
-  window.MapStaffEntry={session:()=>sessions,check:async()=>sessions};
+  let sessionChecks=0;
+  window.MapStaffEntry={session:()=>sessions,check:async()=>{sessionChecks++;return sessions;}};
   window.Phase2bUi={normalizeVehicleLabel:String};
   const sent=[];
   const timers=new Map();
@@ -160,6 +161,7 @@ test('the actual history panel retains one scoped result briefly and forgets it 
   };
   const close=()=>host.children.find(x=>x.textContent==='접기').dispatchEvent(new Event('click'));
   await open();
+  assert.equal(sessionChecks,0,'current map session avoids duplicate preflight before the guarded history request');
   assert.equal(sent.at(-1).known,undefined);
   close();
   await open();

@@ -278,7 +278,7 @@
     if(inlineHost){inlineHost.hidden=false;inlineTrigger?.setAttribute('aria-expanded','true');}
     requested={...target};const id=generation;
     // The protected endpoint still validates the session before and after the source read.
-    const active = target.kind==='notes' && window.MapStaffEntry ? window.MapStaffEntry.session?.() : sessionHint;
+    const active = window.MapStaffEntry ? window.MapStaffEntry.session?.() : sessionHint;
     if (active?.authenticated && Date.now()+1000 < Math.min(active.expiresAt, active.idleExpiresAt)) { deadline(active); void showRequested(id); return; }
     if(window.MapStaffEntry){
       shell('직원 세션 확인 중');surface.dataset.state='loading';
