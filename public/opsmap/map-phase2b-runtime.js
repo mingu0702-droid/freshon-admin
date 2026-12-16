@@ -317,6 +317,8 @@
     if(!state.map||!dateReady||document.hidden||document.body.dataset.mapStaffState!=='authenticated')return;
     void window.KakaoMapsAdapter?.refreshAddressLookup?.();
     prepareStageSearchIndex();
+    // 직원 지도 등록 사업장의 위치는 수집 서버에서 게시한 공통 좌표만 사용한다.
+    if(primaryStartup)return;
     const rows=state.selected?[state.selected,...state.currentRows]:state.currentRows;
     scheduleVisibleAddressRows(rows,{advance});
   }
@@ -333,7 +335,7 @@
     readAddress:async(row,signal)=>{const observedDate=row.raw?.lastDeliveryDate||storesByCode.get(row.customerCode)?.lastDeliveryDate||row.lastDeliveryDate||'',date=storeDetailDate(row);const response=stageAddressBatchEnabled()?await readSelectedStoreDetail(row,date):await fetchJson(`/api/map-phase2b/private/customer-detail?view=store&customerCode=${encodeURIComponent(row.customerCode)}&date=${date}`,{channel:'auto-address-'+row.customerCode,ttl:0,timeout:30000,headers:{'x-map-address-location':'1'}});if(signal.aborted)throw Object.assign(Error('CANCELLED'),{name:'AbortError'});const source=response.data,current=source?.sourceBasis==='CURRENT_CUSTOMER_LOOKUP',dated=source?.sourceBasis==='DATED_DELIVERY_LOOKUP'&&source.currentMasterState==='NOT_FOUND'&&source.detailDate===date&&observedDate===date;if(source?.customerCode!==row.customerCode||!current&&!dated||source?.locationState!=='SOURCE_ROW')throw Error('CURRENT_ADDRESS_UNCONFIRMED');return source;},
     lookup:(address,signal)=>geocodeAddress(address,signal),
     queryFor:address=>NewAreaRequests.addressQuery(address,Phase2bUi.addressVariants),
-    enabled:()=>!document.hidden&&document.body.dataset.mapStaffState==='authenticated'&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.MapManualPins?.verified?.()===true,
+    enabled:()=>!primaryStartup&&!document.hidden&&document.body.dataset.mapStaffState==='authenticated'&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&window.MapManualPins?.verified?.()===true,
     onChange:()=>{if(addressLocationFrame)return;addressLocationFrame=requestAnimationFrame(()=>{
       addressLocationFrame=null;if(document.body.dataset.mapStaffState!=='authenticated')return;
       for(const row of allStores)liveAddressLocations.apply(row);

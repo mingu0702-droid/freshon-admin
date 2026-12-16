@@ -172,7 +172,7 @@ test('new-area verification revisits only unresolved nearby stores and retains a
       return {checked,located,verifiedLocations:{index:MapPeriodUi.spatialIndex([existing,...located.values()]),codes:located}};
     }};
   runInNewContext(mapRuntimeFunctions(['areaLocationState','administrativeReference','areaBoundaryCheck',
-    'newAreaDispatchFacts','judgeNewAreaPoint','confirmNewAreaStoreLocations']),context);
+    'newAreaDispatchFacts','displayOnlyRepresentative','judgeNewAreaPoint','confirmNewAreaStoreLocations']),context);
   const signal=new AbortController().signal, batch={evidence};
   const previous=[origin,origin,{...origin,decision:'O',locationReviewGaps:undefined}];
   recovered=[outside];
