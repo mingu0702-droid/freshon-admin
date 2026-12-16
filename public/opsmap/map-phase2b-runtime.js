@@ -1337,9 +1337,8 @@
   }
 
   function rosterCenters() {
-    if (state.centerFilter === 'osan') return ['osan','osanColdStorage'];
-    if (Object.hasOwn(OpsmapDaily.centers,state.centerFilter)) return [state.centerFilter];
-    return ['osan','honam','yeongnam','osanColdStorage'];
+    const centers=['osan','honam','yeongnam'];
+    return centers.includes(state.centerFilter)?[state.centerFilter]:centers;
   }
 
   function supportsRoster(center,saved) {
@@ -1370,13 +1369,18 @@
   function renderRosterReadState() {
     if (!rosterAuthorized) return;
     const {loaded,failures,partial,unsupported,retained,loading,observed}=rosterScopeStatus();
-    const labels={osan:'오산',osanColdStorage:'오산냉장',yeongnam:'영남',honam:'호남'};
-    const unavailable=unsupported.length?unsupported.map(center=>labels[center]).join('·')+' 조회 미지원':'';
+    const labels={osan:'오산',yeongnam:'영남',honam:'호남'};
+    const unavailable=unsupported.length?unsupported.map(center=>labels[center]).join('·')+' 실시간 연결 미검증 · 보관자료 미확인':'';
+    const saved=dailyRosters.get(state.selectedDate);
+    const failedCenters=rosterCenters().filter(center=>saved?.errors.has(center)&&!saved.scopes.has(center));
+    const failedLabel=failedCenters.map(center=>labels[center]+' '+OpsmapDaily.errorLabel(saved.errors.get(center))).join(' · ');
+    const stored=loaded.filter(scope=>!scope.currentReadComplete||saved.errors.has(scope.center));
+    const storedLabel=stored.length?stored.map(scope=>labels[scope.center]).join('·')+' '+state.selectedDate+' 보관 배차 · 실시간 미확인':'';
     const message=loaded.length ? retained?'마지막 확인 배차 유지':loading?'배차 갱신 중':'배차 확인'
-      : loading?'배송지 조회 중':failures.length?OpsmapDaily.errorLabel(failures[0])+' · 착지 수 미확인':unavailable?'착지 수 미확인':'배송지 조회 대기';
+      : loading?'배송지 조회 중':failures.length||unavailable?'착지 수 미확인':'배송지 조회 대기';
     const status=$('#freshnessState');
     status.setAttribute('aria-live','polite');
-    status.textContent=[message,unavailable,loaded.length&&partial&&(!unavailable||failures.length)?'일부 센터 미확인':'',observed&&formatTime(observed,true)].filter(Boolean).join(' · ');
+    status.textContent=[message,storedLabel,failedLabel,unavailable,loaded.length&&partial&&(!unavailable||failures.length)?'일부 센터 미확인':'',observed&&formatTime(observed,true)].filter(Boolean).join(' · ');
     $('#syncOperation').disabled=loading;
     if (!loaded.length) $('#mapStatusSub').textContent=status.textContent;
   }
@@ -1884,7 +1888,7 @@
   }
 
   function vehicleListGroup(value) {
-    return ({osan:'osan',osanColdStorage:'osan',yeongnam:'yeongnam',honam:'honam','011':'osan','012':'yeongnam','013':'honam','오산':'osan','영남':'yeongnam','호남':'honam','오산센터':'osan','영남센터':'yeongnam','호남센터':'honam'})[String(value || '').trim()] || 'unknown';
+    return ({osan:'osan',yeongnam:'yeongnam',honam:'honam','011':'osan','012':'yeongnam','013':'honam','오산':'osan','영남':'yeongnam','호남':'honam','오산센터':'osan','영남센터':'yeongnam','호남센터':'honam'})[String(value || '').trim()] || 'unknown';
   }
 
   let vehicleRegions;
@@ -2041,7 +2045,7 @@
     if(scopedCenter&&stageDriverCenter(row,route)!==scopedCenter)return;
     const context=/^[A-Z]\d+$/.test(row.customerCode||'')&&vehicle&&(route||verifiedBase)?{customerCode:row.customerCode,vehicle,date,context:route?'DATE_ROUTE':'BASE'}:null;
     if(context&&route&&scopedCenter){
-      if(!/^(?:osan|osanColdStorage|yeongnam|honam)$/.test(row.dispatchCenterCode||'')||!/^[a-f0-9]{64}$/.test(row.deliveryId||'')){
+      if(!/^(?:osan|yeongnam|honam)$/.test(row.dispatchCenterCode||'')||!/^[a-f0-9]{64}$/.test(row.deliveryId||'')){
         void selectedDriverContact.load(null);
         return;
       }

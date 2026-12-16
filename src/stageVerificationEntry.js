@@ -66,7 +66,7 @@ import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun
 import {mountOpsmapWmsOfficialRoundHandoff} from './opsmapWmsOfficialRoundHandoff.js';
 import {createStageDailyFixedMasterReader, FIXED_MASTER_DAILY_TTL, isFixedMasterDay,
   stageFixedMasterScope, stageFixedMasterStorage, stageFixedMasterSyncEnabled} from './stageFixedMasterSync.js';
-import {STAGE_OSAN_SYNC_SOURCE_IDS,SYNC_DELIVERY_SOURCES} from './opsmapSyncPolicy.js';
+import {STAGE_OSAN_SYNC_SOURCE_IDS,SYNC_CENTERS,SYNC_DELIVERY_SOURCES} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {opsmapDispatchDate} from './snapshotRefreshEvidence.js';
 
@@ -146,6 +146,11 @@ export function createStageSyncReaders({env,fetchImpl=fetch,now=Date.now}) {
     fixedMaster:()=>stageFixedMasterStorage({env,fetchImpl}),
     coordinateRecovery:createStageCoordinateRecoveryStore({env,fetchImpl,now})
   };
+}
+
+export function datedMapCenters(env) {
+  const allowed=new Set(['1',...String(env.OPSMAP_STAGE_DELIVERY_DATED_VERIFIED_SOURCE_IDS||'').split(',').map(id=>id.trim())]);
+  return Object.fromEntries(SYNC_CENTERS.map(center=>[center,SYNC_DELIVERY_SOURCES[center]]).filter(([,id])=>allowed.has(id)));
 }
 
 export function createStageVerificationApp({env = process.env, fetchImpl = fetch, readHub = hubRead, readShadowDirectory, syncReaders,
@@ -603,9 +608,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     refresh();
     setInterval(refresh,60_000).unref();
   });
-  const datedSourceIds=new Set(['1',...String(stage.OPSMAP_STAGE_DELIVERY_DATED_VERIFIED_SOURCE_IDS||'').split(',').map(id=>id.trim())]);
-  const readDatedDelivery = createStageDatedDeliveryReader({env:stage,fetchImpl,now,
-    syncCenters:Object.fromEntries(Object.entries(SYNC_DELIVERY_SOURCES).filter(([,id])=>datedSourceIds.has(id)))});
+  // Daily operations use three business centers. Do not merge physical source 2 into Osan.
+  const readDatedDelivery = createStageDatedDeliveryReader({env:stage,fetchImpl,now,syncCenters:datedMapCenters(stage)});
   async function isStaffHistoryCenterUnsupported(customerCode) {
     const registry=nationalRegistry?.lastVerified() || await nationalRegistry?.read();
     const center=registry?.rows.find(row=>row.customerCode===customerCode)?.centerGroup;
@@ -671,7 +675,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       const dates=validation.active()?.scheduled?.vehicleDelivery?.completeSources;
       if (!dates) return;
       return Object.fromEntries(Object.entries(SYNC_DELIVERY_SOURCES)
-        .filter(([center,id])=>!readDatedDelivery.liveCenters.includes(center)&&dates[id]?.length)
+        .filter(([center,id])=>SYNC_CENTERS.includes(center)&&!readDatedDelivery.liveCenters.includes(center)&&dates[id]?.length)
         .map(([center,id])=>[center,dates[id]]));
     },requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
       scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
@@ -830,7 +834,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
             .finally(()=>addStaffTiming(res,'datedArchive',performance.now()-archiveStarted));
           // Include verified planning-only dates, which are absent from the 90-day completion index.
           const advertiseArchive=archive=>{
-            if (archive?.dispatch?.sources) res.set('X-Opsmap-Dated-Sources',archive.dispatch.sources.map(([id])=>id).join(','));
+            const ids=archive?.dispatch?.sources?.map(([id])=>id).filter(id=>SYNC_CENTERS.some(key=>SYNC_DELIVERY_SOURCES[key]===id));
+            if (ids?.length) res.set('X-Opsmap-Dated-Sources',ids.join(','));
           };
           const retained=(archive,error)=>archivedDatedDispatch(archive,{center,vehicle,generation:active?.generation,
             sourceRunId:active?.scheduled?.state.runId,publishedAt:active?.scheduled?.state.committedAt,lastSuccessAt:scopedSuccessAt,error});

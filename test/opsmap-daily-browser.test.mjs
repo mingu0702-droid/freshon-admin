@@ -175,7 +175,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
   const coordinates=makeRows(date).map((row,i)=>({customerCode:row.customerCode,customerName:'매장 '+i,
     address:'Fixture address',lat:37+i/1000,lng:127}));
   let mode='fail',revision=0,authLoss=false,published=false,rosterFailure=false,reads=0,chronologyReads=0,legacyReads=0;
-  let finishDenseRead, denseColdReads=0, freshSourceStamp=false;
+  let finishDenseRead, denseHonamReads=0, freshSourceStamp=false;
   const html=(await readFile(new URL('../public/opsmap/map-phase2b-preview.html',import.meta.url),'utf8'))
     .replace(/<script[^>]+src="(?:https:\/\/cdn[^"]+|map-staff-entry\.js[^"]+)"[^>]*><\/script>/g,'')
     .replace(/<script type="application\/x-map-staff" data-src="([^"]+)"[^>]*><\/script>/g,'<script src="$1"></script>')
@@ -187,8 +187,8 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
   app.get('/api/map-phase2b/private/dated-delivery',async(q,r)=>{
     const {date:day,center,vehicle=null}=q.query;
     if(authLoss)return r.status(403).json({error:'STAFF_ACCESS_LOST'});
-    if(center==='osanColdStorage'&&day===dense){
-      if(++denseColdReads===1)await new Promise(resolve=>{
+    if(center==='honam'&&day===dense){
+      if(++denseHonamReads===1)await new Promise(resolve=>{
         finishDenseRead=resolve;
         r.on('close',resolve);
       });
@@ -236,7 +236,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
   let browser;
   try {
     browser=await chromium.launch({channel:'chrome',headless:true});
-    await t.test('declared centers only, with partial failures and no fabricated empty scope',async()=>{
+    for(const live of ['osan,honam','osan,yeongnam,honam'])await t.test('daily center coverage '+live,async()=>{
       const page=await browser.newPage();
       try {
         const calls=[];
@@ -244,26 +244,49 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
         await page.route('**/*',async route=>{
           const url=new URL(route.request().url());
           if(url.origin!==stage)return route.abort();
-          if(url.pathname==='/opsmap/')return route.fulfill({contentType:'text/html',body:html.replace('<html','<html data-opsmap-dated-centers="osan,honam"')});
-          if(url.pathname.endsWith('/dated-delivery'))calls.push(url.searchParams.get('center'));
+          if(url.pathname==='/opsmap/')return route.fulfill({contentType:'text/html',body:html.replace('<html','<html data-opsmap-dated-centers="'+live+'"')});
+          if(url.pathname.endsWith('/dated-delivery')){
+            const center=url.searchParams.get('center');
+            calls.push(center);
+            if(live.includes('yeongnam')&&['yeongnam','honam'].includes(center)){
+              const sourceId=center==='yeongnam'?'3':'4';
+              const rows=[{...makeRows(date).at(-1),deliveryId:digest([date,center]),vehicle:center==='yeongnam'?'405':'501',customerCode:'T'+sourceId}];
+              return route.fulfill({json:{contract:'opsmap-dated-delivery-v1',date,center,sourceId,vehicle:null,state:'LIVE_VERIFIED',
+                sourceComplete:true,currentReadComplete:true,scopeComplete:true,confirmedEmpty:false,lastSuccessAt:date+'T03:00:00.000Z',
+                source:{sha256:digest(rows),uniqueDeliveries:1,unassigned:0},sha256:digest(rows),count:1,activeCount:1,rows}});
+            }
+          }
           try{await route.fulfill({response:await route.fetch({url:local+url.pathname+url.search})});}catch{await route.abort().catch(()=>{});}
         });
         await page.goto(stage+'/opsmap/');
         await page.waitForFunction(()=>window.MapUiLocalBridge?.state.map,null,{timeout:4500});
         await page.evaluate(()=>document.querySelector('#modeDaily').click());
         await page.waitForFunction(()=>MapUiLocalBridge.isDataReady()&&!document.querySelector('#syncOperation').disabled,null,{timeout:4500});
-        assert.deepEqual(calls.sort(),['honam','osan']);
+        assert.deepEqual(calls.sort(),live.split(',').sort());
         const status=page.locator('#freshnessState');
-        assert.match(await status.textContent(),/영남·오산냉장 조회 미지원/);
+        assert.doesNotMatch(await status.textContent(),/오산냉장/);
+        if(live.includes('yeongnam')){
+          for(const center of ['yeongnam','honam']){
+            await page.locator('#chooseRoutes').click();
+            await page.locator('#dailyCenter').selectOption(center);
+            await page.getByRole('button',{name:'운행 조회',exact:true}).click();
+            await page.waitForFunction(()=>!document.querySelector('#syncOperation').disabled,null,{timeout:3000});
+            assert.equal(await page.locator('#opTotal').textContent(),'1');
+            assert.match(await page.locator('#runList').textContent(),center==='yeongnam'?/T3.*영남.*405호/:/T4.*호남.*501호/);
+          }
+          assert.ok(!calls.includes('osanColdStorage'));
+          return;
+        }
+        assert.match(await status.textContent(),/영남 실시간 연결 미검증/);
         assert.match(await status.textContent(),/일부 센터 미확인/);
         await page.evaluate(()=>MapUiLocalBridge.selectDailyCenter('yeongnam'));
         await page.waitForFunction(()=>document.querySelector('#totalBadge').textContent==='매장 수 미확인',null,{timeout:3500});
-        assert.match(await status.textContent(),/착지 수 미확인.*영남 조회 미지원/);
+        assert.match(await status.textContent(),/착지 수 미확인.*영남 실시간 연결 미검증/);
         assert.equal(calls.length,2);
       }finally{await page.close();}
     });
     for(const width of [1440,390])await t.test(width+'px',async()=>{
-      mode='fail';revision=0;authLoss=false;published=false;rosterFailure=false;denseColdReads=0;freshSourceStamp=false;
+      mode='fail';revision=0;authLoss=false;published=false;rosterFailure=false;denseHonamReads=0;freshSourceStamp=false;
       const page=await browser.newPage({viewport:{width,height:900}});
       const errors=[];page.on('pageerror',error=>errors.push(error.message));
       await page.clock.install({time:new Date('2026-11-11T03:00:00Z')});
@@ -343,7 +366,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
       rosterFailure=true;await sync();await ready();
       const retained=await summary();
       assert.deepEqual(retained.visits,before.visits);
-      assert.equal(retained.status.replace('마지막 확인 배차 유지','배차 확인'),before.status);
+      assert.match(retained.status,/마지막 확인 배차 유지.*오산 2026-11-11 보관 배차 · 실시간 미확인/);
       rosterFailure=false;
       await dateTo(delayed);await dateTo(older);await ready();
       assert.equal((await summary()).visits.length,6);
@@ -355,6 +378,8 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
         assert.equal((await summary()).visits.length,i%2?18:6);
         restores.push(performance.now()-start);
       }
+      await page.evaluate(()=>MapUiLocalBridge.selectDailyCenter('all'));
+      await ready();
       await vehicleTo('101','105');
       await dateTo(dense);
       await page.waitForFunction(()=>JSON.parse(document.querySelector('#map').dataset.rosterTiming||'{}').firstFrameMs!==undefined);
@@ -365,17 +390,17 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
       await ready();
       const timing=await page.locator('#map').evaluate(node=>JSON.parse(node.dataset.rosterTiming));
       const osan=timing.requests.find(request=>request.center==='osan');
-      const other=timing.requests.find(request=>request.center==='osanColdStorage');
+      const other=timing.requests.find(request=>request.center==='honam');
       assert.ok(other.startedMs<=osan.headersMs,JSON.stringify(timing));
       assert.ok(osan.headersMs<=osan.parsedMs&&osan.parsedMs<=osan.verifiedMs);
       assert.ok(osan.verifiedMs<=timing.firstListMs&&timing.firstListMs<=timing.firstFrameMs);
       assert.ok(timing.firstFrameMs<=other.failedMs&&other.failedMs<=timing.finishedMs,JSON.stringify(timing));
       t.diagnostic(JSON.stringify({width,verifiedListMs:timing.firstListMs,firstFrameMs:timing.firstFrameMs,finishedMs:timing.finishedMs}));
       await dateTo(dense);await ready();
-      assert.equal(denseColdReads,1);
+      assert.equal(denseHonamReads,1);
       assert.match((await summary()).status,/일부 센터 미확인/);
       await sync();await ready();
-      assert.equal(denseColdReads,2);
+      assert.equal(denseHonamReads,2);
       // The synthetic server does not load the production staff-entry script.
       await page.evaluate(()=>{document.body.dataset.mapStaffState='authenticated';});
       freshSourceStamp=true;
@@ -393,7 +418,7 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
       await ready();
       await vehicleTo('105');
       assert.equal((await summary()).visits.length,18);
-      assert.match((await summary()).status,/마지막 확인 배차 유지/);
+      assert.match((await summary()).status,/마지막 확인 배차 유지.*오산 2026-11-11 보관 배차/);
       authLoss=true;await sync();
       await page.waitForFunction(()=>document.querySelector('#freshnessState').textContent==='직원 로그인 필요');
       assert.deepEqual([(await summary()).visits.length,(await summary()).located,(await summary()).total],[0,0,'-']);

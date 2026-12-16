@@ -29,6 +29,9 @@
     if (status === 401) return '인증 필요 (401)';
     if (status === 403) return '접근 권한 없음 (403)';
     if (status === 429) return '조회 한도 초과 (429)';
+    if (code === 'DELIVERY_SOURCE_CENTER_UNVERIFIED') return '실시간 연결 미검증';
+    if (code === 'DELIVERY_SOURCE_FORBIDDEN') return '배송 원천 접근 권한 미확인';
+    if (code === 'DELIVERY_SOURCE_SCOPE') return '배송 원천 센터 불일치';
     if (code === 'DELIVERY_SOURCE_PROVIDER_TIMEOUT') return '배송 원천 응답 시간 초과 (504)';
     if (code === 'DELIVERY_SOURCE_LOGIN_TIMEOUT') return '배송 원천 로그인 시간 초과';
     if (code === 'DELIVERY_SOURCE_BUSY') return '다른 배송일 조회 중';
@@ -79,7 +82,7 @@
     if(row.deliveryDate!==date || !row.vehicle || !verifiedDriverFields(row)) return null;
     const supplied = row.dispatchCenterCode;
     const actual = Object.hasOwn(centers,supplied)?supplied:Object.hasOwn(dispatchCenters,supplied)?dispatchCenters[supplied]:'';
-    if (!actual || center && actual!==center && !(center==='osan'&&actual==='osanColdStorage')) return null;
+    if (!actual || actual==='osanColdStorage' || center && actual!==center) return null;
     return {key:row.driverKey,name:row.driverName,center:actual};
   }
   function datedDriverOptions(rows,date,center) {
