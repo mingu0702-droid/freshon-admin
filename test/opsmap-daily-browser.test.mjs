@@ -236,6 +236,32 @@ test('Stage B contract keeps every visit while vehicle evidence loads or fails',
   let browser;
   try {
     browser=await chromium.launch({channel:'chrome',headless:true});
+    await t.test('declared centers only, with partial failures and no fabricated empty scope',async()=>{
+      const page=await browser.newPage();
+      try {
+        const calls=[];
+        await page.clock.install({time:new Date('2026-11-11T03:00:00Z')});
+        await page.route('**/*',async route=>{
+          const url=new URL(route.request().url());
+          if(url.origin!==stage)return route.abort();
+          if(url.pathname==='/opsmap/')return route.fulfill({contentType:'text/html',body:html.replace('<html','<html data-opsmap-dated-centers="osan,honam"')});
+          if(url.pathname.endsWith('/dated-delivery'))calls.push(url.searchParams.get('center'));
+          try{await route.fulfill({response:await route.fetch({url:local+url.pathname+url.search})});}catch{await route.abort().catch(()=>{});}
+        });
+        await page.goto(stage+'/opsmap/');
+        await page.waitForFunction(()=>window.MapUiLocalBridge?.state.map,null,{timeout:4500});
+        await page.evaluate(()=>document.querySelector('#modeDaily').click());
+        await page.waitForFunction(()=>MapUiLocalBridge.isDataReady()&&!document.querySelector('#syncOperation').disabled,null,{timeout:4500});
+        assert.deepEqual(calls.sort(),['honam','osan']);
+        const status=page.locator('#freshnessState');
+        assert.match(await status.textContent(),/영남·오산냉장 조회 미지원/);
+        assert.match(await status.textContent(),/일부 센터 미확인/);
+        await page.evaluate(()=>MapUiLocalBridge.selectDailyCenter('yeongnam'));
+        await page.waitForFunction(()=>document.querySelector('#totalBadge').textContent==='매장 수 미확인',null,{timeout:3500});
+        assert.match(await status.textContent(),/착지 수 미확인.*영남 조회 미지원/);
+        assert.equal(calls.length,2);
+      }finally{await page.close();}
+    });
     for(const width of [1440,390])await t.test(width+'px',async()=>{
       mode='fail';revision=0;authLoss=false;published=false;rosterFailure=false;denseColdReads=0;freshSourceStamp=false;
       const page=await browser.newPage({viewport:{width,height:900}});

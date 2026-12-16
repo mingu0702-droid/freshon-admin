@@ -573,6 +573,8 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     return input;
   };
   readDate.configured = hasSource;
+  // Live dispatch coverage is independent of driver-history and photo permissions.
+  readDate.liveCenters=Object.freeze(hasSource?[...readers.keys()]:[]);
   readDate.sourceStatus=()=>Object.fromEntries(Object.keys(SYNC_DELIVERY_SOURCES).map(center=>[center,lastReads.get(center)||{
     checkedDate:null,lastSuccessAt:null,complete:false,error:!hasSource?'DELIVERY_SOURCE_NOT_CONFIGURED':
       readers.has(center)?'DELIVERY_SOURCE_NOT_READ':'DELIVERY_SOURCE_CENTER_UNVERIFIED'

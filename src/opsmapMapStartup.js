@@ -181,7 +181,7 @@ export function scheduledPublicationFailed(successAt,failureAt) {
   return Number.isFinite(failure)&&(!Number.isFinite(success)||failure>success);
 }
 
-export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false,scheduledFailed}) {
+export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false,scheduledFailed,datedArchive}) {
   if(searchIndex)app.get('/api/map-phase2b/private/store-name-index',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
     if(Object.keys(req.query).length)return res.status(400).end();
@@ -222,6 +222,8 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
         return res.status(503).json({error:restoring?'OPSMAP_STARTUP_NOT_READY':'OPSMAP_STARTUP_UNAVAILABLE'});
       }
       res.set('X-Opsmap-Startup-Version',result.version);
+      const stored=datedArchive?.();
+      if(stored&&Object.keys(stored).length)res.set('X-Opsmap-Dated-Archive',JSON.stringify(stored));
       if(result.retained)res.set('X-Opsmap-Startup-Retained','1');
       if(scheduledFailed?.())res.set('X-Opsmap-Scheduled-Failed','1');
       if (known===result.version)

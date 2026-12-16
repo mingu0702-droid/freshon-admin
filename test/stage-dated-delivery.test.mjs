@@ -19,7 +19,9 @@ test('the opt-in reader checks exact Stage identity, authorization and date befo
     {...env, RENDER_EXTERNAL_URL:'https://freshon-admin-1.onrender.com'}]) {
     await assert.rejects(createStageDatedDeliveryReader({env:blocked,fetchImpl:noFetch})(date), {code:'DELIVERY_SOURCE_READ_ONLY'});
   }
+  assert.deepEqual(createStageDatedDeliveryReader({env,fetchImpl:noFetch,syncCenters:{osan:'1',honam:'4'}}).liveCenters,['osan','honam']);
   const noCookie = {...env, OPSMAP_STAGE_DELIVERY_DATED_COOKIE:undefined, OPSMAP_STAGE_DELIVERY_PHOTO_COOKIE:'synthetic=not-for-this-purpose'};
+  assert.deepEqual(createStageDatedDeliveryReader({env:noCookie,fetchImpl:noFetch}).liveCenters,[]);
   await assert.rejects(createStageDatedDeliveryReader({env:noCookie,fetchImpl:noFetch})(date), {code:'DELIVERY_SOURCE_SESSION_REQUIRED'});
   await assert.rejects(createStageDatedDeliveryReader({env,fetchImpl:noFetch})('2026-02-30'), {code:'DELIVERY_SOURCE_DATE_INVALID'});
 });
@@ -313,9 +315,22 @@ test('Stage HTTP shares dated source work and cancels a disconnected date withou
   assert.equal(retained.status,200);
   assert.match(retained.headers.get('server-timing'),/datedLive;dur=\d+/);
   assert.match(retained.headers.get('server-timing'),/datedArchive;dur=\d+/);
+  assert.equal(retained.headers.get('x-opsmap-dated-sources'),'1');
   const retainedRoster=await retained.json();
   assert.equal(retainedRoster.state,'PUBLISHED_VERIFIED');
   assert.equal(retainedRoster.error,'DELIVERY_SOURCE_REGRESSION');
   assert.deepEqual(retainedRoster.rows.map(row=>row.customerCode).sort(),['S1','S2']);
+  // A previous archive can legitimately include a center without a live reader.
+  const task=tasks[2];
+  archived.tasks.push([deliveryTaskId(task.id),task.customer.erpCode,'202','yeongnam',null,'COMPLETED']);
+  archived.dispatch.sources.push(['3',1,1,0]);
+  archived.dispatch.events.push(packDatedEvent('3',deliveryCompletion({...task,enteringDatedAt:archiveDate},
+    {date:archiveDate,customerCode:task.customer.erpCode,vehicle:'202'})));
+  const historical=await fetch(dated+'?date='+archiveDate+'&center=yeongnam',{headers:{cookie}});
+  assert.equal(historical.headers.get('x-opsmap-dated-sources'),'1,3');
+  const view=await historical.json();
+  assert.equal(view.state,'PUBLISHED_VERIFIED');
+  assert.equal(view.currentReadComplete,false);
+  assert.deepEqual(view.rows.map(row=>row.customerCode),['S3']);
   assert.equal(providerReads,3);
 });

@@ -667,7 +667,13 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     snapshotMeta:saved=>({...phase2bSnapshotMeta(saved),sourceGeneration:saved.sourceGeneration,
       sourceRunId:saved.sourceRunId||null,osanDeliveryThrough:saved.osanDeliveryThrough,recovery:'READY'})
     });
-    mountMapStartup(router,{requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
+    mountMapStartup(router,{datedArchive:()=> {
+      const dates=validation.active()?.scheduled?.vehicleDelivery?.completeSources;
+      if (!dates) return;
+      return Object.fromEntries(Object.entries(SYNC_DELIVERY_SOURCES)
+        .filter(([center,id])=>!readDatedDelivery.liveCenters.includes(center)&&dates[id]?.length)
+        .map(([center,id])=>[center,dates[id]]));
+    },requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
       scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
       recovery:exactStageService?snapshotRecovery:undefined,
       restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:startupReader});
@@ -822,6 +828,10 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           const archiveStarted=performance.now();
           const archiveRead=Promise.resolve().then(()=>active?.readNearbyDay?.(date)).catch(()=>null)
             .finally(()=>addStaffTiming(res,'datedArchive',performance.now()-archiveStarted));
+          // Include verified planning-only dates, which are absent from the 90-day completion index.
+          const advertiseArchive=archive=>{
+            if (archive?.dispatch?.sources) res.set('X-Opsmap-Dated-Sources',archive.dispatch.sources.map(([id])=>id).join(','));
+          };
           const retained=(archive,error)=>archivedDatedDispatch(archive,{center,vehicle,generation:active?.generation,
             sourceRunId:active?.scheduled?.state.runId,publishedAt:active?.scheduled?.state.committedAt,lastSuccessAt:scopedSuccessAt,error});
           try {
@@ -835,13 +845,16 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
             const sourceCounts=archive?.dispatch?.sources.find(([id])=>id===sourceId);
             const useArchive=sourceCounts&&sourceCounts[2]-sourceCounts[3]>data.source.uniqueDeliveries;
             const result=useArchive?retainDatedDriverEvidence(retained(archive,'DELIVERY_SOURCE_REGRESSION'),data):data;
-            return requireStageRead(req,res,()=>privateResponse().json(result));
+            return requireStageRead(req,res,()=>{advertiseArchive(archive);return privateResponse().json(result);});
           } catch (failure) {
             if(client.signal.aborted)return;
             const error=/^DELIVERY_SOURCE_[A-Z_]+$/.test(failure.code||'')?failure.code:'DELIVERY_SOURCE_READ_UNAVAILABLE';
-            const saved=retained(await archiveRead,error);
+            const archive=await archiveRead;
+            if(client.signal.aborted)return;
+            const saved=retained(archive,error);
             if(client.signal.aborted)return;
             return requireStageRead(req,res,()=>{
+              advertiseArchive(archive);
               console.info(JSON.stringify({component:'stage-dated-delivery',status:saved?200:503,code:error,
                 date,center,sourceId,vehicleFiltered:vehicle!==null,retained:Boolean(saved),
                 elapsedMs:Date.now()-started,attempts:failure.diagnostic?.attempts??null,
@@ -1067,7 +1080,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   });
   router.use('/api',(_req,res)=>res.status(404).json({error:'OPSMAP_API_NOT_AVAILABLE'}));
   const archiveHtml=primary||stageCharter&&readNightOperating?readFileSync(path.join(publicDir,'map-phase2b-preview.html'),'utf8')
-    .replace('<html',`<html data-opsmap-archive="${primary?'primary':'stage-validation'}"`):null;
+    .replace('<html',`<html data-opsmap-archive="${primary?'primary':'stage-validation'}" data-opsmap-dated-centers="${readDatedDelivery.liveCenters.join(',')}"`):null;
   router.get('/',(_req,res)=>archiveHtml&&(primary||stageCharter.active())?
     res.set('Cache-Control','private, no-store').type('html').send(archiveHtml):res.sendFile('map-phase2b-preview.html',{root:publicDir}));
   router.get('/vendor/xlsx.full.min.js',(_req,res)=>res.sendFile(excelBrowserScript,{maxAge:'1h'}));

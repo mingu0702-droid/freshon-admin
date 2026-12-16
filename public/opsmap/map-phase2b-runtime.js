@@ -32,6 +32,8 @@
   const dailyEvidenceReads=new Map();
   const dailyRosters=new Map();
   let rosterAuthorized=true, rosterCoordinateRequest=null;
+  const liveRosterCenters=document.documentElement?.dataset?.opsmapDatedCenters?.split(',');
+  let archivedRosterDates={};
   const usesDeliveryRoster=()=>archiveView;
   const modeViews = { BASE_60D: { vehicles: [], scope: "all", centerFilter: DEFAULT_PERIOD_CENTER }, DATE_ROUTE: { vehicles: [], scope: "all", centerFilter: "" } };
   let periodBasis = "vehicle", periodVehicleScope = "all", periodListLimit = 0;
@@ -75,7 +77,7 @@
     clearTimeout(snapshotRecoveryTimer);snapshotRecoveryTimer=null;snapshotRetryAfter=0;snapshotFlight=null;
     rosterAuthorized=false;
     dailyRead?.controller.abort();
-    dailyRosters.clear(); rosterCoordinateRequest=null;
+    dailyRosters.clear(); archivedRosterDates={}; rosterCoordinateRequest=null;
     dailySnapshots.clear(); dailyEvidenceReads.clear(); dailyRead = dailyError = dailyView = null;
     hybridUi?.cancel();requestControllers.forEach(v=>v.controller.abort());requestControllers.clear();memoryResponses.clear();apiDiagnostics.clear();
     rosterTiming=null;delete $('#map').dataset.rosterTiming;
@@ -813,13 +815,14 @@
       const known=primaryStartupVersion;
       const dateWasReady=dateReady;
       try{
-        let version, retained=false, failedPublication=false;
+        let version, datedArchive, retained=false, failedPublication=false;
         const scopedRequest=primaryStartup;
         const reply=await fetchJson('/api/map-phase2b/private/map-startup',{
           channel:'verified-map-startup',timeout:22000,
           headers:{...(known&&{'X-Opsmap-Known-Startup':known}),...(scopedRequest&&{'X-Opsmap-Operating-Startup':'1'})},
           onHeaders:headers=>{
             version=headers.get('X-Opsmap-Startup-Version');
+            datedArchive=headers.get('X-Opsmap-Dated-Archive');
             retained=headers.get('X-Opsmap-Startup-Retained')==='1';
             failedPublication=headers.get('X-Opsmap-Scheduled-Failed')==='1';
           },
@@ -827,6 +830,7 @@
         });
         if(!current())return {ok:false,skipped:true};
         if(!reply.ok||!/^[a-f0-9]{64}$/.test(version||''))throw Error('OPSMAP_STARTUP_VERSION');
+        try { archivedRosterDates=JSON.parse(datedArchive||'{}')||{}; } catch { archivedRosterDates={}; }
         if(reply.notModified){
           if(!known||version!==known)throw Error('OPSMAP_STARTUP_VERSION');
           if(dateWasReady){
@@ -1338,10 +1342,17 @@
     return ['osan','honam','yeongnam','osanColdStorage'];
   }
 
+  function supportsRoster(center,saved) {
+    if(!liveRosterCenters||liveRosterCenters.includes(center))return true;
+    if(saved?.archiveIds)return saved.archiveIds.includes(OpsmapDaily.centers[center]);
+    return Array.isArray(archivedRosterDates[center])&&archivedRosterDates[center].includes(saved?.date);
+  }
+
   function rosterScopeStatus() {
     const saved=dailyRosters.get(state.selectedDate), centers=rosterCenters();
     const loaded=centers.map(center=>saved?.scopes.get(center)).filter(Boolean);
     const failures=centers.map(center=>saved?.errors.get(center)).filter(Boolean);
+    const unsupported=centers.filter(center=>!supportsRoster(center,saved)&&!saved?.scopes.has(center));
     const partial=loaded.length<centers.length;
     const selected=selectedVehicles();
     const contributing=selected.length?loaded.filter(scope=>scope.rows.some(row=>row.state!=='CANCELLED'&&selected.includes(row.vehicle))):loaded;
@@ -1353,17 +1364,19 @@
       (periodVehicleScope!=='selected'||selected.length>0)&&loaded.every(scope=>selected.length
         ? scope.source.unassigned===0&&!scope.rows.some(row=>row.state!=='CANCELLED'&&selected.includes(row.vehicle))
         : scope.activeCount===0);
-    return {loaded,failures,partial,retained,loading,observed,empty};
+    return {loaded,failures,partial,unsupported,retained,loading,observed,empty};
   }
 
   function renderRosterReadState() {
     if (!rosterAuthorized) return;
-    const {loaded,failures,partial,retained,loading,observed}=rosterScopeStatus();
+    const {loaded,failures,partial,unsupported,retained,loading,observed}=rosterScopeStatus();
+    const labels={osan:'오산',osanColdStorage:'오산냉장',yeongnam:'영남',honam:'호남'};
+    const unavailable=unsupported.length?unsupported.map(center=>labels[center]).join('·')+' 조회 미지원':'';
     const message=loaded.length ? retained?'마지막 확인 배차 유지':loading?'배차 갱신 중':'배차 확인'
-      : loading?'배송지 조회 중':failures.length?OpsmapDaily.errorLabel(failures[0])+' · 착지 수 미확인':'배송지 조회 대기';
+      : loading?'배송지 조회 중':failures.length?OpsmapDaily.errorLabel(failures[0])+' · 착지 수 미확인':unavailable?'착지 수 미확인':'배송지 조회 대기';
     const status=$('#freshnessState');
     status.setAttribute('aria-live','polite');
-    status.textContent=[message,loaded.length&&partial?'일부 센터 미확인':'',observed&&formatTime(observed,true)].filter(Boolean).join(' · ');
+    status.textContent=[message,unavailable,loaded.length&&partial&&(!unavailable||failures.length)?'일부 센터 미확인':'',observed&&formatTime(observed,true)].filter(Boolean).join(' · ');
     $('#syncOperation').disabled=loading;
     if (!loaded.length) $('#mapStatusSub').textContent=status.textContent;
   }
@@ -1446,7 +1459,7 @@
     const session=window.MapStaffEntry?.session?.();
     const staffCurrent=document.body.dataset.mapStaffState==='authenticated'&&
       (!window.MapStaffEntry||session&&Math.min(session.expiresAt,session.idleExpiresAt)>now);
-    const requested=rosterCenters().filter(center=>refresh||(
+    const requested=rosterCenters().filter(center=>supportsRoster(center,saved)).filter(center=>refresh||(
       !(saved.retryAt.get(center)>now)&&
       (!staffCurrent||saved.errors.has(center)||!OpsmapDaily.freshRosterScope(saved.scopes.get(center),now))));
     if (dailyRead?.date===date) {
@@ -1480,7 +1493,16 @@
           if(span)timing.requests.push(span);
           try {
             const response=await fetchJson(rosterQuery(date,center),{channel:'dated-roster:'+center,signal:read.controller.signal,
-              timeout:16000,allowSourceError:true,onHeaders:span?()=>{span.headersMs=elapsed();}:null});
+              timeout:16000,allowSourceError:true,onHeaders:headers=>{
+                if(span)span.headersMs=elapsed();
+                const ids=headers.get('X-Opsmap-Dated-Sources');
+                if(!active()||!ids||!liveRosterCenters)return;
+                saved.archiveIds=ids.split(',');
+                for(const key of rosterCenters()) {
+                  if(!liveRosterCenters.includes(key)&&supportsRoster(key,saved)&&!read.visited.has(key)&&
+                      (refresh||!saved.scopes.has(key)))read.pending.add(key);
+                }
+              }});
             if (!active()) return;
             if(span)span.parsedMs=elapsed();
             const scope=OpsmapDaily.verifyRoster(response,date,center);
@@ -5974,7 +5996,8 @@
     if (run) {
       if(usesDeliveryRoster()&&state.mode==='DATE_ROUTE'&&state.selectedDate) {
         const saved=dailyRosters.get(state.selectedDate);
-        if(rosterCenters().some(center=>!saved?.scopes.has(center)&&!saved?.errors.has(center)))void changeRosterDate(state.selectedDate);
+        if(rosterCenters().some(center=>supportsRoster(center,saved)&&!saved?.scopes.has(center)&&!saved?.errors.has(center)))void changeRosterDate(state.selectedDate);
+        else renderRosterReadState();
       }
       if (!preserveSearch || (selected.length && (!state.userMovedMap || showSelectedVehicleStores()) && !state.selected && !state.virtual)) requestMapFit();
       else state.fitRequested = false;
