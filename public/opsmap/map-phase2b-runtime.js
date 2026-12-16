@@ -4506,6 +4506,10 @@
       for(const row of startupNames)consider(row);
     }else if(searchIndexCurrent(searchIndex)){
       for(const entry of searchIndex.records.values())consider(entry.row,entry);
+    }else if(stageRegistrationOnly()&&generalRegistryRows.size){
+      // A nonmatch in the installed registry must not fall through to the
+      // previous name of the same customer while the new index is building.
+      for(const row of generalRegistryRows.values())consider(row);
     }else{
       // A name search can use the rows already installed while the address
       // index is still being built in idle slices.
@@ -4776,7 +4780,9 @@
     $$('[data-result]').forEach(button=>button.onclick=()=>{
       trace?.mark('candidateSelected');
       const row=rows[Number(button.dataset.result)];
-      const current=row.initialSearchRow?currentSearchStore(row.customerCode):null;
+      const registered=primaryStartup&&stageRegistrationOnly()&&(row.customerRegistryVersion||row.initialSearchRow);
+      const current=registered?generalRegistryRows.get(row.customerCode):row.initialSearchRow?currentSearchStore(row.customerCode):null;
+      if(registered&&!current)return closeUnifiedSearchResults();
       selectUnifiedSearchStore(current||row,{owner,trace});
     });
     trace?.finish('matches');
@@ -5162,12 +5168,24 @@
     const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
     const barePlace=!/\s/.test(text)&&/(?:대로|로|길|빌딩|타워|아파트|오피스텔|플라자|상가|시장|역|정류장|공원|체육관|경기장|구청|시청)$/.test(text);
     const possibleRegion=!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text);
-    const storeNameSearch=primaryStartup&&!address&&normalizeSearchText(text).length>=2;
+    // '동1호점', '로2점' and names ending in 리 + a number also trip
+    // the loose address detector. Consult registered names before a geocoder.
+    const storeNameSearch=primaryStartup&&!/^\d{19}$/.test(text)&&normalizeSearchText(text).length>=2;
+    const addressName=storeNameSearch&&address?normalizeSearchText(text).replace(/\s/g,''):'';
     const showLocalNames=(startupNames=null)=>{
       if(!storeNameSearch)return false;
-      const rows=code
+      let rows=code
         ?[currentSearchStore(code)??startupNames?.find(row=>row.customerCode===code)].filter(row=>row&&!customerRegistry?.isRetired?.(row.customerCode))
         :rankLocalStoreNames(text,{startupNames,exactOnly:barePlace||possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4)});
+      if(addressName&&rows.length){
+        // Don't take an ordinary road/lot number away from address search
+        // just because its digits also occur somewhere in a store name.
+        const strict=!!Phase2bUi.parseAddress(text).base;
+        rows=rows.filter(row=>{
+          const name=normalizeSearchText(row.customerName).replace(/\s/g,'');
+          return name===addressName||(!strict&&addressName.length>=3&&name.includes(addressName));
+        });
+      }
       if(!rows.length)return false;
       trace.mark('matching');
       trace.count('localStoreNames',rows.length);
@@ -5176,7 +5194,8 @@
       return true;
     };
     if(showLocalNames())return;
-    const waitingForStartup=storeNameSearch&&!barePlace&&!startupStoreRowsReady()&&!dateReady;
+    const waitingForStartup=storeNameSearch&&!barePlace&&!startupStoreRowsReady()&&!dateReady&&
+      (!address||!Phase2bUi.parseAddress(text).base);
     if(possibleRegion){
       trace.mark('regionIndexStart');
       const regions=await window.OpsmapAdministrativeRegions.match(text).catch(()=>[]);
@@ -5231,14 +5250,7 @@
       ?!/^\d{19}$/.test(text)&&!completeAddressRegion(lookupText)
       :/^(?:.*\s)?[가-힣0-9]+(?:대로|로|길)$/.test(text)||
        /(?:빌딩|타워|아파트|오피스텔|플라자|상가|시장|역|정류장|공원|체육관|경기장|구청|시청)$/.test(text);
-    if(primaryStartup&&!code&&broadLocation){
-      return searchExternalAddress(text,{owner,signal,trace,findLocalCandidates:async()=>{
-        const candidates=await findStoredSearchRows(text,{signal,address});
-        if(!active())return [];
-        return candidates.filter(row=>!customerRegistry?.isRetired?.(row.customerCode)).slice(0,40);
-      }});
-    }
-    if(waitingForStartup){
+    if(waitingForStartup&&(!broadLocation||address)){
       setSearchState('매장 목록 준비 중',true);
       trace.mark('startupStoreWaitStart');
       const full=waitForStartupStoreRows(signal);
@@ -5258,6 +5270,13 @@
         trace.finish('unresolved');
         return;
       }
+    }
+    if(primaryStartup&&!code&&broadLocation){
+      return searchExternalAddress(text,{owner,signal,trace,findLocalCandidates:async()=>{
+        const candidates=await findStoredSearchRows(text,{signal,address});
+        if(!active())return [];
+        return candidates.filter(row=>!customerRegistry?.isRetired?.(row.customerCode)).slice(0,40);
+      }});
     }
     let evidenceError=null,stageAddressStatus='';
     const canPrepare=stageLookup&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
@@ -5382,6 +5401,11 @@
       }
       evidenceError=error;
       if(!active())return;
+      // A failed stored-only refresh must not fall through to an unversioned
+      // customer search or spend an external request on stale evidence.
+      if(!external&&NewAreaRequests.storedAddressConflict(error)){
+        setSearchState(NewAreaRequests.message(error));trace.finish('error');return;
+      }
       const evidence=(generation===null&&external==='resolve'||(snapshotMeta?.sourceGeneration??null)===generation) ? reply : null;
       const evidenceCodes=evidence?.customerCodes||[];
       const codes=evidenceCodes.filter(code=>!customerRegistry?.isRetired?.(code));
