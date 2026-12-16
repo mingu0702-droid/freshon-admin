@@ -221,7 +221,8 @@ async function main(){
     const alternate=prepareFreshonLogisticsAddress(customer.detailAddress);
     const verifiedLotAddress=fresh.addressKind==='ROAD'&&alternate.addressKind==='LOT'&&
       !alternate.requiresBuildingProof&&alternate.queries.length===1?alternate.queries[0]:undefined;
-    const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
+    const addressLink=catalog.addressLink?.(fresh.queries[0],fresh.postcode);
+    const result=await reviewCoordinateSources({addressLink,address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       priorJuso:target.priorJuso,
       newOrChanged:target.newOrChanged===true},target.candidateRecheck?[['juso',reviewJuso]]:providers);
@@ -234,7 +235,7 @@ async function main(){
       }
     }
     return saveReview({customerCode:customer.customerCode,
-      lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
+      addressLink,lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
       jusoAttempts:attemptsByCode.get(customer.customerCode),jusoAttemptsReserved:fullRecovery,
       rebindCurrentAddress:fullRecovery,

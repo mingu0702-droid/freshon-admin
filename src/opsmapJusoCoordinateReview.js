@@ -9,14 +9,8 @@ const attrs=Object.keys(checks);
 const buildingId=/^\d{25}$/;
 const zip=value=>String(value??'').replace(/^(\d{3})-(\d{2})$/,'$1$2');
 
-// 비교에만 사용한다. 등록 원문·검색어·예약 해시와 공통 주소 키는 그대로 둔다.
-export function jusoComparisonKey(address) {
-  const key=officialAddressKey(address);
-  if (!key) return null;
-  return key.replace(/^전남광주(?:통합특별시)?(?=(?:동|서|남|북|광산)구)/,'광주광역시')
-    .replace(/^전남광주(?:통합특별시)?(?=(?:목포|여수|순천|나주|광양)시|(?:담양|곡성|구례|고흥|보성|화순|장흥|강진|해남|영암|무안|함평|영광|장성|완도|진도|신안)군)/,'전라남도')
-    .replace(/(\d)[.ㆍ](?=\d)/g,'$1·');
-}
+import {jusoComparisonKey,recoverySearchPlan} from './opsmapRecoverySearch.js';
+export {jusoComparisonKey};
 
 async function responseRows(response) {
   if (!response.ok) {
@@ -59,10 +53,12 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout}));
   };
   let blocked=false;
-  return async function review({address,postcode,verifiedLotAddress,signal,onAttempt}) {
+  return async function review({address,postcode,verifiedLotAddress,addressLink,signal,onAttempt,onStage}) {
     if(blocked)return {status:'QUOTA_BLOCKED',reason:'PROVIDER_BACKOFF'};
     const prepared=prepareRecoveryCoordinateAddress(address);
-    const expected=jusoComparisonKey(prepared.query), postal=zip(postcode);
+    const postal=zip(postcode);
+    if(!prepared.query)return {status:'ADDRESS_UNVERIFIED'};
+    const {expected,queries,link,conflict,lotKey}=recoverySearchPlan(prepared,postal,verifiedLotAddress,addressLink);
     if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
       return {status:'ADDRESS_UNVERIFIED'};
     try{
@@ -74,27 +70,27 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
         onAttempt?.(hash,credits);
         return true;
       };
-      if(!await allowed(prepared.queryHash,2))return {status:'QUOTA_UNAVAILABLE',...denial};
       const lookupAddress=async query=>{
         const response=await request('addrLinkApi.do',{confmKey:searchKey,keyword:query,currentPage:1,countPerPage:10},signal);
         if(response.status==='QUOTA_BLOCKED')blocked=true;
         return response;
       };
-      let search=await lookupAddress(prepared.query);
-      const lotKey=jusoComparisonKey(verifiedLotAddress);
       const currentRows=response=>response.rows.filter(row=>String(row.hstryYn??'0')==='0');
       const keyFor=row=>jusoComparisonKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr);
-      if(prepared.addressKind==='ROAD'&&lotKey&&lotKey!==expected&&
-          (search.status==='NO_RESULT'||search.status==='FOUND'&&!currentRows(search).some(row=>keyFor(row)===expected))){
-        const lot=prepareRecoveryCoordinateAddress(verifiedLotAddress);
-        if(lot.addressKind==='LOT'&&await allowed(lot.queryHash,1)){
-          const alternate=await lookupAddress(lot.query);
-          if(alternate.status==='FOUND')search=alternate;
-          else if(alternate.status==='QUOTA_BLOCKED')return {status:alternate.status,reason:'HTTP_429'};
-        }
+      let search;
+      for(const {stage,value,hash} of queries){
+        if(!await allowed(hash,search?1:2))return {status:'QUOTA_UNAVAILABLE',...denial};
+        search=await lookupAddress(value);
+        onStage?.(stage,search.status);
+        // 과거 표기만 돌아오면 증빙된 현행 주소를 확인한다. 불일치 후보를 임의 채택하지 않는다.
+        if(search.status==='NO_RESULT')continue;
+        if(search.status==='FOUND'&&!currentRows(search).some(row=>keyFor(row)===expected)&&
+            (link||lotKey)&&stage==='ORIGINAL')continue;
+        break;
       }
       if (search.status!=='FOUND') return {status:search.status,...(search.status==='QUOTA_BLOCKED'&&{reason:'HTTP_429'}),
         ...(search.countStatus&&{countStatus:search.countStatus,countStage:'ADDRESS'})};
+      if(conflict)return {status:'BUILDING_UNVERIFIED',reason:'PARCEL_MISMATCH'};
       const current=currentRows(search);
       const exactAddress=current.filter(row=>keyFor(row)===expected);
       const withoutNumber=key=>key?.replace(/\d+(?:-\d+)?$/,'');
@@ -114,6 +110,9 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
         return {status:'BUILDING_UNVERIFIED',reason};
       }
       const [found]=matched;
+      if(link&&(found.bdMgtSn!==link.buildingId||jusoComparisonKey(found.roadAddrPart1)!==jusoComparisonKey(link.road)||
+          jusoComparisonKey(found.jibunAddr)!==jusoComparisonKey(link.lot)))
+        return {status:'BUILDING_UNVERIFIED',reason:'PUBLIC_LINK_MISMATCH'};
       const fields=Object.fromEntries(attrs.map(key=>[key,String(found[key])]));
       const lookup=await request('addrCoordApi.do',{...fields,confmKey:coordKey,currentPage:1,countPerPage:10},signal);
       if(lookup.status==='QUOTA_BLOCKED'){blocked=true;return {status:lookup.status,reason:'HTTP_429'};}

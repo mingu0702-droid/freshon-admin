@@ -15,6 +15,29 @@ def number(main, sub):
     return main + ('-' + sub if sub not in ('', '0') else '')
 
 
+def postal_search_links(rows):
+    """검증한 우편번호 원문 행을 검색 전용 색인으로 변환한다. 한 주소의 모든 후보를 함께 전달한다."""
+    links = {}
+    for row in rows:
+        if (len(row) < 24 or not re.fullmatch(r'\d{5}', row[0])
+                or not re.fullmatch(r'\d{25}', row[13]) or not row[1] or not row[8]
+                or row[10] not in ('0', '1') or row[20] not in ('0', '1')
+                or not all(re.fullmatch(r'\d{1,5}', row[i] or '0') for i in (11, 12, 21, 23))
+                or not int(row[11] or '0') or not int(row[21] or '0')):
+            raise ValueError('INVALID_POSTAL_ROW')
+        prefix = [row[1], row[3], row[5]]
+        road_parts = prefix + [row[8], '지하' if row[10] == '1' else '', number(row[11], row[12])]
+        lot_parts = prefix + [row[17] if row[17] != row[5] else '', row[18],
+                              '산' if row[20] == '1' else '', number(row[21], row[23])]
+        road_address = ' '.join(filter(None, road_parts))
+        lot_address = ' '.join(filter(None, lot_parts))
+        if compact(road_address) not in postal_keys(row, False) or compact(lot_address) not in postal_keys(row, True):
+            raise ValueError('INCONSISTENT_POSTAL_PAIR')
+        key = (row[0], row[13], road_address, lot_address)
+        links[key] = dict(postal=row[0], buildingId=row[13], road=road_address, lot=lot_address)
+    return [links[key] for key in sorted(links)]
+
+
 def postal_keys(row, lot, partial=False):
     """우정사업본부 전국 파일. 축약은 시도, 구, 읍면 중 정확히 한 단계만 허용한다."""
     province, district, town = row[1], row[3], row[5]

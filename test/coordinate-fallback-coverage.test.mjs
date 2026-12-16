@@ -113,7 +113,7 @@ for(const [status,reason,respond,allowed] of [
       const eligible=newOrChanged||allowed;
       assert.equal(review.checked[0].status,status);
       assert.equal(review.checked[0].reason,reason??undefined);
-      assert.deepEqual(calls,{juso:Number(!!respond),geo:Number(eligible),reserve:Number(eligible)});
+      assert.deepEqual(calls,{juso:status==='NO_RESULT'?2:Number(!!respond),geo:Number(eligible),reserve:Number(eligible)});
       assert.equal(review.checked[1].status,eligible?'REVIEW_ONLY':'NOT_ELIGIBLE');
       assert.equal(review.status,eligible?'REVIEW_ONLY':'NO_VERIFIED_CANDIDATE');
     });
@@ -139,7 +139,7 @@ test('a definitive prior ministry check skips a repeat request and still require
 
 test('a refused fallback reservation cannot issue a request',async()=>{
   const {review,calls}=await exercise({geoAllowed:false});
-  assert.deepEqual(calls,{juso:1,geo:0,reserve:1});
+  assert.deepEqual(calls,{juso:2,geo:0,reserve:1});
   assert.equal(review.checked[1].status,'QUOTA_UNAVAILABLE');
   assert.equal(review.status,'NO_VERIFIED_CANDIDATE');
 });
@@ -147,7 +147,7 @@ test('a refused fallback reservation cannot issue a request',async()=>{
 test('a fallback result with conflicting evidence cannot produce a candidate',async()=>{
   for(const delta of [{postcode:'18102'},{housenumber:'12'},{formatted:'경기도 다른시 합성로 11'},{result_type:'postcode'}]){
     const {review,calls}=await exercise({result:{...building,...delta}});
-    assert.deepEqual(calls,{juso:1,geo:1,reserve:1});
+    assert.deepEqual(calls,{juso:2,geo:1,reserve:1});
     assert.equal(review.checked[1].status,'BUILDING_UNVERIFIED');
     assert.equal(review.status,'NO_VERIFIED_CANDIDATE');
     assert.equal(review.candidate,undefined);
