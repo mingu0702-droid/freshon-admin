@@ -76,9 +76,10 @@
 .approvedShellCandidate .navRoutePoint[data-role=destination]{background:#c44146}
 @media(max-width:760px){.approvedShellCandidate .navRoutePointGroup{bottom:var(--nav-badge-offset,53px)}}
 .navCampAnchor{--osan-icon-size:20px}
-.approvedShellCandidate .navCampMarker{position:absolute;bottom:0;left:0;transform:translateX(-50%);display:grid;justify-items:center;gap:1px;padding:1px 4px;border:0;background:transparent;box-shadow:none;pointer-events:auto;white-space:nowrap}
-.navCampMarker svg{display:block;box-sizing:border-box;width:var(--osan-icon-size);height:var(--osan-icon-size);background:#f3f7fb;border:1px solid #8ca6c0;border-radius:4px;color:#3f6388}
-.navCampMarker span{padding:0 3px;background:#ffffffec;color:#355470;border-radius:3px;font-size:10px;font-weight:600;line-height:1.3}
+.approvedShellCandidate .navCampMarker{position:absolute;bottom:0;left:0;transform:translateX(-50%);display:grid;justify-items:center;gap:2px;padding:0;border:0;background:transparent;box-shadow:none;pointer-events:auto;white-space:nowrap}
+.navCampMarker svg{display:block;box-sizing:border-box;width:var(--osan-icon-size);height:var(--osan-icon-size);background:#E6DDF8;border:1px solid #BBA5DF;border-radius:4px;color:#7555A5}
+.navCampMarker span{background:transparent;color:#63458E;font-size:11px;font-weight:600;line-height:1.3;text-shadow:-1px -1px #fff,0 -1px #fff,1px -1px #fff,-1px 0 #fff,1px 0 #fff,-1px 1px #fff,0 1px #fff,1px 1px #fff}
+.approvedShellCandidate button.navCampMarker:hover svg{background:#DDD0F4;color:#63458E}
 .approvedShellCandidate span.navCampMarker{pointer-events:none;cursor:default}
 .osanCenterMarker:focus-visible{outline:2px solid #1852a2;outline-offset:3px}
 #osanCenterCard{position:absolute;bottom:calc(var(--osan-icon-size) + 21px);left:var(--osan-card-shift,0px);transform:translateX(-50%);width:max-content;max-width:min(220px,calc(100vw - 24px));box-sizing:border-box;padding:8px 10px;background:#fff;color:#355470;border:1px solid #c8d5e1;border-radius:7px;box-shadow:0 2px 6px #10294420;font-size:12px;pointer-events:auto}

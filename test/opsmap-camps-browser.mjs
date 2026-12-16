@@ -18,7 +18,7 @@ try{
     window.kakao={maps:{
       LatLng:class{constructor(lat,lng){this.lat=lat;this.lng=lng;}},
       CustomOverlay:class{
-        constructor({position,content}){this.content=content;content.dataset.position=[position.lat,position.lng].join(',');}
+        constructor({position,content,zIndex}){this.content=content;content.dataset.position=[position.lat,position.lng].join(',');content.dataset.layer=zIndex;}
         setMap(m){this.content.remove();if(m){document.querySelector('#map').append(this.content);Object.assign(this.content.style,{left:(250+300*document.querySelectorAll('.navCampAnchor').length)+'px',top:'180px'});}}
       }
     }};
@@ -34,6 +34,13 @@ try{
     ['오산센터','37.1420107,127.0794408','BUTTON','auto']
   ].sort();
   assert.deepEqual(await inspect(),expected);
+  const styles=()=>page.locator('.navCampMarker').evaluateAll(nodes=>nodes.map(node=>{
+    const icon=getComputedStyle(node.querySelector('svg')),name=getComputedStyle(node.querySelector('span'));
+    return [Number(node.parentElement.dataset.layer)>40,icon.width,icon.height,icon.backgroundColor,icon.color,
+      icon.borderColor,icon.borderWidth,icon.borderRadius,getComputedStyle(node).rowGap,name.fontSize,name.fontWeight,name.color];
+  }));
+  assert.deepEqual(await styles(),expected.map(()=>[true,'20px','20px','rgb(230, 221, 248)','rgb(117, 85, 165)',
+    'rgb(187, 165, 223)','1px','4px','2px','11px','600','rgb(99, 69, 142)']));
   assert.deepEqual(await page.locator('.navCenterChoices button').allTextContents(),['오산센터']);
   assert.deepEqual(await page.evaluate(()=>MapNavigation.search('').map(row=>row.customerCode)),['CENTER_osan']);
   await page.locator('.osanCenterMarker').click({timeout:3000});

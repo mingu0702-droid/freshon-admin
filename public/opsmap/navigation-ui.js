@@ -428,6 +428,7 @@
       choice.onclick=()=>choosePoint('origin',center);centerChoices.append(label,choice);
     }
     if(!map)return;
+    const campLayer=42;
     function buildCamp(row,interactive){
       const anchor=document.createElement('div');anchor.className='navCampAnchor'+(interactive?' osanCenterAnchor':'');
       const marker=document.createElement(interactive?'button':'span');
@@ -440,7 +441,7 @@
     for(const row of rows){
       if(row===center)continue;
       const {anchor}=buildCamp(row,false);
-      const overlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),content:anchor,xAnchor:0,yAnchor:0,zIndex:2});
+      const overlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),content:anchor,xAnchor:0,yAnchor:0,zIndex:campLayer});
       overlay.setMap(map);otherCenterMarkers.push(overlay);
     }
     if(!center)return;
@@ -458,11 +459,6 @@
       card.style.setProperty('--osan-card-shift',`${Math.max(left,Math.min(right,point.left))-point.left}px`);
       card.dataset.side=point.top-bounds.top<size.height+button.offsetHeight+10?'below':'above';
     }
-    function syncCenterSize(){
-      const level=map.getLevel?.() ?? 7;
-      anchor.style.setProperty('--osan-icon-size',`${Math.max(15,Math.min(23,27-level))}px`);
-      placeCard();
-    }
     button.onclick=event=>{
       event.stopPropagation();
       const open=card.hidden;card.hidden=!open;button.setAttribute('aria-expanded',String(open));
@@ -475,12 +471,10 @@
     };
     card.onkeydown=button.onkeydown=event=>{if(event.key==='Escape')closeCenterCard(true);};
     anchor.append(card);
-    const overlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(center.lat,center.lng),content:anchor,clickable:true,xAnchor:0,yAnchor:0,zIndex:42});
-    overlay.setMap(map);syncCenterSize();
-    kakao.maps.event?.addListener(map,'zoom_changed',syncCenterSize);
+    const overlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(center.lat,center.lng),content:anchor,clickable:true,xAnchor:0,yAnchor:0,zIndex:campLayer});
+    overlay.setMap(map);
     kakao.maps.event?.addListener(map,'idle',placeCard);
     centerMarker={button,card,overlay,dispose(){
-      kakao.maps.event?.removeListener(map,'zoom_changed',syncCenterSize);
       kakao.maps.event?.removeListener(map,'idle',placeCard);
       overlay.setMap(null);
     }};
