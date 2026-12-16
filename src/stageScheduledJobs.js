@@ -62,6 +62,7 @@ const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_
 const checkpointOnlyFailures=new Set(['OPSMAP_JOBS_MEMORY_GUARD','OPSMAP_JOBS_WORKER_LOST',
   'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_HEAP_EXHAUSTED','OPSMAP_WORKER_UNEXPLAINED_SIGKILL']);
 const retryDelayMs=60_000;
+const evidenceMinutes=[10,30,60,90];
 const recoverableWorkerLoss=new Set(['fixed','national','postal','wms','wms-night']);
 const signedWorkerRecovery=new Set(['fixed','national']);
 const kstDay=at=>new Date(at+9*3600_000).toISOString().slice(0,10);
@@ -285,7 +286,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
   }
 
   async function reserve(date,night,observeExpiry) {
-    const {record,sha}=await read(date,night);
+    let {record,sha}=await read(date,night);
     if(!record)return {done:true};
     observeExpiry?.(record.expiresAt);
     const oldLease=record.lease;
@@ -398,15 +399,46 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         const repairRecent=recent.state==='FAILED'&&recent.attempts===1&&
           recent.error==='RECENT_OPERATIONS_EVIDENCE_INVALID'&&national.error===dispatchGap;
         if((repairRecent||validPrerequisite('recent'))&&verifyRecoveryScope){
+          const wait=national.scopeWait;
+          if(wait&&!wait.nextAt)return done();
+          if(wait?.nextAt>now())return {nextAt:wait.nextAt};
           try{
             if(!stageSyncHeadroom(await measureMemory()))return {nextAt:Math.min(record.expiresAt,now()+retryDelayMs)};
           }catch(problem){
             if(problem.code==='OPSMAP_JOBS_MEMORY_SAMPLE_TIMEOUT')return {nextAt:Math.min(record.expiresAt,now()+retryDelayMs)};
             throw problem;
           }
-          const proof=await verifyRecoveryScope(record.receipt,{repairRecent,reason:national.error});
+          const end=Math.min(record.expiresAt,Date.parse(record.receipt.issuedAt)+retentionMs);
+          const nextProbe=started=>evidenceMinutes.map(m=>started+m*60_000).find(at=>at>now()&&at<end)??null;
+          if(now()>=end)return done();
+          if(wait){
+            // Consume this slot with a signed CAS before a potentially costly
+            // revalidation. A crash keeps the next slot, never a new budget.
+            wait.nextAt=nextProbe(wait.started);
+            await write(record,sha,night,{notAfter:end});
+            const saved=await read(date,night);
+            if(!saved.record||!timingSafeEqual(stamp(saved.record),stamp(record)))throw error('FIXED_STORE_CONFLICT');
+            sha=saved.sha;
+            if(now()>=end)return done();
+          }
+          const proof=await verifyRecoveryScope(record.receipt,{repairRecent,reason:national.error,pendingDay:wait?.day});
+          if(proof?.pendingDay){
+            const started=wait?.started??now();
+            const nextAt=nextProbe(started);
+            if(wait?.day!==proof.pendingDay||wait.nextAt!==nextAt){
+              national.scopeWait={started,day:proof.pendingDay,nextAt};
+              if(now()<end)await write(record,sha,night,{notAfter:end});
+            }
+            return nextAt?{nextAt}:done();
+          }
           if(proof?.endDate===date&&proof.verifiedScopes===270&&proof.complete===true&&hash.test(proof.version||'')&&
               (!repairRecent||proof.recentRevalidated===true))gapRepair=repairRecent?recent:national;
+          if(wait&&!gapRepair){
+            wait.nextAt=null;
+            await write(record,sha,night);
+            return done();
+          }
+          if(gapRepair)delete national.scopeWait;
         }
       }else if(postal&&validPrerequisite('national')&&validPrerequisite('recent')&&
           national.attempts<=2&&recent.attempts<=2)gapRepair=postal;
