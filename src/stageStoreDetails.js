@@ -3,6 +3,28 @@ import { customerRegistryAddressHash } from './customerRegistry.js';
 
 const rateError = retryAfter => Object.assign(Error('DETAIL_SOURCE_RATE_LIMITED'), {status:429,retryAfter});
 
+// A calendar day alone cannot distinguish two unit changes on that day. Require
+// a time zone, and compare all fractional digits: Date.parse truncates after ms.
+function validDay(day) {
+  if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const time = Date.parse(day+'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0,10) === day;
+}
+
+function revision(value) {
+  if (typeof value !== 'string' || value.length > 100) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})T((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d+))?(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.exec(value);
+  if (!match || !validDay(match[1]) || match[4] === '-00:00') return null;
+  const time = Date.parse(match[1]+'T'+match[2]+match[4]);
+  return Number.isFinite(time) ? {time,fraction:(match[3] || '').replace(/0+$/,'')} : null;
+}
+
+function sameRevision(current, saved, asOf) {
+  const a=revision(current), b=revision(saved);
+  return a && b && a.time===b.time && a.fraction===b.fraction && validDay(asOf) &&
+    a.time < Date.parse(asOf+'T00:00:00+09:00')+86400000;
+}
+
 export function createStageStoreDetails({publication, currentRegistry, now = Date.now}) {
   const pending = new Map();
   let pausedUntil = 0;
@@ -19,9 +41,7 @@ export function createStageStoreDetails({publication, currentRegistry, now = Dat
     if (current && (row.originalAddressHash !== current.addressHash ||
         customerRegistryAddressHash(row.address) !== current.addressHash ||
         (row.currentAddressHash && row.currentAddressHash !== current.addressHash) ||
-        !Number.isFinite(Date.parse(current.sourceUpdatedAt)) ||
-        row.sourceUpdatedAt !== current.sourceUpdatedAt ||
-        Date.parse(current.sourceUpdatedAt) >= Date.parse(asOf+'T00:00:00+09:00')+86400000)) return null;
+        !sameRevision(current.sourceUpdatedAt,row.sourceUpdatedAt,asOf))) return null;
     const detail = staffStoreDetail({customerCode,customerName:row.customerName,address:row.address,
       ...(row.detailAddress != null ? {detailAddress:row.detailAddress} : {})},{customerCode,date});
     if (!detail.address) return null;
