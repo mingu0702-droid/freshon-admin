@@ -126,3 +126,16 @@ for(const quotaStatus of [400,429])test('Primary stops requests after Kakao repo
   assert.equal((await config()).addressLookupReason,'GEOCODE_DAILY_LIMIT');
   assert.deepEqual(counts,{reads:0,writes:0,provider:1});
 });
+
+test('SDK and full staff configuration expose exactly three verified camp positions without upstream reads',async t=>{
+  const {config,counts}=await addressFixture(t,{approved:false});
+  for(const sdkOnly of [true,false]){
+    const {centers}=await config(sdkOnly);
+    assert.deepEqual(centers.map(({id,lat,lng,verified})=>[id,lat,lng,verified]),[
+      ['osan',37.1420107,127.0794408,true],
+      ['yeongnam',35.5260226,129.0886034,true],
+      ['honam',35.252763,126.719289,true]
+    ]);
+  }
+  assert.equal(counts.provider,0);
+});

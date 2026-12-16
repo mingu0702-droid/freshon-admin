@@ -69,16 +69,17 @@
 .approvedShellCandidate .navCenterChoices[hidden]{display:none}
 .approvedShellCandidate .navCenterChoices>span{font-size:11px;color:#718097;margin-right:2px}
 .approvedShellCandidate .navCenterChoices button{font-size:11px;padding:5px 8px;min-height:28px;border:1px solid #d6e0e8;background:white}
-.navRoutePointAnchor,.osanCenterAnchor{position:relative;width:0;height:0;pointer-events:none}
+.navRoutePointAnchor,.navCampAnchor{position:relative;width:0;height:0;pointer-events:none}
 .approvedShellCandidate .navRoutePointGroup{position:absolute;bottom:var(--nav-badge-offset,51px);left:var(--nav-badge-shift,0px);transform:translateX(-50%);width:max-content;max-width:min(245px,calc(100vw - 12px));display:flex;flex-wrap:wrap;justify-content:center;gap:4px;pointer-events:none}
 .approvedShellCandidate .navRoutePoint{box-sizing:border-box;display:grid;place-items:center;min-width:36px;height:24px;padding:0 6px;border:1px solid #fff;border-radius:4px;background:#344354;color:#fff;font-size:11px;font-weight:700;line-height:1;white-space:nowrap;box-shadow:0 1px 3px #1724353d;pointer-events:auto}
 .approvedShellCandidate .navRoutePoint[data-role=origin]{background:#138364}
 .approvedShellCandidate .navRoutePoint[data-role=destination]{background:#c44146}
 @media(max-width:760px){.approvedShellCandidate .navRoutePointGroup{bottom:var(--nav-badge-offset,53px)}}
-.osanCenterAnchor{--osan-icon-size:20px}
-.approvedShellCandidate .osanCenterMarker{position:absolute;bottom:0;left:0;transform:translateX(-50%);display:grid;justify-items:center;gap:1px;padding:1px 4px;border:0;background:transparent;box-shadow:none;pointer-events:auto;white-space:nowrap}
-.osanCenterMarker svg{display:block;box-sizing:border-box;width:var(--osan-icon-size);height:var(--osan-icon-size);background:#f3f7fb;border:1px solid #8ca6c0;border-radius:4px;color:#3f6388}
-.osanCenterMarker span{padding:0 3px;background:#ffffffec;color:#355470;border-radius:3px;font-size:10px;font-weight:600;line-height:1.3}
+.navCampAnchor{--osan-icon-size:20px}
+.approvedShellCandidate .navCampMarker{position:absolute;bottom:0;left:0;transform:translateX(-50%);display:grid;justify-items:center;gap:1px;padding:1px 4px;border:0;background:transparent;box-shadow:none;pointer-events:auto;white-space:nowrap}
+.navCampMarker svg{display:block;box-sizing:border-box;width:var(--osan-icon-size);height:var(--osan-icon-size);background:#f3f7fb;border:1px solid #8ca6c0;border-radius:4px;color:#3f6388}
+.navCampMarker span{padding:0 3px;background:#ffffffec;color:#355470;border-radius:3px;font-size:10px;font-weight:600;line-height:1.3}
+.approvedShellCandidate span.navCampMarker{pointer-events:none;cursor:default}
 .osanCenterMarker:focus-visible{outline:2px solid #1852a2;outline-offset:3px}
 #osanCenterCard{position:absolute;bottom:calc(var(--osan-icon-size) + 21px);left:var(--osan-card-shift,0px);transform:translateX(-50%);width:max-content;max-width:min(220px,calc(100vw - 24px));box-sizing:border-box;padding:8px 10px;background:#fff;color:#355470;border:1px solid #c8d5e1;border-radius:7px;box-shadow:0 2px 6px #10294420;font-size:12px;pointer-events:auto}
 #osanCenterCard[data-side=below]{top:6px;bottom:auto}

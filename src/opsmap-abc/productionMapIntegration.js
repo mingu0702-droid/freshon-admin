@@ -30,7 +30,7 @@ import {createRoadRouteService,mountRoadRouteRoutes} from './roadRouteService.js
 import {createPreparedCustomerDetailReader} from './preparedCustomerDetails.js';
 import {createHubRoadBudget} from './hubRoadBudget.js';
 import {createKakaoCoordinateConnection,mountKakaoCoordinateConnection} from './kakaoCoordinateConnection.js';
-import {REGISTERED_OSAN_CENTER} from './centerSettings.js';
+import {REGISTERED_OSAN_CENTER,REGIONAL_CAMPS} from './centerSettings.js';
 import {assertDeliverySourceObservation} from '../snapshotRefreshEvidence.js';
 import {officialAddressKey} from '../opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from './opsmapAutoCoordinates.js';
@@ -134,7 +134,7 @@ export function mountProductionMapApi(app,{
        lookup.dailyUsed<lookup.dailyLimit);
     const driverContactEnabled = env.OPSMAP_DRIVER_CONTACT_ENABLED==='1';
     const driverContactCenter = driverContactEnabled && stageOnly ? env.OPSMAP_STAGE_DRIVER_SHEET_CENTER : null;
-    const respond=()=>res.set('Cache-Control','private, no-store').json({javascriptKey,...coverage,...(osanCenter?{centers:[osanCenter]}:{}),driverContactEnabled,
+    const respond=()=>res.set('Cache-Control','private, no-store').json({javascriptKey,...coverage,centers:osanCenter?[osanCenter,...REGIONAL_CAMPS]:REGIONAL_CAMPS,driverContactEnabled,
       ...(driverContactCenter?{driverContactCenter}:{}),allowIndependentAddressLookup:lookup?.independentEnabled===true,
       allowExternalAddressLookup:lookup?.enabled===true,allowExternalBatchAddressLookup,
       supportsPipelinedAddressLookup:allowExternalBatchAddressLookup,

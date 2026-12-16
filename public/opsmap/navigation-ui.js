@@ -417,26 +417,35 @@
     const rows=lookup.registeredCenters(),map=bridge.state.map;
     const signature=JSON.stringify(rows.map(row=>[row.id,row.lat,row.lng,row.address,row.sourceVersion]));
     if(centerDraw?.map===map&&centerDraw.signature===signature)return;
-    clearCenters();centers=rows;centerDraw={map,signature};
+    clearCenters();centerDraw={map,signature};
+    // Only Osan is a route origin. Regional camps are landmarks, never route suggestions.
+    centers=rows.filter(row=>row.id==='osan');
     centerChoices.hidden=!centers.length;
-    if(centers.length){const label=document.createElement('span');label.textContent='센터에서 출발';centerChoices.append(label);}
-    for(const center of centers){
-      const button=document.createElement('button');button.type='button';button.textContent=center.customerName;button.onclick=()=>choosePoint('origin',center);centerChoices.append(button);
-      if(map&&center.id!=='osan'){
-        const label=document.createElement('button');label.type='button';label.className='centerMarker';label.textContent=center.customerName;
-        label.onclick=()=>choosePoint('origin',center);
-        const overlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(center.lat,center.lng),content:label,zIndex:2});
-        overlay.setMap(map);otherCenterMarkers.push(overlay);
-      }
+    const center=centers[0];
+    if(center){
+      const label=document.createElement('span');label.textContent='센터에서 출발';
+      const choice=document.createElement('button');choice.type='button';choice.textContent=center.customerName;
+      choice.onclick=()=>choosePoint('origin',center);centerChoices.append(label,choice);
     }
-    const center=centers.find(row=>row.id==='osan');
-    if(!center||!map)return;
-
-    const anchor=document.createElement('div');anchor.className='osanCenterAnchor';
-    const button=document.createElement('button');button.type='button';button.className='centerMarker osanCenterMarker';button.dataset.centerCode=center.customerCode;
+    if(!map)return;
+    function buildCamp(row,interactive){
+      const anchor=document.createElement('div');anchor.className='navCampAnchor'+(interactive?' osanCenterAnchor':'');
+      const marker=document.createElement(interactive?'button':'span');
+      marker.className='centerMarker navCampMarker'+(interactive?' osanCenterMarker':'');
+      marker.dataset.centerCode=row.customerCode;
+      marker.innerHTML='<svg viewBox="0 0 28 28" aria-hidden="true"><path d="M4 12l10-6 10 6v11H4z M10 23v-8h8v8m-8-4h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span></span>';
+      marker.querySelector('span').textContent=row.customerName;anchor.append(marker);
+      return {anchor,marker};
+    }
+    for(const row of rows){
+      if(row===center)continue;
+      const {anchor}=buildCamp(row,false);
+      const overlay=new kakao.maps.CustomOverlay({position:new kakao.maps.LatLng(row.lat,row.lng),content:anchor,xAnchor:0,yAnchor:0,zIndex:2});
+      overlay.setMap(map);otherCenterMarkers.push(overlay);
+    }
+    if(!center)return;
+    const {anchor,marker:button}=buildCamp(center,true);button.type='button';
     button.setAttribute('aria-controls','osanCenterCard');button.setAttribute('aria-expanded','false');
-    button.innerHTML='<svg viewBox="0 0 28 28" aria-hidden="true"><path d="M4 12l10-6 10 6v11H4z M10 23v-8h8v8m-8-4h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg><span></span>';
-    button.querySelector('span').textContent=center.customerName;anchor.append(button);
     const card=document.createElement('section');card.id='osanCenterCard';card.hidden=true;card.setAttribute('aria-label',center.customerName);
     card.innerHTML='<strong></strong><p></p><div><button type="button" data-center-origin>출발지로</button><button type="button" data-center-close>닫기</button></div><small role="status"></small>';
     card.querySelector('strong').textContent=center.customerName;

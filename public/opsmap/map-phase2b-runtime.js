@@ -2949,7 +2949,7 @@
       const {x,y}=project(row);
       return {left:x-28,top:y-56,right:x+28,bottom:y+4};
     });
-    const overlays=mapNode.querySelectorAll('.marker.virtual,.navRoutePoint,.osanCenterMarker');
+    const overlays=mapNode.querySelectorAll('.marker.virtual,.navRoutePoint,.navCampMarker');
     for(const node of [...overlays,...$$('.searchTemporaryRemove:not([hidden]),#mapTopControls,#mapTopReadout>#dotDataStatus,#mapRouteTotals:not([hidden]),#mapReset:not(#mapTopControls *),#detailSection.open,#mobileWorkspace:not(.collapsed),.mobileMapControls')]){
       const rect=node.getBoundingClientRect();
       if(rect.width&&rect.height&&rect.left<mapRect.right&&rect.right>mapRect.left&&rect.top<mapRect.bottom&&rect.bottom>mapRect.top){
