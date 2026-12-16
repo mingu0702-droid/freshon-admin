@@ -5,6 +5,7 @@ import {gzipSync} from 'node:zlib';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import '../public/opsmap/map-period-ui.js';
+import '../public/opsmap/phase2b-ui-helpers.js';
 import express from 'express';
 import {createOperatingRegistrationView} from '../src/opsmapOperatingRegistrationView.js';
 import {buildOperatingRegistryOverlay} from '../src/operatingRegistrationOverlay.js';
@@ -155,7 +156,7 @@ test('new-area verification revisits only unresolved nearby stores and retains a
   const origin={address:'서울 합성로 1',originalAddress:'서울 합성로 1',lat:37.5,lng:127.0,
     lookupStatus:'SUCCESS',coordinateSource:'OFFICIAL_PUBLIC_BUILDING',resolvedAddress:'합성 실제 기준 주소',
     decision:'검토',locationReviewGaps:{nearbyUnlocated:3}};
-  const evidence={locationRows:[existing],locationIndex:MapPeriodUi.spatialIndex([existing]),dispatchFacts:new Map(),
+  const evidence={locationRows:[existing],locationIndex:MapPeriodUi.spatialIndex([existing]),dispatchFacts:new Map(),dispatchFor:()=>null,
     localCoverage:{dispatchComplete:true,missingEnvelopes:new Map([[box,3],[distantBox,1]]),unlocatedRegion:0},
     unlocatedStores:new Map([... [near,outside,unresolved].map(store=>[store.customerCode,{registered:{...store,address:'합성 등록 주소'},box}]),
       ['S10005',{registered:{customerCode:'S10005',address:'먼 등록 주소'},box:distantBox}]])};
@@ -163,35 +164,48 @@ test('new-area verification revisits only unresolved nearby stores and retains a
   let recovered=[];
   const context={MapPeriodUi,Phase2bUi,newAreaWorkflow:'area',state:{rangeStart:'2026-09-12',rangeEnd:'2026-12-10'},
     window:{},legacyException:()=>'',facilityReview:()=>'',newAreaCoordinate:x=>x,usesNightDispatchOperating:()=>true,
-    newAreaDispatchFacts:()=>({}),
+    distanceKm:Phase2bUi.distanceKm,
     confirmDecisionStoreLocations:async candidates=>{
       asked.push([...candidates.keys()]);
-      return {verifiedLocations:{index:MapPeriodUi.spatialIndex([existing,...recovered]),codes:new Set(recovered.map(row=>row.customerCode))}};
+      const located=new Map(recovered.map(row=>[row.customerCode,row]));
+      const checked=new Map([...candidates.keys()].map(code=>[code,located.has(code)?'공식 좌표 확인':'공식 자료에 일치 주소 없음']));
+      return {checked,located,verifiedLocations:{index:MapPeriodUi.spatialIndex([existing,...located.values()]),codes:located}};
     }};
-  runInNewContext(mapRuntimeFunctions(['areaLocationState','judgeNewAreaPoint','confirmNewAreaStoreLocations']),context);
+  runInNewContext(mapRuntimeFunctions(['areaLocationState','administrativeReference','areaBoundaryCheck',
+    'newAreaDispatchFacts','judgeNewAreaPoint','confirmNewAreaStoreLocations']),context);
   const signal=new AbortController().signal, batch={evidence};
-  const previous=[origin,origin,{...origin,decision:'O'}];
+  const previous=[origin,origin,{...origin,decision:'O',locationReviewGaps:undefined}];
   recovered=[outside];
   const stillReview=await context.confirmNewAreaStoreLocations([0,1,2],previous,batch,signal,1,()=>true);
   assert.deepEqual(asked,[['S10001','S10002','S10003']]);
   assert.equal(stillReview.get(0).decision,'검토');
   assert.equal(stillReview.get(0).locationReviewGaps.nearbyUnlocated,2);
+  assert.match(stillReview.get(0).reason,/S10001 공식 자료에 일치 주소 없음/);
+  assert.match(stillReview.get(0).reason,/S10003 공식 자료에 일치 주소 없음/);
+  assert.doesNotMatch(stillReview.get(0).reason,/S10002|S10005/);
   assert.equal(stillReview.has(2),false);
   recovered=[outside,near];
-  const proven=await context.confirmNewAreaStoreLocations([0],previous,batch,signal,2,()=>true);
+  // An O still needs location evidence while a nearby store could extend the delivery week.
+  const partial=await context.confirmNewAreaStoreLocations([0],previous,batch,signal,2,()=>true);
+  assert.equal(partial.get(0).decision,'O');
+  assert.equal(partial.get(0).nearestStoreCode,near.customerCode);
+  assert.equal(partial.get(0).fixedNearbyWeekdays.length,0);
+  assert.equal(partial.get(0).locationReviewGaps.nearbyUnlocated,1);
+  recovered=[outside,near,{...unresolved,lat:37.5,lng:127.021}];
+  const proven=await context.confirmNewAreaStoreLocations([0],[partial.get(0)],batch,signal,3,()=>true);
   assert.equal(proven.get(0).decision,'O');
   assert.equal(proven.get(0).nearestStoreCode,near.customerCode);
   assert.equal(proven.get(0).resolvedAddress,origin.resolvedAddress);
   assert.equal(proven.get(0).locationReviewGaps,undefined);
   assert.equal(previous[0].decision,'검토');
   recovered=[outside,{...near,lng:127.020},{...unresolved,lat:37.5,lng:127.021}];
-  const outsideOnly=await context.confirmNewAreaStoreLocations([0],previous,batch,signal,3,()=>true);
+  const outsideOnly=await context.confirmNewAreaStoreLocations([0],previous,batch,signal,4,()=>true);
   assert.equal(outsideOnly.get(0).decision,'X');
   const unbounded={...batch,evidence:{...evidence,localCoverage:{...evidence.localCoverage,unlocatedRegion:1}}};
-  const hold=await context.confirmNewAreaStoreLocations([0],previous,unbounded,signal,4,()=>true);
+  const hold=await context.confirmNewAreaStoreLocations([0],previous,unbounded,signal,5,()=>true);
   assert.equal(hold.get(0).decision,'검토');
   assert.equal(hold.get(0).locationReviewGaps.unlocatedRegion,1);
-  assert.equal(await context.confirmNewAreaStoreLocations([0],previous,batch,signal,3,()=>false),undefined);
+  assert.equal(await context.confirmNewAreaStoreLocations([0],previous,batch,signal,6,()=>false),undefined);
 });
 
 test('logistics batches four aliases without repeating a query shared by different plans',async()=>{

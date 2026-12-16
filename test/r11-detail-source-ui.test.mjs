@@ -51,8 +51,12 @@ test('the saved address survives an upstream error or response that cannot prove
    customerCode:code,detailDate:null,sourceBasis:'CURRENT_CUSTOMER_LOOKUP',locationState:'SOURCE_ROW',address:'SYNTHETIC_UNVERIFIED'
  },meta:{cache:{stale:true}}})]){
   const result=await render(saved,{stage:true,refresh});
+  assert.deepEqual(result.requests,[false,true]);
   assert.equal(result.address.textContent,'SYNTHETIC_SAVED');
-  assert.equal(result.status.textContent,'최신 주소 미확인');assert.equal(result.status.hidden,false);
+  assert.equal(result.address.dataset.state,'ready');
+  assert.equal(result.facts.dataset.sourceBasis,'STAGE_VERIFIED_REGISTRY');
+  assert.equal(result.status.dataset.currentness,'unverified');
+  assert.equal(result.status.textContent,'');assert.equal(result.status.hidden,true);
  }
 });
 test('empty or withheld detail address is omitted while private state metadata survives',async()=>{
