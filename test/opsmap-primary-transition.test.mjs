@@ -123,7 +123,7 @@ test('a cached fixed-master version is scoped to precisely the previously receiv
   assert.equal((await cache.get(['S10002'],{knownVersion:first.transferVersion})).data[0].customerCode,'S10002');
 });
 
-test('promotion dispatch preserves legacy pin and photo operations and unrelated endpoints',()=>{
+test('promotion keeps legacy pin operations but no longer forwards photo routes to the legacy handler',()=>{
   const forwarded=[],passed=[];
   const middleware=primaryMapDispatch(req=>forwarded.push(req.url));
   for(const path of ['/opsmap/','/opsmap/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync',
@@ -132,7 +132,7 @@ test('promotion dispatch preserves legacy pin and photo operations and unrelated
     const request={path,url:path};
     middleware(request,{},()=>passed.push(request.url));
   }
-  assert.deepEqual(forwarded,['/opsmap/','/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync',CHARTER_OWNER_PUBLISH_ROUTE]);
+  assert.deepEqual(forwarded,['/opsmap/','/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync',CHARTER_OWNER_PUBLISH_ROUTE,'/api/map-phase2b/private/delivery-photos/discover']);
   assert.deepEqual(passed,[CHARTER_OWNER_PUBLISH_ROUTE+'/unconfigured','/opsmap/api/map-phase2b/private/manual-pins',
-    '/opsmap/api/map-phase2b/private/delivery-photos/discover','/api/uploads']);
+    '/api/uploads']);
 });

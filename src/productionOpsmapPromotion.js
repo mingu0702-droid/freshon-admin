@@ -76,8 +76,8 @@ export function primaryOperationalEnv(env) {
 export function primaryMapDispatch(operationalApp) {
   return (req,res,next)=>{
     const original=req.path, path=original.replace(/^\/opsmap(?=\/api\/)/,'');
-    // These handlers keep the pre-existing Production session, pin-write and photo rules.
-    if(/^\/api\/map-phase2b\/private\/(?:manual-pins|delivery-photos)(?:\/|$)/.test(path)){
+    // These handlers keep the pre-existing Production session and pin-write rules.
+    if(/^\/api\/map-phase2b\/private\/manual-pins(?:\/|$)/.test(path)){
       if(path===original)req.url='/opsmap'+req.url;
       return next();
     }

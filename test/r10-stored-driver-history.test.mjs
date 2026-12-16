@@ -79,7 +79,12 @@ test('Production fallback is employee-only, non-cacheable, range-unconfirmed, an
   const response=await fetch(base+path,{headers}),body=await response.json();assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/(?:^|,)\s*no-store(?:,|$)/);assert.equal(body.data[0].vehicle,'용15');assert.equal(body.data[0].driverName,'SYNTHETIC_DATED_DRIVER');assert.equal(body.meta.coverageComplete,false);assert.deepEqual(body.meta.availableRecordDates,[date]);assert.deepEqual(body.meta.unconfirmedDates,[date]);assert.deepEqual(calls,[date]);
   assert.equal(sessionReads,2,'history checks the durable session once on ingress and once before sending');
   source=new Error('SYNTHETIC_PRIVATE_BODY_MUST_NOT_LEAK');const failed=await fetch(base+path,{headers});assert.equal(failed.status,503);const failureText=await failed.text();assert.match(failureText,/HISTORY_DELIVERY_SOURCE_UNAVAILABLE/);assert(!failureText.includes('SYNTHETIC_PRIVATE_BODY'));
-  assert.equal((await fetch(base+'/opsmap/api/map-phase2b/private/delivery-photos',{headers})).status,503);assert.equal(calls.length,2);
+  for (const suffix of ['', '/config', '/history', '/media/fixture']) {
+    const removed=await fetch(base+'/opsmap/api/map-phase2b/private/delivery-photos'+suffix,{headers});
+    assert.equal(removed.status,404);
+    assert.equal((await removed.json()).error,'OPSMAP_API_NOT_AVAILABLE');
+  }
+  assert.equal(calls.length,2);
   source=live();
   beforeSourceReturn=async()=>assert.equal((await fetch(base+'/opsmap/api/map-phase2b/auth/logout',{method:'POST',headers})).status,200);
   const revoked=await fetch(base+path,{headers});assert.equal(revoked.status,401);assert.equal((await revoked.json()).data,undefined);

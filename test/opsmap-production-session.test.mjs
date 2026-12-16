@@ -230,7 +230,7 @@ test('activity and detail checks keep the full write barrier and require fresh p
     checks.push([options.parallelContents,options.parallelValidation]);
     return store.get(key,revision,options);
   }}});
-  const app=express(),paths=['customer-detail','customer-current-detail','driver-history','delivery-photos','delivery-photos/history'];
+  const app=express(),paths=['customer-detail','customer-current-detail','driver-history'];
   app.use('/auth',auth.router);
   const {mountCharterRates}=await import('../src/opsmapCharterRates.js');
   const router=express.Router();
