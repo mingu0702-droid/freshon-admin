@@ -24,6 +24,95 @@ const proof = (addr,lat) => ({customerAddressHash:coordinateAddressHash(addr), e
 const ledgerBase = {schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
 const empty = {ledger:{...ledgerBase,sha256:sha(ledgerBase)},version:0};
 
+const hour=3_600_000;
+const fresh=status=>({checked:[{provider:'freshon',status}]});
+function providerFixture(reviews, options={}) {
+  const stores=reviews.map((_,i)=>store('T'+(i+1),i+1));
+  const bindings=Object.fromEntries(stores.map(row=>[row.code,coordinateAddressHash(row.address)]));
+  const reviewByCode=Object.fromEntries(stores.map(({code},i)=>[code,{addressHash:bindings[code],
+    status:'FAILURE_RECORDED',attemptedAt:now,...reviews[i]}]));
+  const archive={allBindings:bindings};
+  let state={...empty,checkpoint:{bindings,archive,providerReviews:{candidates:reviewByCode}}};
+  const calls=[];
+  const disk={read:async()=>structuredClone(state),commit:async value=>{
+    assert.equal(value.version,state.version);
+    state={...value,version:value.version+1};
+  }};
+  const run=(hours,overrides={})=>runCoordinateRecoveryBatch({store:disk,now:()=>now+hours*hour,
+    readInputs:()=>sources(stores,[],{archiveCheckpoint:archive}),
+    catalog:{canResolve:()=>false},reviewBacklog:true,providerConcurrency:4,providerBatchSize:50,
+    onPendingAddress:async target=>{calls.push(target.code);},...options,...overrides});
+  return {run,calls,disk,stores,state:()=>state};
+}
+
+test('only confirmed pre-geocoder transport failures get one early slot on the next scheduled run',async()=>{
+  const f=providerFixture(['SOURCE_TIMEOUT','SOURCE_NETWORK','SOURCE_5XX','SOURCE_UNAVAILABLE',
+    'SOURCE_AUTH_REQUIRED','SOURCE_RATE_LIMITED','ADDRESS_UNVERIFIED'].map(fresh).concat([
+    {...fresh('SOURCE_TIMEOUT'),jusoAttempts:[{at:now}]},
+    {checked:[{provider:'juso',status:'PROVIDER_TIMEOUT'}]},
+    {checked:[{provider:'geoapify',status:'PROVIDER_UNAVAILABLE'}]},
+    {checked:[{provider:'juso',status:'BUILDING_UNVERIFIED'},{provider:'geoapify',status:'BUILDING_UNVERIFIED'}]}
+  ]));
+  await f.run(23);
+  assert.equal(f.calls.length,0);
+  await f.run(24);
+  assert.deepEqual(f.calls,['T1','T2','T3']);
+  for(const code of f.calls)f.state().checkpoint.providerReviews.candidates[code].attemptedAt=now+24*hour;
+  await f.run(48);
+  await f.run(71);
+  assert.equal(f.calls.length,3);
+  await f.run(72);
+  assert.equal(f.calls.length,11);
+  await f.run(96);
+  assert.deepEqual(f.calls.slice(11,14),['T1','T2','T3']);
+});
+
+test('an expedited source read cannot bypass backlog approval, queue priority, CAS or the batch limit',async()=>{
+  const f=providerFixture(Array.from({length:8},()=>fresh('SOURCE_TIMEOUT')));
+  await f.run(24,{reviewBacklog:false});
+  assert.equal(f.calls.length,0);
+  await assert.rejects(f.run(24,{store:{...f.disk,commit:async()=>{throw Error('CONFLICT');}}}),/CONFLICT/);
+  assert.equal(f.calls.length,0);
+  delete f.state().checkpoint.providerReviews.candidates.T8;
+  await f.run(24,{providerBatchSize:2});
+  assert.deepEqual(f.calls,['T8','T1']);
+  await f.run(25);
+  assert.deepEqual(f.calls.slice(2),['T8','T2','T3','T4','T5','T6']);
+});
+
+test('a provider reservation holds the expanded quota resume, but never blocks a changed address',async()=>{
+  const review={checked:[{provider:'juso',status:'QUOTA_UNAVAILABLE'}],retryNotBefore:now+48*hour};
+  const f=providerFixture([review,review]);
+  await f.run(1);
+  assert.equal(f.calls.length,0);
+  f.stores[1].address=address(12);
+  await f.run(47);
+  assert.deepEqual(f.calls,['T2']);
+  f.stores[1].lifecycle='INACTIVE';
+  await f.run(48);
+  assert.deepEqual(f.calls,['T2','T1']);
+});
+
+test('review-only evidence is visible as a hold, never published by age, and new official evidence can still resolve',async()=>{
+  const saved={candidate:{source:'openaddresses'},checked:[{provider:'geoapify',status:'REVIEW_ONLY'}],status:'REVIEW_SAVED'};
+  const f=providerFixture([saved,{...saved,status:'AWAITING_STAFF_MAP_VERIFICATION'}]);
+  const before=structuredClone(f.state().checkpoint.providerReviews);
+  await f.run(120);
+  const held=f.state().checkpoint.jobs;
+  assert.equal(held.T1.reviewHold,'MANUAL_EVIDENCE_REQUIRED');
+  assert.equal(held.T2.reviewHold,'AWAITING_STAFF_MAP_VERIFICATION');
+  assert.deepEqual(f.state().checkpoint.providerReviews,before);
+  assert.equal(f.state().ledger.revision,0);
+  assert.equal(f.calls.length,0);
+  const result=await f.run(144,{catalog:{
+    evidenceRevision:addr=>addr===address(1)?sha('new official proof'):null,
+    canResolve:addr=>addr===address(1),resolveMany:async()=>({resolve:addr=>proof(addr,37.2)})}});
+  assert.equal(result.located,1);
+  assert.equal(f.state().ledger.records.T1[0].point.evidenceSource,'OFFICIAL_ADDRESS_DATA');
+  assert.equal(f.state().checkpoint.jobs.T1,undefined);
+  assert.equal(f.calls.length,0);
+});
+
 async function tempStore(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(),'opsmap-coord-queue-'));
   t.after(() => rm(dir,{recursive:true,force:true}));

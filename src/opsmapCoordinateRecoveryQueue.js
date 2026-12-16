@@ -7,6 +7,10 @@ import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
 export const definitiveJusoReview=status=>['NO_RESULT','NON_UNIQUE_RESULT','BUILDING_UNVERIFIED','COORDINATE_IDENTITY_UNVERIFIED'].includes(status);
 const maxAttempts = 3;
 const retryMs = 24 * 60 * 60_000;
+const transientCustomerReview = review => review?.status === 'FAILURE_RECORDED' &&
+  !review.candidate && !review.jusoAttempts?.length && review.checked?.length === 1 &&
+  review.checked[0]?.provider === 'freshon' &&
+  ['SOURCE_TIMEOUT','SOURCE_NETWORK','SOURCE_5XX'].includes(review.checked[0].status);
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 const transientErrors = new Set(['EAGAIN', 'EBUSY', 'EIO', 'ETIMEDOUT', 'ECONNRESET']);
 const addressOf = row => row?.basicAddress || row?.customerAddress || row?.address || '';
@@ -203,6 +207,16 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     for(const [code,target] of plan.targets){
       const job=jobs[code];
       const previousJob=old.jobs?.[code];
+      if(!job)continue;
+      const prior=old.providerReviews?.candidates?.[code];
+      const review=prior?.addressHash===target.addressHash ? prior : null;
+      // A saved candidate is not a verified point. New catalog evidence
+      // can still resolve it above without a provider request or promotion.
+      if(review?.candidate && job.status==='PENDING_OFFICIAL_COVERAGE'){
+        job.reviewHold=review.status==='AWAITING_STAFF_MAP_VERIFICATION' ?
+          'AWAITING_STAFF_MAP_VERIFICATION':'MANUAL_EVIDENCE_REQUIRED';
+      }else delete job.reviewHold;
+      if(!transientCustomerReview(review))delete job.sourceRetryUsed;
       const newOrChanged=old.archive.allBindings[code]!==target.addressHash ||
         previousJob?.key===job?.key&&previousJob?.providerNewOrChanged===true;
       if(target.row&&job?.status==='PENDING_OFFICIAL_COVERAGE'&&!manualCodes.has(code)&&
@@ -224,8 +238,10 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion,
     ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint}),...(old.geoapify&&{geoapify:old.geoapify}),...(old.juso&&{juso:old.juso}),
     ...(old.providerReviews&&{providerReviews:old.providerReviews})};
-  if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
-    await store.commit({version:snapshot.version, ledger, checkpoint});
+  async function commitCheckpoint(){
+    if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
+      await store.commit({version:snapshot.version, ledger, checkpoint});
+  }
   if (onPendingAddress && old.archive?.allBindings) {
     const priorGeoFollowup=([code,target])=>{
       const review=old.providerReviews?.candidates?.[code];
@@ -234,11 +250,16 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(rows.some(entry=>entry.provider==='geoapify'&&!['NOT_ELIGIBLE','NOT_CONFIGURED'].includes(entry.status)))return null;
       return rows.find(entry=>entry.provider==='juso'&&definitiveJusoReview(entry.status))??null;
     };
+    const expedited=[];
     const open=[...plan.targets].filter(([code,target])=>{
-      if(jobs[code]?.geoapifyPending!==true)return false;
+      const job=jobs[code];
+      if(!target.row||manualCodes.has(code)||job?.geoapifyPending!==true||
+          job.status!=='PENDING_OFFICIAL_COVERAGE')return false;
       const previous=old.providerReviews?.candidates?.[code];
       if(previous?.addressHash!==target.addressHash)return true;
       if(previous.candidate)return false;
+      // A durable reservation hold also applies to expanded-mode followups.
+      if(Number.isSafeInteger(previous.retryNotBefore)&&previous.retryNotBefore>at)return false;
       if(priorGeoFollowup([code,target]))return true;
       // A rejected reservation did not send a ministry request. Recheck the
       // next quota window; the durable address cooldown still guards real calls.
@@ -246,13 +267,25 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       // A quota rejection did not return address evidence. Expanded mode may
       // resume it; recorded lookups still respect the same-address interval.
       if(quotaBlocked&&providerConcurrency>1&&!previous.jusoAttempts?.length)return true;
-      const retryMs=quotaBlocked?24*3_600_000:geoapifyAddressRetryMs;
-      return at-previous.attemptedAt>=retryMs;
+      const elapsed=at-previous.attemptedAt;
+      if(elapsed>=(quotaBlocked?retryMs:geoapifyAddressRetryMs))return true;
+      // FreshOn failed before any geocoder was called. Allow one early
+      // attempt per failure streak, only in spare slots after all due work.
+      if(elapsed>=retryMs&&Number.isSafeInteger(previous.attemptedAt)&&
+         (reviewBacklog||job.providerNewOrChanged===true)&&!job.sourceRetryUsed&&
+         transientCustomerReview(previous)) expedited.push([code,target]);
+      return false;
     });
     const previousReview=([code,target])=>old.providerReviews?.candidates?.[code]?.addressHash===target.addressHash;
     open.sort((a,b)=>Number(previousReview(a))-Number(previousReview(b))||
       Number(jobs[b[0]].providerNewOrChanged===true)-Number(jobs[a[0]].providerNewOrChanged===true));
     const batch=open.slice(0,providerBatchSize);
+    for(const item of expedited.slice(0, Math.min(5,providerBatchSize-batch.length))){
+      jobs[item[0]].sourceRetryUsed=true;
+      batch.push(item);
+    }
+    // Consume the one-shot allowance before I/O, using the existing CAS.
+    await commitCheckpoint();
     for(let start=0; start<batch.length; start+=providerConcurrency){
       const results=await Promise.all(batch.slice(start,start+providerConcurrency).map(item=>{
         const [code,target]=item;
@@ -263,6 +296,6 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       await afterProviderGroup?.({hasNext:!stopped&&start+providerConcurrency<batch.length});
       if(stopped)break;
     }
-  }
+  } else await commitCheckpoint();
   return metrics;
 }

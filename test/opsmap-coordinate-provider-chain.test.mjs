@@ -11,6 +11,24 @@ const env={OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED:'1',OPSMAP_JUSO_
   OPSMAP_JUSO_FREE_QUOTA_CONFIRMED:'1',OPSMAP_JUSO_COORDINATE_CRS:'EPSG:5179',OPSMAP_JUSO_DAILY_LIMIT:'100',
   OPSMAP_JUSO_ADDRESS_API_KEY:'address-fixture',OPSMAP_JUSO_COORDINATE_API_KEY:'coordinate-fixture'};
 const input={address:'경기도 오산시 경기대로 1',postcode:'18101',verifiedLotAddress:'경기도 오산시 오산동 3'};
+test('only bounded quota evidence and allowlisted reasons reach the checkpoint',async()=>{
+  const retryNotBefore=Date.UTC(2026,11,18);
+  for(const [provider,status,reason] of [
+    ['juso','QUOTA_UNAVAILABLE','SAME_ADDRESS_COOLDOWN'],
+    ['geoapify','QUOTA_UNAVAILABLE','INTERNAL_DAILY_LIMIT'],
+    ['geoapify','REQUEST_BLOCKED','HTTP_429'],
+    ['juso','QUOTA_BLOCKED','PROVIDER_BACKOFF']
+  ]){
+    const result=await reviewCoordinateSources(input,[[provider,()=>({status,reason,retryNotBefore,extra:true})]]);
+    assert.deepEqual(result.checked,[{provider,status,reason,retryNotBefore}]);
+  }
+  for(const invalid of [Infinity,-1,0,1.1,'text',{},Number.MAX_SAFE_INTEGER]){
+    const result=await reviewCoordinateSources(input,[['juso',()=>({status:'QUOTA_UNAVAILABLE',reason:'UNRECOGNIZED',retryNotBefore:invalid})]]);
+    assert.deepEqual(result.checked,[{provider:'juso',status:'QUOTA_UNAVAILABLE'}]);
+  }
+  const result=await reviewCoordinateSources(input,[['delivery',()=>({status:'REQUEST_BLOCKED',reason:'HTTP_429',retryNotBefore})]]);
+  assert.deepEqual(result.checked,[{provider:'delivery',status:'REQUEST_BLOCKED'}]);
+});
 test('customer transport distinguishes transient failures without modifying login or retrying a request',async()=>{
   for(const [outcome,status] of [
     [new Response(null,{status:503}),'SOURCE_5XX'],

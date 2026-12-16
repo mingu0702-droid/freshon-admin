@@ -30,6 +30,10 @@ export function recoveryCustomerFailure(error) {
   return error?.code === 'NATIONAL_REGISTRY_AUTH_REQUIRED' ? 'SOURCE_AUTH_REQUIRED' : 'SOURCE_UNAVAILABLE';
 }
 
+const reservationReasons = new Set(['SAME_ADDRESS_COOLDOWN','INTERNAL_DAILY_LIMIT','RESERVED_ADDRESS_LIMIT',
+  'RESERVATION_CONFLICT','RESERVATION_FAILED','PROVIDER_BACKOFF','EXECUTION_BUSY','RESERVATION_INVALID']);
+const blockedReasons = new Set(['HTTP_429','PROVIDER_BACKOFF']);
+
 export async function reviewCoordinateSources(input, providers) {
   const checked=[];
   for (const [provider,lookup] of providers) {
@@ -44,9 +48,14 @@ export async function reviewCoordinateSources(input, providers) {
       result={status:'PROVIDER_UNAVAILABLE'};
     }
     const status=/^[A-Z_]{2,64}$/.test(result?.status??'')?result.status:'INVALID_RESPONSE';
-    const reason=provider==='juso'&&status==='BUILDING_UNVERIFIED'&&
+    const eligible=provider==='juso'||provider==='geoapify';
+    const reasons=!eligible?null:status==='QUOTA_UNAVAILABLE'?reservationReasons:
+      ['QUOTA_BLOCKED','REQUEST_BLOCKED'].includes(status)?blockedReasons:null;
+    const reason=reasons?.has(result?.reason)?result.reason:provider==='juso'&&status==='BUILDING_UNVERIFIED'&&
       /^[A-Z_]{2,64}$/.test(result?.reason??'')?result.reason:null;
-    checked.push({provider,status,...(reason&&{reason})});
+    const retryNotBefore=result?.retryNotBefore;
+    const dated=reasons&&Number.isSafeInteger(retryNotBefore)&&retryNotBefore>0&&retryNotBefore<=8.64e15;
+    checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore})});
     if (status==='REVIEW_ONLY'&&result.candidate) return {status,candidate:result.candidate,checked};
   }
   return {status:'NO_VERIFIED_CANDIDATE',checked};
