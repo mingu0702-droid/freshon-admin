@@ -9,7 +9,7 @@ import {createStageWmsReleaseStore} from './stageWmsExportIndex.js';
 import {opsmapPrimaryCollector,primaryScheduledArchiveEnv} from './stageScope.js';
 import {createStageDailyFixedMasterReader,stageDispatchFixedMasterScope,stageFixedMasterStorage} from './stageFixedMasterSync.js';
 import {readRegistryRecoveryBaseline,createStageNationalRegistryStorage,readStageNationalRegistryCompletion,stageNationalRegistryScope} from './stageNationalRegistry.js';
-import {nightDispatchOperations,nightDispatchCenters,createNightDispatchOperatingReader,createStageNightDispatchArchive} from './stageNightDispatchArchive.js';
+import {nightDispatchOperations,nightDispatchCenters,createNightDispatchOperatingReader,createStageNightDispatchArchive,probeRecoveryDays} from './stageNightDispatchArchive.js';
 import {createCoordinateRecoveryPriority} from './opsmapCoordinateRecoveryPriority.js';
 import {createGithubArchiveWriteLease} from './githubArchiveWriteLease.js';
 
@@ -93,12 +93,14 @@ export function createOpsmapCollectorApp({
   scheduled=mountOpsmapScheduledRun(app,{env:archive,now,log,launch,measureMemory,openJobStore,coordinateRecovery,
     requiredDailyJobs:dailyJobs,observeDailyQueue:state=>{dailyQueue=state;},
     openDispatchStore:()=>stageFixedMasterStorage({env:archive,fetchImpl,write:true}),
-    async verifyRecoveryScope(receipt,{repairRecent,reason}){
+    async verifyRecoveryScope(receipt,{repairRecent,reason,pendingDay}){
       // A fresh projection must see late archive publications, including yesterday.
       const source=createStageNightDispatchArchive({env:archive,fetchImpl,now});
       const lowerBound=await readRegistryRecoveryBaseline(nationalStore,receipt,reason);
       if(!lowerBound)return null;
-      const windows=await readStageDispatchRegistryWindows({archive:source,date:receipt.date,lowerBound,now})
+      const probe=await probeRecoveryDays(source,receipt.date,pendingDay);
+      if(probe.pendingDay)return probe;
+      const windows=await readStageDispatchRegistryWindows({archive:probe.archive,date:receipt.date,lowerBound,now})
         .catch(error=>{
           if(/^NATIONAL_REGISTRY_(PREVIOUS_)?DISPATCH_SCOPE_UNAVAILABLE$/.test(error.message))return null;
           throw error;

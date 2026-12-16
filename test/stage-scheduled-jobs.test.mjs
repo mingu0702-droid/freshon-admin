@@ -785,3 +785,158 @@ test('registry recovery rejects a different owner, error, day or previously cons
   head.attempt.nationalRetry=true;
   assert.equal(await check(),null);
 });
+
+// Synthetic clock, signed local CAS store and sealed-archive interface only.
+async function recoveryFixture({after=0,partial=false,healthy=false,recent=false}={}){
+  const {probeRecoveryDays,nightDispatchCenters,nightDispatchBaselineEnd}=await import('../src/stageNightDispatchArchive.js');
+  const {readStageDispatchRegistryWindows}=await import('../src/stageDispatchRegistryWorker.js');
+  const date='2026-12-21',yesterday='2026-12-20',issued=Date.parse(date+'T06:13:57+09:00');
+  const input={date,issuedAt:new Date(issued).toISOString(),version:2,slot:Math.floor(issued/3600000),
+    audience:PRIMARY_ORIGIN,runId:'a'.repeat(64),origin:'APPS_SCRIPT_TIME_TRIGGER'};
+  const {store,inspect,tamper}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json');
+  let at=issued,conflict=false,invalid=false;
+  const counts={probes:0,days:0,baseline:0,reads:0,writes:0,bytes:0};
+  const calls=[],published=[],probeDays=[];
+  const storage={
+    async read(...args){counts.reads++;return store.read(...args);},
+    async write(file,next,sha){
+      if(conflict){conflict=false;throw Object.assign(Error(),{code:'FIXED_STORE_CONFLICT'});}
+      counts.writes++;counts.bytes+=Buffer.byteLength(JSON.stringify(next));
+      return store.write(file,next,sha);
+    }
+  };
+  const scopes=day=>nightDispatchCenters.map(centerKey=>({date:day,centerKey,sourceSha256:'f'.repeat(64),
+    state:day===yesterday?'ZERO_VERIFIED':'VERIFIED',rows:day===yesterday?[]:[['S1',['101']]]}));
+  const source={
+    async readOperatingBaseline(){
+      counts.baseline++;
+      return Array.from({length:90},(_,n)=>scopes(new Date(Date.parse(nightDispatchBaselineEnd)-n*86400000).toISOString().slice(0,10))).flat();
+    },
+    async readDay(day){
+      counts.days++;
+      if(invalid)throw Error('INVALID_ARCHIVE');
+      if(at-issued<after*60000&&day===(partial?yesterday:date))return partial?scopes(day).slice(0,2):[];
+      return scopes(day);
+    }
+  };
+  const now=()=>at;
+  const open=()=>createStageScheduledJobs({store:storage,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+    requireCoherentPublication:true,now,measure:async()=>memory(180),log(){},
+    async verifyRecoveryScope(receipt,{pendingDay}){
+      counts.probes++;probeDays.push(pendingDay);
+      const result=await probeRecoveryDays(source,receipt.date,pendingDay);
+      if(result.pendingDay)return result;
+      const {dispatch}=await readStageDispatchRegistryWindows({archive:result.archive,date,lowerBound:yesterday,now});
+      return {...dispatch,recentRevalidated:true};
+    },
+    async execute({kind,nationalRetry}){
+      calls.push(kind);
+      if(!healthy&&kind==='national'&&!nationalRetry)return {state:'FAILED',error:'NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE'};
+      if(recent&&kind==='recent'&&calls.length===1)return {state:'FAILED',error:'RECENT_OPERATIONS_EVIDENCE_INVALID'};
+      published.push(kind);
+      return {state:'PUBLISHED'};
+    }});
+  const plan=['recent','fixed','national','postal','wms'];
+  const accept=()=>open().accept(input,plan);
+  await accept();
+  const step=()=>open().drain(date);
+  for(let i=0;i<plan.length;i++)await step();
+  return {counts,calls,published,probeDays,inspect,tamper,accept,step,conflict:()=>{conflict=true;},
+    invalid:()=>{invalid=true;},minute:n=>{at=issued+n*60000;},elapsed:result=>(result.nextAt-issued)/60000,
+    async finish(){for(let i=0;i<6;i++){const result=await step();if(result.done)return result;}assert.fail();}};
+}
+
+for(const after of [10,30,60,90]){
+  test('late evidence recovers once after '+after+' minutes across restarts',async()=>{
+    const r=await recoveryFixture({after});
+    for(const minute of [10,30,60,90]){
+      assert.equal(r.elapsed(await r.step()),minute);
+      const probes=r.counts.probes;
+      assert.equal(r.counts.baseline,0);
+      assert.equal(r.counts.days,probes);
+      assert.deepEqual(r.published,['recent','fixed','wms']);
+      r.minute(minute-1);
+      await r.accept();
+      assert.equal(r.elapsed(await r.step()),minute);
+      assert.equal(r.counts.probes,probes);
+      r.minute(minute);
+      if(minute===after)break;
+    }
+    assert.deepEqual(await r.finish(),{done:true});
+    assert.deepEqual(await r.step(),{done:true});
+    assert.equal(r.counts.baseline,1);
+    assert.deepEqual(r.published,['recent','fixed','wms','national','postal']);
+  });
+}
+
+test('late Sunday third center still requires recent operations proof before dependent publications',async()=>{
+  const r=await recoveryFixture({after:30,partial:true,recent:true});
+  assert.equal(r.elapsed(await r.step()),10);
+  r.minute(10);
+  assert.equal(r.elapsed(await r.step()),30);
+  assert.equal(r.probeDays[1],'2026-12-20');
+  assert.equal(r.counts.days,3);
+  assert.equal(r.counts.baseline,0);
+  r.minute(30);
+  assert.deepEqual(await r.finish(),{done:true});
+  assert.deepEqual(r.published,['fixed','wms','recent','national','postal']);
+});
+
+test('missing evidence exhausts durable budget without a publication or zero',async()=>{
+  const r=await recoveryFixture({after:Infinity});
+  for(const n of [10,30,60,90]){assert.equal(r.elapsed(await r.step()),n);r.minute(n);}
+  for(const n of [90,91,100,300,1440]){
+    r.minute(n);
+    const result=await r.step();
+    assert.equal(result.done,true);
+    if(n<1440)assert.equal(result.publicationBlocked,true);
+  }
+  assert.equal(r.counts.probes,5);
+  assert.equal(r.counts.baseline,0);
+  assert.deepEqual(r.published,['recent','fixed','wms']);
+});
+
+test('probe skips missed slots and respects original morning expiry',async()=>{
+  const r=await recoveryFixture({after:179});
+  r.minute(130);
+  assert.equal(r.elapsed(await r.step()),140);
+  r.minute(155);
+  assert.equal(r.elapsed(await r.step()),160);
+  r.minute(160);
+  assert.deepEqual(await r.step(),{done:true,publicationBlocked:true});
+  r.minute(179);
+  assert.equal((await r.step()).done,true);
+  assert.equal(r.counts.probes,3);
+});
+
+test('lock conflict propagates to scheduler and concurrent duplicate cannot publish twice',async()=>{
+  const r=await recoveryFixture({after:10});
+  r.conflict();
+  await assert.rejects(r.step(),{code:'FIXED_STORE_CONFLICT'});
+  assert.equal(r.elapsed(await r.step()),10);
+  r.minute(10);
+  const result=await Promise.allSettled([r.step(),r.step()]);
+  assert.equal(result.filter(x=>x.status==='rejected'&&x.reason.code==='FIXED_STORE_CONFLICT').length,1);
+  assert.deepEqual(await r.finish(),{done:true});
+  assert.equal(r.counts.baseline,1);
+  assert.deepEqual(r.published,['recent','fixed','wms','national','postal']);
+});
+
+test('archive and queue integrity failures never authorize repair',async()=>{
+  const r=await recoveryFixture({after:10,recent:true});
+  await r.step();
+  r.minute(10);r.invalid();
+  await assert.rejects(r.step(),/INVALID_ARCHIVE/);
+  r.tamper();
+  await assert.rejects(r.step(),{code:'OPSMAP_JOBS_INTEGRITY'});
+  assert.deepEqual(r.published,['fixed','wms']);
+});
+
+test('healthy signed morning does not acquire probes or write wait state',async()=>{
+  const r=await recoveryFixture({healthy:true});
+  const writes=r.counts.writes;
+  assert.deepEqual(await r.step(),{done:true});
+  assert.equal(r.counts.probes,0);
+  assert.equal(r.counts.writes,writes);
+  assert.deepEqual(r.published,['recent','fixed','national','postal','wms']);
+});

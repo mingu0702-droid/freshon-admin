@@ -221,6 +221,31 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
   }:{})};
 }
 
+// Only sealed day packs can unblock a morning repair. Never infer a Sunday
+// zero from an absent file. Probe the outstanding day first after a restart.
+export async function probeRecoveryDays(archive,date,pendingDay){
+  const previous=new Date(Date.parse(date)-86400000).toISOString().slice(0,10);
+  const days=pendingDay===previous?[previous,date]:[date,previous];
+  const ready=new Map();
+  for(const day of days){
+    if(day<=nightDispatchBaselineEnd)continue;
+    const scopes=await archive.readDay(day);
+    if(!Array.isArray(scopes)||new Set(scopes.map(s=>s.centerKey)).size!==scopes.length||
+        scopes.some(s=>s.date!==day||!nightDispatchCenters.includes(s.centerKey)||
+          !['VERIFIED','ZERO_VERIFIED'].includes(s.state)))throw fail('ARCHIVE_SCOPE');
+    if(scopes.length<nightDispatchCenters.length)return {pendingDay:day};
+    ready.set(day,scopes);
+  }
+  // Reuse the two probes in this verification only. All normal window,
+  // signature, generation and recent-operations checks remain mandatory.
+  return {archive:{...archive,readDay:async day=>{
+    if(!ready.has(day))return archive.readDay(day);
+    const scopes=ready.get(day);
+    ready.delete(day);
+    return scopes;
+  }}};
+}
+
 // Only the sealed FreshOn night-dispatch archive can establish membership or verified zero.
 export function createNightDispatchOperatingReader({archive,now=Date.now,previousEndDate}={}){
   if(!archive)return null;
