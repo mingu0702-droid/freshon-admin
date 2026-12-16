@@ -16,7 +16,7 @@ function harness(values={}){
   const element=()=>({children:[],dataset:{},style:{setProperty(k,v){this[k]=v;}},classList:{toggle(){}},
     append(...items){this.children.push(...items);},setAttribute(k,v){this[k]=v;}});
   return vm.runInNewContext(code+'\n({state,selectFranchiseStoreByCode,franchiseViewportPins,franchisePinAppearance,franchiseMarkerElement})',
-    {state,franchiseView:true,dateReady:true,document:{createElement:element},markerIsSelected:()=>false,
+    {state,adjacent:null,franchiseView:true,dateReady:true,document:{createElement:element},markerIsSelected:()=>false,
       bindMapMarkerSelection(button,store,kind){button.kind=kind;},...values});
 }
 

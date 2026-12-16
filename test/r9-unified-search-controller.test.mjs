@@ -25,22 +25,22 @@ function declaration(name){
 // interface stubs here and are exercised by the independent full-browser QA.
 const controllerSource=['normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent','buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','prepareStageSearchIndex','currentSearchStore','currentStageSearchCustomers','rankSearchRows','rankLocalStoreNames','startupStoreRowsReady','waitForStartupStoreRows','fixedVehicleFor','normalizeApiStore','storeSearchAddresses','newAreaRegistryRows','usesRecentOperations','usesNightDispatchOperating',
  'closeUnifiedSearchResults','invalidateUnifiedSearch','clearUnifiedSearch','selectUnifiedSearchStore','applyUnifiedSearchCoordinateGuard',
- 'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','afterSearchPaint','startSearchTrace','search','searchPeriod'].map(declaration).join('\n');
+ 'renderResults','unifiedAddressQuery','completeAddressRegion','stageAddressHashMatches','partialSearchAddress','findColdRegistrationAddressRows','findStoredSearchRows','afterSearchPaint','startSearchTrace','search','searchFailureMessage','executePeriodSearch','searchPeriod'].map(declaration).join('\n');
 function fixture({rows=[],remote=async()=>({data:[],meta:{}}),manual,stageAddress}={}){
  const nodes=new Map(),selected=[],fallback=[],queries=[],requests=new Map();let resets=0,tempClears=0;
  const node=key=>{if(!nodes.has(key))nodes.set(key,{dataset:{},value:'',hidden:true,html:'',replaceChildren(){this.html='';this.buttons=[];},setAttribute(k,v){this[k]=v;},dispatchEvent(){},get innerHTML(){return this.html;},set innerHTML(v){this.html=v;this.buttons=[...v.matchAll(/data-result="(\d+)"/g)].map(m=>({dataset:{result:m[1]}}));}});return nodes.get(key);};
  const context={console,AbortController,Event,setTimeout,clearTimeout,Number,Map,Set,performance,requestAnimationFrame:fn=>fn(),primaryStartup:false,loadInitialNameIndex:async()=>null,
   state:{mode:'BASE_60D',selected:null,searchRequestId:0,selectedDate:'2026-11-02',centerFilter:'osan',selectedVehicles:['101','122'],currentRows:rows},
-  periodBasis:'vehicle',periodRows:rows,latestSnapshotRows:rows,allStores:rows,
+  dateReady:true,periodBasis:'vehicle',periodRows:rows,latestSnapshotRows:rows,allStores:rows,
  coordinateByCode:new Map(rows.map(row=>[row.customerCode,row])),generalRegistryRows:new Map(),storeByVehicleAndCode:new Map(),storesByCode:new Map(rows.map(row=>[row.customerCode,row])),baseVehicles:new Map(),baseVehicleStatus:'LOADING',baseVehicleMeta:null,requestControllers:requests,
   unifiedSearchController:null,unifiedSelectionActive:false,unifiedResetting:false,
   searchIndex:null,pendingSearchIndex:null,searchFlight:null,stageAddressHashIndex:null,searchInputAt:null,searchSequence:0,recentSearches:null,stageLogisticsValidation:false,snapshotMeta:null,snapshotRetryAfter:0,customerRegistry:null,temporaryPins:new Map(),newAreaRegistryMemo:null,
   stageRegistrationOnly:()=>false,stageAddressBatchEnabled:()=>!!stageAddress,NewAreaRequests:{...globalThis.NewAreaRequests,stageAddress,temporaryPoint:()=>null,message:error=>error.code},Phase2bUi:globalThis.Phase2bUi,MapPeriodUi:globalThis.MapPeriodUi,
-  $:node,$$:selector=>selector==='[data-result]'?node('#results').buttons||[]:[],
+  $:selector=>selector==='#searchState .spinner'?(context.busy?node(selector):null):node(selector),$$:selector=>selector==='[data-result]'?node('#results').buttons||[]:[],
   naturalCompare:(a,b)=>String(a||'').localeCompare(String(b||''),'ko',{numeric:true}),normalizeVehicle:v=>String(v||''),numberOrNull:v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Number(v):null,
   window:{MapManualPins:{apply:row=>manual?.(row)}},
   esc:v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
-  setSearchState:text=>{context.lastStatus=text;},resetMapOverview:()=>{resets++;},clearSelection:()=>{context.state.selected=null;},
+  setSearchState:(text,busy=false)=>{context.lastStatus=text;context.busy=busy;},resetMapOverview:()=>{resets++;},clearSelection:()=>{context.state.selected=null;},
   clearTemporaryPins(){tempClears++;},
   selectStore:row=>{context.state.selected=row;selected.push(row);},
   loadBaseVehicles:async()=>{},refreshSelectedDriverContact(){},
@@ -137,11 +137,11 @@ test('map gestures coalesce idle work and keep the out-of-filter selection in th
   innerWidth:390,temporaryPins:new Map(),areaViewportDots:null,
   viewportMetrics:{idles:0,renders:0,skipped:0,cancelled:0},
   state:{mode:'BASE_60D',map:null,selected,currentRows:[visible]},
-  document:{hidden:false,body:{dataset:{mapStaffState:'authenticated'}}},
-  window:{KakaoMapsAdapter:{ready:async()=>{}},MapViewPolicy:{createCamera:()=>({userGesture(){gestures++;}})},addEventListener(){},dispatchEvent(){}},
+  document:{hidden:false,body:{dataset:{mapStaffState:'authenticated'}},addEventListener(){}},
+  window:{KakaoMapsAdapter:{ready:async()=>{}},MapViewPolicy:{createCamera:()=>({userGesture(){gestures++;},dispose(){}})},addEventListener(){},dispatchEvent(){}},
   kakao:{maps:{Map:class {},LatLng:class {},event:{addListener:(_map,name,callback)=>events.set(name,callback)}}},
   $:()=>mapElement,performance:{mark(){}},CustomEvent:class {},loadBaseMap(){},positionTemporaryDistanceLabel:()=>distanceLayouts.push(true),positionTemporaryRemoveButtons(){},clearSelection(){clears++;},
-  auditMapFrames(){},prepareStageSearchIndex(){},
+  auditMapFrames(){},prepareStageSearchIndex(){},closeQuickRoute(){},openQuickRoute(){},searchTemporaryClick:null,
   setMapMessage:message=>assert.fail(message),
   requestAnimationFrame:callback=>{frames.set(++frameId,callback);return frameId;},
   cancelAnimationFrame:id=>frames.delete(id),
@@ -194,12 +194,14 @@ test('an exact address can reuse its active pin without another lookup',()=>{
  const point=store('','합성 주소','서울 종로구 합성로 71',{coordinateSource:'OFFICIAL_PUBLIC_BUILDING'});
  const allStores=[point],expected=new Map();
  const scope={performance,state:{virtual:point},dateReady:true,mapMoving:false,allStores,temporaryDetailPoint:point,
+  Phase2bUi:globalThis.Phase2bUi,primaryStartup:false,newAreaFullRegistry:null,temporaryPins:new Map(),
   searchNeighborhood:{point,sourceRows:allStores,paintedView:'same viewport',paintedCount:2,filterKey:'ALL',cameraInteraction:0},
   periodSelectionCache:{key:'ALL'},mapCamera:{interaction:()=>0,focusState:()=>({state:'centered'})},
   NewAreaRequests:{cachedStageAddress:()=>({status:'OFFICIAL',point})},snapshotMeta:{sourceGeneration:'a'.repeat(64)},
   searchPinView:()=> 'same viewport',visibleSearchPin:()=>true,invalidateUnifiedSearch(){},cancelAddressLookup(){},closeUnifiedSearchResults(){},setSearchState(){}
  };
- const reuse=vm.runInNewContext(declaration('reuseVisibleAddressSearch')+'\nreuseVisibleAddressSearch',scope);
+ const reuse=vm.runInNewContext(['unifiedAddressQuery','completeAddressRegion','normalizeSearchAddress',
+  'verifiedSearchRegistry','reuseVisibleAddressSearch'].map(declaration).join('\n')+'\nreuseVisibleAddressSearch',scope);
  const trace={count:(key,value)=>expected.set(key,value),record:key=>expected.set(key,true),finish:key=>expected.set('kind',key)};
  assert.equal(reuse(point.address,trace),true);
  assert.equal(expected.get('nearbyShown'),2);

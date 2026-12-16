@@ -1,4 +1,12 @@
-import test from 'node:test';
+import test,{afterEach} from 'node:test';
+
+// A discarded map frame must not keep the test worker alive after the case ends.
+const clocks=new Set();
+function frameTimer(fn,ms,...args){
+  const id=setTimeout(()=>{clocks.delete(id);fn(...args);},ms);
+  clocks.add(id);return id;
+}
+afterEach(()=>{for(const id of clocks)clearTimeout(id);clocks.clear();});
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -52,7 +60,7 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   window.MapFixedDeliveryWeekdays=fixedWeekdays;
   if(nightDispatch)window.MapRecentOperations=recentOperations;
   window.location=location;
-  const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,btoa,Date,Intl,Number,performance,TextEncoder,setTimeout,clearTimeout,setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
+  const ctx=vm.createContext({window,location,fetch,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}},documentElement:{dataset:{opsmapArchive:'primary'}}},MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,btoa,Date,Intl,Number,performance,TextEncoder,setTimeout:frameTimer,clearTimeout,setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
   vm.runInContext(newAreaTestRuntime,ctx);
   return {...window.test,node,externalCalls:()=>calls,window};
 }

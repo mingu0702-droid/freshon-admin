@@ -51,7 +51,8 @@ function fixture({rows=[],stageBatch,verifiedStage=false,customer=()=>({data:[],
   };
   const context=vm.createContext({window,document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:batchDomTemplate,body:{dataset:{}}},
     MapPeriodUi:globalThis.MapPeriodUi,Phase2bUi:globalThis.Phase2bUi,NewAreaRequests:globalThis.NewAreaRequests,
-    location:{href:'https://example.invalid/opsmap/'},fetch,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,Date,Intl,Number,performance,setTimeout,clearTimeout,innerWidth:1440});
+    location:{href:'https://example.invalid/opsmap/'},fetch,Map,Set,URL,URLSearchParams,AbortController,AbortSignal,Date,Intl,Number,performance,setTimeout,clearTimeout,
+    setInterval:(...args)=>setInterval(...args).unref(),clearInterval,innerWidth:1440});
   let staff={authenticated:true,expiresAt:Date.now()+600_000,idleExpiresAt:Date.now()+60_000};
   if(verifiedStage){
     window.MapStaffEntry={session:()=>staff};
@@ -339,9 +340,11 @@ test('customer lookup failure affects only its row and never prevents a later sa
 });
 
 test('cancellation aborts lookup; a late callback cannot overwrite a later run',async()=>{
-  let finish;const f=fixture({lookup:(query,callback)=>{finish=()=>callback([{address_name:query,x:'127',y:'37.2'}],'OK');}});
+  let start;const started=new Promise(resolve=>{start=resolve;});
+  let finish;const f=fixture({lookup:(query,callback)=>{finish=()=>callback([{address_name:query,x:'127',y:'37.2'}],'OK');start();}});
   const pending=f.run('경기도 화성시 합성로 2\t합성1');
-  while(!finish)await new Promise(resolve=>setImmediate(resolve));
+  await Promise.race([started,pending]);
+  assert.equal(typeof finish,'function','batch finished before the expected lookup');
   const oldFinish=finish;f.clearNewAreaBatch(false);await pending;
   f.window.kakaoGeocoder.addressSearch=(query,callback)=>callback([{address_name:query,x:'127.1',y:'37.3'}],'OK');
   await f.run('경기도 화성시 합성로 3\t합성2');oldFinish();
