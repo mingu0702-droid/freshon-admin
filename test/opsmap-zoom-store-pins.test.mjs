@@ -7,6 +7,7 @@ import '../public/opsmap/map-view-policy.js';
 import '../public/opsmap/new-area-viewport.js';
 import '../public/opsmap/map-period-ui.js';
 import { addressMunicipality } from '../public/opsmap/vehicle-picker-regions.js';
+import { decisionWindowReady } from '../public/opsmap/recent-operations.mjs';
 
 const runtime = readFileSync(new URL('../public/opsmap/map-phase2b-runtime.js', import.meta.url), 'utf8');
 const networkPlusDefinition=runtime.slice(runtime.indexOf('  const isNetworkPlus ='),runtime.indexOf('  function networkPlusRows('));
@@ -366,6 +367,7 @@ test('loading and unknown pins use readable labels while grouping keeps the stor
   const end = runtime.indexOf('  function representativeRows(', start);
   const state = { mode:'BASE_60D' };
   const context = {
+    Phase2bUi:globalThis.Phase2bUi,
     window:{ MapViewPolicy }, document:{ createElement:()=>new Element(), body:{ classList:{ contains:()=>true } } },
     state, periodBasis:'vehicle', searchNeighborhood:null, baseVehicleStatus:'LOADING', vehicleLabel:value=>value+'호', vehicleColor:()=>'',
     markerIsSelected:()=>false, bindMapMarkerSelection:()=>{}, isNetworkPlus,showNetworkPlus:false
@@ -584,10 +586,10 @@ test('a line label stays on the visible part of a segment when its midpoint leav
 });
 
 test('temporary address evidence does not change published map totals or remove comparison evidence',()=>{
-  const start=runtime.indexOf('  function newAreaLocations()');
+  const start=runtime.indexOf('  function decisionWindowReady()');
   const end=runtime.indexOf('  function newAreaEvidence()',start);
   const rows=['osan','osan','yeongnam','honam'].map((center,i)=>({center,customerCode:'S'+i,customerName:'fixture',pin:i===0}));
-  const ctx={newAreaRegistryRows:()=>rows,newAreaSourceVersion:()=>1,snapshotMeta:{sourceGeneration:'one'},
+  const ctx={window:{MapRecentOperations:{decisionWindowReady}},newAreaRegistryRows:()=>rows,newAreaSourceVersion:()=>1,snapshotMeta:{sourceGeneration:'one'},
     newAreaFullRegistry:null,newAreaLocationsMemo:null,stageRegistrationOnly:()=>true,usesNightDispatchOperating:()=>true,
     nightOperatingRows:x=>x,registrationCenter:s=>s.center,hasVerifiedStageStorePoint:r=>r.pin,
     MapPeriodUi:{areaMissingLocationEnvelope:()=>null,spatialIndex:valid=>({valid,byCode:new Map(valid.map(row=>[row.customerCode,row]))})},
