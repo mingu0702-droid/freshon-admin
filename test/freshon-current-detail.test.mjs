@@ -5,6 +5,7 @@ import {randomBytes} from 'node:crypto';
 import {createStaffPasswordHash} from '../src/opsmap-abc/mapStaffAuth.js';
 import {mountProductionMapApi} from '../src/opsmap-abc/productionMapIntegration.js';
 import {createStageStoreDetails} from '../src/stageStoreDetails.js';
+import {customerRegistryAddressHash} from '../src/customerRegistry.js';
 import {createFreshonCurrentDetail,projectFreshonDetail} from '../src/opsmap-abc/freshonCurrentDetail.js';
 import {privateDetailFailure} from '../src/opsmap-abc/privateDetailRequest.js';
 
@@ -110,7 +111,11 @@ test('real staff gate, isolated flights, current/daily separation, no stale fall
   let now=Date.now(),hub=0,reads=0,blocked=false,delay,failed=false;
   const sessionStore={set:(k,v)=>sessions.set(k,v),get:k=>{if(blocked)throw Error();return sessions.get(k);},delete:k=>sessions.delete(k)};
   const date='2026-01-01',generation='d'.repeat(64);
-  const readStageStoreDetail=createStageStoreDetails({publication:()=>({generation,asOf:date,snapshot:{sourceGeneration:generation,rows:[{customerCode:code,originalAddressHash:generation,address:'테스트로 1',accessMemo:'NEVER_OUTPUT'}]}})});
+  const readStageStoreDetail=createStageStoreDetails({
+    currentRegistry:()=>({ref:{version:generation},rows:[{customerCode:code,lifecycle:'ACTIVE',
+      basicAddress:'테스트로 1',addressHash:customerRegistryAddressHash('테스트로 1')}]}),
+    publication:()=>({generation,asOf:date,snapshot:{sourceGeneration:generation,rows:[
+      {customerCode:code,originalAddressHash:generation,address:'이전 주소',accessMemo:'NEVER_OUTPUT'}]}})});
   const readFreshonCurrentDetail=createFreshonCurrentDetail({baseUrl,getSession:async()=> 'test',fetchImpl:async(_url,opts)=>{
     reads++;await delay?.promise;
     if(failed)throw Error('NEVER_OUTPUT');

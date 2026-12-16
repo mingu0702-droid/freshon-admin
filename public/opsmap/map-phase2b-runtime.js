@@ -296,7 +296,7 @@
       if(result.complete&&result.version!==before){
         replaceStoreSnapshot([],snapshotMeta);
         if(!stageRegistrationOnly())ensureDateVehicles();
-        if(state.selected){const next=storesByCode.get(state.selected.customerCode);if(next)state.selected={...state.selected,...next};}
+        if(!refreshRegisteredSelection()&&state.selected){const next=storesByCode.get(state.selected.customerCode);if(next)state.selected={...state.selected,...next};}
         state.fitRequested=false;
         await loadBaseMap();
         if(!stageRegistrationOnly()){
@@ -965,7 +965,7 @@
       }
       applySnapshotRange();periodRows=[];replaceStoreSnapshot([],snapshotMeta);ensureDateVehicles();dateReady=true;
       if(stageAddressBatchEnabled())performance.mark('opsmap-stores-prepared');
-      if(state.selected){const next=storesByCode.get(state.selected.customerCode);if(next){state.selected={...state.selected,...next};refreshCoordinateEvidence(state.selected);void enrichStoreDetail(state.selected);}}
+      if(!refreshRegisteredSelection()&&state.selected){const next=storesByCode.get(state.selected.customerCode);if(next){state.selected={...state.selected,...next};refreshCoordinateEvidence(state.selected);void enrichStoreDetail(state.selected);}}
       if(oldRows.length)state.fitRequested=false;
       await loadBaseMap();
       void initMap().then(()=>afterSearchPaint(()=>{if(owner===initialRequestId&&generalMap&&added.length)void loadBaseVehicles(added);}));
@@ -3919,6 +3919,12 @@
   }
 
   function selectStore(row, element, focus, skipEnrich = false, trace) {
+    if(primaryStartup&&generalMap&&state.mode==='BASE_60D'&&!row.virtual&&row.customerRegistryVersion){
+      // A retained search or adjacent result may predate the last registry sync.
+      const latest=storesByCode.get(row.customerCode);
+      if(!latest||latest.customerRegistryStatus!=='ACTIVE')return closeMapDetail();
+      if(latest.customerRegistryVersion!==row.customerRegistryVersion)row=latest;
+    }
     if(adjacent&&!adjacent.rows.some(item=>item.customerCode===row.customerCode))leaveAdjacent();
     if(adjacent){clearAdjacentFocus();adjacent.panel?.collapse();}
     if(!franchiseView&&!isNetworkPlus(row)&&exitNetworkPlusView())void loadBaseMap({viewportOnly:true});
@@ -4059,6 +4065,20 @@
     if(row.customerCode&&!stageAddressBatchEnabled())liveAddressLocations?.schedule([row],{priority:true});
   }
 
+  function refreshRegisteredSelection(){
+    const selected=state.selected;
+    if(!primaryStartup||!generalMap||state.mode!=='BASE_60D'||!selected?.customerRegistryVersion||selected.virtual)return false;
+    const next=storesByCode.get(selected.customerCode);
+    if(!next||next.customerRegistryStatus!=='ACTIVE'){
+      closeMapDetail();
+      return true;
+    }
+    if(next.customerRegistryVersion===selected.customerRegistryVersion)return false;
+    // Rebuild from the verified row, clearing the old supplemental and private UI.
+    selectStore(next,null,false);
+    return true;
+  }
+
   const storeDetailFlights = new Map(), storeDetailMemory = new Map();
   let storeDetailLatest=Promise.resolve();
   function storeDetailDate(row){
@@ -4074,7 +4094,8 @@
   }
   function readSelectedStoreDetail(row,date,refresh=false,registryOnly=false){
     const generation=snapshotMeta?.sourceGeneration||snapshotMeta?.version||'';
-    const key=JSON.stringify([row.customerCode,date,generation,registryOnly,row.currentAddressHash||row.originalAddressHash||row.addressHash||'']);
+    const key=JSON.stringify([row.customerCode,date,generation,registryOnly,row.currentAddressHash||row.originalAddressHash||row.addressHash||'',
+      registryOnly ? row.customerRegistryVersion : '']);
     const saved=storeDetailMemory.get(key);
     if(saved?.expires>Date.now()&&(!refresh||hasLatestStoreAddress(saved.payload)))return Promise.resolve({...saved.payload,detailMs:0});
     const pending=storeDetailFlights.get(key);
@@ -4109,9 +4130,35 @@
       if(status.dataset)status.dataset.currentness=state;
     };
     const detailDate=storeDetailDate(row);
+    const registryOnly=primaryStartup&&detailMode!=='DATE_ROUTE';
+    const registryVersion=row.customerRegistryVersion;
     function renderAddress(payload, checking=false){
       const exact = payload.data;
       if (!Phase2bUi.storeDetailMatches(exact,row.customerCode,detailDate)) throw Error('DETAIL_RESPONSE_CONTRACT');
+      if(registryOnly){
+        // The selected operating row owns the name, address and point. Only
+        // supplemental text bound to this same publication may be added.
+        const hash=row.customerRegistryAddressHash||row.currentAddressHash;
+        const matched=exact.sourceBasis==='OPERATING_REGISTRY'&&!!registryVersion&&
+          exact.registryVersion===registryVersion&&row.customerRegistryVersion===registryVersion&&
+          customerRegistry?.currentVersion()===registryVersion&&!!hash&&exact.addressHash===hash&&
+          (!row.currentAddressHash||hash===row.currentAddressHash)&&exact.address===row.address;
+        const address=$('#detailBasicAddress'),value=$('#detailAddressValue'),facts=$('#detail .dotDetailFacts');
+        if(address){
+          address.textContent=row.address||'주소 미확인';
+          address.dataset.state=row.address?'ready':'unknown';
+        }
+        const supplement=matched&&exact.detailAddressState==='PRESENT'&&String(exact.detailAddress||'').trim();
+        if(value)value.textContent=supplement||'미확인';
+        if(facts){
+          facts.dataset.detailAddressState=supplement?'PRESENT':'UNOBSERVED';
+          if(matched)facts.dataset.sourceBasis=exact.sourceBasis;
+          if(Number.isFinite(payload.detailMs))facts.dataset.detailReadMs=String(payload.detailMs);
+        }
+        addressStatus(matched?'registry':'unverified');
+        positionDetailPopup();
+        return;
+      }
       const preserved=exact.sourceBasis==='STAGE_VERIFIED_REGISTRY';
       if(!preserved){liveAddressLocations?.acceptAddress(row,exact);liveAddressLocations?.schedule([row],{priority:true});}
       // DOM only: never merge Customer addresses into rows, public summaries or IndexedDB.
@@ -4139,7 +4186,6 @@
     }
     try {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(detailDate || '') || !Number.isFinite(Date.parse(detailDate)) || new Date(detailDate).toISOString().slice(0,10)!==detailDate) throw Error('DETAIL_DATE_UNCONFIRMED');
-      const registryOnly=primaryStartup&&detailMode!=='DATE_ROUTE';
       const payload = stage ? await readSelectedStoreDetail(row,detailDate,false,registryOnly) :
         await fetchJson(`/api/map-phase2b/private/customer-detail?view=store&customerCode=${encodeURIComponent(row.customerCode)}&date=${detailDate}`, { channel: "store-detail", ttl: 0, timeout: 60000 });
       if(!current())return;

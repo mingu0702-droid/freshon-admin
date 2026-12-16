@@ -1,12 +1,13 @@
 import { staffStoreDetail } from './opsmap-abc/mapStaffDetail.js';
+import { customerRegistryAddressHash } from './customerRegistry.js';
 
 const rateError = retryAfter => Object.assign(Error('DETAIL_SOURCE_RATE_LIMITED'), {status:429,retryAfter});
 
-export function createStageStoreDetails({publication, now = Date.now}) {
+export function createStageStoreDetails({publication, currentRegistry, now = Date.now}) {
   const pending = new Map();
   let pausedUntil = 0;
 
-  function preserved({customerCode,date}) {
+  function preserved({customerCode,date},current) {
     const {snapshot,asOf,generation} = publication() || {};
     if (!/^[a-f0-9]{64}$/.test(generation || '') || snapshot?.sourceGeneration !== generation || !Array.isArray(snapshot.rows) ||
         !/^\d{4}-\d{2}-\d{2}$/.test(asOf || '')) return null;
@@ -15,6 +16,12 @@ export function createStageStoreDetails({publication, now = Date.now}) {
     const [row] = matches;
     if (row.addressChanged || row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' ||
         !/^[a-f0-9]{64}$/.test(row.originalAddressHash || row.addressHash || '')) return null;
+    if (current && (row.originalAddressHash !== current.addressHash ||
+        customerRegistryAddressHash(row.address) !== current.addressHash ||
+        (row.currentAddressHash && row.currentAddressHash !== current.addressHash) ||
+        !Number.isFinite(Date.parse(current.sourceUpdatedAt)) ||
+        row.sourceUpdatedAt !== current.sourceUpdatedAt ||
+        Date.parse(current.sourceUpdatedAt) >= Date.parse(asOf+'T00:00:00+09:00')+86400000)) return null;
     const detail = staffStoreDetail({customerCode,customerName:row.customerName,address:row.address,
       ...(row.detailAddress != null ? {detailAddress:row.detailAddress} : {})},{customerCode,date});
     if (!detail.address) return null;
@@ -23,9 +30,27 @@ export function createStageStoreDetails({publication, now = Date.now}) {
   }
 
   return async function read(identity,{refresh,automatic,registryOnly,load}) {
+    // The primary map has already read this verified, dispatch-scoped view.
+    // A missing current row is never permission to fall back to a historical one.
+    if (registryOnly) {
+      const unavailable = {value:{customerCode:identity.customerCode,detailDate:identity.date,
+        sourceBasis:'ADDRESS_UNVERIFIED'},meta:{cache:'NONE'}};
+      const registry = currentRegistry?.();
+      const version = registry?.ref?.version;
+      if (!/^[a-f0-9]{64}$/.test(version || '') || !Array.isArray(registry.rows)) return unavailable;
+      const matches = registry.rows.filter(row=>row.customerCode===identity.customerCode);
+      const [row] = matches;
+      if (matches.length!==1 || row.lifecycle!=='ACTIVE' || !row.basicAddress ||
+          customerRegistryAddressHash(row.basicAddress)!==row.addressHash) return unavailable;
+      const saved = preserved(identity,row);
+      const value = staffStoreDetail({customerCode:row.customerCode,customerName:row.customerName,
+        address:row.basicAddress,...(saved?.value.detailAddress ? {detailAddress:saved.value.detailAddress} : {})},identity);
+      if (!value.address) return unavailable;
+      return {value:{...value,sourceBasis:'OPERATING_REGISTRY',source:'검증된 운영 등록자료',
+        registryVersion:version,addressHash:row.addressHash},meta:{cache:'REGISTRY'}};
+    }
     const saved = preserved(identity);
     if (saved && (!refresh || automatic)) return saved;
-    if (registryOnly) return saved || {value:{...identity,detailDate:identity.date,sourceBasis:'ADDRESS_UNVERIFIED'},meta:{cache:'NONE'}};
     const key = identity.customerCode + ':' + identity.date;
     const existing = pending.get(key);
     if (existing) {

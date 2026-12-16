@@ -683,11 +683,15 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
       recovery:exactStageService?snapshotRecovery:undefined,
       restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:startupReader});
   }
-  const readStageStoreDetail = createStageStoreDetails({now,publication:()=>{
-    const active=validation.active();
-    if (!active) return null;
-    return {generation:active.generation,asOf:active.asOf,snapshot:selectSnapshot(snapshot)};
-  }});
+  const readStageStoreDetail = createStageStoreDetails({
+    now,
+    currentRegistry:primary ? ()=>operatingRegistry?.lastVerified() : undefined,
+    publication:()=>{
+      const active=validation.active();
+      if (!active) return null;
+      return {generation:active.generation,asOf:active.asOf,snapshot:selectSnapshot(snapshot)};
+    }
+  });
   mountProductionMapApi(router,{
     previewEnabled:()=>true,requireView:(req,res,next)=>staffView(req,res,next),readPhase2bSnapshot:readSnapshot,
     getSnapshotMemory:()=>validation.active() ? validation.active().scheduled?.snapshot || joinedSnapshot?.snapshot || snapshot : snapshot,

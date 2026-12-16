@@ -17,7 +17,7 @@ async function render(overrides={}, {stage=false,refresh}={}){
  const facts={dataset:{}},requests=[];
  const exact={customerCode:code,detailDate:null,sourceBasis:'CURRENT_CUSTOMER_LOOKUP',locationState:'SOURCE_ROW',address:'SYNTHETIC_ADDRESS',detailAddress:'SYNTHETIC_DETAIL',detailAddressState:'PRESENT',deliveryPattern:'월수금',...overrides};
  const context=vm.createContext({state:{mode:'BASE_60D',selected:row,selectedDate:date,detailRequestId:0},snapshotMeta:{},liveAddressLocations:null,fetchJson:async()=>({data:exact}),document:{body:{dataset:{mapStaffState:'authenticated'}}},Phase2bUi:globalThis.Phase2bUi,$:s=>s==='#detail .dotDetailFacts'?facts:nodes[s]||{textContent:''},window:{},positionDetailPopup(){},isSilentRequestError:()=>false,row,
-  stageAddressBatchEnabled:()=>stage,storeDetailDate:()=>date,storeDetailLatest:Promise.resolve(),
+  primaryStartup:false,stageAddressBatchEnabled:()=>stage,storeDetailDate:()=>date,storeDetailLatest:Promise.resolve(),
   async readSelectedStoreDetail(_row,_date,fresh=false){requests.push(fresh);return fresh?refresh({address,status}):{data:exact};}});
  vm.runInContext(latest+enrich,context);await vm.runInContext('enrichStoreDetail(row,null)',context);return {nodes,facts,address,status,requests};
 }
