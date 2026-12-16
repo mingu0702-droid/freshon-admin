@@ -2,7 +2,7 @@
 export const PRINT_CENTERS=Object.freeze({osan:'오산',yeongnam:'영남',honam:'호남'});
 export const PRINT_UNPROVIDED_CENTER='unprovided';
 const unprovidedCenterLabel='센터 미구분(원천 미제공)';
-const centerCodes={'011':'osan','012':'yeongnam','013':'honam',osanColdStorage:'osan','오산':'osan','오산센터':'osan','영남':'yeongnam','영남센터':'yeongnam','호남':'honam','호남센터':'honam'};
+const centerCodes={'011':'osan','012':'yeongnam','013':'honam','오산':'osan','오산센터':'osan','영남':'yeongnam','영남센터':'yeongnam','호남':'honam','호남센터':'honam'};
 const text=value=>String(value??'').trim();
 const vehicle=value=>text(value).replace(/호(?:차)?$/,'');
 export const validPrintDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
@@ -10,6 +10,7 @@ const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'num
 function centerOf(row,fixed){
  const source=(fixed?[row.baseVehicleGroup]:[row.vehicleGroup,row.dispatchCenterCode,row.centerCode,row.center,row.centerName]).filter(v=>text(v));
  if(!fixed&&!source.length)return PRINT_UNPROVIDED_CENTER;
+ if(source.includes('osanColdStorage'))return '';
  const values=source.map(v=>PRINT_CENTERS[v]?v:centerCodes[text(v)]).filter(Boolean);
  return new Set(values).size===1?values[0]:'';
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createStageDatedDeliveryReader} from '../src/stageDatedDelivery.js';
 import {STAGE_ORIGIN, STAGE_SERVICE} from '../src/stageAbValidation.js';
-import {createStageVerificationApp} from '../src/stageVerificationEntry.js';
+import {createStageVerificationApp,datedMapCenters} from '../src/stageVerificationEntry.js';
 import {createStaffPasswordHash} from '../src/opsmap-abc/mapStaffAuth.js';
 import {deliveryCompletion,deliveryTaskId,packDatedEvent} from '../src/datedDeliveryContract.js';
 
@@ -12,6 +12,31 @@ const env = {RENDER_EXTERNAL_URL:STAGE_ORIGIN, RENDER_SERVICE_ID:STAGE_SERVICE,
 const tasks = Array.from({length:301}, (_, i) => ({id:i + 1, enteringDatedAt:`${date}T00:00:00+09:00`,
   customer:{erpCode:`S${i+1}`, name:'fixture'}, carrier:{fixedNo:['101호','122','202'][i%3]}, status:'COMPLETED'}));
 const response = (content, totalElements = tasks.length, totalPages = 2) => Response.json({content,totalElements,totalPages});
+
+test('daily readers follow approved business centers and keep the archive-only cold source separate',async()=>{
+  const approved=ids=>datedMapCenters({OPSMAP_STAGE_DELIVERY_DATED_VERIFIED_SOURCE_IDS:ids});
+  assert.deepEqual(approved('1,4'),{osan:'1',honam:'4'});
+  assert.deepEqual(approved('1,2,4'),approved('1,4'));
+  assert.deepEqual(approved('1,3,4'),{osan:'1',yeongnam:'3',honam:'4'});
+  const calls=[];
+  const read=createStageDatedDeliveryReader({env,syncCenters:approved('1,3,4'),fetchImpl(url){
+    const id=url.searchParams.get('logisticsCenterId');
+    calls.push(id);
+    return response([{...tasks[0],carrier:{logisticsCenterId:id,fixedNo:id==='3'?'405':'101'}}],1,1);
+  }});
+  for(const [center,id] of Object.entries(approved('1,3,4'))){
+    const view=await read.readContract(date,center,null);
+    assert.equal(view.sourceId,id);
+    assert.equal(view.rows[0].vehicle,id==='3'?'405':'101');
+    assert.equal(view.rows[0].deliveryDate,date);
+  }
+  await assert.rejects(read.readContract(date,'osanColdStorage',null),{code:'DELIVERY_SOURCE_CENTER_UNVERIFIED'});
+  assert.deepEqual(calls,['1','3','4']);
+  const mismatch=createStageDatedDeliveryReader({env,syncCenters:approved('1,3,4'),fetchImpl(){
+    return response([{...tasks[0],carrier:{logisticsCenterId:4,fixedNo:'405'}}],1,1);
+  }});
+  await assert.rejects(mismatch.readContract(date,'yeongnam',null),{code:'DELIVERY_SOURCE_SCOPE'});
+});
 
 test('the opt-in reader checks exact Stage identity, authorization and date before any outbound request', async () => {
   const noFetch = () => assert.fail('unexpected provider request');
