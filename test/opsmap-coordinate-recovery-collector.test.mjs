@@ -175,6 +175,22 @@ test('only the collector can write its encrypted checkpoint, readback uses CAS a
   assert.equal((await store.read()).checkpoint.quota,6);
 });
 
+test('수집기 출력은 허용한 사유의 숫자만 전달하고 원문과 비정상 값은 제외한다',async()=>{
+  const events=new EventEmitter();
+  const done=once(events,'report');
+  createCoordinateRecoveryPriority({env,measureMemory:async()=>({bytes:150*1024**2,limit:512*1024**2,measured:'cgroup'}),
+    launch(){
+      const p=new EventEmitter();
+      p.stdout=new PassThrough();
+      queueMicrotask(()=>{
+        p.stdout.write(JSON.stringify({state:'VERIFIED',providerHolds:{
+          juso_SAME_ADDRESS_COOLDOWN:1,geoapify_HTTP_429:2,arbitrary:7,juso_EXECUTION_BUSY:'unsafe'}}));
+        p.emit('close',0);
+      });
+      return p;
+    },log:value=>events.emit('report',JSON.parse(value))}).request();
+  assert.deepEqual((await done)[0].providerHolds,{juso_SAME_ADDRESS_COOLDOWN:1,geoapify_HTTP_429:2});
+});
 test('coordinate worker is preempted for official work and guarded by measured cgroup headroom',async()=>{
   const make=used=>({bytes:used*1024*1024,limit:512*1024*1024,measured:'cgroup'});
   const events=new EventEmitter();

@@ -1,5 +1,7 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
+import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
+import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
@@ -250,14 +252,21 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(rows.some(entry=>entry.provider==='geoapify'&&!['NOT_ELIGIBLE','NOT_CONFIGURED'].includes(entry.status)))return null;
       return rows.find(entry=>entry.provider==='juso'&&definitiveJusoReview(entry.status))??null;
     };
-    const expedited=[];
+    const expedited=[],held=[];
     const open=[...plan.targets].filter(([code,target])=>{
       const job=jobs[code];
       if(!target.row||manualCodes.has(code)||job?.geoapifyPending!==true||
           job.status!=='PENDING_OFFICIAL_COVERAGE')return false;
       const previous=old.providerReviews?.candidates?.[code];
       if(previous?.addressHash!==target.addressHash)return true;
-      if(previous.candidate)return false;
+      if(previous.candidate){
+        // 게시할 수 없는 후보는 보존한다. 장기 보류가 된 경우에만 정부 근거를 한 번 더 확인한다.
+        if(providerConcurrency>1&&reviewBacklog&&previous.status==='REVIEW_SAVED'&&
+           previous.candidate.source==='openaddresses'&&!previous.candidateRecheckedAt&&
+           Number.isSafeInteger(previous.attemptedAt)&&at-previous.attemptedAt>=7*retryMs&&
+           !(previous.retryNotBefore>at))held.push([code,{...target,candidateRecheck:true}]);
+        return false;
+      }
       // A durable reservation hold also applies to expanded-mode followups.
       if(Number.isSafeInteger(previous.retryNotBefore)&&previous.retryNotBefore>at)return false;
       if(priorGeoFollowup([code,target]))return true;
@@ -266,7 +275,20 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
       // A quota rejection did not return address evidence. Expanded mode may
       // resume it; recorded lookups still respect the same-address interval.
-      if(quotaBlocked&&providerConcurrency>1&&!previous.jusoAttempts?.length)return true;
+      if(quotaBlocked&&providerConcurrency>1&&!previous.jusoAttempts?.length){
+        // 예전 체크포인트도 두 공급자 모두 동일 검색어로 잠긴 경우에만 선조회를 생략한다.
+        if(previous.checked.some(x=>x.provider==='geoapify'&&x.status==='QUOTA_UNAVAILABLE')){
+          const address=prepareFreshonLogisticsAddress(addressOf(target.row));
+          if(!address.requiresBuildingProof&&address.queries.length===1){
+            const {queryHash}=prepareRecoveryCoordinateAddress(address.queries[0]);
+            if(queryHash&&[old.juso,old.geoapify].every(source=>{
+              const stamp=source?.lastAttempts?.[queryHash];
+              return Number.isSafeInteger(stamp)&&stamp<=at&&at-stamp<geoapifyAddressRetryMs;
+            }))return false;
+          }
+        }
+        return true;
+      }
       const elapsed=at-previous.attemptedAt;
       if(elapsed>=(quotaBlocked?retryMs:geoapifyAddressRetryMs))return true;
       // FreshOn failed before any geocoder was called. Allow one early
@@ -284,6 +306,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       jobs[item[0]].sourceRetryUsed=true;
       batch.push(item);
     }
+    if(batch.length<providerBatchSize&&held.length)batch.push(held[0]);
     // Consume the one-shot allowance before I/O, using the existing CAS.
     await commitCheckpoint();
     for(let start=0; start<batch.length; start+=providerConcurrency){

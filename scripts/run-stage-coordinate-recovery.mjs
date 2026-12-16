@@ -87,17 +87,21 @@ async function main(){
   }
   const jusoReviewMemo=new Map();
   const attemptsByCode=new Map();
-  const juso=await createJusoCoordinateReview({env,async allowRequest(request){
+  const juso=await createJusoCoordinateReview({env,async allowRequest(request,onDenied){
     const {addressHash}=request;
     const at=Date.now();
-    if(at-(lastJuso.get(addressHash)??-Infinity)<geoapifyAddressRetryMs)return false;
+    const until=(lastJuso.get(addressHash)??-Infinity)+geoapifyAddressRetryMs;
+    if(at<until){
+      onDenied?.('SAME_ADDRESS_COOLDOWN',until);
+      return false;
+    }
     // The address reservation survives a shutdown between the provider call and the result save.
     beginProviderResultFlush();
-    const allowed=await measure('quota',()=>ministryQuota.reserve(request));
+    const allowed=await measure('quota',()=>ministryQuota.reserve(request,onDenied));
     if(allowed)lastJuso.set(addressHash,at);
     return allowed;
   },quota:{...ministryQuota,
-    reserve:request=>measure('quota',()=>ministryQuota.reserve(request))},
+    reserve:(request,onDenied)=>measure('quota',()=>ministryQuota.reserve(request,onDenied))},
     fetchImpl(url,options){
       const phase=url.endsWith('/addrCoordApi.do')?'coordinates':'search';
       jusoCalls[phase]++;
@@ -144,7 +148,7 @@ async function main(){
       if(fullRecovery)jusoReviewMemo.set(key,lookup);
     }
     const result=await lookup;
-    const status=result?.reason??result?.status??'INVALID_RESPONSE';
+    const status=result?.status==='BUILDING_UNVERIFIED'&&result.reason||result?.status||'INVALID_RESPONSE';
     jusoResults[status]=(jusoResults[status]??0)+1;
     return result;
   });
@@ -180,6 +184,7 @@ async function main(){
   const reviewGeoapify=geoapify&&((input,{checked})=>geoapify({...input,reviewedBacklog:fullRecovery&&
     env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1'&&checked.some(entry=>entry.provider==='juso'&&
       definitiveJusoReview(entry.status))}));
+  const providerHolds={};
   const providers=[['juso',reviewJuso],['geoapify',reviewGeoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env,fetchImpl:recoveryCustomerFetch(fetch)})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
@@ -217,7 +222,15 @@ async function main(){
     const result=await reviewCoordinateSources({address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       priorJuso:target.priorJuso,
-      newOrChanged:target.newOrChanged===true},providers);
+      newOrChanged:target.newOrChanged===true},target.candidateRecheck?[['juso',reviewJuso]]:providers);
+    for(const {provider,status,reason} of result.checked){
+      if(provider==='geoapify'&&status==='ROAD_EVIDENCE_REQUIRED'){
+        providerHolds.geoapify_ROAD_EVIDENCE_REQUIRED=(providerHolds.geoapify_ROAD_EVIDENCE_REQUIRED??0)+1;
+      }else if(reason&&['QUOTA_UNAVAILABLE','QUOTA_BLOCKED','REQUEST_BLOCKED'].includes(status)){
+        const label=provider+'_'+reason;
+        providerHolds[label]=(providerHolds[label]??0)+1;
+      }
+    }
     return saveReview({customerCode:customer.customerCode,
       lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
@@ -233,7 +246,7 @@ async function main(){
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(source),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
-    jusoEnabled:!!juso,jusoCalls,jusoResults,providerReviewed,setupMs,deadlineReached,timing}));
+    jusoEnabled:!!juso,jusoCalls,jusoResults,providerHolds,providerReviewed,setupMs,deadlineReached,timing}));
 }
 main().catch(error=>{
   const code=error?.code||error?.message;

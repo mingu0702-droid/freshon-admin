@@ -61,7 +61,7 @@ for(const [status,reason,respond,allowed] of [
   ['BUILDING_UNVERIFIED','MULTIPLE_BUILDING_MATCHES',()=>reply([exact,{...exact,bdMgtSn:'4'.repeat(25)}]),true],
   ['PROVIDER_TIMEOUT',null,()=>{throw new DOMException('simulated','TimeoutError');},false],
   ['PROVIDER_UNAVAILABLE',null,()=>new Response(null,{status:503}),false],
-  ['QUOTA_BLOCKED',null,()=>new Response(null,{status:429}),false],
+  ['QUOTA_BLOCKED','HTTP_429',()=>new Response(null,{status:429}),false],
   ['QUOTA_UNAVAILABLE',null,null,false]
 ]) {
   for(const newOrChanged of [false,true]) {

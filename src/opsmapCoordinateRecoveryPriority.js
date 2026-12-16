@@ -92,7 +92,7 @@ export function createCoordinateRecoveryPriority({
     const common={elapsedMs:Math.max(0,now()-started),cgroupPeakBytes:peak};
     if(exit===0&&result?.state==='VERIFIED'&&!interruption){
       if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&result.deadlineReached===true&&generation===version&&
-          !result.jusoResults?.QUOTA_BLOCKED&&result.providerReviewed?.first>0){
+          !result.jusoResults?.QUOTA_BLOCKED&&!result.providerHolds?.juso_HTTP_429&&result.providerReviewed?.first>0){
         continued=true;
         requested=true;
       }
@@ -108,6 +108,8 @@ export function createCoordinateRecoveryPriority({
           jusoCalls:{search:count(result.jusoCalls?.search),coordinates:count(result.jusoCalls?.coordinates)},
           jusoResults:Object.fromEntries(Object.entries(result.jusoResults??{}).filter(([status,n])=>
             /^[A-Z_]{2,64}$/.test(status)&&count(n)!==null))}),
+        ...(result.providerHolds&&{providerHolds:Object.fromEntries(Object.entries(result.providerHolds)
+          .filter(([k,n])=>/^(juso|geoapify)_(SAME_ADDRESS_COOLDOWN|INTERNAL_DAILY_LIMIT|RESERVED_ADDRESS_LIMIT|RESERVATION_CONFLICT|RESERVATION_FAILED|PROVIDER_BACKOFF|EXECUTION_BUSY|RESERVATION_INVALID|HTTP_429|ROAD_EVIDENCE_REQUIRED)$/.test(k)&&count(n)!==null))}),
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
         archives:Object.fromEntries(archiveKeys.map(key=>[key,count(result.archives?.[key])]))});
     }else{

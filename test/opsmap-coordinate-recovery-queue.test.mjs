@@ -93,6 +93,30 @@ test('a provider reservation holds the expanded quota resume, but never blocks a
   assert.deepEqual(f.calls,['T2','T1']);
 });
 
+test('동일 주소를 양쪽 모두 잠근 경우에만 선조회를 생략하고 첫 제한 해제 시 다시 검토한다',async()=>{
+  const record={checked:['juso','geoapify'].map(provider=>({provider,status:'QUOTA_UNAVAILABLE'}))};
+  const f=providerFixture([record,record]);
+  const p=f.state().checkpoint;
+  p.juso={lastAttempts:{...Object.fromEntries(Object.values(p.bindings).map(hash=>[hash,now]))}};
+  p.geoapify={lastAttempts:{[p.bindings.T1]:now+hour}};
+  await f.run(71);
+  assert.deepEqual(f.calls,['T2']);
+  await f.run(72);
+  assert.deepEqual(f.calls,['T2','T1','T2']);
+});
+
+test('장기 보류된 미게시 자료만 승인된 빈 슬롯에서 재확인하고 보관점이나 직원 검증 대기 건은 제외한다',async()=>{
+  const item={candidate:{source:'openaddresses'},status:'REVIEW_SAVED'};
+  const f=providerFixture([item,{...item,status:'AWAITING_STAFF_MAP_VERIFICATION'},{...item,candidateRecheckedAt:now}]);
+  const checked=[];
+  await f.run(167);
+  await f.run(168,{reviewBacklog:false});
+  assert.deepEqual(f.calls,[]);
+  await f.run(168,{onPendingAddress:async t=>{checked.push([t.code,t.candidateRecheck]);}});
+  assert.deepEqual(checked,[['T1',true]]);
+  assert.equal(f.state().ledger.revision,0);
+});
+
 test('review-only evidence is visible as a hold, never published by age, and new official evidence can still resolve',async()=>{
   const saved={candidate:{source:'openaddresses'},checked:[{provider:'geoapify',status:'REVIEW_ONLY'}],status:'REVIEW_SAVED'};
   const f=providerFixture([saved,{...saved,status:'AWAITING_STAFF_MAP_VERIFICATION'}]);

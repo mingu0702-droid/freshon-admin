@@ -46,19 +46,21 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
   };
   let blocked=false;
   return async function review({address,postcode,verifiedLotAddress,signal,onAttempt}) {
-    if(blocked)return {status:'QUOTA_BLOCKED'};
+    if(blocked)return {status:'QUOTA_BLOCKED',reason:'PROVIDER_BACKOFF'};
     const prepared=prepareRecoveryCoordinateAddress(address);
     const expected=officialAddressKey(prepared.query), postal=zip(postcode);
     if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
       return {status:'ADDRESS_UNVERIFIED'};
     try{
       // Numeric trial mode reserves both calls before sending the search.
+      let denial;
+      const onDenied=(reason,retryNotBefore)=>{denial={reason,retryNotBefore};};
       const allowed=async(hash,credits)=>{
-        if(signal?.aborted||blocked||!await permit({provider:'juso',dailyLimit:limit,credits,addressHash:hash}))return false;
+        if(signal?.aborted||blocked||await permit({provider:'juso',dailyLimit:limit,credits,addressHash:hash},onDenied)!==true)return false;
         onAttempt?.(hash,credits);
         return true;
       };
-      if(!await allowed(prepared.queryHash,2))return {status:'QUOTA_UNAVAILABLE'};
+      if(!await allowed(prepared.queryHash,2))return {status:'QUOTA_UNAVAILABLE',...denial};
       const lookupAddress=async query=>{
         const response=await request('addrLinkApi.do',{confmKey:searchKey,keyword:query,currentPage:1,countPerPage:10},signal);
         if(response.status==='QUOTA_BLOCKED')blocked=true;
@@ -74,10 +76,10 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
         if(lot.addressKind==='LOT'&&await allowed(lot.queryHash,1)){
           const alternate=await lookupAddress(lot.query);
           if(alternate.status==='FOUND')search=alternate;
-          else if(alternate.status==='QUOTA_BLOCKED')return {status:alternate.status};
+          else if(alternate.status==='QUOTA_BLOCKED')return {status:alternate.status,reason:'HTTP_429'};
         }
       }
-      if (search.status!=='FOUND') return {status:search.status};
+      if (search.status!=='FOUND') return {status:search.status,...(search.status==='QUOTA_BLOCKED'&&{reason:'HTTP_429'})};
       const current=currentRows(search);
       const exactAddress=current.filter(row=>keyFor(row)===expected);
       const withoutNumber=key=>key?.replace(/\d+(?:-\d+)?$/,'');
@@ -98,7 +100,7 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       const [found]=matched;
       const fields=Object.fromEntries(attrs.map(key=>[key,String(found[key])]));
       const lookup=await request('addrCoordApi.do',{...fields,confmKey:coordKey,currentPage:1,countPerPage:10},signal);
-      if(lookup.status==='QUOTA_BLOCKED')blocked=true;
+      if(lookup.status==='QUOTA_BLOCKED'){blocked=true;return {status:lookup.status,reason:'HTTP_429'};}
       if (lookup.status!=='FOUND') return {status:lookup.status};
       const points=lookup.rows.filter(row=>row.bdMgtSn===found.bdMgtSn&&attrs.every(key=>String(row[key])===fields[key]));
       if (points.length!==1) return {status:'COORDINATE_IDENTITY_UNVERIFIED'};

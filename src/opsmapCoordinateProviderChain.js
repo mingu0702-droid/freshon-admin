@@ -33,6 +33,8 @@ export function recoveryCustomerFailure(error) {
 const reservationReasons = new Set(['SAME_ADDRESS_COOLDOWN','INTERNAL_DAILY_LIMIT','RESERVED_ADDRESS_LIMIT',
   'RESERVATION_CONFLICT','RESERVATION_FAILED','PROVIDER_BACKOFF','EXECUTION_BUSY','RESERVATION_INVALID']);
 const blockedReasons = new Set(['HTTP_429','PROVIDER_BACKOFF']);
+const geoRejections = new Set(['NO_RESULT','NOT_KOREAN_BUILDING','LOW_BUILDING_CONFIDENCE',
+  'POSTCODE_MISMATCH','SOURCE_UNVERIFIED','POINT_INVALID','ROAD_OR_DISTRICT_MISMATCH','MIXED_REJECTIONS']);
 
 export async function reviewCoordinateSources(input, providers) {
   const checked=[];
@@ -51,8 +53,10 @@ export async function reviewCoordinateSources(input, providers) {
     const eligible=provider==='juso'||provider==='geoapify';
     const reasons=!eligible?null:status==='QUOTA_UNAVAILABLE'?reservationReasons:
       ['QUOTA_BLOCKED','REQUEST_BLOCKED'].includes(status)?blockedReasons:null;
-    const reason=reasons?.has(result?.reason)?result.reason:provider==='juso'&&status==='BUILDING_UNVERIFIED'&&
-      /^[A-Z_]{2,64}$/.test(result?.reason??'')?result.reason:null;
+    const buildingReason=status==='BUILDING_UNVERIFIED'&&(
+      provider==='geoapify'&&geoRejections.has(result?.reason)||
+      provider==='juso'&&/^[A-Z_]{2,64}$/.test(result?.reason??''));
+    const reason=reasons?.has(result?.reason)||buildingReason?result.reason:null;
     const retryNotBefore=result?.retryNotBefore;
     const dated=reasons&&Number.isSafeInteger(retryNotBefore)&&retryNotBefore>0&&retryNotBefore<=8.64e15;
     checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore})});

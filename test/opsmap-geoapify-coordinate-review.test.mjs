@@ -13,6 +13,22 @@ const building={country_code:'kr',result_type:'building',housenumber:'1',postcod
   rank:{match_type:'full_match',confidence:1},datasource:{sourcename:'openstreetmap',
     attribution:'OpenStreetMap contributors',license:'ODbL'}};
 
+test('검증 기준을 유지하면서 확인된 보완 실패 요인만 남긴다',()=>{
+  for(const [patch,reason] of [
+    [{result_type:'suburb'},'NOT_KOREAN_BUILDING'],
+    [{rank:{...building.rank,confidence:0.949}},'LOW_BUILDING_CONFIDENCE'],
+    [{postcode:'18102'},'POSTCODE_MISMATCH'],
+    [{datasource:{}},'SOURCE_UNVERIFIED'],
+    [{lon:0},'POINT_INVALID'],
+    [{housenumber:'2'},'ROAD_OR_DISTRICT_MISMATCH']
+  ]){
+    const r=selectGeoapifyBuilding([{...building,...patch}],input.address,input.postcode);
+    assert.deepEqual(r,{status:'BUILDING_UNVERIFIED',candidate:null,reason});
+  }
+  assert.equal(selectGeoapifyBuilding([],input.address,input.postcode).reason,'NO_RESULT');
+  assert.equal(selectGeoapifyBuilding([{}, {...building,lon:0}],input.address,input.postcode).reason,'MIXED_REJECTIONS');
+  assert.equal(selectGeoapifyBuilding([{},building],input.address,input.postcode).status,'REVIEW_ONLY');
+});
 test('Geoapify stays disabled unless a free plan and durable quota are configured',()=>{
   assert.equal(createGeoapifyCoordinateReview({env:config,quota:{durable:false,reserve(){}}}),null);
   assert.equal(createGeoapifyCoordinateReview({env:{...config,OPSMAP_GEOAPIFY_DAILY_LIMIT:'3001'},

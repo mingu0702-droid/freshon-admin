@@ -49,19 +49,35 @@ export function selectGeoapifyBuilding(results, query, expectedPostcode, {protec
   if (!Array.isArray(results) || results.length > 64 || !/^\d{5}$/.test(expectedPostcode))
     return noPoint('INVALID_RESPONSE');
   const matches = new Map();
+  const rejected = new Set();
   for (const result of results) {
     const {lat, lon, datasource, rank} = result ?? {};
-    if (result?.country_code !== 'kr' || result.result_type !== 'building' ||
-        !buildingMatches.has(rank?.match_type) || !(rank.confidence >= 0.95) ||
-        rank.confidence_building_level != null && !(rank.confidence_building_level >= 0.9) ||
-        normalizePostcode(result.postcode) !== expectedPostcode ||
-        !sourceNames.has(datasource?.sourcename) || !datasource.attribution || !datasource.license ||
-        !Number.isFinite(lat) || !Number.isFinite(lon) || lat < 33 || lat > 39.5 || lon < 124 || lon > 132 ||
-        !sameReturnedAddress(result, query)) continue;
+    // 주소와 응답 본문을 남기지 않고 후보별로 처음 탈락한 검증 단계만 구분한다.
+    if (result?.country_code !== 'kr' || result.result_type !== 'building') {
+      rejected.add('NOT_KOREAN_BUILDING'); continue;
+    }
+    if (!buildingMatches.has(rank?.match_type) || !(rank.confidence >= 0.95) ||
+        rank.confidence_building_level != null && !(rank.confidence_building_level >= 0.9)) {
+      rejected.add('LOW_BUILDING_CONFIDENCE'); continue;
+    }
+    if (normalizePostcode(result.postcode) !== expectedPostcode) {
+      rejected.add('POSTCODE_MISMATCH'); continue;
+    }
+    if (!sourceNames.has(datasource?.sourcename) || !datasource.attribution || !datasource.license) {
+      rejected.add('SOURCE_UNVERIFIED'); continue;
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < 33 || lat > 39.5 || lon < 124 || lon > 132) {
+      rejected.add('POINT_INVALID'); continue;
+    }
+    if (!sameReturnedAddress(result, query)) {
+      rejected.add('ROAD_OR_DISTRICT_MISMATCH'); continue;
+    }
     matches.set(lat + ':' + lon, {lat, lng:lon, attribution:datasource.attribution,
       license:datasource.license, source:datasource.sourcename, sourceUrl:datasource.url || null});
   }
-  if (matches.size !== 1) return noPoint(matches.size ? 'MULTIPLE_BUILDINGS' : 'BUILDING_UNVERIFIED');
+  if (!matches.size) return {...noPoint('BUILDING_UNVERIFIED'),reason:rejected.size>1?'MIXED_REJECTIONS':
+    rejected.values().next().value??'NO_RESULT'};
+  if (matches.size > 1) return noPoint('MULTIPLE_BUILDINGS');
   const candidate = matches.values().next().value;
   if (protectedPoint && (protectedPoint.lat !== candidate.lat || protectedPoint.lng !== candidate.lng))
     return noPoint('EXISTING_POINT_CONFLICT');
@@ -84,6 +100,9 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
     const postal = normalizePostcode(postcode);
     if (!addressTypes.has(prepared.addressKind) || !officialAddressKey(prepared.query) ||
         !/^\d{5}$/.test(postal)) return Promise.resolve(noPoint('ADDRESS_UNVERIFIED'));
+    // 지번만으로는 sameReturnedAddress의 도로명·건물번호 대조가 불가능하다.
+    if(prepared.addressKind==='LOT'&&!normalizeRoadAddress(prepared.query))
+      return Promise.resolve(noPoint('ROAD_EVIDENCE_REQUIRED'));
     const task = queue.then(async () => {
       const day = kstDay(now());
       if (signal?.aborted || blockedDay === day) return noPoint('REQUEST_BLOCKED');
@@ -91,8 +110,10 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
         const interval = Math.max(0, 210 - (now() - lastRequest));
         if (interval) await sleep(interval, undefined, {signal});
         if (signal?.aborted || kstDay(now()) !== day) return noPoint('REQUEST_BLOCKED');
-        const reservation = await quota.reserve({provider:'geoapify', day, dailyLimit:limit, credits:1, addressHash:prepared.queryHash});
-        if (reservation !== true) return noPoint('QUOTA_UNAVAILABLE');
+        let denial;
+        const reservation = await quota.reserve({provider:'geoapify', day, dailyLimit:limit, credits:1, addressHash:prepared.queryHash},
+          (reason,retryNotBefore)=>{denial={reason,retryNotBefore};});
+        if (reservation !== true) return {...noPoint('QUOTA_UNAVAILABLE'),...denial};
         if (signal?.aborted || quota.canStart?.() === false) return noPoint('REQUEST_BLOCKED');
         const url = new URL('https://api.geoapify.com/v1/geocode/search');
         url.search = new URLSearchParams({text:prepared.query, format:'json', lang:'ko',
@@ -107,7 +128,8 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
         }
         if (!response.ok) {
           await response.body?.cancel();
-          return noPoint(blockedDay === day ? 'REQUEST_BLOCKED' : 'PROVIDER_UNAVAILABLE');
+          return {...noPoint(blockedDay === day ? 'REQUEST_BLOCKED' : 'PROVIDER_UNAVAILABLE'),
+            ...(response.status===429&&{reason:'HTTP_429'})};
         }
         const chunks = [];
         let size = 0;
@@ -155,33 +177,44 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
     }catch{
       // This worker remains blocked even if the shared stop could not be saved.
     }
-  },async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash}) {
+  },async reserve({provider, day = kstDay(now()), dailyLimit, credits, addressHash},onDenied) {
     const at = now();
+    const reject=(reason,retryNotBefore)=>{
+      onDenied?.(reason,retryNotBefore);
+      return false;
+    };
     if (!canStart() || provider !== source || day !== kstDay(at) || !(source==='juso'?[1,2].includes(credits):credits===1) ||
         !Number.isInteger(dailyLimit) || dailyLimit < 1 || source==='geoapify'&&dailyLimit>3000 ||
-        !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return false;
+        !/^[a-f0-9]{64}$/.test(addressHash ?? '')) return reject('RESERVATION_INVALID');
     try{return await coordinateMutation(store,state=>{
-      if (!state?.checkpoint || !state.version || !state.ledger) return {result:false};
+      const denied=(reason,until)=>({result:reject(reason,until)});
+      if (!state?.checkpoint || !state.version || !state.ledger) return denied('RESERVATION_INVALID');
       const old = state.checkpoint[source];
-      if(old?.blockedUntil>at)return {result:false};
+      if(old?.blockedUntil>at)return denied('PROVIDER_BACKOFF',old.blockedUntil);
       const lease = old?.execution;
       if(lease&&(!lease.id||!Number.isSafeInteger(lease.until)||lease.until>at&&lease.id!==execution?.id))
-        return {result:false};
-      if(execution&&!canStart())return {result:false};
+        return denied('EXECUTION_BUSY');
+      if(execution&&!canStart())return denied('EXECUTION_BUSY');
       if (old && (!Array.isArray(old.charges) || !Object.values(old.lastAttempts ?? {}).every(Number.isFinite) ||
-          !old.charges.every(Number.isFinite))) return {result:false};
+          !old.charges.every(Number.isFinite))) return denied('RESERVATION_INVALID');
       const lastAttempts = Object.fromEntries(Object.entries(old?.lastAttempts ?? {}).filter(([,stamp])=>at-stamp < geoapifyAddressRetryMs));
-      if (Object.hasOwn(lastAttempts,addressHash) || Object.keys(lastAttempts).length >= 9000 ||
-          Object.values(lastAttempts).some(stamp=>stamp > at)) return {result:false};
+      if(Object.values(lastAttempts).some(stamp=>stamp > at))return denied('RESERVATION_INVALID');
+      if(Object.hasOwn(lastAttempts,addressHash))
+        return denied('SAME_ADDRESS_COOLDOWN',lastAttempts[addressHash]+geoapifyAddressRetryMs);
+      if(Object.keys(lastAttempts).length>=9000)return denied('RESERVED_ADDRESS_LIMIT');
       const charges = (old?.charges ?? []).filter(stamp=>at-stamp < 24 * 3_600_000);
-      if (charges.length + credits > dailyLimit || charges.some(stamp=>stamp > at)) return {result:false};
+      if(charges.some(stamp=>stamp>at))return denied('RESERVATION_INVALID');
+      if(charges.length+credits>dailyLimit){
+        const released=charges.sort((a,b)=>a-b)[charges.length+credits-dailyLimit-1];
+        return denied('INTERNAL_DAILY_LIMIT',released===undefined?undefined:released+24*3_600_000);
+      }
       lastAttempts[addressHash] = at;
       return {result:true,next:{ledger:state.ledger,
         checkpoint:{...state.checkpoint,[source]:{...old,charges:[...charges,...Array(credits).fill(at)],lastAttempts,...(execution&&{execution})}}}};
-    });} catch {
+    });} catch(error) {
       // The request is skipped if a concurrent job won the checkpoint or
       // the write outcome cannot be confirmed.
-      return false;
+      return reject(error?.code==='FIXED_STORE_CONFLICT'?'RESERVATION_CONFLICT':'RESERVATION_FAILED');
     }
   }};
 }
@@ -225,7 +258,23 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
         ...(canRebind?{replacements:[{point,expectedAddressHash:previous.addressHash,currentAddressHash:customer.addressHash}]}:{rows:[point]})});
       status='AWAITING_STAFF_MAP_VERIFICATION';
     }
-    candidates[customer.customerCode]={addressHash:customer.addressHash,checked:result.checked,
+    const at=now();
+    const hold=result.checked.find(x=>x.provider==='juso'&&x.status==='QUOTA_UNAVAILABLE');
+    // A blocked search must not schedule a fresh customer read on every worker wakeup.
+    // Keep this separate from real provider attempts and never extend a known address hold.
+    let retryNotBefore;
+    if(hold&&!candidate&&!jusoAttempts?.length&&!result.checked.some(x=>x.provider==='geoapify'&&
+        !['QUOTA_UNAVAILABLE','NOT_CONFIGURED','NOT_ELIGIBLE','REQUEST_BLOCKED'].includes(x.status))){
+      const limits=result.checked.filter(x=>['juso','geoapify'].includes(x.provider)&&x.status==='QUOTA_UNAVAILABLE')
+        .map(x=>x.retryNotBefore).filter(t=>Number.isSafeInteger(t)&&t>at&&t<=at+geoapifyAddressRetryMs);
+      retryNotBefore=limits.length?Math.min(...limits):at+24*3_600_000;
+    }
+    const prior=candidates[customer.customerCode];
+    const retain=prior?.addressHash===customer.addressHash&&prior.status==='REVIEW_SAVED'&&
+      prior.candidate?.source==='openaddresses'&&status!=='AWAITING_STAFF_MAP_VERIFICATION';
+    candidates[customer.customerCode]=retain?{...prior,candidateRecheckedAt:at,recheck:result.checked,
+      ...(jusoAttempts?.length&&{jusoAttempts})}:{addressHash:customer.addressHash,checked:result.checked,
+      ...(retryNotBefore&&{retryNotBefore}),
       ...(candidate&&{candidate}),...(jusoAttempts?.length&&{jusoAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
     const checkpoint={...state.checkpoint,providerReviews:{...review,candidates}};
     if(jusoAttempts?.length&&!jusoAttemptsReserved){
