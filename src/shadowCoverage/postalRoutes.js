@@ -214,6 +214,10 @@ export function mountPostalCoverage({ app, requireStaff, readDirectory, appRoot,
       const {runtime}=await load();
       return runtime.dispatchOverlapPostcodes(scope);
     },
+    async prepareDispatchPostcodes(generation) {
+      const {runtime}=await load();
+      return runtime.prepareDispatchPostcodes(generation);
+    },
     async dispatchPostcodes(customerCodes,generation,timing) {
       const {runtime} = await load();
       return runtime.dispatchPostcodes(customerCodes,generation,timing);

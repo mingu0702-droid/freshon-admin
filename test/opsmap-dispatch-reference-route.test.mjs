@@ -275,6 +275,41 @@ test('a stable WMS day reuses the verified projection and refreshes on source or
   assert.equal(postalReads,4);
 });
 
+test('WMS postal preparation can overlap a map export without reusing stale or failed assignments',async()=>{
+  const store={...registry.get('S91001'),center:'osan'};
+  let pub={generation:'1',postalGeneration:'a',registry:new Map([['S91001',store]])};
+  let starts=0,lookups=0;
+  const posted={source:'WMS_CONFIRMED_DISPATCH_FRESHON_JSON',date,center:'osan',observedAt:timestamp,deliveryCount:1,total:10,
+    vehicles:[{vehicle:'101',amount:10,detailTotal:10,difference:0,deliveryCount:1,
+      details:[{customerCode:'S91001',amount:10,addressHash:address}]}]};
+  let ready;
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readCurrentRegistry:async()=>null,
+    readWmsExport:async(_date,_timing,_prior,overlap)=>{
+      overlap?.preparePostcodes();
+      return posted;
+    },
+    preparePostcodes:async()=>{starts++;await ready.promise;},
+    readPostcodes:async()=>{lookups++;return new Map([['S91001','01234']]);}});
+  ready=Promise.withResolvers();
+  const a=read.day(date);
+  assert.equal(starts,1);
+  ready.reject(Error('POSTAL_DATA_UNAVAILABLE'));
+  const unavailable=await a;
+  assert.equal(unavailable.route.rows[0].postalCode,null);
+  assert.equal(unavailable.amounts.sourceTotals.amount,10);
+  assert.equal(lookups,0);
+  ready=Promise.withResolvers();
+  const b=read.day(date);
+  await new Promise(resolve=>setImmediate(resolve));
+  pub={...pub,postalGeneration:'b'};
+  ready.resolve();
+  assert.equal((await b).route.projectionFailure,'PROJECTION_PUBLICATION_CHANGED');
+  const current=await read.day(date);
+  assert.equal(current.route.rows[0].postalCode,'01234');
+  assert.strictEqual(await read.day(date),current);
+  assert.equal(starts,3);
+});
+
 test('the existing map entry gate validates exactly before and after the WMS read',async t=>{
   const app=express();
   let validations=0,authorized=true,reads=0;

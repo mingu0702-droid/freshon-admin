@@ -834,6 +834,11 @@ export function createPostalRuntime({ directory, boundarySha256, releaseSha256, 
       if(index.sha256!==generation)throw Error('COVERAGE_GENERATION_CHANGED');
       return data;
     },
+    async prepareDispatchPostcodes(generation) {
+      // No result escapes here. dispatchPostcodes checks the current release
+      // again before use, including on a warm assignment index.
+      if (!assignments) await verifiedRelease(generation,undefined,true);
+    },
     async dispatchPostcodes(customerCodes,generation,timing) {
       const started=performance.now();
       const {codes} = await verifiedRelease(generation,undefined,true);

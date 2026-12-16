@@ -27,7 +27,7 @@ function exactDay(value) {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 }
 
-export function createOpsmapDispatchReferenceReader({getPublication, readAmounts, readPostcodes, readWmsExport, readDated,
+export function createOpsmapDispatchReferenceReader({getPublication, readAmounts, readPostcodes, preparePostcodes, readWmsExport, readDated,
   readRetainedDated, retainedDatedDates, readCurrentRegistry, officialBuildings, getArchivedCoordinates}) {
   const modelCache=new Map();
   const dayExport=(date,timing,prefetchEvidence=false)=>readWmsExport?.(date,timing,modelCache.get(date)?.export,prefetchEvidence);
@@ -147,7 +147,12 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
         row.addressHash&&publication?.registry?.get(row.customerCode)?.addressHash===row.addressHash).map(row=>row.customerCode)))]);
       const needsPostcodes=codes.length>0&&readPostcodes&&publication?.postalGeneration;
       const postcodes=needsPostcodes
-        ? await measureWms(timing,'wmsPostcodes',()=>readPostcodes(codes,publication.postalGeneration,timing)).catch(()=>null)
+        ? await measureWms(timing,'wmsPostcodes',async()=>{
+            // Never retry a failed prepare in this request. Successful preparation
+            // still requires the normal release and address checks at projection.
+            if(overlap?.postalReady && !(await overlap.postalReady))return null;
+            return readPostcodes(codes,publication.postalGeneration,timing);
+          }).catch(()=>null)
         : null;
       let completion;
       if(includeCompleted){
@@ -183,6 +188,12 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
   async function read(date,publication=getPublication(),allowSource=false,includeCompleted=false,archiveOnly=false,timing,mapDay=false) {
     let wmsFailure = null;
     const overlap=mapDay&&publication?.registry&&readCurrentRegistry&&!modelCache.has(date)?{}:null;
+    if(overlap&&preparePostcodes&&readPostcodes&&publication.postalGeneration&&publication.registry.size){
+      overlap.preparePostcodes=()=>{
+        overlap.postalReady??=measureWms(timing,'wmsPostalPrepare',()=>preparePostcodes(publication.postalGeneration))
+          .then(()=>true,()=>false);
+      };
+    }
     const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;

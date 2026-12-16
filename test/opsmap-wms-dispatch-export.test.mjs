@@ -775,9 +775,12 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
       active--;
       return mode==='failed'&&file===activeMISFile?new Response(null,{status:503}):fetchImpl(url,options);
     }});
-    const pub={generation:'g',registry:new Map()};
-    const rr=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readWmsExport:source,readCurrentRegistry:async()=>null});
+    const pub={generation:'g',postalGeneration:'p',registry:new Map([['S91001',{center:'osan'}]])};
+    const prepared=[];
+    const rr=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readWmsExport:source,readCurrentRegistry:async()=>null,
+      readPostcodes:async()=>new Map(),preparePostcodes:generation=>prepared.push([generation,seen.length])});
     const result=await (mode==='archive'?rr.archiveOnly(pairDate):rr.day(pairDate));
+    assert.deepEqual(prepared,mode==='archive'?[]:[['p',0]]);
     assert.equal(result.amounts.sourceTotals.amount,345);
     assert.equal(peak,mode==='archive'?1:2);
     assert.equal(seen.filter(file=>file===activeMISFile).length,1);
@@ -785,6 +788,7 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
     if(mode==='map'){
       const next=await rr.day(pairDate);
       assert.strictEqual(next,result);
+      assert.deepEqual(prepared,[['p',0]]);
       assert.equal(seen.length,2);
     }
   }
