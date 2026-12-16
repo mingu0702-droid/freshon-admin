@@ -5172,6 +5172,7 @@
     // the loose address detector. Consult registered names before a geocoder.
     const storeNameSearch=primaryStartup&&!/^\d{19}$/.test(text)&&normalizeSearchText(text).length>=2;
     const addressName=storeNameSearch&&address?normalizeSearchText(text).replace(/\s/g,''):'';
+    let overlappingNames=[];
     const showLocalNames=(startupNames=null)=>{
       if(!storeNameSearch)return false;
       let rows=code
@@ -5180,10 +5181,16 @@
       if(addressName&&rows.length){
         // Don't take an ordinary road/lot number away from address search
         // just because its digits also occur somewhere in a store name.
-        const strict=!!Phase2bUi.parseAddress(text).base;
+        const parsed=Phase2bUi.parseAddress(text);
+        const strict=parsed.base&&(!parsed.prefix||completeAddressRegion(parsed.base)||
+          parsed.prefix.split(' ').every(part=>/[시군구읍면]$/.test(part)));
         rows=rows.filter(row=>{
           const name=normalizeSearchText(row.customerName).replace(/\s/g,'');
-          return name===addressName||(!strict&&addressName.length>=3&&name.includes(addressName));
+          if(name===addressName)return true;
+          if(addressName.length<3||!name.includes(addressName))return false;
+          if(!strict)return true;
+          overlappingNames.push(row);
+          return false;
         });
       }
       if(!rows.length)return false;
@@ -5275,7 +5282,15 @@
       return searchExternalAddress(text,{owner,signal,trace,findLocalCandidates:async()=>{
         const candidates=await findStoredSearchRows(text,{signal,address});
         if(!active())return [];
-        return candidates.filter(row=>!customerRegistry?.isRetired?.(row.customerCode)).slice(0,40);
+        // A numbered partial query can denote both a street and a branch.
+        // Preserve actual address matches first, then distinct store matches.
+        const current=new Map();
+        for(const row of [...candidates,...overlappingNames]){
+          if(customerRegistry?.isRetired?.(row.customerCode)||current.has(row.customerCode))continue;
+          const latest=row.customerRegistryVersion?generalRegistryRows.get(row.customerCode):row;
+          if(latest&&latest.customerRegistryVersion===row.customerRegistryVersion)current.set(row.customerCode,latest);
+        }
+        return [...current.values()].slice(0,40);
       }});
     }
     let evidenceError=null,stageAddressStatus='';

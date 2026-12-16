@@ -21,7 +21,7 @@ export function createIndexHarness(rows,customerRegistry,source=runtime){
     searchIndex:null,pendingSearchIndex:null,naturalCompare:(a,b)=>a.localeCompare(b,'ko'),allStores:rows};
   const funcs=['storeSearchAddresses','normalizeSearchText','normalizeSearchAddress','rankSearchRow','searchIndexCurrent',
     'buildSearchIndex','searchIndexWork','advanceSearchIndex','getSearchIndex','rankLocalStoreNames','unifiedAddressQuery',
-    'currentSearchStore','renderResults','executePeriodSearch'];
+    'currentSearchStore','renderResults','executePeriodSearch','completeAddressRegion'];
   vm.runInNewContext(funcs.map(f=>declaration(f,source)).join(''),c);
   return c;
 }
@@ -29,21 +29,29 @@ export function createIndexHarness(rows,customerRegistry,source=runtime){
 // Execute the actual staff handler up to the first local result list or the
 // address branch. No server call, DOM injection or customer text output.
 export async function probeLocal(c,query,code){
-  const diverted=new Error('ADDRESS_BRANCH');
-  let matches,opened=false;
-  const ctx={...c,primaryStartup:true,window:{},dateReady:true,
+  let matches,opened=false,addressBranch=false;
+  const directAddress=new Error('DIRECT_ADDRESS');
+  const ctx={primaryStartup:true,window:{},dateReady:true,
     startupStoreRowsReady:()=>true,setSearchState(){},
-    NewAreaRequests:{addressQuery(){throw diverted;}},
+    NewAreaRequests:{addressQuery:x=>{
+      if(/^\d{19}$/.test(x)||c.completeAddressRegion(x))throw directAddress;
+      return x;
+    }},
+    findStoredSearchRows:async()=>[],
+    searchExternalAddress:async(_,opts)=>{
+      addressBranch=true;
+      matches=await opts.findLocalCandidates?.();
+    },
     renderResults(rows,{alwaysList}){matches=rows;opened=!alwaysList&&rows.length===1;}};
   const previous={};
-  for(const key of ['primaryStartup','window','dateReady','startupStoreRowsReady','setSearchState','NewAreaRequests','renderResults']){
+  for(const key of Object.keys(ctx)){
     previous[key]=c[key];c[key]=ctx[key];
   }
   try{
     await c.executePeriodSearch(query,{mark(){},count(){},finish(){}},1,new AbortController());
-    return {found:!!matches?.some(r=>r.customerCode===code),opened,addressBranch:false};
-  }catch(e){
-    if(e!==diverted)throw e;
+    return {found:!!matches?.some(r=>r.customerCode===code),opened,addressBranch};
+  }catch(error){
+    if(error!==directAddress)throw error;
     return {found:false,opened:false,addressBranch:true};
   }finally{Object.assign(c,previous);}
 }
@@ -98,12 +106,12 @@ export async function auditOperating({operating,baseline,registry,version='a'.re
       const name=item.customerName,s=c.normalizeSearchText(name).replace(/\s/g,'');
       focus={nameChanged,addressChanged,classifiedAsAddress:c.unifiedAddressQuery(name),compactLength:s.length,
         updated:!nameMismatch&&!addressMismatch,hasLocation:!!item.verifiedLocation};
-      for(const [kind,query] of Object.entries({code,full:name,compact:s,spaced:s.split('').join(' '),
+      for(const [kind,query] of Object.entries({code,full:name,prefix1:name.slice(0,-1),prefix2:name.slice(0,-2),compact:s,spaced:s.split('').join(' '),
         punctuation:'('+s+')',prefix:s.slice(0,Math.max(2,s.length-2)),suffix:s.slice(2),old:old?.customerName})){
         if(!query)continue;
         const result=c.rankLocalStoreNames(query);
         focus[kind]={shown:result.length,index:result.findIndex(r=>r.customerCode===code)};
-        if(c.unifiedAddressQuery(query)||kind==='full'){
+        if(c.unifiedAddressQuery(query)||['full','prefix1','prefix2'].includes(kind)){
           focus[kind].now=await probeLocal(c,query,code);
           if(before)focus[kind].previous=await probeLocal(before,query,code);
         }

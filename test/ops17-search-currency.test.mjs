@@ -92,6 +92,23 @@ test('registered name fragments do not hijack exact road, lot or parcel searches
     assert.equal((await probeLocal(c,query,code)).addressBranch,true);
   }
 });
+test('staff can locate a registered branch by its original spelling or truncated input',async()=>{
+  const name='(가상)상호이름 가상동1호점';
+  const c=createIndexHarness([row('a',name)],{currentVersion:()=>'a'});
+  for(const q of [name,name.slice(0,-1),name.slice(0,-2),name.replaceAll(' ','').slice(0,-2)]){
+    assert.equal((await probeLocal(c,q,code)).found,true);
+  }
+});
+test('numbered query keeps genuine addresses first and also offers ambiguous branch names once',async()=>{
+  const {c,current,run}=fixture();
+  current.customerName='합성로10점';
+  const road={customerCode:'S990002',address:'합성로 10',customerName:'가상 매장'};
+  let candidates;
+  Object.assign(c,{startupStoreRowsReady:()=>true,NewAreaRequests:{addressQuery:x=>x},findStoredSearchRows:async()=>[road,road],
+    searchExternalAddress:async(t,{findLocalCandidates})=>{candidates=await findLocalCandidates()}});
+  await run('합성로 10');
+  assert.deepEqual(Array.from(candidates,row=>row.customerCode),[road.customerCode,code]);
+});
 test('address-looking branch names entered during startup use the protected name index first',async()=>{
   const {c,run,buttons}=fixture();
   const initial=row('first','합성 상호 지점동1호점');
