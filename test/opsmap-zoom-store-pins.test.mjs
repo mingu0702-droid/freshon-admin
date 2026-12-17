@@ -594,7 +594,10 @@ test('temporary address evidence does not change published map totals or remove 
     nightOperatingRows:x=>x,registrationCenter:s=>s.center,hasVerifiedStageStorePoint:r=>r.pin,
     MapPeriodUi:{areaMissingLocationEnvelope:()=>null,spatialIndex:valid=>({valid,byCode:new Map(valid.map(row=>[row.customerCode,row]))})},
     newAreaLocality:null,recentOperationsState:'ready',recentOperationsReport:{latest:new Set(rows.map(r=>r.customerCode)),complete:true},archiveView:false};
-  const run=vm.runInNewContext(runtime.slice(start,end)+';newAreaLocations',ctx);
+  const representativeStart=runtime.indexOf('  function displayOnlyRepresentative(');
+  const representativeEnd=runtime.indexOf('  function newAreaCoordinate(',representativeStart);
+  assert.ok(representativeStart>=0&&representativeEnd>representativeStart);
+  const run=vm.runInNewContext(runtime.slice(representativeStart,representativeEnd)+runtime.slice(start,end)+';newAreaLocations',ctx);
   const cold=run();
   assert.equal(cold.totals.verifiedCoordinates,1);
   ctx.newAreaLocality={verifiedBuilding:r=>({...r,proof:true})};ctx.newAreaLocationsMemo=null;
@@ -608,4 +611,12 @@ test('temporary address evidence does not change published map totals or remove 
   assert.equal(rows.some(r=>!!r.proof),false);
   rows[1].pin=true;ctx.newAreaLocationsMemo=null;
   assert.equal(run().totals.verifiedCoordinates,2);
+  // 표시 전용 대표점은 판정 근거가 될 수 없다. 별도 건물 증빙은 비교에만 사용한다.
+  for(const accuracy of ['ADDRESS_APPROXIMATE','CAMPUS']){
+    Object.assign(rows[1],{coordinateSource:'STAGE_REGISTERED_OFFICIAL',coordinateAccuracy:accuracy});
+    ctx.newAreaLocationsMemo=null;
+    const displayOnly=run();
+    assert.equal(displayOnly.totals.verifiedCoordinates,1);
+    assert.equal(displayOnly.locationIndex.byCode.get(rows[1].customerCode).proof,true);
+  }
 });

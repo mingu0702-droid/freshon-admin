@@ -133,6 +133,7 @@ test('map gestures coalesce idle work and keep the out-of-filter selection in th
  const mapElement={dataset:{},replaceChildren(){},addEventListener(){}};
  let frameId=0;
  const c={
+  primaryStartup:false,
   dateReady:true,mapInitializing:null,mapCamera:null,mapMoving:false,mapHandlers:[],mapGestureEvents:null,mapObserver:null,markerFrame:null,addressScheduleFrame:null,resizeFrame:null,temporaryRemoveFrame:null,AbortController,
   innerWidth:390,temporaryPins:new Map(),areaViewportDots:null,
   viewportMetrics:{idles:0,renders:0,skipped:0,cancelled:0},
@@ -170,6 +171,13 @@ test('map gestures coalesce idle work and keep the out-of-filter selection in th
  assert.equal(distanceLayouts.length,1);
  assert.equal(queues[0][0],selected);
  assert(queues[0].includes(visible));
+ // 직원 지도에서는 선택 항목과 화면 내 매장 모두 자동 주소 조회에서 제외한다.
+ c.primaryStartup=true;
+ c.scheduleMapAddressWork({advance:true});
+ c.deferMapAddressWork();
+ flushFrames();
+ assert.equal(queues.length,1);
+ c.primaryStartup=false;
  events.get('idle')();
  c.dateReady=false;
  flushFrames();
