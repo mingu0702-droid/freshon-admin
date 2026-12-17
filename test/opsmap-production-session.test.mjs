@@ -221,9 +221,12 @@ test('activity and detail checks keep the full write barrier and require fresh p
   const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'fixture',
     OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43),MAP_STAFF_ID:'fixture',
     MAP_STAFF_PASSWORD_HASH:await createStaffPasswordHash('fixture-password'),MAP_STAFF_ORIGIN:'https://localhost:3000'};
-  let time=Date.now(),proofs=0,denied=0;
+  let time=Date.now(),proofs=0,denied=0,wait=false,fault=0,attempts=0;
   const store=createProductionStaffSessionStore({env,now:()=>time,fetchImpl:async(url,options)=>{
     if(!url.includes('/contents/')&&++proofs===denied)return Response.json({private:false,permissions:{push:true}});
+    if(wait)await new Promise(r=>setTimeout(r,40));
+    if(options.method==='PUT'){attempts++;if(fault===409){fault=0;return new Response(null,{status:409});}}
+    if(fault===503&&url.includes('/contents/')){fault=0;return new Response(null,{status:503});}
     return g.fetch(url,options);
   }});
   const checks=[],auth=createMapStaffAuth({env,now:()=>time,sessionStore:{...store,get(key,revision,options){
@@ -274,6 +277,29 @@ test('activity and detail checks keep the full write barrier and require fresh p
   assert.equal(checks.length,2+4*(paths.length+1));
   for(const options of checks)assert.deepEqual(options,[true,false]);
   assert.equal(putCount(),2);
+  await t.test('동시 탭, 일시 오류와 장시간 갱신에도 검증 유지',async()=>{
+    time+=60000;wait=true;
+    const multi=await Promise.all([activity(),activity(),activity()]);
+    assert.ok(multi.every(r=>r.status===200));
+    assert.equal(putCount(),3);
+    wait=false;fault=503;time+=60000;
+    assert.equal((await activity()).status,200);
+    assert.equal(fault,0);
+    fault=409;time+=60000;
+    const before=attempts;
+    assert.equal((await activity()).status,200);
+    assert.equal(attempts-before,2);
+    for(let i=0;i<11;i++){
+      time+=3600000;
+      assert.equal((await (await activity()).json()).authenticated,true);
+    }
+    const writes=putCount();
+    time+=60000;
+    assert.equal((await (await activity()).json()).authenticated,true);
+    assert.equal(putCount(),writes);
+    time+=3600000;
+    assert.equal((await (await activity()).json()).authenticated,false);
+  });
 });
 test('production private mount keeps every detail check fresh even with a stripped Express path',async t=>{
   const {mountProductionMapApi}=await import('../src/opsmap-abc/productionMapIntegration.js');

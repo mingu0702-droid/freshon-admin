@@ -77,10 +77,15 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     if(parallelValidation||parallelContents)pendingRead.startContents();
     return pendingRead.ready;
   }
-  async function write(key,entry,requireExisting=false,previousKey=null){
+  async function write(key,entry,requireExisting=false,previousKey=null,onTiming){
+    const phase=async(name,fn)=>{
+      if(!onTiming)return fn();
+      const start=performance.now();
+      try{return await fn();}finally{onTiming(name,performance.now()-start);}
+    };
     const work=writeTail.catch(()=>{}).then(()=>retryTransient(async()=>{
       pendingRead=null;
-      const {sha,state}=await read();
+      const {sha,state}=await phase('sessionRenewRead',read);
       const before=JSON.stringify(state);
       const at=now();
       for(const [id,value] of Object.entries(state.sessions)){
@@ -98,16 +103,16 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
       if(updated===before)return true;
       const bytes=Buffer.from(updated);
       if(bytes.length>512000)fail('session-capacity');
-      const result=await request('session-write',file,{method:'PUT',body:JSON.stringify({
+      const result=await phase('sessionRenewPut',()=>request('session-write',file,{method:'PUT',body:JSON.stringify({
         message:'Update isolated Production staff session metadata',branch,...(sha?{sha}:{}),content:bytes.toString('base64')
-      })});
+      })}));
       if(!result.ok){
         if(result.status===409)throw failure('session-write',409,true);
         fail('session-write',result.status);
       }
       await result.body?.cancel();
       pendingRead=null;
-      const {state:saved}=await read();
+      const {state:saved}=await phase('sessionRenewReadback',read);
       if(JSON.stringify(saved.sessions[key]||null)!==JSON.stringify(state.sessions[key]||null)||
         (entry&&saved.credentialFingerprint!==entry.fingerprint)||(previousKey&&saved.sessions[previousKey]))fail('session-readback');
       return true;
@@ -132,5 +137,5 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     return {expiresAt:entry.expiresAt,idleExpiresAt:entry.idleExpiresAt};
   },set:(key,session,fingerprint)=>write(key,{...session,fingerprint}),
     replace:(previous,key,session,fingerprint)=>write(key,{...session,fingerprint},false,previous),
-    touch:(key,session,fingerprint)=>write(key,{...session,fingerprint},true),delete:key=>write(key,null)};
+    touch:(key,session,fingerprint,onTiming)=>write(key,{...session,fingerprint},true,null,onTiming),delete:key=>write(key,null)};
 }

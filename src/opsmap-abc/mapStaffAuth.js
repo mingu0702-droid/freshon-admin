@@ -90,7 +90,7 @@ export async function verifyStaffPassword(password, hash) {
 export function createMapStaffAuth({ env = process.env, now = Date.now, sessionStore } = {}) {
   const policy=staffSessionPolicy(env);
   const stageThrottle=env.OPSMAP_STAGE_VERIFY_ONLY==='1'?stageLoginThrottle(env,now):null;
-  const sessions = new Map(), attempts = new Map();
+  const sessions = new Map(), attempts = new Map(), renewing = new Map();
   const revoked = new Set();
   const processStartedAt = new Date(now()).toISOString();
   let fingerprint = '', verifying = false;
@@ -143,7 +143,31 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       if(saved)sessions.set(key,saved);else sessions.delete(key);
     }
     const current=readMemorySession(req);if(!current)return null;
-    if(touch){const updated={expiresAt:current.expiresAt,idleExpiresAt:Math.min(current.expiresAt,now()+policy.idleMs)};if(revoked.has(key))return null;if(sessionStore&&!(await sessionStore.touch(key,updated,revision)))return null;if(revoked.has(key)||fingerprint!==revision)return null;sessions.set(key,updated);return {key,...updated};}
+    if(touch){
+      const updated={expiresAt:current.expiresAt,idleExpiresAt:Math.min(current.expiresAt,now()+policy.idleMs)};
+      if(revoked.has(key))return null;
+      // 같은 유효기간을 확인한 동시 탭만 진행 중인 갱신을 공유한다. 완료된 응답은 남기지 않는다.
+      if(sessionStore&&updated.idleExpiresAt>current.idleExpiresAt){
+        const t=performance.now();
+        let pending=renewing.get(key);
+        if(!pending||pending.revision!==revision||pending.expiresAt!==current.expiresAt||
+            pending.prior!==current.idleExpiresAt){
+          pending={revision,prior:current.idleExpiresAt,...updated,
+            promise:sessionStore.touch(key,updated,revision,onTiming)};
+          renewing.set(key,pending);
+        }
+        try{
+          if(!await pending.promise)return null;
+          updated.idleExpiresAt=pending.idleExpiresAt;
+        }finally{
+          if(renewing.get(key)===pending)renewing.delete(key);
+          onTiming?.('sessionRenewal',performance.now()-t);
+        }
+      }
+      if(revoked.has(key)||configuration().secret!==config.secret||fingerprint!==revision||
+          now()>=updated.expiresAt||now()>=updated.idleExpiresAt)return null;
+      sessions.set(key,updated);return {key,...updated};
+    }
     return current;
   }
   const requireStaff = (req, res, next) => noStore(req, res, async () => {
@@ -196,7 +220,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     // Activity and passive reads require the same fresh proof and signed file.
     // Overlap only those reads. Keep the write barrier, renewal CAS and readback.
     let session;
-    try{session=await readSession(req,activity,true);}
+    try{session=await readSession(req,activity,true,(phase,ms)=>addStaffTiming(res,phase,ms));}
     catch(error){
       const phase=['repository-proof','session-read','session-decode','session-capacity','session-write','session-readback']
         .find(p=>p===error?.storePhase)??'unknown';
