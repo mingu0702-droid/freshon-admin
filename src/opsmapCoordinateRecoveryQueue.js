@@ -18,6 +18,20 @@ const transientErrors = new Set(['EAGAIN', 'EBUSY', 'EIO', 'ETIMEDOUT', 'ECONNRE
 const addressOf = row => row?.basicAddress || row?.customerAddress || row?.address || '';
 const kstDay = at => new Date(at + 9 * 60 * 60_000).toISOString().slice(0, 10);
 
+// An old record with one interrupted review can use the same single follow-up.
+// Missing evidence about the earlier attempt never grants another request.
+function candidateReviewDue(previous,at) {
+  if(previous.candidateRecheckedAt==null)return true;
+  if(!Number.isSafeInteger(previous.candidateRecheckedAt)||previous.candidateRecheckedAt<=0||
+      !Array.isArray(previous.recheck)||previous.recheck.length!==1)return false;
+  const [entry]=previous.recheck;
+  const customer=entry?.provider==='freshon'&&['SOURCE_TIMEOUT','SOURCE_NETWORK','SOURCE_5XX'].includes(entry.status);
+  const ministry=entry?.provider==='juso'&&['QUOTA_UNAVAILABLE','QUOTA_BLOCKED','PROVIDER_TIMEOUT','PROVIDER_UNAVAILABLE'].includes(entry.status);
+  if(!customer&&!ministry)return false;
+  if(Number.isSafeInteger(entry.retryNotBefore)&&entry.retryNotBefore>at)return false;
+  return at-previous.candidateRecheckedAt>=(customer?retryMs:geoapifyAddressRetryMs);
+}
+
 export function recoveryCustomerCode(value) {
   const code = typeof value === 'string' ? value.normalize('NFKC').trim().toUpperCase() : '';
   return /^[A-Z]\d{1,20}$/.test(code) ? code : null;
@@ -294,7 +308,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(previous.candidate){
         // 게시할 수 없는 후보는 보존한다. 장기 보류가 된 경우에만 정부 근거를 한 번 더 확인한다.
         if(providerConcurrency>1&&reviewBacklog&&previous.status==='REVIEW_SAVED'&&
-           previous.candidate.source==='openaddresses'&&!previous.candidateRecheckedAt&&
+           previous.candidate.source==='openaddresses'&&candidateReviewDue(previous,at)&&
            Number.isSafeInteger(previous.attemptedAt)&&at-previous.attemptedAt>=7*retryMs&&
            !(previous.retryNotBefore>at))held.push([code,{...target,candidateRecheck:true}]);
         return false;

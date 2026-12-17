@@ -297,7 +297,10 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
     const prior=candidates[customer.customerCode];
     const retain=prior?.addressHash===customer.addressHash&&prior.status==='REVIEW_SAVED'&&
       prior.candidate?.source==='openaddresses'&&status!=='AWAITING_STAFF_MAP_VERIFICATION';
-    candidates[customer.customerCode]=retain?{...prior,candidateRecheckedAt:at,recheck:result.checked,
+    // A held candidate is checked against the ministry alone. Keep both attempt
+    // outcomes so restarting the worker cannot grant a third attempt.
+    const recheck=retain&&Array.isArray(prior.recheck)?[...prior.recheck,...result.checked].slice(-2):result.checked;
+    candidates[customer.customerCode]=retain?{...prior,candidateRecheckedAt:at,recheck,
       ...(jusoAttempts?.length&&{jusoAttempts})}:{addressHash:customer.addressHash,checked:result.checked,
       ...(retryNotBefore&&{retryNotBefore}),
       ...(candidate&&{candidate}),...(jusoAttempts?.length&&{jusoAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};

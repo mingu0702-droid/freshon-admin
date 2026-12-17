@@ -8,6 +8,7 @@ import {atomicCoverageWrite} from '../src/shadowCoverage/fileStore.js';
 import {OFFICIAL_BUSINESS_SOURCE, officialAddressKey} from '../src/opsmapOfficialAddressLookup.js';
 import {syncDigest} from '../src/opsmapSyncGeneration.js';
 import {planCoordinateRecovery, runCoordinateRecoveryBatch} from '../src/opsmapCoordinateRecoveryQueue.js';
+import {storeCoordinateReviewDecision} from '../src/opsmapGeoapifyCoordinateReview.js';
 
 const sha = v => syncDigest(v);
 const address = n => '경기도 오산시 경기대로 ' + n;
@@ -114,6 +115,49 @@ test('장기 보류된 미게시 자료만 승인된 빈 슬롯에서 재확인�
   assert.deepEqual(f.calls,[]);
   await f.run(168,{onPendingAddress:async t=>{checked.push([t.code,t.candidateRecheck]);}});
   assert.deepEqual(checked,[['T1',true]]);
+  assert.equal(f.state().ledger.revision,0);
+});
+
+test('미게시 후보의 일시 장애는 고객·정부별 대기 후 한 번만 더 검토하며 재기동으로 횟수가 늘지 않는다',async()=>{
+  for(const [provider,status,delay] of [
+    ['freshon','SOURCE_TIMEOUT',24],['freshon','SOURCE_NETWORK',24],['freshon','SOURCE_5XX',24],
+    ['juso','PROVIDER_TIMEOUT',72],['juso','PROVIDER_UNAVAILABLE',72],
+    ['juso','QUOTA_UNAVAILABLE',72],['juso','QUOTA_BLOCKED',72]
+  ]){
+    const candidate={source:'openaddresses'};
+    const f=providerFixture([{candidate,status:'REVIEW_SAVED'}]);
+    const calls=[];
+    for(const h of [168,168+delay-1,168+delay,336,720]){
+      await f.run(h,{onPendingAddress:async target=>{
+        assert.equal(target.candidateRecheck,true);
+        calls.push(h);
+        await storeCoordinateReviewDecision(f.disk,{customerCode:target.code,addressHash:target.addressHash},
+          {checked:[{provider,status}]},{now:()=>now+h*hour});
+      }});
+    }
+    assert.deepEqual(calls,[168,168+delay]);
+    const review=f.state().checkpoint.providerReviews.candidates.T1;
+    assert.deepEqual(review.candidate,candidate);
+    assert.deepEqual(review.recheck.map(row=>row.status),[status,status]);
+    assert.equal(f.state().ledger.revision,0);
+  }
+});
+
+test('이전 보류 이력은 입증된 일시 장애만 이행하고 승인·예약·확정 결과를 보호한다',async()=>{
+  const held={candidate:{source:'openaddresses'},status:'REVIEW_SAVED',attemptedAt:now-168*hour,candidateRecheckedAt:now};
+  const f=providerFixture([
+    {...held,recheck:[{provider:'juso',status:'QUOTA_UNAVAILABLE',retryNotBefore:now+80*hour}]},
+    {...held,recheck:[{provider:'juso',status:'NO_RESULT'}]},
+    {...held,recheck:[{provider:'freshon',status:'SOURCE_AUTH_REQUIRED'}]},
+    {...held,recheck:[{provider:'juso',status:'BUILDING_UNVERIFIED'}]},
+    {...held,recheck:[{provider:'juso',status:'PROVIDER_TIMEOUT'}],status:'AWAITING_STAFF_MAP_VERIFICATION'},
+    held
+  ]);
+  await f.run(79);
+  await f.run(80,{reviewBacklog:false});
+  assert.deepEqual(f.calls,[]);
+  await f.run(80);
+  assert.deepEqual(f.calls,['T1']);
   assert.equal(f.state().ledger.revision,0);
 });
 
