@@ -149,7 +149,7 @@ const browser=await chromium.launch({channel:'chrome',headless:true});
 async function verify(){
   const page=await browser.newPage({viewport:{width:1366,height:768}});
   page.setDefaultTimeout(10000);
-  const errors=[],requests=[];
+  const errors=[],requests=[],modules=[];
   let overlapState='VERIFIED',detailStatus=0,dayGate,detailGate,outlineGate;
   let moduleReady,failDay=entryCase;
   const moduleGate=new Promise(resolve=>{moduleReady=resolve;});
@@ -194,6 +194,7 @@ async function verify(){
       }
       return interceptor.fulfill({json:{data:null}});
     }
+    if(url.pathname.startsWith('/dispatch-reference')&&url.pathname.endsWith('.mjs'))modules.push(url.pathname);
     if(entryCase&&url.pathname.endsWith('dispatch-reference-map.mjs'))await moduleGate;
     const asset=await fs.readFile(new URL(url.pathname.slice(1),assets));
     return interceptor.fulfill({contentType:url.pathname.endsWith('.css')?'text/css':'application/javascript',body:asset});
@@ -327,12 +328,15 @@ async function verify(){
     const dayCount=()=>requests.filter(([endpoint])=>endpoint.endsWith('dispatch-reference-day')).length;
     const nextDay=()=>page.waitForResponse(r=>r.url().includes('/dispatch-reference-day?'));
     const overviewUrls=()=>requests.filter(([endpoint])=>endpoint.endsWith('dispatch-reference-overlaps'));
+    assert.deepEqual(modules,['/dispatch-reference-tab.mjs']);
     const next=nextDay();
     await tab.click();
     assert.equal((await next).status(),503,'day starts without waiting for module loading');
     moduleReady();
     await page.locator('.dispatch-status').filter({hasText:'다시 조회하세요'}).waitFor();
     assert.equal(dayCount(),1,'a failed prefetch cannot trigger a second date read');
+    assert.equal(modules.filter(m=>m==='/dispatch-reference.mjs').length,1);
+    assert.equal(new Set(modules).size,modules.length);
     assert.equal(overviewUrls().length,0);
     failDay=false;
     let release;
@@ -442,8 +446,15 @@ async function verify(){
     return;
   }
   await page.reload();
+  // 직전 문서의 가상 이관 경계 조회와 새 문서의 요청을 구분한다.
+  const afterReload=requests.length;
   await tab.click();
-  await page.locator('.dispatch-postal-fold > summary').click();
+  const postalFold=page.locator('.dispatch-postal-fold');
+  const openPostalFold=async()=>{
+    await postalFold.waitFor();
+    if(!await postalFold.evaluate(node=>node.open))await postalFold.locator('summary').click();
+  };
+  await openPostalFold();
   await postal('01234').waitFor();
   const candidateList=overlap.getByRole('region',{name:'우편번호 후보'});
   const selection=overlap.getByRole('region',{name:'선택 우편번호'});
@@ -456,11 +467,11 @@ async function verify(){
   assert.equal(await page.locator('.dispatch-details').evaluate(node=>node.scrollTop),0);
   await postal('20079').click();
   assert.equal(await roster.getByRole('button').count(),110);
-  assert.match(await row('201').innerText(),/201호\s+10,000원\s+경기 가상시\s+2착/);
+  assert.match(await row('201').innerText(),/201호\s+10,000원\s+경기 가상시\s+3곳 · 2착/);
   await row('201').click();
   assert.match(await page.locator('.dispatch-v4-roster [data-route-coverage]').innerText(),/공식 착수 미확인.*실제 배송 매장 3곳.*좌표 확인 3곳/);
   await row('201').click();
-  assert.match(await row('228').innerText(),/228호\s+10,027원\s+충남 검증시\s+착수 미확인/);
+  assert.match(await row('228').innerText(),/228호\s+10,027원\s+충남 검증시\s+1곳 · 착수 미확인/);
   assert.equal(await row('310').locator('.dispatch-v4-area').textContent(),longArea);
   await row('310').click();
   const unlocated=page.locator('.dispatch-v4-unlocated');
@@ -532,7 +543,7 @@ async function verify(){
   const [west,south,east,north]=await latestFit();
   const boundary=outlineBoxes.get('01234');
   assert(west<boundary[0]&&south<boundary[1]&&east>boundary[2]&&north>boundary[3]);
-  assert.equal(requests.filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length,1);
+  assert.equal(requests.slice(afterReload).filter(([endpoint,query])=>endpoint.endsWith('postal/outline')&&query==='?id=01234').length,1);
   assert.equal(await page.locator('[data-dispatch-customer="S1000"]').getAttribute('data-dispatch-overlap'),'inside');
   assert.equal(await page.locator('[data-dispatch-customer="S9500"]').getAttribute('data-dispatch-overlap'),'outside');
   assert.equal(await page.locator('[data-dispatch-customer="S9300"]').count(),0);
@@ -573,13 +584,14 @@ async function verify(){
   await page.getByRole('searchbox',{name:'호차 검색'}).fill('228');
   assert.equal(await roster.getByRole('button').count(),1);
   await page.getByRole('searchbox',{name:'호차 검색'}).fill('');
-  await page.getByRole('button',{name:'매출',exact:true}).click();
+  await page.getByRole('button',{name:'배송금액',exact:true}).click();
   assert.equal(await roster.getByRole('button').first().getAttribute('data-dispatch-v4-route'),'310');
   await row('201').click();
   const focusedPin=page.locator('[data-dispatch-customer="S1000"] .pin');
   await focusedPin.waitFor();
   await page.locator('[data-dispatch-customer="S9300"]').waitFor();
   assert.equal(await focusedPin.evaluate(node=>node.style.getPropertyValue('--pin')),candidateColor);
+  await page.locator('.dispatch-transfer summary').first().click();
   const compare=page.getByLabel('가상 이관 상대 호차');
   const compareBounds=await compare.boundingBox(),rightBounds=await page.locator('.dispatch-details').boundingBox();
   assert(compareBounds.y>=rightBounds.y&&compareBounds.y+compareBounds.height<=rightBounds.y+rightBounds.height,
@@ -593,10 +605,16 @@ async function verify(){
   const card=page.getByRole('article',{name:'WMS 배송 매장 상세'});
   await card.getByText('조회일 확정호차',{exact:true}).waitFor();
   await card.getByText('공식 건물 좌표 · 출입구 미확인',{exact:true}).waitFor();
-  assert.match(await card.innerText(),/배송금액\s*10,027원\s*금액 대조\s*FreshOn 10,026원 · 공식 WMS 금액 적용/);
+  // 대조 근거는 모델에 보존하고 선택 카드에는 해당일 배송금액을 적용한다.
+  assert.deepEqual(model.vehicles.get('228').stops.find(stop=>stop.customerCode==='S1027').amountReview,
+    {state:'SOURCE_AMOUNT_MISMATCH',officialAmount:10027,freshonAmount:10026});
+  assert.equal(await card.locator('.dispatch-day-code').textContent(),'S1027');
+  assert.equal(await card.locator('.dispatch-day-amount span').textContent(),'해당일 배송금액');
+  assert.equal(await card.locator('.dispatch-day-amount strong').textContent(),'10,027원');
   assert.equal(await page.locator('[data-dispatch-customer="S1027"] .pin').innerText(),'228');
   const cardBounds=await card.boundingBox(), pinBounds=await page.locator('[data-dispatch-customer="S1027"] .pin').boundingBox();
-  assert(cardBounds.y+cardBounds.height<=pinBounds.y+1 || cardBounds.y>=pinBounds.y+pinBounds.height-1);
+  assert(cardBounds.x+cardBounds.width<=pinBounds.x+1 || cardBounds.x>=pinBounds.x+pinBounds.width-1 ||
+    cardBounds.y+cardBounds.height<=pinBounds.y+1 || cardBounds.y>=pinBounds.y+pinBounds.height-1);
   await page.getByRole('button',{name:'이관 목록에 담기',exact:true}).click();
   await page.getByRole('heading',{name:'가상 이관 1곳',exact:true}).waitFor();
   assert.match(await page.locator('.dispatch-v4-simulation-values').innerText(),/201호 착수\s+전 2착\s+후 미확인/);
@@ -604,6 +622,7 @@ async function verify(){
   await row('201').getByText('20,000원',{exact:true}).waitFor();
   assert.equal(await roster.getByText('10,000원',{exact:true}).count(),0);
   assert.match(await page.locator('.dispatch-v4-source').innerText(),/2026-11-27 배송/);
+  await openPostalFold();
   await postal('01234').click();
   await overlap.getByText(/20,000원/).waitFor();
   await selection.getByText('WMS 확인 필요',{exact:true}).waitFor();
@@ -612,6 +631,7 @@ async function verify(){
   await tab.click();
   await row('310').waitFor();
   assert.equal(await roster.getByRole('button').count(),110);
+  await openPostalFold();
   await postal('01234').waitFor();
   detailStatus=503;
   await postal('01234').click();
@@ -628,10 +648,12 @@ async function verify(){
   await page.getByRole('button',{name:'매장 지도'}).click();
   overlapState='EMPTY';
   await tab.click();
+  await openPostalFold();
   await overlap.getByText('확인된 우편번호 겹침이 없습니다.',{exact:true}).waitFor();
   await page.getByRole('button',{name:'매장 지도'}).click();
   overlapState='UNAVAILABLE';
   await tab.click();
+  await openPostalFold();
   await overlap.getByText('등록 권역 자료 미확인',{exact:true}).waitFor();
   await page.getByRole('button',{name:'매장 지도'}).click();
   overlapState='VERIFIED';detailStatus=0;
@@ -644,6 +666,7 @@ async function verify(){
   await lookup.click();
   assert.equal(requests.slice(beforeDuplicate).filter(([route])=>route.endsWith('dispatch-reference-overlaps')).length,0);
   releaseDay();
+  await openPostalFold();
   await postal('01234').click();
   await page.locator('[data-dispatch-customer="S9010"]').waitFor();
   await waitForBoundaryFit('01234');

@@ -133,13 +133,23 @@ if (tabs && sidebar && bridge) {
           rel:'stylesheet',href:new URL('./dispatch-reference.css?v=20261216-wms-distribution',import.meta.url),
         });
         if (!stylesheet.isConnected) document.head.append(stylesheet);
+        const started=performance.now();
         startFirstDay();
+        // 메뉴 클릭 후에만 동일 URL로 병렬 로드해 가져오기 단계별 대기와 모듈 중복을 피한다.
         const [{mountDispatchReference},review]=await Promise.all([
-          import('./dispatch-reference-map.mjs?v=20261216-wms-distribution'),
-          comparisonEnabled?import('./dispatch-reference-review.mjs?v=20261208-wms-pin-detail'):null,
+          import('./dispatch-reference-map.mjs?v=20261217-wms-load'),
+          comparisonEnabled?import('./dispatch-reference-review.mjs?v=20261217-wms-load'):null,
+          import('./dispatch-reference.mjs?v=20261208-wms-verified-building'),
+          import('./dispatch-reference-period.mjs?v=20261124-period-proof'),
+          import('./dispatch-reference-v4.mjs?v=20261217-wms-load'),
+          import('./dispatch-reference-dedicated.mjs?v=20261205-dedicated-overlaps'),
+          comparisonEnabled?import('./dispatch-reference-review-model.mjs?v=20261217-wms-load'):null,
+          comparisonEnabled?import('./dispatch-reference-roster.mjs?v=20261217-wms-load'):null,
         ]);
         const createReview=review?.createDispatchScreenReview;
         if (opening!==attempt||!session()) return;
+        performance.clearMeasures('opsmap-wms-modules');
+        performance.measure('opsmap-wms-modules',{start:started});
         const screenReview=createReview?.({bridge,readFixedArea});
         feature=mountDispatchReference({workspace,sidebar,bridge,readDay,readPeriod,readOutline,screenReview,
           ...(requestedReview==='compare'?{}:{readOverlaps})});

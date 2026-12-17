@@ -1,6 +1,6 @@
 import {compareDispatchRoutes,createDispatchReference,detailText,discoverDispatchRoutes,distance,money,simulateDispatchTransfer} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
 import {summarizeDispatchPeriod} from './dispatch-reference-period.mjs?v=20261124-period-proof';
-import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4,coordinateReasons} from './dispatch-reference-v4.mjs?v=20261216-amount-window';
+import {dispatchOverlapVehicles,dispatchVehicleColor,mountDispatchV4,coordinateReasons} from './dispatch-reference-v4.mjs?v=20261217-wms-load';
 
 const meters = km => Number.isFinite(km) ? new Intl.NumberFormat('ko-KR').format(Math.round(km*1000))+'m' : '미확인';
 const sourceClock=new Intl.DateTimeFormat('ko-KR',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',
@@ -366,6 +366,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     dotLayer.nodes=next;
   }
 
+  let dayRenderStart;
   function renderMarkers() {
     frame=null;
     if (!isOpen() || !map() || !sdk()) return;
@@ -420,6 +421,11 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     }
     for (const [key,{overlay}] of markers) if (!next.has(key)) overlay.setMap(null);
     markers=next;
+    if(dayRenderStart!==undefined&&next.size){
+      performance.clearMeasures('opsmap-wms-list-and-markers');
+      performance.measure('opsmap-wms-list-and-markers',{start:dayRenderStart});
+      dayRenderStart=undefined;
+    }
   }
 
   function makeMarker(row,members) {
@@ -1263,6 +1269,7 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
     request=null;
     requestKey=null;
     boardPostal=lastBoardFit=null;
+    dayRenderStart=undefined;
     model=routes=comparisons=period=analysis=chosenArea=null;
     transfer.open=false;
     board?.setDay(null);
@@ -1325,7 +1332,10 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
         updatePeriod();
         return;
       }
+      dayRenderStart=performance.now();
       model=createDispatchReference(value,[],selectedDate);
+      performance.clearMeasures('opsmap-wms-day-model');
+      performance.measure('opsmap-wms-day-model',{start:dayRenderStart});
       model.overlapExcludedCustomers=board?.excludedCustomers();
       board?.setDay(model);
       if (!model.routeVerified && !model.vehicles.size) {

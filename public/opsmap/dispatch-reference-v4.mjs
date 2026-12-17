@@ -1,4 +1,4 @@
-import {money} from './dispatch-reference.mjs?v=20261205-dedicated-overlaps';
+import {money} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
 import {isDedicatedDispatchVehicle} from './dispatch-reference-dedicated.mjs?v=20261205-dedicated-overlaps';
 
 const digest = /^[a-f0-9]{64}$/;

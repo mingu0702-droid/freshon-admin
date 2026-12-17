@@ -1,7 +1,7 @@
-import {money} from './dispatch-reference.mjs?v=20261126-v4-readable';
-import {compareDispatchReview,groupFixedPostalRoutes,simulateDispatchReviewMoves} from './dispatch-reference-review-model.mjs?v=20261125-comparison';
+import {money} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
+import {compareDispatchReview,groupFixedPostalRoutes,simulateDispatchReviewMoves} from './dispatch-reference-review-model.mjs?v=20261217-wms-load';
 import {dispatchVehicleLabel as label,indexDispatchStores,matchDispatchStores,mountDispatchRoster,
-  summarizeDispatchOverview} from './dispatch-reference-roster.mjs?v=20261125-overview';
+  summarizeDispatchOverview} from './dispatch-reference-roster.mjs?v=20261217-wms-load';
 
 const escape=value=>String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);
 const format=new Intl.NumberFormat('ko-KR');

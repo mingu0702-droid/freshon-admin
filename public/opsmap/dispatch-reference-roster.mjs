@@ -1,4 +1,4 @@
-import {money} from './dispatch-reference.mjs?v=20261124-wms-totals';
+import {money} from './dispatch-reference.mjs?v=20261208-wms-verified-building';
 
 const rowHeight=55;
 const bufferRows=5;

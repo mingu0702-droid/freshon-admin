@@ -393,3 +393,51 @@ test('the full production middleware validates the durable session twice and tim
   assert.equal((await fetch(day,options)).status,401);
   assert.equal(reads,3);
 });
+
+test('검증된 오산 배차일의 우편번호 준비는 색인 조회와 겹치고 동시 요청에서 한 번만 수행한다',async()=>{
+  const pub={...publication,dispatchDates:[date],registry:new Map([['S91001',{...registry.get('S91001'),center:'osan'}]])};
+  const lookup=Promise.withResolvers(),postal=Promise.withResolvers();
+  let starts=0,reads=0;
+  const posted={source:'WMS_CONFIRMED_DISPATCH_FRESHON_JSON',date,center:'osan',observedAt:timestamp,deliveryCount:1,total:10,
+    vehicles:[{vehicle:'101',amount:10,detailTotal:10,difference:0,deliveryCount:1,
+      details:[{customerCode:'S91001',amount:10,addressHash:address}]}]};
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readCurrentRegistry:async()=>null,
+    readWmsExport:async(_date,_timing,_prior,overlap)=>{
+      await lookup.promise;
+      overlap?.preparePostcodes();
+      return posted;
+    },
+    preparePostcodes:async()=>{starts++;await postal.promise;},
+    readPostcodes:async()=>{reads++;return new Map([['S91001','01234']]);}});
+  const timing={};
+  const first=read.day(date,timing),second=read.day(date);
+  assert.equal(starts,1);
+  lookup.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,0);
+  postal.resolve();
+  const [a,b]=await Promise.all([first,second]);
+  assert.equal(starts,1);
+  assert.equal(reads,1);
+  assert.strictEqual(a,b);
+  assert.strictEqual(await read.day(date),a);
+  assert.equal(a.amounts.sourceTotals.amount,10);
+  assert.equal(a.route.rows[0].postalCode,'01234');
+  assert(Number.isFinite(timing.wmsPostalWait)&&Number.isFinite(timing.wmsPostalPrepare));
+  assert.equal(starts,1);
+});
+
+test('미게시 일자와 보관 검증은 선행 준비하지 않으며 준비 실패 시 보완경로에서 재호출하지 않는다',async()=>{
+  const pub={...publication,dispatchDates:[date]};
+  let starts=0,reads=0;
+  const read=createOpsmapDispatchReferenceReader({getPublication:()=>pub,readCurrentRegistry:async()=>null,
+    readWmsExport:async()=>null,preparePostcodes:async()=>{starts++;throw Error('UNAVAILABLE');},
+    readPostcodes:async()=>{reads++;return new Map();}});
+  await read.day('2026-11-20');
+  await read.archiveOnly(date);
+  assert.equal(starts,0);
+  const fallback=await read.day(date);
+  assert.equal(starts,1);
+  assert.equal(reads,0);
+  assert.equal(fallback.route.rows[0].postalCode,null);
+});

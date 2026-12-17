@@ -30,17 +30,28 @@ function exactDay(value) {
 export function createOpsmapDispatchReferenceReader({getPublication, readAmounts, readPostcodes, preparePostcodes, readWmsExport, readDated,
   readRetainedDated, retainedDatedDates, readCurrentRegistry, officialBuildings, getArchivedCoordinates}) {
   const modelCache=new Map();
+  // 준비 중인 작업만 공유한다. 게시 세대와 실제 주소 일치는 조회 때 다시 확인한다.
+  let postalFlight;
+  function startPostalPreparation(generation,timing) {
+    if(postalFlight?.generation===generation)return postalFlight.task;
+    const entry={generation};
+    entry.task=measureWms(timing,'wmsPostalPrepare',()=>preparePostcodes(generation))
+      .then(()=>true,()=>false).finally(()=>{if(postalFlight===entry)postalFlight=null;});
+    postalFlight=entry;
+    return entry.task;
+  }
   const dayExport=(date,timing,prefetchEvidence=false)=>readWmsExport?.(date,timing,modelCache.get(date)?.export,prefetchEvidence);
-  async function withPostcodes(rows,publication) {
+  async function withPostcodes(rows,publication,overlap) {
     const codes=[...new Set(rows.filter(row=>row.addressMatches).map(row=>row.customerCode))];
+    if(codes.length&&overlap?.postalReady&&!(await overlap.postalReady))return null;
     return codes.length&&readPostcodes
       ? await Promise.resolve().then(()=>readPostcodes(codes,publication?.postalGeneration)).catch(()=>null)
       : null;
   }
 
-  async function projectRecords(records,publication,includeCompleted) {
+  async function projectRecords(records,publication,includeCompleted,overlap) {
     const scoped=[...records.values()];
-    const postcodes=await withPostcodes(scoped,publication);
+    const postcodes=await withPostcodes(scoped,publication,overlap);
     const rows=scoped.map(({store,addressMatches,delivered,historical,deliveryAddressHash,...row})=>{
       const located=addressMatches&&store.hasPoint===true&&Number.isFinite(store.lat)&&Number.isFinite(store.lng);
       return {...row,postalCode:addressMatches?postcodes?.get(row.customerCode)??null:null,
@@ -52,7 +63,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     return {rows,...(includeCompleted?{completedRows:rows.filter((_,index)=>scoped[index].delivered)}:{})};
   }
 
-  async function confirmedRoute(date,publication,reader,includeCompleted) {
+  async function confirmedRoute(date,publication,reader,includeCompleted,overlap) {
     const value=await reader(date);
     if (value?.date!==date||value.centerScope!==CENTER||!['LIVE_VERIFIED','STALE_VERIFIED'].includes(value.sourceReadState)||
         !Array.isArray(value.vehicles)) return null;
@@ -71,10 +82,10 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       }
     }
     return {state:'VERIFIED',source:'DATED_DELIVERY_SOURCE',observedAt:value.generatedAt,unassigned:value.sourceObservation.unassignedRows,
-      ...await projectRecords(records,publication,includeCompleted)};
+      ...await projectRecords(records,publication,includeCompleted,overlap)};
   }
 
-  async function archivedRoute(date,publication,includeCompleted) {
+  async function archivedRoute(date,publication,includeCompleted,overlap) {
     const archive=await Promise.resolve().then(()=>publication?.readDay?.(date)).catch(()=>null);
     if (archive?.date!==date||archive.planningOnly) return unavailableRoute();
     const evidence=Array.isArray(archive.dispatch?.sources)?archivedDatedDispatch(archive,{
@@ -107,7 +118,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     }
     return {state:complete?'VERIFIED':'PARTIAL',observedAt:publication.observedAt?.(date)??null,publishedAt:publication.publishedAt??null,
       source:complete?'PUBLISHED_DELIVERY_ARCHIVE':'PUBLISHED_COMPLETED_OBSERVATIONS',unassigned:complete?evidence.source.unassigned:null,
-      ...await projectRecords(records,publication,includeCompleted),
+      ...await projectRecords(records,publication,includeCompleted,overlap),
       ...(includeCompleted?{completedCoverage:complete?'VERIFIED':'PARTIAL'}:{})};
   }
 
@@ -150,7 +161,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
         ? await measureWms(timing,'wmsPostcodes',async()=>{
             // Never retry a failed prepare in this request. Successful preparation
             // still requires the normal release and address checks at projection.
-            if(overlap?.postalReady && !(await overlap.postalReady))return null;
+            if(overlap?.postalReady && !(await measureWms(timing,'wmsPostalWait',()=>overlap.postalReady)))return null;
             return readPostcodes(codes,publication.postalGeneration,timing);
           }).catch(()=>null)
         : null;
@@ -190,9 +201,12 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     const overlap=mapDay&&publication?.registry&&readCurrentRegistry&&!modelCache.has(date)?{}:null;
     if(overlap&&preparePostcodes&&readPostcodes&&publication.postalGeneration&&publication.registry.size){
       overlap.preparePostcodes=()=>{
-        overlap.postalReady??=measureWms(timing,'wmsPostalPrepare',()=>preparePostcodes(publication.postalGeneration))
-          .then(()=>true,()=>false);
+        overlap.postalReady??=startPostalPreparation(publication.postalGeneration,timing);
       };
+      // 당일 지도에 필요한 동일 게시본의 우편번호 준비만 색인 읽기와 겹친다.
+      // 게시된 오산 자료가 없는 날짜는 종전대로 공식 색인 검증 후에만 준비한다.
+      if(publication.generation&&Array.isArray(publication.dispatchDates)&&publication.dispatchDates.includes(date)&&
+          publication.observedAt?.(date)&&readWmsExport)overlap.preparePostcodes();
     }
     const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
@@ -217,9 +231,9 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       route:{...unavailableRoute(),...(projectionFailure?{projectionFailure}:{})},
       amounts:{...unavailableAmounts(date),...(wmsFailure?{exportFailure:wmsFailure}:{})}};
     const amountsRead = Promise.resolve().then(() => readAmounts?.(date)).catch(() => null);
-    let route=await measureWms(timing,'wmsDeliveryArchive',()=>archivedRoute(date,publication,includeCompleted));
+    let route=await measureWms(timing,'wmsDeliveryArchive',()=>archivedRoute(date,publication,includeCompleted,overlap));
     if (route.state!=='VERIFIED'&&readRetainedDated) {
-      route=await measureWms(timing,'wmsRetainedDated',()=>confirmedRoute(date,publication,readRetainedDated,includeCompleted)).catch(()=>null)||route;
+      route=await measureWms(timing,'wmsRetainedDated',()=>confirmedRoute(date,publication,readRetainedDated,includeCompleted,overlap)).catch(()=>null)||route;
     }
     if (route.state!=='VERIFIED'&&allowSource&&readDated) {
       route=await measureWms(timing,'wmsLiveDated',()=>confirmedRoute(date,publication,readDated,includeCompleted)).catch(()=>null)||route;
