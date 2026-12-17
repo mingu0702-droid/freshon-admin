@@ -1,3 +1,4 @@
+import {prepareDistrict} from './opsmapDistrictFeed.js';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {realpath,stat} from 'node:fs/promises';
@@ -18,7 +19,7 @@ const scoped=async(file,appRoot)=>{
   return actual;
 };
 
-export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKey,cache){
+async function original(config,appRoot,at){
   // 승인된 해시의 불변 세대만 읽는다. 새 세대 전환 중이거나 손상됐으면 부분 자료를 사용하지 않는다.
   ensure(Array.isArray(config.approved)&&config.approved.length>0&&config.approved.length<=16&&config.approved.every(syncHash));
   // 사전 승인한 불변 목록 중 제공자가 게시한 최신 세대를 사용한다. 부분 파일이나 변조는 이전 버전으로 숨기지 않는다.
@@ -42,6 +43,13 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
   const {postal,market}=release;
   ensure(syncHash(postal.sha256)&&syncHash(market.sha256)&&market.postalSha256===postal.sha256&&
     market.source===OFFICIAL_BUSINESS_SOURCE&&/^\d{4}-\d{2}-\d{2}$/.test(market.date)&&Date.parse(market.date)<=at);
+  return {release,bytes,hash,async commit(){ensure(syncSha256(await boundedRead(manifest,65536))===hash);}};
+}
+export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKey,cache){
+  const start=performance.now();
+  const source=config.district?await prepareDistrict(config,targets,at,stats,appRoot,cache):await original(config,appRoot,at);
+  const {release,bytes,hash,packs}=source;
+  const {postal,market}=release;
   const regions=new Set(),tails=new Set(),names=new Set(),queries=[];
   for(const r of targets){
     const a=prepareShopAddress(r.basicAddress,r.postalCode);
@@ -67,8 +75,12 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
   const desired=new Set(queries.map(addressKey));
   const args={regions:[...regions],tails:[...tails],names:[...names],parent:process.pid,
     seconds:Math.max(1,Math.min(120,Number(config.seconds)||45))};
-  for(const k of ['postal','market'])args[k]={file:await scoped(release[k].file,appRoot),sha256:release[k].sha256};
-  const links=[],shops=[],points=[];
+  if(packs){
+    args.packs=packs;
+    args.seconds-=Math.ceil((performance.now()-start)/1000);
+    ensure(args.seconds>0);
+  }else for(const k of ['postal','market'])args[k]={file:await scoped(release[k].file,appRoot),sha256:release[k].sha256};
+  const links=[],shops=[],points=[],blocked=new Set();
   const child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-X','utf8',helper],
     {windowsHide:true,stdio:['pipe','pipe','ignore'],env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
   const done=new Promise(resolve=>{child.once('error',()=>resolve(false));child.once('close',code=>resolve(code===0));});
@@ -86,7 +98,14 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
         if(kind==='L'){
           if(!desired.has(addressKey(road))&&!desired.has(addressKey(lot)))continue;
           ensure(links.length<12000);
-          postalLinkIndex([row]);links.push(row);
+          try{postalLinkIndex([row]);}catch(e){
+            if(!packs||e.message!=='SEARCH_LINK_ROW')throw e;
+            // 같은 주소의 잘못된 행을 지워서 남은 건물이 유일해지는 일을 막는다.
+            blocked.add(addressKey(road));blocked.add(addressKey(lot));
+            stats.invalidLinks=(stats.invalidLinks??0)+1;
+            continue;
+          }
+          links.push(row);
         }else{
           ensure(kind==='M'&&points.length<12000);
           const shop={...row,name,branch,source:'MARKET'};
@@ -96,9 +115,9 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
       }
     }
     ensure(!buffer&&await done);
-    ensure(syncSha256(await boundedRead(manifest,65536))===hash);
-    Object.assign(stats,{files:3,bytes:size+bytes.length,regions:regions.size});
-    const data={government,links,shops,points,hash,postalSha256:postal.sha256,validThrough:release.validThrough,
+    await source.commit();
+    Object.assign(stats,{files:packs?1+2*packs.length:3,bytes:size+bytes.length,regions:regions.size});
+    const data={blocked,government,links,shops,points,hash,postalSha256:postal.sha256,validThrough:release.validThrough,
       evidence:{source:market.source,date:market.date,datasetSha256:market.sha256}};
     cache.last={regions,names,queries:new Set(queries),data};
     return data;

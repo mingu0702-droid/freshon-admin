@@ -162,3 +162,19 @@ test('Geoapify 지번 직접 전송 차단, 공식 대응 도로명으로 한 �
  assert.equal((await lookup(x)).status,'ROAD_EVIDENCE_REQUIRED');
  await lookup({...x,addressLink:plans(lot).link});assert.deepEqual(calls,[link.road]);
 });
+
+test('정부 주소 응답의 손상된 한글은 좌표 단계로 보내지 않는다',async()=>{
+ for(const change of [{roadAddrPart1:link.road+'\uFFFD'},{jibunAddr:link.lot+'?'}]){
+   const {sends,result}=await review(lot,lot,change);
+   assert.equal(result.status,'INVALID_RESPONSE');
+   assert.equal(sends.length,1);
+ }
+});
+
+test('정부 HTTP 원문 UTF-8 손상은 JSON 파싱 및 건물 판정 전에 거절한다',async()=>{
+  let calls=0;
+  const lookup=await createJusoCoordinateReview({env,transform:()=>[127,37],allowRequest:()=>true,
+    fetchImpl:async()=>{calls++;return new Response(Uint8Array.from([123,34,255,34,58,48,125]));}});
+  assert.equal((await lookup({address:lot,postcode:postal})).status,'INVALID_RESPONSE');
+  assert.equal(calls,1);
+});

@@ -104,7 +104,7 @@ async function selectParts(dir,index,kind,ids,stats){
 
 async function select(base,config,appRoot,targets,at,stats,cache){
   if(config.manifest||config.directory&&!config.file){
-    const input=await openRegionalFeed(config,appRoot,targets,at,stats,addressKey,cache);
+    const input=await openRegionalFeed({...config,expectedPostal:base.representativePostalVersion},appRoot,targets,at,stats,addressKey,cache);
     if(base.representativePostalVersion&&base.representativePostalVersion!==input.postalSha256)throw Error('POSTAL_VERSION');
     return assemble(base,input,input.links,input.shops,input.points,input.government,[],input.hash);
   }
@@ -144,6 +144,7 @@ function assemble(base,index,links,shops,evidence,government,reps,version){
     byAddress.get(id).push(link);
   }
   function addressLink(address,postal){
+    if(index.blocked?.has(addressKey(address)))return base.addressLink?.(address,postal)??null;
     const options=byAddress.get(addressKey(address));
     const old=base.addressLink?.(address,postal);
     if(!options)return old??null;
@@ -151,6 +152,7 @@ function assemble(base,index,links,shops,evidence,government,reps,version){
     return postalLinkIndex(old?[...options,old]:options)(address,postal);
   }
   function parcelLinks(query){
+    if(index.blocked?.has(addressKey(query)))return [];
     const options=byAddress.get(addressKey(query));
     if(!options?.length)return [];
     const prior=base.addressLink?.(query);

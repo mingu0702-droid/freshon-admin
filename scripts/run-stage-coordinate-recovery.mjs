@@ -65,7 +65,7 @@ async function main(){
     wms:createStageWmsDispatchExportReader({env})
   };
   if(Object.values(config).some(value=>!value))throw Error('COORDINATE_ARCHIVE_UNAVAILABLE');
-  const catalog=await openApprovedCoordinateCatalog(source,{appRoot});
+  const catalog=await openApprovedCoordinateCatalog(source,{appRoot,readToken:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN});
   // 보완 색인 변경은 해당 주소의 evidenceRevision만 갱신한다.
   const {representativeIndex:unusedIndex,shopSupply:unusedSupply,...baseSource}=source;
   const providerApproved=env.OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED==='1';

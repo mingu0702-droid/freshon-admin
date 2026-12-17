@@ -1,3 +1,4 @@
+import {releaseReader} from './opsmapDistrictFeed.js';
 import {WMS_OFFICIAL_ROUND_SOURCE} from './stageWmsOfficialRound.js';
 import {FRESHON_JSON_WMS_SOURCE} from './stageFreshonWmsDispatch.js';
 import {recoveryCustomerCode,runCoordinateRecoveryBatch} from './opsmapCoordinateRecoveryQueue.js';
@@ -56,10 +57,13 @@ export function confirmedRecoveryStops({official,freshon}, date){
 import {withShopSupply} from './opsmapShopSupply.js';
 import {withAddressRepresentatives} from './opsmapAddressRepresentativeSupplement.js';
 
-export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd()}={}){
+export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd(),readToken}={}){
   const base=await openBaseCatalog(source,appRoot);
   const approved=await openRepresentatives(base,source.representativeIndex,appRoot);
-  return source.shopSupply?withShopSupply(approved,source.shopSupply,{appRoot}):approved;
+  const supply=source.shopSupply;
+  if(!supply)return approved;
+  if(supply.district&&!readToken)return approved;
+  return withShopSupply(approved,supply.district?{...supply,read:releaseReader(readToken)}:supply,{appRoot});
 }
 
 async function openRepresentatives(base,config,appRoot){

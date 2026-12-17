@@ -34,6 +34,23 @@ def member_paths(z, areas, suffix):
     return found.values()
 
 
+def files(q,kind,areas,suffix):
+    for part in q.get('packs',[q]):
+        k=kind
+        file=open(part[k]['file'],'rb')
+        with file:
+            h=hashlib.sha256()
+            for chunk in iter(lambda:file.read(262144),b''):
+                h.update(chunk)
+            if h.hexdigest()!=part[k]['sha256']:
+                raise ValueError()
+            file.seek(0)
+            with zipfile.ZipFile(file) as z:
+                required={part['region']} if 'region' in part else areas
+                for item in member_paths(z,required,suffix):
+                    yield z,item
+
+
 def main():
     q = json.load(sys.stdin.buffer)
     areas = {region(x) for x in q['regions']}
@@ -41,15 +58,6 @@ def main():
     if not areas or len(areas) > 17:
         raise ValueError()
     names, wanted = set(q['names']), set(q['tails'])
-    def source(k):
-        file = open(q[k]['file'], 'rb')
-        h = hashlib.sha256()
-        for chunk in iter(lambda: file.read(262144), b''):
-            h.update(chunk)
-        if h.hexdigest() != q[k]['sha256']:
-            raise ValueError()
-        file.seek(0)
-        return file
     def number(a, b):
         return a + ('-' + b if b and b != '0' else '')
     ids, pnus = set(), set()
@@ -59,8 +67,7 @@ def main():
             raise ValueError()
     def send(row):
         print(json.dumps(row, ensure_ascii=False, separators=(',', ':')))
-    with source('postal') as file, zipfile.ZipFile(file) as z:
-        for item in member_paths(z, areas, '.txt'):
+    for z,item in files(q,'postal',areas,'.txt'):
             with z.open(item) as stream:
                 header = stream.readline()
                 try:
@@ -88,8 +95,7 @@ def main():
                     pnus.add(pnu)
                     if len(ids) > 12000:
                         raise ValueError()
-    with source('market') as file, zipfile.ZipFile(file) as z:
-        for item in member_paths(z, areas, '.csv'):
+    for z,item in files(q,'market',areas,'.csv'):
             with z.open(item) as stream:
                 reader = csv.reader(io.TextIOWrapper(stream, encoding='utf-8-sig'))
                 if next(reader)[29] != '건물관리번호':
