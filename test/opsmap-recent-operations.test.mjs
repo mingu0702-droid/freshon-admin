@@ -844,6 +844,7 @@ test('daily order failures queue only that date and center and clear on recovery
 
 test('the Stage historical sender claim can be created once per current Seoul day',async()=>{
   const date='2026-11-24', claims=new Set();
+  let rejectionStatus=409;
   const env={RENDER_SERVICE_ID:STAGE_SERVICE,RENDER_EXTERNAL_URL:STAGE_ORIGIN,
     OPSMAP_STAGE_RECENT_OPERATIONS_SYNC_APPROVED:'1',OPSMAP_STAGE_SYNC_REMOTE_APPROVED:'1',
     OPSMAP_STAGE_SYNC_PUBLISH_APPROVED:'1',OPSMAP_STAGE_SYNC_WRITE_TOKEN:'synthetic-stage',
@@ -858,7 +859,7 @@ test('the Stage historical sender claim can be created once per current Seoul da
       const body=JSON.parse(options.body);
       assert.equal(body.sha,undefined);
       assert.equal(body.branch,'stage/opsmap-snapshots');
-      if (claims.has(address.pathname)) return new Response(null,{status:422});
+      if (claims.has(address.pathname)) return new Response(null,{status:rejectionStatus});
       claims.add(address.pathname);
       return new Response(null,{status:201});
     }});
@@ -867,6 +868,10 @@ test('the Stage historical sender claim can be created once per current Seoul da
   await assert.rejects(enabled().claimRecovery('2026-11-23','a'.repeat(64)),/EVIDENCE_INVALID/);
   assert.deepEqual(await Promise.all([enabled().claimRecovery(date,'a'.repeat(64)),
     enabled().claimRecovery(date,'b'.repeat(64))]),[true,false]);
+  // 수집 저장소는 409 충돌과 422 유효성 실패를 별개로 처리한다.
+  rejectionStatus=422;
+  await assert.rejects(enabled().claimRecovery(date,'c'.repeat(64)),{code:'FIXED_STORE_UNPROCESSABLE'});
+  assert.equal(claims.size,1);
 });
 
 test('the Stage reader can read a published pointer with its existing read-only credential',async()=>{
