@@ -22,7 +22,7 @@
       return;
     }
     if (!value.name) {
-      target.textContent=({LOADING:'담당 기사 불러오는 중…',ERROR:'담당 기사 조회 실패',ASSIGNMENT_UNCONFIRMED:'기사정보 확인 필요',
+      target.textContent=({NO_REGULAR_ROUTE:'정규 기사 조회 대상 아님',LOADING:'담당 기사 불러오는 중…',ERROR:'담당 기사 조회 실패',ASSIGNMENT_UNCONFIRMED:'기사정보 확인 필요',
         UNCONNECTED:'기사 연락처를 조회할 수 없습니다.',AUTH_REQUIRED:'직원 로그인이 필요합니다.',FORBIDDEN:'기사정보 조회 권한이 없습니다.'})[value.state]||'담당 기사 정보 없음';
       return;
     }
@@ -39,6 +39,16 @@
       if (!context) { clear(); render({ state: 'ASSIGNMENT_UNCONFIRMED' }); return; }
       if (context.context === 'BASE' && root.MapFixedDeliveryWeekdays?.isDedicatedRoute?.(context.vehicle)) {
         clear(); render({ state: 'DEDICATED' }); return;
+      }
+      // privateDriverContact.driverVehicle에서 허용하는 기준호차만 조회한다.
+      // 척과 척척처럼 비슷한 이름만으로 기사 배정을 추정하지 않는다.
+      if (context.context === 'BASE') {
+        const vehicle = String(context.vehicle ?? '').normalize('NFKC').trim().replace(/(?:호차|호)$/, '');
+        if (!/^(?:용|척척)?\d{1,5}$/.test(vehicle)) {
+          clear();
+          render({ state: vehicle === '오산신규' ? 'NO_REGULAR_ROUTE' : 'ASSIGNMENT_UNCONFIRMED' });
+          return;
+        }
       }
       const identity = JSON.stringify(context);
       if (identity === current && saved && Date.now()-savedAt < refreshMs) { render(saved); return; }
