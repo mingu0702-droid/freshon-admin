@@ -616,10 +616,12 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     const center=registry?.rows.find(row=>row.customerCode===customerCode)?.centerGroup;
     return center==='yeongnam'||center==='honam';
   }
-  const readDatedStaffHistory=readNightOperating&&(async(query,{budget})=>{
+  const readDatedStaffHistory=readNightOperating&&(async(query,{budget,timing})=>{
+    const start=performance.now();
     const scope=await readNightOperating.latestCustomerScope({...query,includeVersion:true}).catch(()=>null);
     budget.check();
-    return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal});
+    timing?.('historyScope',performance.now()-start);
+    return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal,timing});
   });
   const dispatchDate=readDatedDelivery.configured?()=>opsmapDispatchDate(now()):undefined;
   app.disable('x-powered-by');
