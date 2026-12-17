@@ -259,7 +259,10 @@ async function main(){
     });
   } : null;
   const readOperating=()=>createNightDispatchOperatingReader({archive:dispatchArchive})();
-  const result=await runPublishedCoordinateRecovery({...config,catalog,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
+  const {createPublishedShopReview}=await import('../src/opsmapPublishedShopReview.js');
+  const shopReview=createPublishedShopReview({catalog,deadline:providerStartDeadline,reviewJuso,
+    publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'});
+  const result=await runPublishedCoordinateRecovery({...config,catalog,shopReview,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(baseSource),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,

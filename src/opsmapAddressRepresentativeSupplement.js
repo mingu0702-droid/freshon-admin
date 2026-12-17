@@ -1,4 +1,4 @@
-import {postalLinkIndex} from './opsmapRecoverySearch.js';
+import {postalLinkIndex,jusoComparisonKey} from './opsmapRecoverySearch.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
@@ -7,7 +7,7 @@ import {DISPLAY_REPRESENTATIVE_POLICY, validRepresentative, representativeTypes}
 import {syncDigest, syncHash, syncSha256} from './opsmapSyncGeneration.js';
 
 // 우편·상권 대조가 끝난 누락분을 기존 색인용으로 압축한다. 원문 주소와 고객코드는 기록하지 않는다.
-export function buildAddressRepresentativeIndex(proofs,{postalSha256,sourceDataset,datasetDate,datasetSha256,links=[]}) {
+export function buildAddressRepresentativeIndex(proofs,{postalSha256,sourceDataset,datasetDate,datasetSha256,links=[],shopRecords,shopEvidence}) {
   const rows=new Map();
   for(const proof of proofs) {
     const {basicAddress,postalCode,reference,scope,postal,partial,xy,points}=proof;
@@ -26,7 +26,7 @@ export function buildAddressRepresentativeIndex(proofs,{postalSha256,sourceDatas
     rows.set(queryHash,row);
   }
   const sorted=[...rows.values()].sort((a,b)=>a.queryHash<b.queryHash?-1:a.queryHash>b.queryHash?1:0);
-  const bytes=Buffer.from(JSON.stringify({schema:'opsmap-address-representatives-v1',postalSha256,rows:sorted,...(links.length&&{links:links.map(({road,lot,postal,buildingId})=>({road,lot,postal,buildingId}))})}));
+  const bytes=Buffer.from(JSON.stringify({schema:'opsmap-address-representatives-v1',postalSha256,rows:sorted,shopRecords,shopEvidence,...(links.length&&{links:links.map(({road,lot,postal,buildingId})=>({road,lot,postal,buildingId}))})}));
   const sha256=syncSha256(bytes);
   withAddressRepresentatives({},bytes,sha256);
   return {bytes,sha256};
@@ -71,8 +71,24 @@ export function withAddressRepresentatives(base, bytes, expected) {
     if(!validRepresentative({...evidence,...representativeTypes.ADDRESS}))throw Error('ADDRESS_PROOF_INVALID');
     return evidence;
   }
+  const links=file.links??[];
+  if(file.shopEvidence&&(!Array.isArray(file.shopEvidence.rows)||file.shopEvidence.rows.length>1500))
+    throw Error('SHOP_EVIDENCE_INVALID');
+  const byPostal=postalLinkIndex(links);
+  const unique=new Map();
+  for(const link of links)for(const address of [link.road,link.lot]){
+    const id=jusoComparisonKey(address);
+    unique.set(id,unique.has(id)&&unique.get(id)!==link.postal?null:link.postal);
+  }
+  if(file.shopRecords&&(!Array.isArray(file.shopRecords)||file.shopRecords.length>1500||
+      file.shopRecords.some(item=>!['MARKET','LICENSE','PLACE'].includes(item?.source))))throw Error('SHOP_INDEX_INVALID');
   return {
-    addressLink:postalLinkIndex(file.links),
+    shopEvidence:file.shopEvidence,shopVersion:expected,shopRecords:file.shopRecords??[],
+    addressLink(address,postal){
+      if(postal)return byPostal(address,postal);
+      const known=unique.get(jusoComparisonKey(address));
+      return known?byPostal(address,known):null;
+    },
     ...(base.canResolve&&{canResolve:(addr,row)=>base.canResolve(addr,row)||Boolean(resolve(addr,row?.postalCode))}),
     evidenceRevision(address,row){
       const known=base.evidenceRevision?.(address,row);

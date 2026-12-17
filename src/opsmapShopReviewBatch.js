@@ -1,6 +1,7 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
+import {publishedRepresentative} from './opsmapPublishedShopReview.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
 import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
 import {jusoComparisonKey,postalLinkIndex} from './opsmapRecoverySearch.js';
@@ -34,13 +35,14 @@ function unresolved(target,state,manualCodes){
       'MULTIPLE_BUILDINGS'].includes(x.status));
 }
 
-function confirmAddress(row,match,catalog,delivery){
+export function confirmAddress(row,match,catalog,delivery){
   const c=match.candidate;
-  const current=prepareFreshonLogisticsAddress(row.basicAddress,row.postalCode);
-  if(current.queries.length!==1||current.requiresBuildingProof||!current.postcode)return null;
+  const postal=row.postalCode||c.postal||catalog.addressLink?.(c.road)?.postal;
+  const current=prepareFreshonLogisticsAddress(row.basicAddress,postal);
+  if(current.postalConflict||current.queries.length!==1||current.requiresBuildingProof||!current.postcode)return null;
   const query=current.queries[0];
   const link=catalog.addressLink?.(c.road,current.postcode);
-  if(!link||!isSame(c.road,link.road)||c.lot&&!isSame(c.lot,link.lot)||
+  if(!link||c.postal&&c.postal!==link.postal||!isSame(c.road,link.road)||c.lot&&!isSame(c.lot,link.lot)||
     c.buildingId&&c.buildingId!==link.buildingId)return null;
   let valid;
   try{valid=postalLinkIndex([link]);}catch{return null;}
@@ -49,7 +51,7 @@ function confirmAddress(row,match,catalog,delivery){
   const original=valid(query,current.postcode);
   const corroborated=delivery?.customerCode===row.customerCode&&delivery?.addressHash===coordinateAddressHash(row.basicAddress)&&
     delivery?.date===row.lastDeliveryDate&&delivery?.verified===true&&delivery.buildingId===link.buildingId;
-  if(delivery&&(!corroborated||delivery.conflict))return null;
+  if(delivery?.conflict||delivery?.verified===true&&delivery.buildingId&&delivery.buildingId!==link.buildingId)return null;
   if(!original&&!corroborated)return null;
   const registeredLink=catalog.addressLink?.(query,current.postcode);
   if(registeredLink&&registeredLink.buildingId!==link.buildingId)return null;
@@ -85,14 +87,14 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     if(!unresolved(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
     const terms=shopSearchTerms(row);
     if(!terms.length)continue;
-    const queryKey=syncDigest([terms,row.postalCode,source.version]);
+    const queryKey=syncDigest([terms,addressHash,row.postalCode,source.version]);
     let delivery;
-    try{delivery=await readDeliveryEvidence?.(code);}catch{count('DELIVERY_UNAVAILABLE');continue;}
-    const key=syncDigest([queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
+    try{delivery=await readDeliveryEvidence?.(code);}catch{delivery=null;}
+    const key=syncDigest(['address-v2',options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
       catalog.evidenceRevision?.(row.basicAddress,row),target.deliveryReview]);
     const old=start.checkpoint.shopReviews?.[code];
-    if(old?.status==='SAVED'&&old.addressHash===addressHash)continue;
-    const previous=old?.key===key?old:null;
+    // 저장 이력보다 현재 원장의 실제 좌표를 우선한다.
+    const previous=old?.status!=='SAVED'&&old?.key===key?old:null;
     if(previous&&(!previous.nextAt||previous.nextAt>now()||previous.attempts>=3))continue;
     const record={key,addressHash,at:now(),attempts:(previous?.attempts??0)+1,sourceVersion:source.version};
     const decision={target,record,old};
@@ -101,23 +103,35 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     try{
       if(!memo.has(queryKey)){
         summary.indexSearches++;
-        memo.set(queryKey,Promise.resolve().then(()=>source.lookup(terms)));
+        memo.set(queryKey,Promise.resolve().then(()=>source.lookup(terms,{customerName:row.customerName??row.name,basicAddress:row.basicAddress,postalCode:row.postalCode})));
       }
       const records=await memo.get(queryKey);
       const match=matchShop(row,records);
       record.status=match.status;
       if(match.status!=='MATCH')continue;
-      if(target.deliveryReview){record.status='DELIVERY_CONFLICT';continue;}
+      if(target.deliveryReview&&target.deliveryReview!=='DELIVERY_ADDRESS_UNVERIFIED'){record.status='DELIVERY_CONFLICT';continue;}
       const verified=confirmAddress(row,match,catalog,delivery);
       if(!verified){record.status='ADDRESS_LINK_REQUIRED';continue;}
+      if(match.candidate.moved&&verified.basis!=='REGISTERED_ADDRESS'){record.status='MOVE_CONFLICT';continue;}
       const {link,basis,query}=verified;
-      if(source.validThrough<now()||source.version!==version||options.jusoBudgetProtected!==true||typeof reviewJuso!=='function'||now()>=deadline){
+      if(source.validThrough<now()||source.version!==version||now()>=deadline){
         record.status='QUOTA_UNAVAILABLE';continue;
       }
+      const local=verified.basis==='REGISTERED_ADDRESS'&&catalog.shopEvidence?
+        publishedRepresentative(catalog.shopEvidence,link,query,code,addressHash,now()):null;
+      if(local){
+        record.status='VERIFIED_PENDING';
+        if(options.publishJuso===true&&source.permanentEvidenceApproved===true){
+          decision.point=local;
+          record.proof={basis,buildingId:link.buildingId,sources:match.candidate.sources,manual:false};
+        }
+        continue;
+      }
+      if(options.jusoBudgetProtected!==true||typeof reviewJuso!=='function'){record.status='QUOTA_UNAVAILABLE';continue;}
       const binding=syncDigest(link);
       if(!proofs.has(binding)){
         summary.governmentChecks++;
-        proofs.set(binding,Promise.resolve().then(()=>reviewJuso({address:link.road,postcode:link.postal,
+        proofs.set(binding,Promise.resolve().then(()=>reviewJuso({customerCode:code,address:link.road,postcode:link.postal,
           verifiedLotAddress:link.lot,addressLink:link,signal:AbortSignal.timeout(Math.min(15000,Math.max(1,deadline-now())))})));
       }
       const result=await proofs.get(binding);

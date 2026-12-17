@@ -48,7 +48,7 @@ function recordName(row){
   return key(brand).endsWith(key(branch))?brand:brand+' '+branch;
 }
 
-const sources=new Set(['MARKET','LICENSE','PLACE']);
+const sources=new Set(['MARKET','LICENSE','PLACE','REGISTRY']);
 function canonical(value,kind){
   const query=prepareRecoveryCoordinateAddress(value);
   return query.addressKind===kind&&jusoComparisonKey(query.query)?query.query:null;
@@ -70,20 +70,19 @@ export function matchShop(row, records){
     if(item.lot&&(!lot||district(lot)?.id!==area.id))return {status:'LOT_CONFLICT'};
     if(item.postal&&!/^\d{5}$/.test(item.postal)||item.buildingId&&!/^(?!0{25})\d{25}$/.test(item.buildingId))
       return {status:'ADDRESS_UNVERIFIED'};
-    found.push({road,lot,source:item.source,status:item.status,postal:item.postal,buildingId:item.buildingId});
+    found.push({road,lot,moved:item.status==='MOVED',source:item.source,postal:item.postal,buildingId:item.buildingId});
   }
   if(!found.length)return {status:'NO_MATCH'};
   // 서로 다른 원천의 같은 주소만 병합한다. 같은 색인 안의 같은 이름 여러 행은 보류한다.
   if(new Set(found.map(x=>x.source)).size!==found.length||
       new Set(found.map(x=>jusoComparisonKey(x.road))).size!==1)return {status:'AMBIGUOUS'};
-  const candidate={road:found[0].road,sources:found.map(x=>x.source).sort()};
+  const candidate={moved:found.some(r=>r.moved),road:found[0].road,sources:found.map(x=>x.source).sort()};
   for(const field of ['lot','postal','buildingId']){
     const values=[...new Set(found.map(x=>x[field]).filter(Boolean))];
     if(values.length>1)return {status:'CONFLICT'};
     if(values.length)candidate[field]=values[0];
   }
-  if(found.some(x=>['CLOSED','MOVED'].includes(x.status)))return {status:'INACTIVE'};
-  if(!found.some(x=>x.status==='OPEN'&&x.source==='LICENSE'))return {status:'OPEN_UNVERIFIED',candidate};
+  // 영업 상태는 모집단이나 위치 근거가 아니다. 이전 주소도 아래 공식 주소 대조를 거친다.
   const registered=prepareFreshonLogisticsAddress(row.basicAddress,row.postalCode);
   if(registered.postalConflict||registered.postcode&&candidate.postal&&registered.postcode!==candidate.postal)
     return {status:'POSTAL_CONFLICT',candidate};
@@ -92,11 +91,11 @@ export function matchShop(row, records){
 
 // 승인된 지역 자료에서 이미 미확보로 분류된 상호만 남긴다. 위치 열은 받지 않는다.
 export async function shopIndex(targets, records){
-  const wanted=new Set(targets.map(t=>key(normalizeShopName(nameOf(t),t.basicAddress))).filter(Boolean));
+  const wanted=targets===null?null:new Set(targets.map(t=>key(normalizeShopName(nameOf(t),t.basicAddress))).filter(Boolean));
   const hits=new Map();
-  if(wanted.size)for await (const record of records){
+  if(!wanted||wanted.size)for await (const record of records){
     const id=key(recordName(record));
-    if(!wanted.has(id))continue;
+    if(!id||wanted&&!wanted.has(id))continue;
     if(!hits.has(id))hits.set(id,[]);
     const rows=hits.get(id);
     if(rows.length<=100){

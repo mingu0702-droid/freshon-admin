@@ -20,11 +20,11 @@ test('검색용 관리 표기만 제거하고 숫자와 계약 표시가 없는 
   assert.equal(shopSearchTerms({name:'',basicAddress:road}).length,0);
   assert.equal(matchShop(row,[{...shop,name:'연습24',branch:'시청점'}]).status,'MATCH');
 });
-test('동명이점·영업 미확인·이전·폐업·우편 충돌·타 지점 거절',()=>{
+test('동명이점·우편 충돌·타 지점 거절, 영업 상태 독립',()=>{
   for(const [records,state] of [
     [[shop,shop],'AMBIGUOUS'],[[shop,{...shop,road:road+'3',source:'MARKET'}],'AMBIGUOUS'],
-    [[{...shop,status:'CLOSED'}],'INACTIVE'],[[{...shop,status:'MOVED'}],'INACTIVE'],
-    [[{...shop,source:'MARKET'}],'OPEN_UNVERIFIED'],[[{...shop,postal:'00001'}],'POSTAL_CONFLICT'],
+    [[{...shop,status:'CLOSED'}],'MATCH'],[[{...shop,status:'MOVED'}],'MATCH'],
+    [[{...shop,source:'MARKET'}],'MATCH'],[[{...shop,postal:'00001'}],'POSTAL_CONFLICT'],
     [[{...shop,road:'경기도 평택시 경기대로 12'}],'NO_MATCH'],[[{...shop,name:'연습24 시청2점'}],'NO_MATCH'],
     [[{...shop,source:'UNKNOWN'}],'UNAPPROVED_SOURCE']])assert.equal(matchShop(row,records).status,state);
 });
@@ -35,7 +35,7 @@ test('대상 0건은 색인조차 읽지 않고 입력 좌표를 후보에 복�
   assert.ok(!('lat' in lookup(row)[0]));
 });
 const clock=Date.parse('2026-12-17T06:00:00+09:00');
-function scenario({records=[shop],stores=[row],manual=false,verified=false,provider='BUILDING_UNVERIFIED',conflict=false,stale=false,approved=true,delay=false}={}){
+function scenario({published,evidence,records=[shop],stores=[row],manual=false,verified=false,provider='BUILDING_UNVERIFIED',conflict=false,stale=false,approved=true,delay=false}={}){
   const codes=stores.map(r=>r.customerCode);
   const map=fn=>Object.fromEntries(codes.map(c=>[c,fn(c)]));
   const bindings=map(()=>hash), archive={allBindings:bindings};
@@ -47,9 +47,9 @@ function scenario({records=[shop],stores=[row],manual=false,verified=false,provi
   const stats={index:0,juso:0};
   const store={read:async()=>structuredClone(state),commit:async v=>{assert.equal(v.version,state.version);state=structuredClone({...v,version:v.version+1})}};
   const run=()=>runCoordinateRecoveryBatch({store,now:()=>t,reviewBacklog:true,onPendingAddress:async()=>true,
-    catalog:{canResolve:()=>false,addressLink:postalLinkIndex([link])},
+    catalog:{shopEvidence:evidence,canResolve:()=>false,addressLink:postalLinkIndex([link])},
     readInputs:async()=>({complete:true,registryVersion:v,dispatchVersion:v,evidenceVersion:v,stores:input,archiveCheckpoint:archive,deliveries:[]}),
-    shopReview:{source:{approvedForAddressUse:true,permanentEvidenceApproved:approved,version:v,validThrough:t+20000,
+    shopReview:published??{source:{approvedForAddressUse:true,permanentEvidenceApproved:approved,version:v,validThrough:t+20000,
       lookup:async()=>{stats.index++;if(delay)throw Error('UNAVAILABLE');return records}},
       deadline:t+10000,publishJuso:true,jusoBudgetProtected:true,reviewJuso:async()=>{
         stats.juso++;
@@ -81,4 +81,51 @@ test('장애 재시도 간격과 최대 횟수를 지킨다',async()=>{
   const s=scenario({delay:true});await s.run();await s.run();assert.equal(s.stats.index,1);
   for(let i=0;i<4;i++){s.advance();await s.run();}
   assert.equal(s.stats.index,3);assert.equal(s.stats.juso,0);
+});
+
+import {createPublishedShopReview,publishedRepresentative} from '../src/opsmapPublishedShopReview.js';
+import {OFFICIAL_BUSINESS_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
+import {confirmAddress} from '../src/opsmapShopReviewBatch.js';
+const catalog={addressLink:postalLinkIndex([link])};
+test('폐업·상태 미확인·이전 표기만으로 동일 등록주소를 거절하지 않는다',async()=>{
+  for(const status of ['CLOSED','MOVED','UNKNOWN',undefined]){
+    const s=scenario({records:[{...shop,status,source:'MARKET'}]});
+    assert.equal((await s.run()).located,1);
+  }
+});
+test('다른 주소로 이전한 지점 및 확인된 배송 충돌은 연결하지 않는다',async()=>{
+  const s=scenario({records:[{...shop,road:road+'3',status:'MOVED'}]});
+  assert.equal((await s.run()).located,0);assert.equal(s.stats.juso,0);
+  const match=matchShop(row,[shop]);
+  assert.ok(confirmAddress(row,match,catalog,null));
+  assert.ok(confirmAddress(row,match,catalog,{verified:false}));
+  assert.equal(confirmAddress(row,match,catalog,{conflict:true}),null);
+  assert.equal(confirmAddress({...row,basicAddress:'경기도 오산시 원동 1-5'},match,catalog,null),null);
+});
+test('수집기 지역 색인과 동일 건물 공공 대표좌표의 검증 경계',async()=>{
+  const data={date:'2026-09-30',datasetSha256:v,source:OFFICIAL_BUSINESS_SOURCE,rows:[{...link,lat:37,lng:127}]};
+  const resolve=()=>publishedRepresentative(data,link,road,'T1',hash,clock);
+  assert.equal(resolve().coordinateSource,'ADDRESS_REPRESENTATIVE');
+  data.rows.push({...link,lat:37.1,lng:127});
+  assert.equal(resolve(),null);
+  const opts=createPublishedShopReview({catalog:{...catalog,shopRecords:[shop,{...shop,road:road+'3'}]},
+    deadline:clock+10000,reviewJuso:async()=>{},publishJuso:false});
+  assert.deepEqual((await opts.source.lookup([],row)).map(r=>r.road),[road]);
+  assert.equal(opts.publishJuso,false);
+});
+
+test('수집 실행부의 게시 색인은 기존 주소 기반 실패 후에만 대표좌표를 영구 저장한다',async()=>{
+  let calls=0;
+  const published=createPublishedShopReview({deadline:clock+60000,publishJuso:true,
+    reviewJuso:async()=>{calls++;throw Error('UNEXPECTED_LOOKUP');},
+    catalog:{...catalog,shopVersion:v,shopRecords:[{...shop,status:'CLOSED'}]}});
+  const data={date:'2026-09-30',datasetSha256:v,source:OFFICIAL_BUSINESS_SOURCE,rows:[{...link,lat:37,lng:127}]};
+  const s=scenario({published,evidence:data});
+  assert.equal((await s.run()).located,1);
+  assert.equal(s.read().ledger.records.T1[0].point.coordinateSource,'ADDRESS_REPRESENTATIVE');
+  assert.equal((await s.run()).located,1);
+  assert.equal(calls,0);
+  const off=scenario({published:{...published,publishJuso:false},evidence:data});
+  assert.equal((await off.run()).located,0);
+  assert.deepEqual(off.read().ledger.records,{});
 });
