@@ -102,7 +102,8 @@
       if(!primary||owner!==epoch||logoutRequired||![500,502,503,504].includes(error.status))throw error;
       await new Promise(resolve=>setTimeout(resolve,400));
       if(owner!==epoch||logoutRequired)throw error;
-      return request();
+      // 활동 갱신의 저장 결과가 불명확해도 재시도는 현재 유효기간을 새로 읽기만 한다.
+      return auth('session');
     }).finally(()=>{if(confirmingOwner===owner)confirming=null;});
     return confirming;
   }

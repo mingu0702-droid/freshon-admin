@@ -195,7 +195,18 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const expired = Boolean(prior && (now() >= prior.expiresAt || now() >= prior.idleExpiresAt));
     // Activity and passive reads require the same fresh proof and signed file.
     // Overlap only those reads. Keep the write barrier, renewal CAS and readback.
-    let session;try{session=await readSession(req,activity,true);}catch(error){return storeUnavailable(res,error);}
+    let session;
+    try{session=await readSession(req,activity,true);}
+    catch(error){
+      const phase=['repository-proof','session-read','session-decode','session-capacity','session-write','session-readback']
+        .find(p=>p===error?.storePhase)??'unknown';
+      const status=error?.upstreamStatus;
+      console.warn(JSON.stringify({component:'staff-session-store',operation:activity?'renew':'verify',phase,
+        status:Number.isInteger(status)&&status>=400&&status<=599?status:null,
+        durationMs:Math.round(performance.now()-started)}));
+      addStaffTiming(res, 'session', performance.now() - started);
+      return storeUnavailable(res,error);
+    }
     addStaffTiming(res, 'session', performance.now() - started);
     return res.json({ authenticated: Boolean(session), configured: configuration().ready,
       expiresAt: session?.expiresAt || null, idleExpiresAt: session?.idleExpiresAt || null,
