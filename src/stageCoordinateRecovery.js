@@ -93,7 +93,7 @@ async function openBaseCatalog(source,appRoot){
 }
 
 export async function runPublishedCoordinateRecovery({
-  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog, providerBatchSize, providerConcurrency, flushProviderResults
+  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog, providerBatchSize, providerConcurrency, flushProviderResults, shopReview
 }){
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
@@ -117,7 +117,7 @@ export async function runPublishedCoordinateRecovery({
       providerReview[status]=(providerReview[status]??0)+1;
     }
   };
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,providerBatchSize,providerConcurrency,afterProviderGroup,async readInputs(old,ledger){
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,providerBatchSize,providerConcurrency,afterProviderGroup,shopReview,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));

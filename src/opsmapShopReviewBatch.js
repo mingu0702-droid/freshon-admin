@@ -1,0 +1,191 @@
+import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
+import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
+import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
+import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
+import {jusoComparisonKey,postalLinkIndex} from './opsmapRecoverySearch.js';
+import {matchShop,shopSearchTerms} from './opsmapShopRecovery.js';
+
+const day=86400000;
+const isSame=(a,b)=>Boolean(jusoComparisonKey(a))&&jusoComparisonKey(a)===jusoComparisonKey(b);
+const transient=new Set(['INDEX_UNAVAILABLE','PROVIDER_UNAVAILABLE','PROVIDER_TIMEOUT','QUOTA_UNAVAILABLE','QUOTA_BLOCKED']);
+const eligibleReviews=new Set(['BUILDING_UNVERIFIED','NO_RESULT','NON_UNIQUE_RESULT','COORDINATE_IDENTITY_UNVERIFIED']);
+const governmentStatus=new Set([...eligibleReviews,...transient,'INVALID_RESPONSE','ADDRESS_UNVERIFIED','PROVIDER_REJECTED']);
+const pointAt=(ledger,code)=>ledger.records[code]?.at(-1)?.point;
+
+function unresolved(target,state,manualCodes){
+  const {row,addressHash,code}=target;
+  if(!row||!['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(target.reason)||row.lifecycle!=='ACTIVE'||
+    row.customerCode!==code||coordinateAddressHash(row.basicAddress)!==addressHash||
+    !row.lastDeliveryDate||row.manualProtected||manualCodes.has(code)||hasFixedCoordinatePoint(row)||
+    row.coordinateSource==='MANUAL_PIN'||row.verifiedLocation?.addressHash===addressHash||
+    row.coordinateStatus==='CONFLICT'||row.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED')return false;
+  const {ledger,checkpoint:cp}=state;
+  const point=pointAt(ledger,code);
+  const job=cp?.jobs?.[code],review=cp?.providerReviews?.candidates?.[code];
+  if(cp?.bindings?.[code]!==addressHash||cp.archive?.allBindings?.[code]!==addressHash||
+    job?.status!=='PENDING_OFFICIAL_COVERAGE'||!job.geoapifyPending||review?.addressHash!==addressHash||
+    review.status!=='FAILURE_RECORDED'||review.candidate||point?.addressHash===addressHash||
+    point?.coordinateSource==='MANUAL_PIN'||ledger.records[code]&&!point)return false;
+  const checked=review.checked??[];
+  // 일시 장애·한도 보류·조회 생략을 주소 검색 실패로 바꾸지 않는다.
+  return checked.some(x=>x.provider==='juso'&&eligibleReviews.has(x.status))&&
+    checked.some(x=>x.provider==='geoapify'&&['ROAD_EVIDENCE_REQUIRED','NO_RESULT','BUILDING_UNVERIFIED',
+      'MULTIPLE_BUILDINGS'].includes(x.status));
+}
+
+function confirmAddress(row,match,catalog,delivery){
+  const c=match.candidate;
+  const current=prepareFreshonLogisticsAddress(row.basicAddress,row.postalCode);
+  if(current.queries.length!==1||current.requiresBuildingProof||!current.postcode)return null;
+  const query=current.queries[0];
+  const link=catalog.addressLink?.(c.road,current.postcode);
+  if(!link||!isSame(c.road,link.road)||c.lot&&!isSame(c.lot,link.lot)||
+    c.buildingId&&c.buildingId!==link.buildingId)return null;
+  let valid;
+  try{valid=postalLinkIndex([link]);}catch{return null;}
+  if(!valid(c.road,current.postcode))return null;
+  // 잘못된 지번의 부번만으로 탈락시키지 않는다. 기존 주소나 같은 고객의 검증 배송지와 연결한다.
+  const original=valid(query,current.postcode);
+  const corroborated=delivery?.customerCode===row.customerCode&&delivery?.addressHash===coordinateAddressHash(row.basicAddress)&&
+    delivery?.date===row.lastDeliveryDate&&delivery?.verified===true&&delivery.buildingId===link.buildingId;
+  if(delivery&&(!corroborated||delivery.conflict))return null;
+  if(!original&&!corroborated)return null;
+  const registeredLink=catalog.addressLink?.(query,current.postcode);
+  if(registeredLink&&registeredLink.buildingId!==link.buildingId)return null;
+  return {query,link,basis:original?'REGISTERED_ADDRESS':'DELIVERY_BUILDING'};
+}
+
+function verifiedPoint(result,link){
+  const p=result?.candidate;
+  return result?.status==='REVIEW_ONLY'&&p?.source==='juso'&&p.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API&&
+    p.measurementKind==='BUILDING_ENTRANCE'&&p.buildingId===link.buildingId&&
+    isSame(p.canonicalRoad,link.road)&&isSame(p.canonicalLot,link.lot)&&
+    typeof p.lat==='number'&&typeof p.lng==='number'&&hasFixedCoordinatePoint(p);
+}
+
+// 기존 작업자 잠금과 공급자 예약을 공유한다. 별도 예약·인증·시작 경로는 만들지 않는다.
+// source.lookup은 승인된 지역 색인 전체 일치 결과만 반환한다. 원격 장소 호출은 연결하지 않는다.
+export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,registryVersion,dispatchVersion,
+  evidenceVersion,reviewBacklog,now,shopReview:options}){
+  const {source,reviewJuso,deadline,readDeliveryEvidence}=options;
+  const version=source?.version;
+  const summary={reviewed:0,indexSearches:0,governmentChecks:0,saved:0,reasons:{}};
+  const count=status=>{summary.reasons[status]=(summary.reasons[status]??0)+1;};
+  if(source?.approvedForAddressUse!==true||!syncHash(source.version)||typeof source.lookup!=='function'||
+    !Number.isSafeInteger(deadline)||!Number.isSafeInteger(source.validThrough)||
+    deadline<=now()||source.validThrough<now())return summary;
+  const current=cp=>cp?.registryVersion===registryVersion&&cp.dispatchVersion===dispatchVersion&&cp.evidenceVersion===evidenceVersion;
+  const start=await store.read();
+  if(!current(start.checkpoint))return { ...summary, stale:true };
+  const memo=new Map(),proofs=new Map(),decisions=[];
+  for(const target of targets.values()){
+    if(decisions.length>=5||now()>=deadline)break;
+    const {row,addressHash,code}=target;
+    if(!unresolved(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
+    const terms=shopSearchTerms(row);
+    if(!terms.length)continue;
+    const queryKey=syncDigest([terms,row.postalCode,source.version]);
+    let delivery;
+    try{delivery=await readDeliveryEvidence?.(code);}catch{count('DELIVERY_UNAVAILABLE');continue;}
+    const key=syncDigest([queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
+      catalog.evidenceRevision?.(row.basicAddress,row),target.deliveryReview]);
+    const old=start.checkpoint.shopReviews?.[code];
+    if(old?.status==='SAVED'&&old.addressHash===addressHash)continue;
+    const previous=old?.key===key?old:null;
+    if(previous&&(!previous.nextAt||previous.nextAt>now()||previous.attempts>=3))continue;
+    const record={key,addressHash,at:now(),attempts:(previous?.attempts??0)+1,sourceVersion:source.version};
+    const decision={target,record,old};
+    decisions.push(decision);
+    summary.reviewed++;
+    try{
+      if(!memo.has(queryKey)){
+        summary.indexSearches++;
+        memo.set(queryKey,Promise.resolve().then(()=>source.lookup(terms)));
+      }
+      const records=await memo.get(queryKey);
+      const match=matchShop(row,records);
+      record.status=match.status;
+      if(match.status!=='MATCH')continue;
+      if(target.deliveryReview){record.status='DELIVERY_CONFLICT';continue;}
+      const verified=confirmAddress(row,match,catalog,delivery);
+      if(!verified){record.status='ADDRESS_LINK_REQUIRED';continue;}
+      const {link,basis,query}=verified;
+      if(source.validThrough<now()||source.version!==version||options.jusoBudgetProtected!==true||typeof reviewJuso!=='function'||now()>=deadline){
+        record.status='QUOTA_UNAVAILABLE';continue;
+      }
+      const binding=syncDigest(link);
+      if(!proofs.has(binding)){
+        summary.governmentChecks++;
+        proofs.set(binding,Promise.resolve().then(()=>reviewJuso({address:link.road,postcode:link.postal,
+          verifiedLotAddress:link.lot,addressLink:link,signal:AbortSignal.timeout(Math.min(15000,Math.max(1,deadline-now())))})));
+      }
+      const result=await proofs.get(binding);
+      if(!verifiedPoint(result,link)){
+        record.status=governmentStatus.has(result?.status)?result.status:'OFFICIAL_MISMATCH';
+        if(Number.isSafeInteger(result?.retryNotBefore))record.nextAt=result.retryNotBefore;
+        continue;
+      }
+      record.status='VERIFIED_PENDING';
+      if(options.publishJuso!==true||source.permanentEvidenceApproved!==true)continue;
+      const observedAt=new Date(now()).toISOString();
+      record.proof={query,road:link.road,lot:link.lot,postal:link.postal,buildingId:link.buildingId,
+        basis,sources:match.candidate.sources,manual:false,verifiedAt:observedAt};
+      const {lat,lng}=result.candidate;
+      const evidenceSha256=syncDigest({addressHash,sourceVersion:source.version,proof:record.proof,lat,lng});
+      decision.point={customerCode:code,addressHash,lat,lng,coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',
+        evidenceSource:'OFFICIAL_ADDRESS_DATA',evidenceSha256,observedAt,verifiedAt:observedAt,measurementKind:'BUILDING_LOCATION',
+        sourceDataset:OFFICIAL_ADDRESS_COORDINATE_API,sourceDatasetSha256:evidenceSha256};
+    }catch{record.status=matchFailure(record.status);}
+    finally{
+      if(transient.has(record.status)&&record.attempts<3)record.nextAt=Math.max(record.nextAt??0,now()+day);
+      else delete record.nextAt;
+    }
+  }
+  if(!decisions.length)return summary;
+  // 공급자 예약으로 버전이 달라질 수 있어 최신 상태에만 병합한다. 커밋은 1회 CAS로 한정한다.
+  const state=await store.read(),cp=state.checkpoint;
+  if(!current(cp)||now()>=deadline||source.validThrough<now()||source.version!==version||source.approvedForAddressUse!==true)return {...summary,stale:true};
+  const reviews={...cp.shopReviews},jobs={...cp.jobs};
+  const rows=[],replacements=[];
+  for(const {old,target,record,point} of decisions){
+    const {code}=target;
+    if(!unresolved(target,state,manualCodes)||JSON.stringify(reviews[code])!==JSON.stringify(old)||
+      JSON.stringify(cp.providerReviews.candidates[code])!==JSON.stringify(start.checkpoint.providerReviews.candidates[code])){
+      count('STALE');continue;
+    }
+    if(!old&&Object.keys(reviews).length>=1000){count('LIMIT');continue;}
+    if(point){
+      if(source.permanentEvidenceApproved!==true||options.publishJuso!==true||
+        JSON.stringify(pointAt(start.ledger,code))!==JSON.stringify(pointAt(state.ledger,code))){count('STALE');continue;}
+      const prior=pointAt(state.ledger,code);
+      if(prior)replacements.push({point,currentAddressHash:point.addressHash,expectedAddressHash:prior.addressHash});
+      else rows.push(point);
+      delete jobs[code];
+      record.status='SAVED';
+    }
+    count(record.status);
+    reviews[code]=record;
+  }
+  const saved=rows.length+replacements.length;
+  const ledger=saved?reviseFixedCoordinateLedger(state.ledger,{rows,replacements,expectedRevision:state.ledger.revision,
+    updatedAt:new Date(now()).toISOString()}):state.ledger;
+  const checkpoint={...cp,shopReviews:reviews};
+  if(saved){
+    const m=cp.metrics;
+    if(!m||m.missing<saved||m.reasons?.PENDING_OFFICIAL_COVERAGE<saved||
+      ![m.registered,m.located,m.missing,m.unresolved,m.reasons?.PENDING_OFFICIAL_COVERAGE,cp.todayRecovered].every(Number.isSafeInteger)||
+      m.located+m.missing!==m.registered||m.unresolved<saved) return {...summary,stale:true};
+    const lastRecoveryAt=new Date(now()).toISOString(),todayRecovered=cp.todayRecovered+saved;
+    Object.assign(checkpoint,{jobs,todayRecovered,lastRecoveryAt,metrics:{...m,located:m.located+saved,missing:m.missing-saved,
+      unresolved:m.unresolved-saved,lastRecoveryAt,todayRecovered,
+      reasons:{...m.reasons,PENDING_OFFICIAL_COVERAGE:m.reasons.PENDING_OFFICIAL_COVERAGE-saved}}});
+  }
+  if(decisions.some(({target,record})=>reviews[target.code]===record))
+    await store.commit({version:state.version,ledger,checkpoint});
+  return {...summary,saved,...(saved&&{metrics:checkpoint.metrics})};
+}
+
+function matchFailure(status){
+  return status==='MATCH'?'PROVIDER_UNAVAILABLE':'INDEX_UNAVAILABLE';
+}

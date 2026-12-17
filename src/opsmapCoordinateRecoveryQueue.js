@@ -138,7 +138,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
 export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
-  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1, afterProviderGroup}) {
+  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1, afterProviderGroup, shopReview}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
       bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
@@ -286,6 +286,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion,
     ...(Object.keys(promotionChecks).length&&{promotionChecks}),
     ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint}),...(old.geoapify&&{geoapify:old.geoapify}),...(old.juso&&{juso:old.juso}),
+    ...(old.shopReviews&&{shopReviews:old.shopReviews}),
     ...(old.providerReviews&&{providerReviews:old.providerReviews})};
   async function commitCheckpoint(){
     if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
@@ -384,5 +385,12 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(stopped)break;
     }
   } else await commitCheckpoint();
+  if(shopReview&&metrics.missing>0&&plan.targets.size&&now()<shopReview.deadline){
+    const {recoverUnlocatedShops}=await import('./opsmapShopReviewBatch.js');
+    const shops=await recoverUnlocatedShops({targets:plan.targets,manualCodes,store,catalog,now,reviewBacklog,shopReview,
+      registryVersion:input.registryVersion,dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion});
+    const {metrics:updated,...summary}=shops;
+    return {...(updated??metrics),shopReview:summary};
+  }
   return metrics;
 }
