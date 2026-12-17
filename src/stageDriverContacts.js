@@ -1,7 +1,7 @@
 import {createPrivateKey, sign} from 'node:crypto';
 import {readFileSync, statSync} from 'node:fs';
 import {parseDriverSheetValues} from './driverSheetRows.js';
-import {createDriverAssignmentReader, driverPhone, driverVehicle, isReplacementDriver, mountPrivateDriverContact} from './privateDriverContact.js';
+import {baseDriverVehicle, createDriverAssignmentReader, driverPhone, isReplacementDriver, mountPrivateDriverContact} from './privateDriverContact.js';
 import {readBoundedHubText} from './opsmap-abc/boundedHubResponse.js';
 import {opsmapArchiveSite} from './stageScope.js';
 
@@ -33,7 +33,7 @@ function projectSheet(values) {
   // A full last row does not prove the selected range covers all active rows.
   if (values.length === 1001) throw fail('DRIVER_SHEET_RANGE_INCOMPLETE');
   return parseDriverSheetValues(values).rows.map(row => ({
-    vehicle: driverVehicle(row['호차']),
+    vehicle: baseDriverVehicle(row['호차']),
     driverName: clean(row['기사명']),
     phone: driverPhone(row['연락처']),
     effectiveDate: sheetDay(row['적용일'])
@@ -166,7 +166,7 @@ export function createStageDriverContacts({env=process.env, fetchImpl=fetch, now
       if (!existing?.conflict && isReplacementDriver(existing?.driverName)) return master;
       const registered=await readVerifiedVehicleRegistration({date,center:assignment.center,vehicle:assignment.vehicle});
       if(registered?.verified!==true||registered.source!=='FRESHON_VEHICLE_REGISTRATION'||registered.date!==date||
-        registered.center!==assignment.center||driverVehicle(registered.vehicle)!==assignment.vehicle)return master;
+        registered.center!==assignment.center||baseDriverVehicle(registered.vehicle)!==assignment.vehicle)return master;
       const name=clean(registered.driverName),phone=driverPhone(registered.phone);
       if(!name||!phone)return master;
       if(existing?.conflict||existing?.driverName&&existing.driverName.replace(/\s+/g,'')!==name.replace(/\s+/g,'')||

@@ -31,7 +31,7 @@
     if (href) { target.append(document.createTextNode(' · ')); const link = document.createElement('a'); link.href = href; link.textContent = value.phone; link.setAttribute('aria-label', value.name + ' 기사에게 전화'); target.append(link); }
     else if(value.state === 'PHONE_UNREGISTERED') target.append(document.createTextNode(' · 연락처 미등록'));
   }
-  function create({ fetcher = root.fetch.bind(root), getTarget, onRender = () => {}, refreshMs = 60000 } = {}) {
+  function create({ fetcher = root.fetch.bind(root), getTarget, hasBaseAssignment = () => false, onRender = () => {}, refreshMs = 60000 } = {}) {
     let generation = 0, current = '', saved = null, savedAt = 0, pending = null, controller = null;
     const render = value => { paint(getTarget(), value); onRender(); };
     function clear() { generation++; controller?.abort(); current = ''; saved = null; savedAt = 0; pending = null; const target = getTarget(); if (target) target.replaceChildren(); }
@@ -44,7 +44,8 @@
       // 척과 척척처럼 비슷한 이름만으로 기사 배정을 추정하지 않는다.
       if (context.context === 'BASE') {
         const vehicle = String(context.vehicle ?? '').normalize('NFKC').trim().replace(/(?:호차|호)$/, '');
-        if (!/^(?:용|척척)?\d{1,5}$/.test(vehicle)) {
+        const exactSpecial = /^척\d{1,5}$/.test(vehicle) && hasBaseAssignment(vehicle, context.date);
+        if (!exactSpecial && !/^(?:용|척척)?\d{1,5}$/.test(vehicle)) {
           clear();
           render({ state: vehicle === '오산신규' ? 'NO_REGULAR_ROUTE' : 'ASSIGNMENT_UNCONFIRMED' });
           return;

@@ -2,19 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {driverVehicle} from '../src/privateDriverContact.js';
+import {driverVehicle,createDriverContactReader,createDriverAssignmentReader} from '../src/privateDriverContact.js';
 import {isDedicatedRoute} from '../public/opsmap/fixed-delivery-weekdays.mjs';
 
 const script = readFileSync(new URL('../public/opsmap/map-driver-contact.js', import.meta.url),'utf8');
 const base = {customerCode:'T123', context:'BASE', date:'2026-12-17'};
-function fixture(wait = async () => {}) {
+function fixture(wait = async () => {},hasBaseAssignment) {
   const target = {dataset:{}, replaceChildren(){this.textContent='';}, removeAttribute(){}};
   const window = {addEventListener(){}, MapFixedDeliveryWeekdays:{isDedicatedRoute}};
   const document = {body:{dataset:{mapStaffState:'authenticated'}}};
   runInNewContext(script, {window,document,URLSearchParams,AbortController});
   const requests = [];
   const contact = window.MapDriverContact.create({
-    getTarget:()=>target, refreshMs:0,
+    getTarget:()=>target, refreshMs:0,hasBaseAssignment,
     fetcher:async (url, options)=>{
       const context = Object.fromEntries(new URL(url,'https://example.invalid').searchParams);
       requests.push({context,signal:options.signal});
@@ -54,4 +54,19 @@ test('일자별 배정기사 조회에 기준호차 필터를 적용하지 않�
   await contact.load({...base,vehicle:'오산신규'});
   await contact.load(dated);
   assert.deepEqual(requests.map(x=>x.context),[dated]);
+});
+
+test('척은 당일 기준호차와 기사 원장의 동일 표기만 허용하며 다른 호차로 변환하지 않는다',async()=>{
+  const {contact,requests}=fixture(undefined,(vehicle,date)=>vehicle==='척01'&&date===base.date);
+  for(const vehicle of ['척1','척02','척01']) await contact.load({...base,vehicle});
+  assert.deepEqual(requests.map(r=>r.context.vehicle),['척01']);
+  const readAssignment=createDriverAssignmentReader({readBaseVehicles:async()=>({ok:true,data:[{
+    customerCode:base.customerCode,baseVehicle:'척01',baseVehicleState:'VERIFIED_MASTER',
+    baseVehicleVersion:'a'.repeat(64),baseVehicleSource:'FIXED_DISPATCH_PRIMARY',baseVehicleGroup:'osan'
+  }]})});
+  const read=createDriverContactReader({readAssignment,readDriverMaster:async()=>({sheetName:'검증용',
+    vehicles:['1','척1','척척01','척01'].map(vehicle=>({vehicle,driverName:vehicle}))})});
+  assert.equal((await read({...base,vehicle:'척01'})).data.driverName,'척01');
+  for(const vehicle of ['1','척1','척척01'])await assert.rejects(read({...base,vehicle}),{status:409});
+  await assert.rejects(read({...base,context:'DATE_ROUTE',vehicle:'척01'}),{status:400});
 });

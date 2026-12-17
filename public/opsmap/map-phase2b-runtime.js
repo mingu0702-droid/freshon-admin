@@ -2043,7 +2043,9 @@
     driverMasterPending=null;driverMasterDate='';driverMasterState='idle';driverMasterCheckedAt=0;driverByVehicle.clear();selectedDriverContact?.clear();
     syncDriverMasterUi();
   }
-  const selectedDriverContact=window.MapDriverContact?.create({getTarget:()=>$('#detailDriver'),onRender:()=>positionDetailPopup()});
+  const selectedDriverContact=window.MapDriverContact?.create({getTarget:()=>$('#detailDriver'),onRender:()=>positionDetailPopup(),
+    hasBaseAssignment:(vehicle,date)=>driverMasterDate===date&&driverMasterState==='ready'&&
+      Date.now()-driverMasterCheckedAt<300000&&driverByVehicle.has(vehicle)});
   function stageDriverCenter(row, routeMode) {
     return vehicleListGroup(routeMode ? row.dispatchCenterCode : row.baseVehicleGroup);
   }

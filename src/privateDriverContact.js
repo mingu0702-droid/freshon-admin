@@ -7,6 +7,11 @@ export function driverVehicle(value) {
   if (/^\d{1,5}$/.test(text)) return String(Number(text));
   return /^(?:용|척척)\d{1,5}$/.test(text) ? text : '';
 }
+// 기준호차 원장에만 쓰이는 한 글자 접두사는 번호와 앞자리 0까지 그대로 비교한다.
+export function baseDriverVehicle(value) {
+  const text = clean(value).replace(/(?:호차|호)$/, '');
+  return /^척\d{1,5}$/.test(text) ? text : driverVehicle(value);
+}
 function validDate(value) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value || '') && Number.isFinite(Date.parse(value))
     && new Date(value).toISOString().slice(0, 10) === value;
@@ -63,7 +68,7 @@ export function createDriverAssignmentReader({ readBaseVehicles, readStoredRoute
       if (row.baseVehicleState === 'CONFLICT') throw fail('DRIVER_ASSIGNMENT_CONFLICT', 409);
       if (row.baseVehicleState !== 'VERIFIED_MASTER' || row.baseVehicleSource !== 'FIXED_DISPATCH_PRIMARY'
           || !/^[a-f0-9]{64}$/.test(row.baseVehicleVersion || '')
-          || driverVehicle(row.baseVehicle) !== vehicle) throw fail('DRIVER_ASSIGNMENT_UNCONFIRMED', 409);
+          || baseDriverVehicle(row.baseVehicle) !== vehicle) throw fail('DRIVER_ASSIGNMENT_UNCONFIRMED', 409);
       return { vehicle, center: row.baseVehicleGroup, basis: 'FIXED_DISPATCH_PRIMARY', version: row.baseVehicleVersion,
         checkedAt: row.baseVehicleCheckedAt || null, stale: row.baseVehicleStale !== false };
     }
@@ -86,14 +91,16 @@ export function createDriverAssignmentReader({ readBaseVehicles, readStoredRoute
 
 export function createDriverContactReader({ readDriverMaster, readAssignment, datedIdentity, preferExactDatedContact = false } = {}) {
   return async (input, options = {}) => {
-    const customerCode = clean(input.customerCode), vehicle = driverVehicle(input.vehicle), date = clean(input.date), context = clean(input.context);
+    const customerCode = clean(input.customerCode), date = clean(input.date), context = clean(input.context);
+    const normalizeVehicle = context === 'BASE' ? baseDriverVehicle : driverVehicle;
+    const vehicle = normalizeVehicle(input.vehicle);
     if (!/^[A-Z]\d+$/.test(customerCode) || !vehicle || !validDate(date) || !['BASE', 'DATE_ROUTE'].includes(context))
       throw fail('DRIVER_CONTACT_INVALID_INPUT', 400);
     if (!readAssignment || !readDriverMaster) throw fail('DRIVER_SOURCE_NOT_CONFIGURED');
     const extra = context === 'DATE_ROUTE' && datedIdentity ? datedIdentity(input) : {};
     const identity = { customerCode, vehicle, date, context, ...extra };
     const assignment = await readAssignment(identity, options);
-    if (!assignment || driverVehicle(assignment.vehicle) !== vehicle) throw fail('DRIVER_ASSIGNMENT_UNCONFIRMED', 409);
+    if (!assignment || normalizeVehicle(assignment.vehicle) !== vehicle) throw fail('DRIVER_ASSIGNMENT_UNCONFIRMED', 409);
     const assignedName = context === 'DATE_ROUTE' ? clean(assignment.driverName) : '';
     const assignmentPhone = driverPhone(assignment.driverPhone);
     if (options.revalidate) await options.revalidate();
@@ -108,7 +115,7 @@ export function createDriverContactReader({ readDriverMaster, readAssignment, da
     const master = await readDriverMaster(date, assignment);
     if (!master || !Array.isArray(master.vehicles) || (!master.generatedAt && !master.sheetName))
       throw fail('DRIVER_SOURCE_UNAVAILABLE');
-    const matching = master.vehicles.filter(row => driverVehicle(row.vehicle) === vehicle);
+    const matching = master.vehicles.filter(row => normalizeVehicle(row.vehicle) === vehicle);
     if (matching.length > 1) throw fail('DRIVER_MASTER_CONFLICT', 409);
     const row = matching[0] || null;
     if (row?.conflict) throw fail('DRIVER_MASTER_CONFLICT', 409);
