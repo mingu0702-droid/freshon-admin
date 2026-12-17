@@ -19,10 +19,38 @@ export function publishedRepresentative(data,link,query,customerCode,addressHash
       jusoComparisonKey(r.lot)!==jusoComparisonKey(link.lot)))return null;
   const p=observedMedoid(rows);
   if(!p)return null;
+  return addressPoint(data,link,query,customerCode,addressHash,at,observedAt,p,'BUILDING:'+link.buildingId);
+}
+
+// 공식 우편자료의 동일 필지에 여러 건물이 있어도 등록주소와 지번이 모두 일치하는 관측점만 사용한다.
+export function publishedParcel(catalog,row,at){
+  const data=catalog.shopEvidence;
+  if(!catalog.parcelLinks||data?.source!==OFFICIAL_BUSINESS_SOURCE||!syncHash(data.datasetSha256)||
+    !Array.isArray(data.rows)||data.rows.length>12000||!/^\d{4}-\d{2}-\d{2}$/.test(data.date))return null;
+  const observedAt=data.date+'T00:00:00.000Z';
+  if(!(Date.parse(observedAt)<=at)||new Date(observedAt).toISOString()!==observedAt)return null;
+  const a=prepareShopAddress(row.basicAddress,row.postalCode);
+  if(a.postalConflict||a.requiresBuildingProof||a.queries.length!==1)return null;
+  const query=a.queries[0],links=catalog.parcelLinks(query)??[],link=links[0];
+  if(!link||links.length>1500||!/^\d{10}[12](?!0000)\d{8}$/.test(link.pnu)||a.postcode&&a.postcode!==link.postal)return null;
+  const number=link.lot.match(/(?:^|\s)(산)?\s*(\d{1,4})(?:-(\d{1,4}))?$/);
+  if(!number||link.pnu.slice(10)!==(number[1]?'2':'1')+number[2].padStart(4,'0')+(number[3]??'0').padStart(4,'0'))return null;
+  const same=r=>r.pnu===link.pnu&&r.postal===link.postal&&
+    jusoComparisonKey(r.road)===jusoComparisonKey(link.road)&&jusoComparisonKey(r.lot)===jusoComparisonKey(link.lot);
+  if(!links.every(r=>same(r)&&postalLinkIndex([r])(query,r.postal)))return null;
+  const ids=new Set(links.map(r=>r.buildingId));
+  const rows=data.rows.filter(r=>r.pnu===link.pnu||ids.has(r.buildingId));
+  if(!rows.length||!rows.every(r=>same(r)&&(!r.buildingId||ids.has(r.buildingId))&&
+    typeof r.lat==='number'&&typeof r.lng==='number'&&hasFixedCoordinatePoint(r)))return null;
+  const p=observedMedoid(rows);
+  return p?addressPoint(data,link,query,row.customerCode,coordinateAddressHash(row.basicAddress),at,observedAt,p,'PNU:'+link.pnu):null;
+}
+
+function addressPoint(data,link,query,customerCode,addressHash,at,observedAt,p,identifier){
   const point={customerCode,addressHash,lat:p.lat,lng:p.lng,...representativeTypes.ADDRESS,
     evidenceSource:'OFFICIAL_ADDRESS_DATA',sourceDataset:data.source,sourceDatasetSha256:data.datasetSha256,
     observedAt,verifiedAt:new Date(at).toISOString(),evidenceSha256:syncDigest([data.datasetSha256,addressHash,link,p.lat,p.lng]),
-    representative:{kind:'ADDRESS',identifier:'BUILDING:'+link.buildingId,normalizedAddress:query,
+    representative:{kind:'ADDRESS',identifier,normalizedAddress:query,
       normalizedAddressHash:coordinateAddressHash(query),license:'PUBLIC_DATA_UNRESTRICTED',
       sourceCrs:'EPSG:4326',policy:DISPLAY_REPRESENTATIVE_POLICY}};
   return validRepresentative(point)?point:null;
@@ -80,6 +108,7 @@ export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJu
   refresh(catalog);
   function canResolveLocally(row){
     if(!catalog.shopEvidence||!row)return false;
+    if(publishedParcel(catalog,row,Date.now()))return true;
     const a=prepareShopAddress(row.basicAddress,row.postalCode);
     if(a.postalConflict||a.requiresBuildingProof||a.queries.length!==1)return false;
     const link=catalog.addressLink(a.queries[0],a.postcode);

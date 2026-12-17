@@ -1,7 +1,7 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
-import {publishedRepresentative} from './opsmapPublishedShopReview.js';
+import {publishedRepresentative,publishedParcel} from './opsmapPublishedShopReview.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
 import {hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
 import {jusoComparisonKey,postalLinkIndex} from './opsmapRecoverySearch.js';
@@ -85,24 +85,27 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
   const current=cp=>cp?.registryVersion===registryVersion&&cp.dispatchVersion===dispatchVersion&&cp.evidenceVersion===evidenceVersion;
   const start=await store.read();
   if(!current(start.checkpoint))return { ...summary, stale:true };
-  const writeBudget=reviewWriteBudget(start,5);
+  // 외부 조회와 상호 대조는 기존 5건 유지. 직접 대응되는 로컬 필지는 한 번의 저장으로 병합한다.
+  const writeBudget=reviewWriteBudget(start,catalog.parcelLinks?50:5);
+  let general=0;
   let reserved=0;
   const memo=new Map(),proofs=new Map(),decisions=[];
   const ordered=[...targets.values()].sort((a,b)=>
     (start.checkpoint.shopReviews?.[a.code]?.at??0)-(start.checkpoint.shopReviews?.[b.code]?.at??0));
   for(const target of ordered){
     if(decisions.length>=writeBudget||now()>=deadline)break;
+    if(general>=5&&(!catalog.parcelLinks||readDeliveryEvidence))break;
     const {row,addressHash,code}=target;
     if(!unresolved(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
     if(!hasReviewRoom(start.checkpoint.shopReviews,code,reserved)){count('LIMIT');continue;}
     const ext=externalEligible(start.checkpoint.providerReviews?.candidates?.[code],addressHash);
     if(!ext&&!catalog.shopEvidence)continue;
     const terms=shopSearchTerms(row);
-    if(!terms.length)continue;
+    if(!terms.length&&!catalog.parcelLinks)continue;
     const queryKey=syncDigest([terms,addressHash,row.postalCode,source.version]);
     let delivery;
     try{delivery=await readDeliveryEvidence?.(code);}catch{delivery=null;}
-    const key=syncDigest(['address-v3',options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
+    const key=syncDigest(['address-v3',catalog.parcelLinks?'parcel-v1':null,options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
       catalog.evidenceRevision?.(row.basicAddress,row),target.deliveryReview]);
     const old=start.checkpoint.shopReviews?.[code];
     // 저장 이력보다 현재 원장의 실제 좌표를 우선한다.
@@ -114,6 +117,21 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     decisions.push(decision);
     summary.reviewed++;
     try{
+      const parcel=!delivery?.conflict&&!delivery?.buildingId&&
+        (!target.deliveryReview||target.deliveryReview==='DELIVERY_ADDRESS_UNVERIFIED')&&publishedParcel(catalog,row,now());
+      if(parcel){
+        record.status='VERIFIED_PENDING';
+        if(options.publishJuso===true&&source.permanentEvidenceApproved===true){
+          decision.point=parcel;
+          record.proof={basis:'REGISTERED_ADDRESS',sources:['MARKET'],manual:false};
+        }
+        continue;
+      }
+      if(general>=5){
+        decisions.pop();summary.reviewed--;if(!old)reserved--;continue;
+      }
+      general++;
+      if(!terms.length){record.status='NAME_UNVERIFIED';continue;}
       if(!memo.has(queryKey)){
         summary.indexSearches++;
         memo.set(queryKey,Promise.resolve().then(()=>source.lookup(terms,{customerName:row.customerName??row.name,basicAddress:row.basicAddress,postalCode:row.postalCode})));

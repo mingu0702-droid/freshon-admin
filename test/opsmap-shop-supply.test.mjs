@@ -107,3 +107,69 @@ test('기존 대표점의 우편 버전이 다르면 새 분할 자료를 섞지
   assert.equal((await prior).status,'STALE');
   assert.equal(c.shopEvidence,undefined);
 });
+
+import {publishedParcel,createPublishedShopReview} from '../src/opsmapPublishedShopReview.js';
+test('공식 한 필지의 복수 건물은 일치하는 실제 관측점만 사용한다',async t=>{
+  const directory=await temporary(t),bundle=fixture(1);
+  const link={...bundle.links[0],pnu:'1234567890100010000'};
+  const other={...link,buildingId:'2'.repeat(25)};
+  const row={customerCode:'T1',basicAddress:link.road,postalCode:link.postal};
+  bundle.links=[link,other];
+  bundle.shopEvidence.rows=[{...link,lat:37.1,lng:127.1},{...other,lat:37.10001,lng:127.1}];
+  const config=await writeShopSupply({directory,...bundle});
+  const c=withShopSupply(base,config);
+  await c.prepareForMissing([{...row,customerName:'가상점'}],at);
+  assert.equal(c.addressLink(link.road),null);
+  const p=publishedParcel(c,row,at);
+  assert.equal(p.representative.identifier,'PNU:'+link.pnu);
+  assert.equal(p.coordinateSource,'ADDRESS_REPRESENTATIVE');
+  assert.equal(publishedParcel(c,{...row,basicAddress:link.lot},at).lat,p.lat);
+  assert.equal(publishedParcel(c,{...row,postalCode:'99999'},at),null);
+  for(const bad of [{postal:'00000'},{lat:37.2},{pnu:'1234567890100020000'},{lot:'다른 주소'}]){
+    assert.equal(publishedParcel({...c,shopEvidence:{...c.shopEvidence,rows:[c.shopEvidence.rows[0],{...c.shopEvidence.rows[1],...bad}]}},row,at),null);
+  }
+  const second=publishedParcel(c,{...row,customerCode:'T2'},at);
+  assert.equal(second.customerCode,'T2');assert.equal(second.lat,p.lat);
+});
+
+test('분할 공급 실제 실행에서 미확보 수별 로컬 비용과 저장 후 재시작을 확인한다',async t=>{
+  const directory=await temporary(t),bundle=fixture(50);
+  bundle.rows=[];
+  bundle.links.forEach((l,i)=>{
+    l.pnu='12345678901'+String(i+1).padStart(4,'0')+'0000';
+    bundle.shopEvidence.rows[i].pnu=l.pnu;
+  });
+  const config=await writeShopSupply({directory,...bundle});
+  for(const size of [0,1,10,50]){
+    const rows=bundle.links.map((l,i)=>({customerName:bundle.shopRecords[i].name,customerCode:'T'+(i+1),
+      registered:true,centerGroup:'osan',basicAddress:l.road,addressHash:coordinateAddressHash(l.road),
+      postalCode:l.postal,lifecycle:'ACTIVE'}));
+    const registry={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
+    let state={version:0,ledger:{...registry,sha256:syncDigest(registry)},checkpoint:null};
+    let reads=0,writes=0,calls=0,bytes=0,tick=at;
+    const store={read:async()=>{reads++;return state;},commit:async next=>{
+      assert.equal(next.version,state.version);
+      writes++;state=structuredClone({...next,version:state.version+1});
+    }};
+    const run=async list=>{
+      const catalog=withShopSupply(base,config);
+      const shopReview=createPublishedShopReview({catalog,deadline:at+90000,publishJuso:true,reviewJuso:async()=>{calls++;}});
+      const result=await runPublishedCoordinateRecovery({catalog,shopReview,state:store,
+        national:{read:()=>({rows:list,ref:{version:syncDigest(list),dispatchVersion:syncDigest(list)}})},
+        readOperating:()=>({complete:true,verifiedScopes:270,version:syncDigest(list),endDate:'2026-12-17',rows:list.map(r=>[r.customerCode,'2026-12-17'])}),
+        history:{scanCoordinateHistory:()=>({version:digest}),readDay:()=>[],readCoordinateScope:()=>({})},
+        wms:{coordinateEvidenceVersion:()=>null},evidenceVersion:digest,now:()=>tick,reviewBacklog:true,...(size!==10&&{reviewMissingAddress:async()=>{calls++;return true;}})});
+      bytes+=result.archives.shopSupply.bytes;
+      return result.result.located;
+    };
+    const list=rows.slice(0,size||1);
+    if(!size){assert.equal(await run(list),1);reads=writes=calls=bytes=0;}
+    const start=performance.now(),cpu=process.cpuUsage();let n=0,located=0,peak=0;
+    do{located=await run(list);peak=Math.max(peak,process.memoryUsage().heapUsed);n++;tick++;}while(located<list.length&&n<13);
+    const usage=process.cpuUsage(cpu);
+    t.diagnostic(JSON.stringify({size,located,n,ms:Math.round(performance.now()-start),cpuMs:Math.round((usage.user+usage.system)/1000),peakHeapKiB:Math.round(peak/1024),rssKiB:process.resourceUsage().maxRSS,reads,writes,calls,bytes}));
+    assert.equal(located,list.length);assert.equal(calls,0);assert.equal(n,1);if(!size)assert.equal(bytes,0);
+    const rev=state.ledger.revision;
+    await run(list);assert.equal(state.ledger.revision,rev);
+  }
+});

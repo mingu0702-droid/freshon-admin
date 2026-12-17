@@ -14,11 +14,11 @@ const requireValid=value=>{if(!value)throw Error('SHOP_SUPPLY_INVALID');};
 const addressKey=a=>priorDistrict(jusoComparisonKey(a));
 const shard=id=>syncDigest(id).slice(0,2);
 const pick=(item,fields)=>Object.fromEntries(fields.map(k=>[k,item[k]]));
-const fields=['road','lot','buildingId','postal'];
+const fields=['road','lot','buildingId','postal','pnu'];
 const keys={
   links:r=>[addressKey(r.road),addressKey(r.lot)],
   shops:r=>[shopSupplyKey(r)],
-  points:r=>[r.buildingId],
+  points:r=>[r.buildingId,r.pnu],
   representatives:r=>[r.queryHash]
 };
 
@@ -112,7 +112,7 @@ async function select(base,config,appRoot,targets,at,stats){
   requireValid(shops.every(r=>['MARKET','LICENSE','PLACE'].includes(r.source)));
   const queries=targets.flatMap(t=>[t.basicAddress,...prepareShopAddress(t.basicAddress,t.postalCode).queries]);
   const links=await read('links',[...queries,...shops.flatMap(s=>[s.road,s.lot,...prepareShopAddress(s.road,s.postal).queries,...prepareShopAddress(s.lot,s.postal).queries])].filter(Boolean).map(addressKey));
-  const evidence=await read('points',links.map(l=>l.buildingId));
+  const evidence=await read('points',links.flatMap(l=>[l.buildingId,l.pnu]));
   const reps=await read('representatives',queries.map(q=>prepareRecoveryCoordinateAddress(q).queryHash));
   const unique=new Map();
   for(const r of reps){
@@ -138,7 +138,14 @@ async function select(base,config,appRoot,targets,at,stats){
     if(options.length+(old?1:0)>maxRows)return null;
     return postalLinkIndex(old?[...options,old]:options)(address,postal);
   }
-  return {...wrapped,addressLink,shopVersion:config.sha256,shopRecords:shops,
+  function parcelLinks(query){
+    const options=byAddress.get(addressKey(query));
+    if(!options?.length)return [];
+    const prior=base.addressLink?.(query);
+    if(prior&&!options.some(x=>fields.slice(0,4).every(k=>x[k]===prior[k])))return [];
+    return options;
+  }
+  return {...wrapped,addressLink,parcelLinks,shopVersion:config.sha256,shopRecords:shops,
     shopEvidence:index.evidence&&{...index.evidence,sharded:true,rows:evidence},shopValidThrough:index.validThrough};
 }
 

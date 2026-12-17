@@ -252,7 +252,8 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       }
     }
   }
-  if(onPendingAddress && old.archive?.allBindings){
+  // 최초 체크포인트에도 승인된 로컬 필지 증빙은 검토한다. 외부 호출 조건은 아래에서 별도로 유지한다.
+  if((onPendingAddress&&old.archive?.allBindings)||(shopReview&&catalog.parcelLinks&&(old.archive?.allBindings||reviewBacklog))){
     for(const [code,target] of plan.targets){
       const job=jobs[code];
       const previousJob=old.jobs?.[code];
@@ -266,7 +267,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
           'AWAITING_STAFF_MAP_VERIFICATION':'MANUAL_EVIDENCE_REQUIRED';
       }else delete job.reviewHold;
       if(!transientCustomerReview(review))delete job.sourceRetryUsed;
-      const newOrChanged=old.archive.allBindings[code]!==target.addressHash ||
+      const newOrChanged=Boolean(old.archive?.allBindings&&old.archive.allBindings[code]!==target.addressHash) ||
         previousJob?.key===job?.key&&previousJob?.providerNewOrChanged===true;
       if(target.row&&job?.status==='PENDING_OFFICIAL_COVERAGE'&&!manualCodes.has(code)&&
          ['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(target.reason)&&

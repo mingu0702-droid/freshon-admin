@@ -111,6 +111,10 @@ export function createCoordinateRecoveryPriority({
         ...(result.providerHolds&&{providerHolds:Object.fromEntries(Object.entries(result.providerHolds)
           .filter(([k,n])=>/^(juso|geoapify)_(SAME_ADDRESS_COOLDOWN|INTERNAL_DAILY_LIMIT|RESERVED_ADDRESS_LIMIT|RESERVATION_CONFLICT|RESERVATION_FAILED|PROVIDER_BACKOFF|EXECUTION_BUSY|RESERVATION_INVALID|HTTP_429|ROAD_EVIDENCE_REQUIRED)$/.test(k)&&count(n)!==null))}),
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
+        ...(result.archives?.shopSupply&&{shopSupply:{
+          status:['IDLE','READY','UNAVAILABLE','STALE'].includes(result.archives.shopSupply.status)?result.archives.shopSupply.status:'UNKNOWN',
+          files:count(result.archives.shopSupply.files),bytes:count(result.archives.shopSupply.bytes),
+          reviewed:count(result.result?.shopReview?.reviewed),saved:count(result.result?.shopReview?.saved)}}),
         archives:Object.fromEntries(archiveKeys.map(key=>[key,count(result.archives?.[key])]))});
     }else{
       const reason=interruption||(heapExhausted?'HEAP_BUDGET':
