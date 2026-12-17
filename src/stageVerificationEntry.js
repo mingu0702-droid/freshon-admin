@@ -597,7 +597,13 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         const registry=readStaffRegistry().catch(()=>null);
         // Use the existing refresh cycle for recovery. A health probe must not
         // download, decrypt, or start another attempt on its own.
-        if(startupReader&&!startupReader.operatingReady()){
+        if(startupReader?.operatingReady()){
+          // 기존 갱신 주기에 변경된 검증본만 준비한다. 실패 시 직전 정상본을 보존한다.
+          void Promise.allSettled([baseline,scheduled,fileRestorePending,snapshotPending,registry]).then(()=>{
+            const current=operatingRegistry?.lastVerified();
+            return startupReader.prepareUpdate(current,selectSnapshot(snapshot));
+          }).catch(()=>{});
+        }else if(startupReader){
           void Promise.allSettled([baseline,scheduled,fileRestorePending,snapshotPending,registry]).then(()=>{
             if(!startupReader.operatingReady()&&selectSnapshot(snapshot))return startupReader(true);
           }).catch(()=>{});

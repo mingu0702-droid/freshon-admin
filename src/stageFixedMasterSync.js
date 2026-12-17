@@ -1,3 +1,4 @@
+import {markStartup,timeStartup} from './opsmapStartupTiming.js';
 import {createHash} from 'node:crypto';
 import {createFixedVehicleReader} from './fixedVehicleProjection.js';
 import {createPrivateGithubJsonStore, fixedEnvelope, fixedTupleData, validateFixedEnvelope} from './fixedVehicleStore.js';
@@ -154,10 +155,12 @@ async function readHead(store) {
 }
 
 async function verifiedObject(store, ref) {
-  const {value}=await store.read(objectFile(ref));
+  const {value}=await timeStartup('fixedFile',()=>store.read(objectFile(ref)));
+  const verifyAt=performance.now();
   const envelope=validateFixedEnvelope(value,{materialize:false}).envelope;
   if (envelope.version!==ref.version || envelope.checkedAt!==ref.checkedAt || envelope.count!==ref.count ||
       digest(envelope.rows)!==ref.rowsHash) throw fail('FIXED_STORE_DAILY_OBJECT');
+  markStartup('fixedVerify',verifyAt);
   return envelope;
 }
 
@@ -418,7 +421,7 @@ export function createStageDailyFixedMasterReader({store, baseline,now=Date.now}
     async load() {
       let head;
       try {
-        ({head}=await readHead(store));
+        ({head}=await timeStartup('fixedHead',()=>readHead(store)));
         const expired=attemptExpired(head.attempt,now());
         const state=expired?'INTERRUPTED':head.attempt?.state||'NOT_PUBLISHED';
         const lastError=expired?'FIXED_MASTER_DAILY_ATTEMPT_EXPIRED':head.attempt?.state==='FAILED'?head.lastFailure?.code||null:null;

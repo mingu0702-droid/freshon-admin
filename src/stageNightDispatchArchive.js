@@ -1,3 +1,4 @@
+import {timeStartup} from './opsmapStartupTiming.js';
 import {createCipheriv,createDecipheriv,createHash,hkdfSync,randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
@@ -181,8 +182,8 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
     checkDate(date);
     if(date<nightDispatchBaselineFrom)return [];
     if(date<=nightDispatchBaselineEnd)return (await readBaseline())?.scopes.filter(scope=>scope.date===date)??[];
-    const file=archiveFile(date),value=await read.readRaw(file,maxDayPack);
-    return value?(await decode(value,key,file,date,maxDayPack)).scopes:[];
+    const file=archiveFile(date),value=await timeStartup('dispatchFile',()=>read.readRaw(file,maxDayPack));
+    return value?(await timeStartup('dispatchDecode',()=>decode(value,key,file,date,maxDayPack))).scopes:[];
   }
   return {readDay:get,readOperatingBaseline:async()=>{
     const value=await read.readRaw(baselineFile,maxPack);

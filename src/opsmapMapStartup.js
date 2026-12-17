@@ -1,3 +1,4 @@
+import {runStartupTiming,timeStartup,markStartup,startupTimingHeader} from './opsmapStartupTiming.js';
 import {promisify} from 'node:util';
 import {gzip,gunzip} from 'node:zlib';
 import {transferVersion} from './opsmapTransferVersion.js';
@@ -19,7 +20,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   const full = {}, operating = {};
   let preparedAddresses, operatingInputs, indexPending, indexSaved;
   function readOperatingInputs() {
-    operatingInputs ??= Promise.all([readRegistry(),readOperating()]).finally(()=>{operatingInputs=null;});
+    operatingInputs ??= Promise.all([timeStartup('registry',readRegistry),timeStartup('dispatch',readOperating)]).finally(()=>{operatingInputs=null;});
     return operatingInputs;
   }
   function readSearchIndex() {
@@ -54,10 +55,14 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     return indexPending;
   }
   async function build(cache, operatingOnly) {
-    const [snapshot,[national,report]] = await Promise.all([
-      readSnapshot(),operatingOnly ? readOperatingInputs() : Promise.all([readRegistry(),null])
-    ]);
     const saved = cache.saved;
+    // 기존 완성본이 있을 때만 기준호차 버전 확인을 원장 확인과 겹친다.
+    const parallel=Boolean(saved&&operatingOnly);
+    const readFixedVersion=()=>timeStartup('fixed',()=>readFixed(saved?.fixedTransfer));
+    const [snapshot,[national,report],verifiedFixed] = await Promise.all([
+      timeStartup('snapshot',readSnapshot),operatingOnly ? readOperatingInputs() : Promise.all([readRegistry(),null]),
+      parallel?readFixedVersion():null
+    ]);
     if (!digest(snapshot?.sourceGeneration) || !snapshot.rows?.length ||
         !digest(national?.ref?.version) || !Number.isFinite(Date.parse(national.ref.checkedAt)) ||
         !national.rows?.length || national.rows.length !== national.ref.count ||
@@ -75,7 +80,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
 
     // A newer registry may use the same fixed object. Only materialize that
     // object's rows when building a new representation.
-    const fixed = await readFixed(saved?.fixedTransfer);
+    const fixed = parallel ? verifiedFixed : await readFixedVersion();
     const fm = fixed?.meta;
     if (!fixed?.ok || !digest(fixed.transferVersion) || !digest(fm?.version) ||
         fm.basis !== basis || !Number.isFinite(Date.parse(fm.checkedAt)) ||
@@ -86,11 +91,15 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     const stamp = transferVersion(operatingOnly
       ? [mapMeta, registryVersion, checkedAt, fixed.transferVersion, report.version, report.expectedEndDate, report.decisionClosedThrough || '']
       : [mapMeta, registryVersion, checkedAt, fixed.transferVersion]);
-    if (fixed.notModified && saved?.snapshot === snapshot && saved.version === stamp) return saved;
-    const fullFixed = fixed.notModified ? await readFixed() : fixed;
+    if (fixed.notModified && saved?.snapshot === snapshot && saved.version === stamp) {
+      markStartup('cacheHit',performance.now());
+      return saved;
+    }
+    const fullFixed = fixed.notModified ? await timeStartup('fixedRows',()=>readFixed()) : fixed;
     if (!fullFixed?.ok || fullFixed.transferVersion !== fixed.transferVersion ||
         !Array.isArray(fullFixed.data) || fullFixed.data.length !== fm.total || !fm.total || fm.total > maxRows) return null;
 
+    const joined=performance.now();
     const codes = new Set();
     const registryCodes = new Set();
     const registryRows = [];
@@ -128,6 +137,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     });
     const scope = operatingOnly ? 'OPERATING' : undefined;
     const meta = {registryVersion,checkedAt,source,fixedVersion:fm.version,...(scope ? {scope} : {})};
+    markStartup('join',joined);
+    const serialized=performance.now();
     const body = Buffer.from(JSON.stringify({ok:true,meta,data:{
       snapshot:{rows:projectSnapshot(operatingOnly ? {...snapshot,rows:sourceRows} : snapshot),meta:mapMeta},
       registry:{contract:'customer-registry-v1',version:registryVersion,sourceVersion:registryVersion,
@@ -137,7 +148,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
       ...(operatingOnly ? {operating:report} : {})
     }}));
     if (body.length > maxClearBytes) return null;
-    const compressed = await zip(body,{level:4});
+    markStartup('json',serialized);
+    const compressed = await timeStartup('gzip',()=>zip(body,{level:4}));
     cache.saved = {snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,compressed,
       identity:startupIdentity(compressed,body.length)};
     if (prepareAddresses && (preparedAddresses?.snapshot !== snapshot || preparedAddresses?.rows !== national.rows)) {
@@ -151,7 +163,8 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     return cache.saved;
   }
   function readScope(cache, operatingOnly) {
-    cache.pending ??= build(cache, operatingOnly).finally(() => {cache.pending=null;});
+    if(cache.pending)return timeStartup('sharedWait',()=>cache.pending);
+    cache.pending = build(cache, operatingOnly).finally(() => {cache.pending=null;});
     return cache.pending;
   }
   async function read(operatingOnly = false) {
@@ -164,6 +177,12 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
   }
   // Only a validated, serialized operating response can open the primary readiness gate.
   read.operatingReady=()=>Boolean(operating.saved?.compressed?.length);
+  read.prepareUpdate=(registry,snapshot)=>{
+    const prior=operating.saved;
+    if(!prior||!registry?.ref?.version||!snapshot||operating.pending)return;
+    if(prior.snapshot===snapshot&&prior.meta.registryVersion===registry.ref.version&&prior.meta.checkedAt===registry.ref.checkedAt)return;
+    return read(true);
+  };
   read.searchIndex=readSearchIndex;
   return read;
 }
@@ -198,22 +217,29 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
       return res.send(payload);
     });
   });
-  app.get('/api/map-phase2b/private/map-startup',requireStaff,async(req,res)=>{
+  app.get('/api/map-phase2b/private/map-startup',(req,res,next)=>{
+    const start=performance.now();
+    return requireStaff(req,res,()=>{res.locals.mapAuthMs=performance.now()-start;return next();});
+  },async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
     const started=performance.now();
     const acceptsGzip=req.acceptsEncodings('gzip','identity')==='gzip';
     const known=req.get('X-Opsmap-Known-Startup');
     let result, identity;
+    const phases={auth:res.locals.mapAuthMs};
     try {
       if (!Object.keys(req.query).length) {
         const operating=req.get('X-Opsmap-Operating-Startup')==='1';
-        result=await read(operating);
+        result=await runStartupTiming(phases,()=>read(operating));
       }
       if (result && !acceptsGzip && known!==result.version) identity=await result.identity();
     } catch { result=null; }
     const prepareMs=performance.now()-started;
+    const recheck=performance.now();
     return requireStaff(req,res,()=>{
+      phases.recheck=performance.now()-recheck;
       res.set('Server-Timing',`opsmap-startup-prepare;dur=${prepareMs.toFixed(2)}`);
+      res.set('X-Opsmap-Startup-Phases',startupTimingHeader(phases));
       const restored=restoreMs?.();
       if (Number.isFinite(restored)) res.set('X-Opsmap-Restore-Ms',String(restored));
       if (!result) {

@@ -1,3 +1,4 @@
+import {markStartup,timeStartup} from './opsmapStartupTiming.js';
 import {currentRegistryPublication,currentRegistrySuccessAt,materializeOperatingRegistryOverlay,operatingRegistryOverlaySchema} from './operatingRegistrationOverlay.js';
 import {createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
@@ -505,7 +506,8 @@ async function encode(bytes,key,version) {
 }
 
 async function decodeRegistryObject(store, ref, commit) {
-  const saved=await store.readObject(ref.version,commit);
+  const saved=await timeStartup('registryFile',()=>store.readObject(ref.version,commit));
+  const unpackAt=performance.now();
   if(saved==null)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
     {registryDiagnostic:{reason:commit?'COMMITTED_OBJECT_MISSING':'OBJECT_NOT_FOUND'}});
   if(saved.version!==ref.version)throw Object.assign(failure('NATIONAL_REGISTRY_STORAGE_OBJECT'),
@@ -520,7 +522,9 @@ async function decodeRegistryObject(store, ref, commit) {
   decipher.setAuthTag(packed.subarray(-16));
   const bytes=await unzip(Buffer.concat([decipher.update(packed.subarray(12,-16)),decipher.final()]),{maxOutputLength:maxClearBytes});
   if (sha(bytes)!==ref.version) throw failure('NATIONAL_REGISTRY_STORAGE_INTEGRITY');
-  return JSON.parse(bytes.toString('utf8'));
+  const parsed=JSON.parse(bytes.toString('utf8'));
+  markStartup('registryDecode',unpackAt);
+  return parsed;
 }
 
 async function persistRegistryObject(store, version, bytes) {
@@ -608,7 +612,7 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
     if (now()<checkAt) return Promise.resolve(saved);
     pending ??= (async()=>{
       try {
-        const {head}=await readHead(store);
+        const {head}=await timeStartup('registryHead',()=>readHead(store));
         const ref=currentRegistryPublication(head);
         const lastSuccessAt=currentRegistrySuccessAt(head);
         verifiedHead=head;

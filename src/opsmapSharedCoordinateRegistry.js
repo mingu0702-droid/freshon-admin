@@ -30,6 +30,7 @@ export function manualPinsInSnapshot(snapshot) {
 const unresolved = row => row?.addressChanged === true || row?.coordinateStatus === 'CONFLICT' ||
   row?.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED';
 
+import {markStartup} from './opsmapStartupTiming.js';
 export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPublication, getSnapshot, now = Date.now} = {}) {
   if (!baseReader || !recoveryStore) return baseReader;
   let saved, ledger, resolver, pending, nextRead = -Infinity;
@@ -50,6 +51,7 @@ export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPu
     const snapshot = getSnapshot?.();
     if (saved?.base === base && saved.ledger === ledger && saved.registry === registry &&
         saved.snapshot === snapshot) return saved.result;
+    const linkAt=performance.now();
 
     const protectedCodes = manualPinsInSnapshot(snapshot);
     const snapshotBindings = new Map();
@@ -84,6 +86,7 @@ export function createSharedCoordinateRegistry({baseReader, recoveryStore, getPu
     const result = added.length ? {...base, rows, ref:{...base.ref,
       version:syncDigest([base.ref.version, added]), registrationVersion:base.ref.version}} : base;
     saved = {base, ledger, registry, snapshot, result};
+    markStartup('coordinateLink',linkAt);
     return result;
   }
 

@@ -304,3 +304,38 @@ test('retained startup and known versions expose collection failure without repl
   assert.equal(restored.headers.get('X-Opsmap-Scheduled-Failed'),null);
   assert.equal((await restored.json()).notModified,true);
 });
+
+test('운영 원장이 바뀔 때만 갱신 주기에 준비하고 직원 요청과 공유하며 실패 시 기존 검증본을 유지한다',async()=>{
+  const {runStartupTiming}=await import('../src/opsmapStartupTiming.js');
+  let loads=0,fail=false,release,hold,versionId=version;
+  const registry=()=>({ref:{version:versionId,count:1,checkedAt},rows:[registryRow(0)]});
+  const report={ok:true,complete:true,verifiedScopes:270,version:sha('night'),rows:[[customerCode(0),'2026-12-01']]};
+  const scoped=reader({snapshot:()=>base,registry:async()=>{loads++;await hold;return registry();},
+    fixed:known=>{if(fail)throw Error('NOT_READY');
+      const transferVersion=sha('fixed'),meta=fixedMeta(1);
+      return known===transferVersion?{ok:true,meta,transferVersion,notModified:true}:{ok:true,meta,transferVersion,data:[fixedRow(0)]};},
+    readOperating:()=>report});
+  const prior=await scoped(true);
+  assert.ok(prior.compressed.length);
+  await scoped.prepareUpdate(registry(),base);
+  assert.equal(loads,1);
+  versionId=sha('changed');
+  hold=new Promise(resolve=>{release=resolve;});
+  const phases={};
+  const refresh=runStartupTiming(phases,()=>scoped.prepareUpdate(registry(),base));
+  const staff=scoped(true);
+  assert.equal(scoped.operatingReady(),true);
+  release();
+  const next=await refresh;
+  assert.equal(await staff,next);
+  assert.notEqual(prior.version,next.version);
+  assert.equal(loads,2);
+  assert.ok(['registry','dispatch','fixed','join','json','gzip'].every(k=>Number.isFinite(phases[k])));
+  assert.equal(JSON.parse(gunzipSync(next.compressed)).data.registry.version,versionId);
+  fail=true;
+  versionId=sha('invalid');
+  const retained=await scoped.prepareUpdate(registry(),base);
+  assert.equal(retained.version,next.version);
+  assert.equal(retained.retained,true);
+  assert.equal(scoped.operatingReady(),true);
+});
