@@ -1,7 +1,7 @@
 import {setTimeout as sleep} from 'node:timers/promises';
 import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
-import {jusoComparisonKey,recoverySearchPlan} from './opsmapRecoverySearch.js';
+import {jusoComparisonKey,recoverySearchPlan,officialSearchOptions} from './opsmapRecoverySearch.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {GEOAPIFY_BUILDING_DATASET,GEOAPIFY_BUILDING_EVIDENCE,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest} from './opsmapSyncGeneration.js';
@@ -101,7 +101,7 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
 
   const shared=new Map();
   let queue = Promise.resolve(), lastRequest = -Infinity, blockedDay;
-  return function review({address, postcode, addressLink, verifiedLotAddress, newOrChanged, reviewedBacklog, alreadyVerified, officialPoint} = {}, {signal} = {}) {
+  return function review({address, postcode, addressLink, verifiedLotAddress, officialSearch, newOrChanged, reviewedBacklog, alreadyVerified, officialPoint} = {}, {signal} = {}) {
     if (newOrChanged !== true && reviewedBacklog!==true || alreadyVerified || officialPoint) return Promise.resolve(noPoint('NOT_ELIGIBLE'));
     const prepared = prepareRecoveryCoordinateAddress(address);
     const postal = normalizePostcode(postcode);
@@ -114,6 +114,9 @@ export function createGeoapifyCoordinateReview({env = process.env, quota, fetchI
       return Promise.resolve(noPoint('ROAD_EVIDENCE_REQUIRED'));
     const text=link?geoRoad:prepared.query;
     const queryHash=coordinateAddressHash(text);
+    if(officialSearch&&(!link||queryHash!==officialSearch.hash||!officialSearchOptions(prepared,postal,link,verifiedLotAddress)
+      .some(q=>q.hash===queryHash&&q.stage===officialSearch.stage&&q.buildingId===officialSearch.buildingId)))
+      return Promise.resolve(noPoint('NOT_ELIGIBLE'));
     // 한 작업 안의 같은 도로명·우편번호·공인 건물만 공유한다. 취소 신호는 공유하지 않는다.
     const binding=signal?null:[queryHash,postal,link?.buildingId||'',kstDay(now())].join('|');
     if(binding&&shared.has(binding))return shared.get(binding);
@@ -295,15 +298,18 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       retryNotBefore=limits.length?Math.min(...limits):at+24*3_600_000;
     }
     const prior=candidates[customer.customerCode];
+    const official=customer.officialRecheck===true&&prior?.addressHash===customer.addressHash;
+    const savedAttempts=official&&prior.jusoAttempts?.length?[...prior.jusoAttempts,...(jusoAttempts??[])]:jusoAttempts;
+    if(official)retryNotBefore=Math.max(prior.retryNotBefore||0,retryNotBefore||0,at+geoapifyAddressRetryMs);
     const retain=prior?.addressHash===customer.addressHash&&prior.status==='REVIEW_SAVED'&&
       prior.candidate?.source==='openaddresses'&&status!=='AWAITING_STAFF_MAP_VERIFICATION';
     // A held candidate is checked against the ministry alone. Keep both attempt
     // outcomes so restarting the worker cannot grant a third attempt.
     const recheck=retain&&Array.isArray(prior.recheck)?[...prior.recheck,...result.checked].slice(-2):result.checked;
     candidates[customer.customerCode]=retain?{...prior,candidateRecheckedAt:at,recheck,
-      ...(jusoAttempts?.length&&{jusoAttempts})}:{addressHash:customer.addressHash,checked:result.checked,
+      ...(official&&{retryNotBefore}),...(savedAttempts?.length&&{jusoAttempts:savedAttempts})}:{addressHash:customer.addressHash,checked:result.checked,
       ...(retryNotBefore&&{retryNotBefore}),
-      ...(candidate&&{candidate}),...(jusoAttempts?.length&&{jusoAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
+      ...(candidate&&{candidate}),...(savedAttempts?.length&&{jusoAttempts:savedAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
     const checkpoint={...state.checkpoint,providerReviews:{...review,candidates}};
     if(jusoAttempts?.length&&!jusoAttemptsReserved){
       const previous=checkpoint.juso;

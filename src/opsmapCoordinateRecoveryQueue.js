@@ -2,6 +2,7 @@ import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
 import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
+import {newOfficialSearch} from './opsmapRecoverySearch.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint, isRepresentativePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
@@ -298,13 +299,28 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(rows.some(entry=>entry.provider==='geoapify'&&!['NOT_ELIGIBLE','NOT_CONFIGURED'].includes(entry.status)))return null;
       return rows.find(entry=>entry.provider==='juso'&&definitiveJusoReview(entry.status))??null;
     };
-    const expedited=[],held=[];
+    const expedited=[],held=[],official=new Map();
     const open=[...plan.targets].filter(([code,target])=>{
       const job=jobs[code];
       if(!target.row||manualCodes.has(code)||job?.geoapifyPending!==true||
           job.status!=='PENDING_OFFICIAL_COVERAGE')return false;
       const previous=old.providerReviews?.candidates?.[code];
       if(previous?.addressHash!==target.addressHash)return true;
+      const age=at-previous.attemptedAt;
+      if(providerConcurrency>1&&reviewBacklog&&catalog.addressLink&&age>=0&&
+          age<(previous.candidate?7*retryMs:geoapifyAddressRetryMs)&&!(old.juso?.blockedUntil>at)){
+        const parsed=prepareFreshonLogisticsAddress(addressOf(target.row),target.row.postalCode);
+        if(!parsed.requiresBuildingProof&&!parsed.postalConflict&&parsed.postcode&&parsed.queries.length===1){
+          const address=parsed.queries[0],postcode=parsed.postcode;
+          const search=newOfficialSearch({address,postcode,registeredHash:target.addressHash,
+            addressLink:catalog.addressLink(address,postcode),previous,lastAttempts:old.juso?.lastAttempts,now:at});
+          if(search){
+            if(!official.has(search.scopeHash))official.set(search.scopeHash,[code,{...target,officialSearch:search,
+              candidateRecheck:Boolean(previous.candidate)}]);
+            return false;
+          }
+        }
+      }
       if(previous.candidate){
         // 게시할 수 없는 후보는 보존한다. 장기 보류가 된 경우에만 정부 근거를 한 번 더 확인한다.
         if(providerConcurrency>1&&reviewBacklog&&previous.status==='REVIEW_SAVED'&&
@@ -353,13 +369,15 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       batch.push(item);
     }
     if(batch.length<providerBatchSize&&held.length)batch.push(held[0]);
+    // 정규 대상 이후 남은 슬롯만 사용하고 회차당 추가 증빙은 최대 다섯 주소로 제한한다.
+    for(const item of [...official.values()].slice(0,Math.min(5,providerBatchSize-batch.length)))batch.push(item);
     // Consume the one-shot allowance before I/O, using the existing CAS.
     await commitCheckpoint();
     for(let start=0; start<batch.length; start+=providerConcurrency){
       const results=await Promise.all(batch.slice(start,start+providerConcurrency).map(item=>{
         const [code,target]=item;
         return onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
-          previousReview:previousReview(item),priorJuso:priorGeoFollowup(item)});
+          previousReview:previousReview(item),priorJuso:target.officialSearch?null:priorGeoFollowup(item)});
       }));
       const stopped=results.includes(false);
       await afterProviderGroup?.({hasNext:!stopped&&start+providerConcurrency<batch.length});

@@ -161,6 +161,62 @@ test('이전 보류 이력은 입증된 일시 장애만 이행하고 승인·�
   assert.equal(f.state().ledger.revision,0);
 });
 
+test('등록 우편번호와 연결된 교차주소가 새로 생긴 때만 72시간·7일 안에 보완하고 이전 예약을 보존한다',async()=>{
+  const prior={checked:[{provider:'juso',status:'NO_RESULT'},{provider:'geoapify',status:'BUILDING_UNVERIFIED'}]};
+  const held={candidate:{source:'openaddresses'},status:'REVIEW_SAVED'};
+  const f=providerFixture([prior,held,prior,prior,prior]);
+  const checkpoint=f.state().checkpoint,each=checkpoint.providerReviews.candidates;
+  const original={addressHash:checkpoint.bindings.T1,credits:2,at:now};
+  each.T1.jusoAttempts=[original];
+  checkpoint.juso={charges:[now,now],lastAttempts:{[original.addressHash]:now}};
+  const postal='12345';
+  f.stores.forEach((row,i)=>{row.postalCode=i===2?'88888':postal;});
+  f.stores[4].manualProtected=true;
+  const catalog={canResolve:()=>false,addressLink:(road,code)=>{
+    const number=road.split(' ').at(-1);
+    if(code!==postal||number==='4')return null;
+    return {road,lot:'경기도 오산시 가상동 '+number,postal,buildingId:number.padStart(25,'1')};
+  }};
+  const received=[],pending=[];
+  const onPendingAddress=async target=>{
+    received.push([target.code,target.candidateRecheck,target.officialSearch?.stage]);
+    const attempt={addressHash:target.officialSearch.hash,credits:2,at:now+hour};
+    pending.push(()=>storeCoordinateReviewDecision(f.disk,{customerCode:target.code,addressHash:target.addressHash,officialRecheck:true},
+      {checked:prior.checked},{jusoAttempts:[attempt],now:()=>now+hour}));
+  };
+  await f.run(1,{catalog,reviewBacklog:false,onPendingAddress});
+  assert.deepEqual(received,[]);
+  await f.run(1,{catalog,onPendingAddress,afterProviderGroup:async()=>{for(const save of pending)await save();}});
+  assert.deepEqual(received,[['T1',false,'COUNTERPART'],['T2',true,'COUNTERPART']]);
+  const saved=f.state().checkpoint;
+  assert.deepEqual(saved.providerReviews.candidates.T1.jusoAttempts[0],original);
+  assert.equal(saved.providerReviews.candidates.T1.jusoAttempts.length,2);
+  assert.equal(saved.juso.lastAttempts[original.addressHash],now);
+  assert.equal(saved.juso.charges.length,6);
+  assert.deepEqual(saved.providerReviews.candidates.T2.candidate,held.candidate);
+  assert.equal(f.state().ledger.revision,0);
+  await f.run(71,{catalog});
+  assert.deepEqual(f.calls,[]);
+});
+
+test('공인 보완은 정부 대기 중 중단하며 실행당 상한과 기존 작업 여유칸을 넘지 않는다',async()=>{
+  const prior={checked:[{provider:'juso',status:'NO_RESULT'},{provider:'geoapify',status:'BUILDING_UNVERIFIED'}]};
+  const catalog={canResolve:()=>false,addressLink:(road,postal)=>{
+    const number=road.split(' ').at(-1);
+    return {road,lot:'경기도 오산시 가상동 '+number,postal,buildingId:number.padStart(25,'1')};
+  }};
+  const f=providerFixture(Array(9).fill(prior));
+  f.stores.forEach(row=>{row.postalCode='12345';});
+  f.state().checkpoint.juso={blockedUntil:now+hour};
+  await f.run(0,{catalog});
+  assert.deepEqual(f.calls,[]);
+  await f.run(1,{catalog,providerBatchSize:3});
+  assert.equal(f.calls.length,3);
+  f.calls.length=0;
+  await f.run(2,{catalog});
+  assert.equal(f.calls.length,5);
+});
+
 test('review-only evidence is visible as a hold, never published by age, and new official evidence can still resolve',async()=>{
   const saved={candidate:{source:'openaddresses'},checked:[{provider:'geoapify',status:'REVIEW_ONLY'}],status:'REVIEW_SAVED'};
   const f=providerFixture([saved,{...saved,status:'AWAITING_STAFF_MAP_VERIFICATION'}]);

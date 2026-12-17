@@ -80,3 +80,43 @@ export function recoverySearchPlan(prepared,postal,verifiedLotAddress,addressLin
   return {queries:[...queries.values()],link,conflict,expected:link?linkedKey:key,lotKey:jusoComparisonKey(supplied),
     geoRoad:conflict?null:link?.road||(road?normalized:null)};
 }
+
+// 공공 색인에서 유일하게 연결된 현행 주소 또는 반대 주소 유형만 허용한다.
+// 시도 생략, 띄어쓰기, 숫자 도로명 구두점 차이는 새 증빙이 아니다.
+export function officialSearchOptions(prepared,postal,addressLink,verifiedLotAddress){
+  if(!addressLink||!prepared?.query||!/^\d{5}$/.test(postal))return [];
+  let verified;
+  try{verified=postalLinkIndex([addressLink])(prepared.query,postal);}catch{return [];}
+  if(!verified)return [];
+  const {queries,link,conflict}=recoverySearchPlan(prepared,postal,verifiedLotAddress,verified);
+  if(conflict||!link)return [];
+  const original=officialAddressKey(prepared.query).replace(/[.ㆍ]/g,'·');
+  const scopeHash=coordinateAddressHash('juso-official:'+postal+':'+link.buildingId);
+  const other=prepared.addressKind==='ROAD'?link.lot:link.road;
+  return queries.filter(q=>q.stage==='CURRENT'?
+    officialAddressKey(q.value).replace(/[.ㆍ]/g,'·')!==original:
+    q.stage==='COUNTERPART'&&jusoComparisonKey(q.value)===jusoComparisonKey(other))
+    .map(q=>({...q,buildingId:link.buildingId,scopeHash}));
+}
+
+export function newOfficialSearch({address,postcode,addressLink,previous,lastAttempts={},now,
+  registeredHash=coordinateAddressHash(address),verifiedLotAddress}){
+  if(!previous||!registeredHash||previous.addressHash!==registeredHash||!lastAttempts||
+      !Number.isSafeInteger(now)||!Number.isSafeInteger(previous.attemptedAt)||previous.attemptedAt>now)return null;
+  const held=previous.status==='REVIEW_SAVED'&&previous.candidate?.source==='openaddresses'&&
+    previous.candidateRecheckedAt==null;
+  if(!held&&(previous.candidate||previous.status!=='FAILURE_RECORDED'))return null;
+  if(previous.checked&&!Array.isArray(previous.checked))return null;
+  const prior=previous.checked?.find(x=>x?.provider==='juso');
+  const cooldown=prior?.status==='QUOTA_UNAVAILABLE'&&prior.reason==='SAME_ADDRESS_COOLDOWN';
+  if(previous.retryNotBefore>now&&!cooldown)return null;
+  if(prior?.status==='QUOTA_BLOCKED'||prior?.status==='QUOTA_UNAVAILABLE'&&!cooldown)return null;
+  if(!held&&!cooldown&&!['NO_RESULT','BUILDING_UNVERIFIED','NON_UNIQUE_RESULT','COORDINATE_IDENTITY_UNVERIFIED']
+    .includes(prior?.status))return null;
+  if(['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH'].includes(prior?.reason))return null;
+  const attempts=previous.jusoAttempts??[];
+  if(!Array.isArray(attempts)||attempts.some(a=>!/^[a-f0-9]{64}$/.test(a?.addressHash)))return null;
+  const options=officialSearchOptions(prepareRecoveryCoordinateAddress(address),postcode,addressLink,verifiedLotAddress);
+  return options.find(q=>!Object.hasOwn(lastAttempts,q.scopeHash)&&!Object.hasOwn(lastAttempts,q.hash)&&
+    !attempts.some(a=>a.addressHash===q.hash))??null;
+}

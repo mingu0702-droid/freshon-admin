@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {postalLinkIndex,recoverySearchPlan,jusoComparisonKey} from '../src/opsmapRecoverySearch.js';
+import {postalLinkIndex,recoverySearchPlan,jusoComparisonKey,newOfficialSearch} from '../src/opsmapRecoverySearch.js';
+import {createGeoapifyCheckpointQuota} from '../src/opsmapGeoapifyCoordinateReview.js';
 import {createJusoCoordinateReview} from '../src/opsmapJusoCoordinateReview.js';
 import {prepareRecoveryCoordinateAddress} from '../src/coordinateLookupOutcome.js';
 import {createGeoapifyCoordinateReview} from '../src/opsmapGeoapifyCoordinateReview.js';
@@ -15,7 +16,7 @@ const row={roadAddrPart1:link.road,jibunAddr:link.lot,zipNo:postal,bdMgtSn:build
 const env={OPSMAP_JUSO_ADDRESS_API_KEY:'fixture',OPSMAP_JUSO_COORDINATE_API_KEY:'fixture',OPSMAP_JUSO_DAILY_LIMIT:'provider',
   OPSMAP_JUSO_FREE_QUOTA_CONFIRMED:'1',OPSMAP_JUSO_COORDINATE_CRS:'EPSG:5179',OPSMAP_JUSO_RECOVERY_ENABLED:'1',
   OPSMAP_COORDINATE_EXTERNAL_ADDRESS_TRANSFER_APPROVED:'1'};
-async function review(address,hit,change={},maximum=10){
+async function review(address,hit,change={},maximum=10,extra={}){
  const sends=[],charges=[];
  const lookup=await createJusoCoordinateReview({env,transform:()=>[127,37],
   allowRequest:({credits},deny)=>{if(charges.length===maximum){deny('SAME_ADDRESS_COOLDOWN');return false;}charges.push(credits);return true;},
@@ -24,9 +25,96 @@ async function review(address,hit,change={},maximum=10){
     const rows=!query||query===hit?[{...row,...change}]:[];
     return Response.json({results:{common:{errorCode:'0',totalCount:rows.length},juso:rows}});
   }});
- const result=await lookup({address,postcode:postal,addressLink:plans(address).link});
+ const result=await lookup({address,postcode:postal,addressLink:plans(address).link,...extra});
  return {sends,charges,result};
 }
+test('공식 변경 근거가 있을 때 이전에 쓰지 않은 검색어 하나만 보내고 기존 요청·추가 대체 조회를 차단한다',async()=>{
+ const now=Date.parse('2026-12-16T12:00Z'),addressHash=coordinateAddressHash(lot);
+ const previous={status:'FAILURE_RECORDED',attemptedAt:now-1000,addressHash,
+   checked:[{provider:'juso',status:'NO_RESULT'}],jusoAttempts:[{addressHash,at:now-1000,credits:2}]};
+ const input={address:lot,postcode:postal,addressLink:link,previous,now};
+ const current=newOfficialSearch(input);
+ assert.equal(current.stage,'CURRENT');
+ assert.equal(current.value,link.lot);
+ const cross=newOfficialSearch({...input,lastAttempts:{[current.hash]:now-1000}});
+ assert.equal(cross.stage,'COUNTERPART');
+ assert.equal(cross.value,link.road);
+ const pass=await review(lot,link.road,{},10,{officialSearch:cross});
+ assert.deepEqual(pass.sends,[link.road,'좌표']);
+ assert.equal(pass.result.candidate.buildingId,buildingId);
+ assert.deepEqual((await review(lot,lot,{},10,{officialSearch:cross})).sends,[link.road]);
+ assert.deepEqual((await review(lot,lot,{},0,{officialSearch:current})).sends,[]);
+ for(const extra of [{verifiedLotAddress:'전남 목포시 가상동 5'}, {postcode:'11111'},
+   {addressLink:null},{addressLink:{...link,buildingId:'2'.repeat(25)}},
+   {officialSearch:{...cross,hash:addressHash}}]){
+   const blocked=await review(lot,lot,{},10,{officialSearch:cross,...extra});
+   assert.deepEqual(blocked.sends,[]);
+ }
+ for(const extra of [{lastAttempts:{[current.scopeHash]:now}},{lastAttempts:{[current.hash]:now,[cross.hash]:now}},
+  {previous:{...previous,jusoAttempts:[current,cross].map(q=>({addressHash:q.hash}))}},
+  {previous:{...previous,retryNotBefore:now+1000}},{previous:{...previous,addressHash:'b'.repeat(64)}},
+  {previous:{...previous,checked:[{provider:'juso',status:'QUOTA_BLOCKED'}]}},
+  {verifiedLotAddress:'전남 목포시 가상동 5'},{addressLink:null},{addressLink:{...link,buildingId:'invalid'}}]){
+   assert.equal(newOfficialSearch({...input,...extra}),null);
+ }
+});
+
+test('공인 검색어 예약은 기존 주소 보호를 그대로 두고 같은 건물의 연속 요청과 한도 초과를 막는다',async()=>{
+ const now=Date.parse('2026-12-16T12:00Z'),addressHash=coordinateAddressHash(lot);
+ const previous={status:'REVIEW_SAVED',candidate:{source:'openaddresses'},attemptedAt:now-1000,addressHash};
+ const options={address:lot,postcode:postal,addressLink:link,previous,now};
+ const current=newOfficialSearch(options);
+ const cross=newOfficialSearch({...options,lastAttempts:{[current.hash]:now}});
+ const prior=now-1000;
+ let data={checkpoint:{juso:{lastAttempts:{[addressHash]:prior},charges:[prior]}},ledger:{},version:1};
+ const disk={read:()=>data,commit:next=>{data=next;}};
+ const start=()=>createGeoapifyCheckpointQuota(disk,{source:'juso',now:()=>now});
+ const reserve=(q,dailyLimit=6)=>start().reserve({provider:'juso',dailyLimit,credits:2,addressHash:q.hash,queryHash:q.scopeHash});
+ assert.equal(await reserve(current,2),false);
+ assert.equal(await reserve(current),true);
+ assert.equal(await reserve(cross),false);
+ assert.equal(await reserve(current),false);
+ assert.equal(data.checkpoint.juso.lastAttempts[addressHash],prior);
+ assert.equal(data.checkpoint.juso.lastAttempts[current.hash],now);
+ assert.equal(data.checkpoint.juso.charges.length,3);
+});
+
+test('시도 생략·공백 변경만으로는 대체 조회할 수 없으며 교차주소도 이미 요청했으면 종료한다',()=>{
+ const address='경기도  오산시   가상로 2',now=Date.parse('2026-12-16T12:00Z');
+ const addressLink={road:'경기도 오산시 가상로 2',lot:'경기도 오산시 가상동 1-2',postal,buildingId};
+ const previous={status:'FAILURE_RECORDED',addressHash:coordinateAddressHash(address),attemptedAt:now-1,
+   checked:[{provider:'juso',status:'NO_RESULT'}],jusoAttempts:[{addressHash:coordinateAddressHash(addressLink.lot)}]};
+ assert.equal(newOfficialSearch({address,postcode:postal,addressLink,previous,now}),null);
+});
+
+test('공인 도로명으로 보완하는 경우에도 Geoapify 원래 지번·변환 주소 중 하나라도 사용했으면 전송하지 않는다',async()=>{
+ const now=Date.parse('2026-12-16T12:00Z'),addressHash=coordinateAddressHash(lot);
+ const previous={status:'FAILURE_RECORDED',attemptedAt:now-1000,addressHash,
+   checked:[{provider:'juso',status:'NO_RESULT'}]};
+ const options={address:lot,postcode:postal,addressLink:link,previous,now};
+ const current=newOfficialSearch(options),cross=newOfficialSearch({...options,lastAttempts:{[current.hash]:now}});
+ for(const existing of [addressHash,cross.hash,null]){
+   let sent=0;
+   const lastAttempts=existing?{[existing]:now-1000}:{};
+   let data={checkpoint:{geoapify:{lastAttempts,charges:[]}},ledger:{},version:1};
+   const disk={read:()=>data,commit:next=>{data=next;}};
+   const open=()=>createGeoapifyCoordinateReview({now:()=>now,
+     env:{OPSMAP_GEOAPIFY_API_KEY:'synthetic',OPSMAP_GEOAPIFY_RECOVERY_ENABLED:'1',
+       OPSMAP_GEOAPIFY_FREE_PLAN_CONFIRMED:'1',OPSMAP_GEOAPIFY_DAILY_LIMIT:'3'},
+     quota:createGeoapifyCheckpointQuota(disk,{now:()=>now}),
+     fetchImpl:async ()=>{sent++;return Response.json({results:[]});}});
+   const args={...options,reviewedBacklog:true,officialSearch:cross};
+   await open()({...args,verifiedLotAddress:'전남 목포시 가상동 5'});
+   await open()({...args,officialSearch:current});
+   assert.equal(sent,0);
+   await open()(args);
+   await open()(args);
+   assert.equal(sent,existing?0:1);
+   if(existing)assert.equal(data.checkpoint.geoapify.lastAttempts[existing],now-1000);
+   else for(const hash of [addressHash,cross.hash])assert.equal(data.checkpoint.geoapify.lastAttempts[hash],now);
+ }
+});
+
 test('등록 지번, 현행 지번, 공식 도로명 순서 및 좌표 1회',async()=>{
  const x=await review(lot,link.road);
  assert.deepEqual(x.sends,[lot,link.lot,link.road,'좌표']);

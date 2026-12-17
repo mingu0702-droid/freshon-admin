@@ -9,7 +9,7 @@ const attrs=Object.keys(checks);
 const buildingId=/^\d{25}$/;
 const zip=value=>String(value??'').replace(/^(\d{3})-(\d{2})$/,'$1$2');
 
-import {jusoComparisonKey,recoverySearchPlan} from './opsmapRecoverySearch.js';
+import {jusoComparisonKey,recoverySearchPlan,officialSearchOptions} from './opsmapRecoverySearch.js';
 export {jusoComparisonKey};
 
 async function responseRows(response) {
@@ -53,7 +53,7 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout}));
   };
   let blocked=false;
-  return async function review({address,postcode,verifiedLotAddress,addressLink,signal,onAttempt,onStage}) {
+  return async function review({address,postcode,verifiedLotAddress,addressLink,officialSearch,signal,onAttempt,onStage}) {
     if(blocked)return {status:'QUOTA_BLOCKED',reason:'PROVIDER_BACKOFF'};
     const prepared=prepareRecoveryCoordinateAddress(address);
     const postal=zip(postcode);
@@ -61,12 +61,19 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
     const {expected,queries,link,conflict,lotKey}=recoverySearchPlan(prepared,postal,verifiedLotAddress,addressLink);
     if (!expected||!['ROAD','LOT'].includes(prepared.addressKind)||!/^\d{5}$/.test(postal))
       return {status:'ADDRESS_UNVERIFIED'};
+    let selected=queries;
+    if(officialSearch){
+      selected=officialSearchOptions(prepared,postal,addressLink,verifiedLotAddress).filter(q=>
+        q.hash===officialSearch.hash&&q.stage===officialSearch.stage&&q.buildingId===officialSearch.buildingId);
+      if(selected.length!==1)return {status:'BUILDING_UNVERIFIED',reason:'PUBLIC_LINK_MISMATCH'};
+    }
     try{
       // Numeric trial mode reserves both calls before sending the search.
       let denial;
       const onDenied=(reason,retryNotBefore)=>{denial={reason,retryNotBefore};};
-      const allowed=async(hash,credits)=>{
-        if(signal?.aborted||blocked||await permit({provider:'juso',dailyLimit:limit,credits,addressHash:hash},onDenied)!==true)return false;
+      const allowed=async(hash,credits,scopeHash)=>{
+        if(signal?.aborted||blocked||await permit({provider:'juso',dailyLimit:limit,credits,addressHash:hash,
+          ...(scopeHash&&{queryHash:scopeHash})},onDenied)!==true)return false;
         onAttempt?.(hash,credits);
         return true;
       };
@@ -78,8 +85,8 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       const currentRows=response=>response.rows.filter(row=>String(row.hstryYn??'0')==='0');
       const keyFor=row=>jusoComparisonKey(prepared.addressKind==='ROAD'?row.roadAddrPart1:row.jibunAddr);
       let search;
-      for(const {stage,value,hash} of queries){
-        if(!await allowed(hash,search?1:2))return {status:'QUOTA_UNAVAILABLE',...denial};
+      for(const {stage,value,hash,scopeHash} of selected){
+        if(!await allowed(hash,search?1:2,scopeHash))return {status:'QUOTA_UNAVAILABLE',...denial};
         search=await lookupAddress(value);
         onStage?.(stage,search.status);
         // 과거 표기만 돌아오면 증빙된 현행 주소를 확인한다. 불일치 후보를 임의 채택하지 않는다.

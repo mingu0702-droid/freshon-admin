@@ -138,7 +138,8 @@ async function main(){
   let setupMs=null, deadlineReached=false;
   const reviewJuso=juso&&(async input=>{
     if(input.priorJuso)return input.priorJuso;
-    const key=JSON.stringify([officialAddressKey(input.address),input.postcode,officialAddressKey(input.verifiedLotAddress)]);
+    const key=JSON.stringify([officialAddressKey(input.address),input.postcode,officialAddressKey(input.verifiedLotAddress),
+      input.officialSearch?.hash,input.addressLink?.buildingId]);
     let lookup=fullRecovery?jusoReviewMemo.get(key):null;
     if(!lookup){
       lookup=juso({...input,onAttempt(addressHash,credits){
@@ -202,7 +203,8 @@ async function main(){
       failure=recoveryCustomerFailure(error);
     }
     const fail=status=>saveReview({
-      customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate
+      customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate,
+      officialRecheck:Boolean(target.officialSearch)
     },{checked:[{provider:'freshon',status}]});
     if (failure) return fail(failure);
     if (!customer||target.row.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
@@ -222,10 +224,21 @@ async function main(){
     const verifiedLotAddress=fresh.addressKind==='ROAD'&&alternate.addressKind==='LOT'&&
       !alternate.requiresBuildingProof&&alternate.queries.length===1?alternate.queries[0]:undefined;
     const addressLink=catalog.addressLink?.(fresh.queries[0],fresh.postcode);
-    const result=await reviewCoordinateSources({addressLink,address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,
+    const {officialSearch}=target;
+    const officialProviders=[['juso',reviewJuso]];
+    if(!target.candidateRecheck&&officialSearch&&reviewGeoapify&&
+        addressLink?.buildingId===officialSearch.buildingId&&coordinateAddressHash(addressLink.road)===officialSearch.hash){
+      officialProviders.push(['geoapify',(input,context)=>{
+        const decision=context.checked[0];
+        if(!definitiveJusoReview(decision?.status)||
+            ['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH'].includes(decision.reason))return {status:'NOT_ELIGIBLE'};
+        return reviewGeoapify(input,context);
+      }]);
+    }
+    const result=await reviewCoordinateSources({addressLink,address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,officialSearch,
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       priorJuso:target.priorJuso,
-      newOrChanged:target.newOrChanged===true},target.candidateRecheck?[['juso',reviewJuso]]:providers);
+      newOrChanged:target.newOrChanged===true},target.candidateRecheck||officialSearch?officialProviders:providers);
     for(const {provider,status,reason} of result.checked){
       if(provider==='geoapify'&&status==='ROAD_EVIDENCE_REQUIRED'){
         providerHolds.geoapify_ROAD_EVIDENCE_REQUIRED=(providerHolds.geoapify_ROAD_EVIDENCE_REQUIRED??0)+1;
@@ -236,6 +249,7 @@ async function main(){
     }
     return saveReview({customerCode:customer.customerCode,
       addressLink,lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
+      officialRecheck:Boolean(officialSearch),
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
       jusoAttempts:attemptsByCode.get(customer.customerCode),jusoAttemptsReserved:fullRecovery,
       rebindCurrentAddress:fullRecovery,
