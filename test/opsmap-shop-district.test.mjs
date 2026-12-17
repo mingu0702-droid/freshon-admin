@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {publishApproved,inspectNotices} from '../scripts/prepare-shop-publication.mjs';
-import {releaseReader,prepareDistrict,district} from '../src/opsmapDistrictFeed.js';
+import {releaseReader,prepareDistrict,district,automaticSupply} from '../src/opsmapDistrictFeed.js';
 import {OFFICIAL_BUSINESS_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const now=Date.UTC(2026,11,18);
@@ -52,7 +52,7 @@ test('리다이렉트에서 인증을 제거하고 승인 도메인과 용량을
 });
 for(const conflict of [false,true])test('격리 게시, 동일판 반복 방지와 저장 충돌 '+conflict,async()=>{
  let pointer,reads=0,writes=0,builds=0;
- const spec=manifest();
+ const spec={...manifest(),automaticRead:true};
  for(const k of ['postal','market'])spec[k].districts=1;
  const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64');
  const fetcher=async(url,{method,body})=>{
@@ -137,4 +137,34 @@ test('고시 변경·미변경·장애는 게시 승인과 별개다',async()=>{
  assert.equal(next.postal.state,'UNCHANGED');assert.equal(next.market.state,'REVIEW');
  const failure=await inspectNotices(initial,async()=>new Response(null,{status:503}));
  assert.equal(failure.market.state,'UNAVAILABLE');
+});
+
+test('추가 환경설정 없이 기존 읽기 자격으로 승인 목록만 선택하고 해시와 비활성화를 검증한다',async()=>{
+ let n=0;
+ const m=manifest();
+ const a={...m,automaticRead:true};
+ for(const k of ['market','postal'])a[k]={...a[k],districts:1};
+ const raw=Buffer.from(JSON.stringify(a));
+ m.approval=createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex');
+ const read=automaticSupply({},'fixture',async(url,opts)=>{
+    n++;assert.equal(opts.body,undefined);
+    return url.includes('approved.json')?new Response(raw):Response.json(m);
+ });
+ assert.equal(n,0);
+ assert.equal(automaticSupply({shopSupply:null},'fixture'),null);
+ assert.equal(automaticSupply({},''),null);
+ const stats={};
+ assert.equal(JSON.parse(await read.read(null,undefined,stats)).approval,m.approval);
+ assert.equal(stats.githubReads,2);assert.ok(stats.inputBytes>0);
+ const before=Buffer.from(JSON.stringify(m));
+ a.previousManifestSha256=hash(before);
+ const updating=automaticSupply({},'fixture',async url=>url.includes('approved.json')?Response.json(a):new Response(before));
+ assert.equal(JSON.parse(await updating.read(null)).approval,m.approval);
+ a.automaticRead=false;
+ await assert.rejects(updating.read(null),/SUPPLY_DISABLED/);
+ assert.equal(n,2);
+ m.postal.sha256=hash('changed');
+ await assert.rejects(read.read(null),/SUPPLY_DISABLED/);
+ const disabled=automaticSupply({},'fixture',async()=>new Response(null,{status:404}));
+ await assert.rejects(disabled.read(null),/SUPPLY_DISABLED/);
 });

@@ -8,8 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {pipeline} from 'node:stream/promises';
-import {pointer,feedBranch,validateFeed} from '../src/opsmapDistrictFeed.js';
-import {OFFICIAL_BUSINESS_SOURCE} from '../src/opsmapOfficialAddressLookup.js';
+import {pointer,feedBranch,validateFeed,OFFICIAL_BUSINESS_SOURCE} from './shop-public-format.mjs';
 
 const repo='/repos/mingu0702-droid/freshon-cache';
 const verify=v=>{if(!v)throw Error('SUPPLY_BLOCKED');};
@@ -54,7 +53,7 @@ async function build(k,s,dir,fetcher){
   verify(digest.digest('hex')===s.sha256);
   const worker=fileURLToPath(new URL('./build-shop-parts.py',import.meta.url));
   await new Promise((resolve,reject)=>{
-    const p=spawn('python3',['-I','-B','-X','utf8',worker],{stdio:['pipe','ignore','ignore'],timeout:900000,windowsHide:true});
+    const p=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-X','utf8',worker],{stdio:['pipe','ignore','ignore'],timeout:900000,windowsHide:true,env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
     p.once('error',reject);p.stdin.on('error',reject);
     p.once('close',c=>c===0?resolve():reject(Error('BUILD_FAILED')));
     p.stdin.end(JSON.stringify({file,output:dir,sha256:s.sha256,kind:k}));
@@ -86,10 +85,11 @@ export async function publishApproved({token,fetcher=fetch,prepare=build,now=Dat
   const decode=x=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.from(x.content,'base64')));
   const approval=await get(approved),spec=decode(approval);
   const before=await get(pointer,true),prev=before&&decode(before);
-  verify(spec.validThrough>now&&Number.isSafeInteger(spec.validThrough));
+  verify(spec.automaticRead===true&&spec.validThrough>now&&Number.isSafeInteger(spec.validThrough));
   for(const k of kinds)verify(/^[a-f0-9]{64}$/.test(spec[k].sha256)&&(!prev||spec[k].date>=prev[k].date));
   verify(spec.market.postalSha256===spec.postal.sha256);
   if(prev&&prev.approval===approval.sha){validateFeed(prev,now);return {status:'UNCHANGED',uploads:0};}
+  if(prev)verify(spec.previousManifestSha256===hash(Buffer.from(before.content,'base64')));
   const dir=await mkdtemp(join(tmpdir(),'opsmap-public-'));
   try{
     const m={schema:'opsmap-district-v1',approval:approval.sha,validThrough:spec.validThrough};
@@ -142,8 +142,13 @@ export async function publishApproved({token,fetcher=fetch,prepare=build,now=Dat
 if(process.argv[1]===fileURLToPath(import.meta.url)){
   try{
     if(process.argv.includes('--notices')){
-      const info=await inspectNotices();
+      const prior=process.argv.includes('--compare')?
+        JSON.parse(await readFile('opsmap-public-shop/approved.json','utf8')).notices:{};
+      const info=await inspectNotices(prior);
       console.log(JSON.stringify(Object.fromEntries(kinds.map(k=>[k,{state:info[k].state,hash:info[k].hash}]))));
-    }else console.log(JSON.stringify(await publishApproved({token:process.env.GITHUB_TOKEN})));}
+    }else{
+      verify(process.argv.includes('--publish'));
+      console.log(JSON.stringify(await publishApproved({token:process.env.GITHUB_TOKEN})));
+    }}
   catch{console.error('SUPPLY_BLOCKED');process.exitCode=1;}
 }

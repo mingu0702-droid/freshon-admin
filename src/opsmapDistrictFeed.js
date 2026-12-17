@@ -1,17 +1,16 @@
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {mkdir,rename,rm,writeFile,rmdir,stat} from 'node:fs/promises';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {boundedRead,privateCoverageDirectory} from './shadowCoverage/coverageFiles.js';
-import {syncSha256,syncHash} from './opsmapSyncGeneration.js';
+import {syncSha256} from './opsmapSyncGeneration.js';
 import {prepareShopAddress} from './opsmapShopRecovery.js';
-import {OFFICIAL_BUSINESS_SOURCE} from './opsmapOfficialAddressLookup.js';
+import {pointer,feedBranch,validateFeed} from '../scripts/shop-public-format.mjs';
+export {pointer,feedBranch,validateFeed};
 
 const check=x=>{if(!x)throw Error('SHOP_PARTS_INVALID');};
-const max=32*1024**2;
 const types=['postal','market'];
 const root='https://api.github.com/repos/mingu0702-droid/freshon-cache';
-export const pointer='/contents/opsmap-public-shop/current.json';
-export const feedBranch='opsmap-public-shop';
 export function district(address){
   const [p,c]=address.trim().split(/\s+/);
   const province=[['경상북','경북'],['경상남','경남'],['충청북','충북'],['충청남','충남'],['전라북','전북'],
@@ -21,43 +20,63 @@ export function district(address){
   if(province==='인천'&&c==='영종구')city='중구';
   return province+'-'+city;
 }
-export function validateFeed(m,at){
-  check(!m.government&&m.schema==='opsmap-district-v1'&&Number.isSafeInteger(m.validThrough)&&m.validThrough>=at&&
-    m.market.source===OFFICIAL_BUSINESS_SOURCE&&m.market.postalSha256===m.postal.sha256);
-  for(const type of types){
-    const s=m[type];
-    check(syncHash(s.sha256)&&/^\d{4}-\d\d-\d\d$/.test(s.date)&&Date.parse(s.date)<=at&&
-      new Date(s.date).toISOString().slice(0,10)===s.date&&s.kind===type&&Object.keys(s.parts).length<=350);
-    for(const [area,r] of Object.entries(s.parts)){
-      check(/^[가-힣]{2,4}-[가-힣]{1,15}$/.test(area)&&syncHash(r.sha256)&&Number.isSafeInteger(r.rows)&&r.rows>0&&
-        Number.isSafeInteger(r.bytes)&&r.bytes>0&&r.bytes<=max);
-    }
-  }
-  const ids=Object.keys(m.postal.parts);
-  check(ids.length>0&&ids.length===Object.keys(m.market.parts).length&&ids.every(x=>m.market.parts[x]));
-  return m;
+export function automaticSupply(source,token,fetchImpl=fetch){
+  // 기존 명시적인 비활성화 및 파일 공급 방식은 그대로 유지한다.
+  if(Object.hasOwn(source,'shopSupply'))return source.shopSupply;
+  if(!token)return null;
+  return {district:true,directory:path.join(tmpdir(),'opsmap-approved-public-v1'),
+    read:releaseReader(token,fetchImpl)};
 }
+
 export function releaseReader(token,fetchImpl=fetch){
   check(typeof token==='string'&&token.length>0);
-  return async(part,signal)=>{
+  async function fetchBytes(part,signal,approval=false,stats){
     const asset=part!==null;
     if(asset)check(Number.isSafeInteger(part.asset)&&part.asset>0);
-    const route=asset?'/releases/assets/'+part.asset:pointer+'?ref='+feedBranch;
+    const route=asset?'/releases/assets/'+part.asset:(approval?pointer.replace('current.json','approved.json'):pointer)+'?ref='+feedBranch;
+    if(stats)stats.githubReads=(stats.githubReads??0)+1;
     let r=await fetchImpl(root+route,{signal,redirect:'manual',headers:{Authorization:'Bearer '+token,
       Accept:asset?'application/octet-stream':'application/vnd.github.raw+json'}});
     check(!r.headers.has('x-ratelimit-remaining')||Number(r.headers.get('x-ratelimit-remaining'))>=500);
     if(asset&&r.status===302){
       const dest=new URL(r.headers.get('location'));
       check(dest.origin==='https://release-assets.githubusercontent.com'&&!dest.username&&!dest.password);
+      if(stats)stats.assetRedirects=(stats.assetRedirects??0)+1;
       r=await fetchImpl(dest,{signal,redirect:'error'});
     }
+    if(!asset&&[401,403,404,410].includes(r.status))throw Error('SUPPLY_DISABLED');
     check(r.ok&&r.body);
     const limit=asset?part.bytes:512*1024;
     const chunks=[];let n=0;
     for await(const chunk of r.body){
       n+=chunk.length;check(n<=limit);chunks.push(chunk);
     }
+    if(stats)stats.inputBytes=(stats.inputBytes??0)+n;
     return Buffer.concat(chunks);
+  }
+  return async(part,signal,stats)=>{
+    if(part!==null)return fetchBytes(part,signal,false,stats);
+    const guard=AbortSignal.timeout(5000);
+    const limit=signal?AbortSignal.any([signal,guard]):guard;
+    const bytes=await fetchBytes(null,limit,false,stats);
+    const raw=await fetchBytes(null,limit,true,stats);
+    try{
+      const a=decode(raw),m=decode(bytes);
+      const id=createHash('sha1').update('blob '+raw.length+'\0').update(raw).digest('hex');
+      check(a.automaticRead===true);
+      // 새 자료를 준비하는 동안에도 승인자가 명시한 직전 정상 목록만 계속 사용한다.
+      if(m.approval!==id){
+        check(a.previousManifestSha256===syncSha256(bytes));
+        return bytes;
+      }
+      check(a.validThrough===m.validThrough);
+      for(const k of types){
+        check(a[k].date===m[k].date&&a[k].sha256===m[k].sha256&&
+          a[k].districts===Object.keys(m[k].parts).length);
+      }
+      check(a.market.postalSha256===m.postal.sha256);
+      return bytes;
+    }catch{throw Error('SUPPLY_DISABLED');}
   };
 }
 async function atom(file,raw){
@@ -92,8 +111,11 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
     if(previousBytes.subarray(0,65).toString()===syncSha256(payload)+'\n')previous=payload;
   }catch{}
   let raw;
-  try{raw=await read(null,deadline);stats.pointerReads=1;}
-  catch{stats.offline=true;}
+  try{raw=await read(null,deadline,stats);stats.pointerReads=1;}
+  catch(e){
+    if(e.message==='SUPPLY_DISABLED'){stats.disabled=true;throw e;}
+    stats.offline=true;
+  }
   async function open(bytes,offline){
     check(bytes?.length<=512*1024);
     const m=validateFeed(decode(bytes),at);
@@ -124,7 +146,7 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
           stats.downloadBytes+=part.bytes;stats.downloads++;
           let task=downloaded.get(part.sha256);
           if(!task){
-            task=Promise.resolve().then(()=>read(part,deadline)).finally(()=>downloaded.delete(part.sha256));
+            task=Promise.resolve().then(()=>read(part,deadline,stats)).finally(()=>downloaded.delete(part.sha256));
             downloaded.set(part.sha256,task);
           }
           const b=await task;

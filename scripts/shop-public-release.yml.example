@@ -1,0 +1,36 @@
+# 비활성 예시. 승인 전에는 워크플로 디렉터리로 옮기지 않는다.
+# 비공개 보관소의 보호된 전용 브랜치에서 승인 파일이 바뀔 때만 게시한다.
+name: 지역 공공자료 준비
+on:
+  push:
+    branches: [opsmap-public-shop]
+    paths: [opsmap-public-shop/approved.json]
+permissions:
+  contents: write
+concurrency:
+  group: opsmap-public-shop
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'mingu0702-droid/freshon-cache' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 195
+    steps:
+      - name: 승인된 공급 코드만 읽기
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/prepare-shop-publication.mjs
+            /scripts/build-shop-parts.py
+            /scripts/shop-public-format.mjs
+            /opsmap-public-shop/approved.json
+      - name: 실행 환경 확인
+        run: |
+          node -e "if(Number(process.versions.node.split('.')[0])<22)process.exit(1)"
+          python3 -I -B -c "import csv, hashlib, zipfile, sys; assert sys.version_info >= (3,10)"
+      - name: 변경된 공공자료 분할 및 검증 후 목록 교체
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/prepare-shop-publication.mjs --publish
