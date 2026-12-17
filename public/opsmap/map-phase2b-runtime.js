@@ -659,7 +659,9 @@
         : null;
       return {...count,registered:customerRegistry?.operatingOnly()?null:count.registered,nightDispatch:true,
         operating:official, operatingUnlinked:!center&&official!==null?Math.max(0,official-linked):null,
-        operatingLocated:recentOperationsReport?(scope?.verifiedCoordinates??0):null,source:'AVAILABLE'};
+        operatingVerified:recentOperationsReport?(scope?.verifiedCoordinates??0):null,
+        operatingRepresentatives:recentOperationsReport?(scope?.representatives??0):null,
+        operatingLocated:recentOperationsReport?(scope?.verifiedCoordinates??0)+(scope?.representatives??0):null,source:'AVAILABLE'};
     }
     return {...count,source:stageRegistrationOnly()?(center==='yeongnam'||center==='honam'?'REGISTERED':center?'PUBLISHED':'AVAILABLE'):'PUBLISHED'};
   }
@@ -7081,17 +7083,22 @@
     const registeredRows=operating?nightOperatingRows(registry):registry.filter(newAreaRegistered);
     const locationRows=[],missingEnvelopes=new Map(),unlocatedStores=new Map();
     let unlocatedRegion=0,unlinkedCustomers=0;
-    const centers=Object.create(null),totals={registered:0,verifiedCoordinates:0,compared:0};
+    const centers=Object.create(null),totals={registered:0,verifiedCoordinates:0,representatives:0,compared:0};
     for(const store of registeredRows){
       const code=store.customerCode||store.code;
       if(!code)continue;
       const center=registrationCenter(store,current)||'unknown';
-      const counts=centers[center]||={registered:0,verifiedCoordinates:0,compared:0};
+      const counts=centers[center]||={registered:0,verifiedCoordinates:0,representatives:0,compared:0};
       counts.registered++;
       totals.registered++;
       const registered=store.customerCode===code&&store.customerName
         ?store:{...store,customerCode:code,customerName:store.customerName||store.name||''};
-      const mapPoint=displayOnlyRepresentative(registered)?null:current?(hasVerifiedStageStorePoint(registered)?registered:null):
+      const representative=displayOnlyRepresentative(registered);
+      if(representative&&current&&hasVerifiedStageStorePoint(registered)){
+        counts.representatives++;
+        totals.representatives++;
+      }
+      const mapPoint=representative?null:current?(hasVerifiedStageStorePoint(registered)?registered:null):
         newAreaCoordinate(registered,{fixedOnly:true});
       // Lazily loaded building evidence is for comparison, not a published map pin.
       const point=mapPoint||(operating&&current?newAreaLocality?.verifiedBuilding(registered):null);

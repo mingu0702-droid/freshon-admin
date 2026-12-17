@@ -178,7 +178,10 @@
   const loadMore=document.createElement('button');loadMore.id='loadMore';loadMore.className='full';loadMore.textContent='매장 더 보기';loadMore.onclick=()=>stores.classList.add('showMoreStores');stores.append(loadMore);$('#periodStoreList').className='sourceStoreList';
   const route=$('#runListTool');route.className='sourceItinerary';route.open=false;
   const foot=document.createElement('footer');foot.className='sidefoot';foot.innerHTML='<button id="sourceBatch" class="full">＋ 신규권역 일괄조회</button><div class="row" id="sourceFooterLinks"></div>';
-  sidebar.append(foot);const data=$('.dataHelp');data.remove();const advanced=document.createElement('details');advanced.innerHTML='<summary>추가 조회 조건</summary>';data.append(advanced);for(const node of [$('.periodBasis'),$('#allStoresControl'),$('#legacyVehicleState'),$('#periodDriver'),$('#periodCenter'),$('#manualRouteTool')])advanced.append(node);
+  sidebar.append(foot);const data=$('.dataHelp');data.remove();
+  const locationGuide=document.createElement('p');
+  locationGuide.hidden=true;data.querySelector('summary').after(locationGuide);
+  const advanced=document.createElement('details');advanced.innerHTML='<summary>추가 조회 조건</summary>';data.append(advanced);for(const node of [$('.periodBasis'),$('#allStoresControl'),$('#legacyVehicleState'),$('#periodDriver'),$('#periodCenter'),$('#manualRouteTool')])advanced.append(node);
   const picker=document.createElement('details');picker.id='sourceRoutePicker';picker.hidden=true;picker.innerHTML='<summary>호차 다중 선택</summary>';picker.append($('#operationVehicle'));dock.append(picker);$('#chooseRoutes').onclick=()=>{picker.hidden=!picker.hidden;picker.open=!picker.hidden;picker.append($('#legacyVehicleState'));};
   $('#sourceFooterLinks').append(data,$('#openOperations'));sidebar.append(foot);$('#sourceBatch').onclick=()=>{$('#newAreaBatchTool').hidden=false;$('#newAreaBatchTool').open=!$('#newAreaBatchTool').open;};$('#newAreaBatchTool').hidden=true;
   const maparea=document.createElement('div');maparea.className='maparea';maparea.append($('#map'));
@@ -405,13 +408,20 @@
     // Reconcile only presentation of disabled state; operational partial/error messages remain.
     const scope=daily?null:bridge.staffRegistrationScope?.();
     registrationScope.hidden=!scope;
+    locationGuide.hidden=!scope?.nightDispatch||scope.operatingLocated==null;
+    if(!locationGuide.hidden){
+      const format=n=>n.toLocaleString('ko-KR')+'개소';
+      const summary='검증 좌표 '+format(scope.operatingVerified)+' · 대표좌표 '+format(scope.operatingRepresentatives)+
+        ' · 미확보 '+format(scope.operating-scope.operatingLocated);
+      if(locationGuide.textContent!==summary)locationGuide.textContent=summary;
+    }
     if(scope){
       const label={REGISTERED:'등록',AVAILABLE:'등록 자료',PUBLISHED:'게시본 등록'}[scope.source];
       const format=count=>count.toLocaleString('ko-KR');
-      const unit=document.body.classList.contains('adjacent-mode')?'개소':'곳';
+      const unit=scope.nightDispatch||document.body.classList.contains('adjacent-mode')?'개소':'곳';
       const text=scope.nightDispatch?[
         scope.operating===null?'90일 확정배차 확인 중':'90일 확정배차 '+format(scope.operating)+unit,
-        '위치 확인 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+unit),
+        '위치 확보 '+(scope.operatingLocated===null?'중':format(scope.operatingLocated)+unit),
         ...(scope.operatingUnlinked>0?['등록 연결 미확인 '+format(scope.operatingUnlinked)+unit]:[])
       ].join(' · '):`${label} ${format(scope.registered)}곳 · 위치 확인 ${format(scope.located)}곳`;
       if(registrationScope.textContent!==text)registrationScope.textContent=text;
