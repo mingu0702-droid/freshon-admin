@@ -151,7 +151,7 @@ export function createStageDeliveryAdminPhotoSession({id, password, fetchImpl = 
     }
   }
 
-  async function read(url, {signal} = {}) {
+  async function read(url, {signal,timing} = {}) {
     if (!(url instanceof URL) || url.origin !== STAGE_DELIVERY_ORIGIN || url.username || url.password || url.hash) {
       throw new DeliveryPhotoError('INVALID_PHOTO_REQUEST', 400);
     }
@@ -161,7 +161,13 @@ export function createStageDeliveryAdminPhotoSession({id, password, fetchImpl = 
         headers:{Accept:'application/json', ...(credentials.cookie ? {Cookie:credentials.cookie} : {}),
           ...(credentials.token ? {Authorization:'Bearer ' + credentials.token} : {})}});
     };
-    let current = await ensureSession(signal);
+    const prepare=async()=>{
+      if(!timing)return ensureSession(signal);
+      const started=performance.now();
+      try{return await ensureSession(signal);}
+      finally{timing('historySession',performance.now()-started);}
+    };
+    let current = await prepare();
     let response = await send(current);
     if (response?.status === 401) {
       cancelBody(response.body);
@@ -169,7 +175,7 @@ export function createStageDeliveryAdminPhotoSession({id, password, fetchImpl = 
         session = undefined;
         state = 'AUTH_REQUIRED';
       }
-      current = await ensureSession(signal);
+      current = await prepare();
       response = await send(current);
       if (response?.status === 401 && session === current) {
         session = undefined;

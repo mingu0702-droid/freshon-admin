@@ -18,7 +18,7 @@ export function createOperationalPhotoTaskReader({rawRequest, extractRows = extr
   if (typeof rawRequest !== 'function' || typeof extractRows !== 'function'
     || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) throw Error('PHOTO_TASK_READER_CONFIG_REJECTED');
   const pageSize = customerScoped ? 50 : 300, maxPages = customerScoped ? 4 : 20;
-  return async (date, {signal, customerCode} = {}) => {
+  return async (date, {signal, customerCode, history} = {}) => {
     if (customerScoped) validatePhotoQuery({customerCode});
     if (!deliveryDate(date) || date.length !== 10) fail('INVALID_DATE', 400);
     const controller = new AbortController(), end = Date.now() + timeoutMs;
@@ -34,25 +34,49 @@ export function createOperationalPhotoTaskReader({rawRequest, extractRows = extr
       finally { controller.signal.removeEventListener('abort', stop); if (controller.signal.aborted && onLate) Promise.resolve(promise).then(onLate).catch(() => {}); }
     };
     const rows = [], seen = new Map();let complete = false, pages = 0, declaredTotal = null, declaredPages = null, pagingValid = true, rawRows = 0;
+    const readPage = async page => {
+      check();
+      const query = new URLSearchParams({page:String(page), pageSize:String(pageSize)});
+      if (customerScoped) query.set('customerErpCodeLike', customerCode);
+      else query.set('logisticsCenterId', '1');
+      query.append('enteringDatedAtBetween', date + 'T00:00:00+09:00');
+      query.append('enteringDatedAtBetween', date + 'T00:00:00+09:00');
+      const requestAt=history?.timing&&performance.now();
+      const response = await guarded(Promise.resolve().then(() => {
+        check();return rawRequest('/api/bali/task?' + query, {method:'GET', signal:controller.signal,
+          redirect:'error', cache:'no-store', maxResponseBytes:customerScoped ? 256 * 1024 : 1048576, timeoutMs:Math.max(1, end - Date.now()),...(history?{timing:history.timing}:{})});
+      }), late => cancel(late?.body));
+      history?.timing?.('historyHeaders',performance.now()-requestAt);
+      if (response?.redirected) { cancel(response.body); fail('UPSTREAM_REDIRECT_REJECTED'); }
+      if (response?.status !== 200) {
+        cancel(response?.body);
+        throw deliveryPhotoUpstreamError(response?.status, stage);
+      }
+      const bodyAt=history?.timing&&performance.now();
+      const payload = await readBoundedPhotoLoginJson(response, customerScoped ? 256 * 1024 : 1048576, controller.signal);check();
+      history?.timing?.('historyDecode',performance.now()-bodyAt);
+      if (payload?.ok === false || payload?.success === false || payload?.error) fail('PHOTO_LOOKUP_FAILED');
+      return payload;
+    };
+    let ahead;
     try {
       for (let page = 0; page < maxPages; page++) {
         check();
-        const query = new URLSearchParams({page:String(page), pageSize:String(pageSize)});
-        if (customerScoped) query.set('customerErpCodeLike', customerCode);
-        else query.set('logisticsCenterId', '1');
-        query.append('enteringDatedAtBetween', date + 'T00:00:00+09:00');
-        query.append('enteringDatedAtBetween', date + 'T00:00:00+09:00');
-        const response = await guarded(Promise.resolve().then(() => {
-          check();return rawRequest('/api/bali/task?' + query, {method:'GET', signal:controller.signal,
-            redirect:'error', cache:'no-store', maxResponseBytes:customerScoped ? 256 * 1024 : 1048576, timeoutMs:Math.max(1, end - Date.now())});
-        }), late => cancel(late?.body));
-        if (response?.redirected) { cancel(response.body); fail('UPSTREAM_REDIRECT_REJECTED'); }
-        if (response?.status !== 200) {
-          cancel(response?.body);
-          throw deliveryPhotoUpstreamError(response?.status, stage);
+        // 기사이력은 첫 장의 전체 건수와 페이지 수를 검증한 뒤에만 다음 한 장을 겹쳐 읽는다.
+        // 검증은 원래 순서대로 수행하고 실패 시 남은 요청을 취소한다.
+        let payload;
+        if (ahead) {
+          const result=await ahead;
+          ahead=null;
+          if ('error' in result) throw result.error;
+          payload=result.payload;
+        } else {
+          const first=readPage(page);
+          if (history && strictDated && !customerScoped && declaredPages!==null && page+1<Math.min(maxPages,declaredPages) && history.canOverlap()) {
+            ahead=history.trackExtra(readPage(page+1).then(payload=>({payload}),error=>({error})));
+          }
+          payload=await first;
         }
-        const payload = await readBoundedPhotoLoginJson(response, customerScoped ? 256 * 1024 : 1048576, controller.signal);check();
-        if (payload?.ok === false || payload?.success === false || payload?.error) fail('PHOTO_LOOKUP_FAILED');
         const batch = extractRows(payload);
         if (!Array.isArray(batch) || batch.length > pageSize || rawRows + batch.length > 10000) fail('INVALID_PHOTO_RESPONSE');
         const total = count(payload?.totalElements ?? payload?.data?.totalElements), pageCount = count(payload?.totalPages ?? payload?.data?.totalPages);
@@ -101,6 +125,6 @@ export function createOperationalPhotoTaskReader({rawRequest, extractRows = extr
       if (error instanceof DeliveryPhotoError) throw error;
       if (Number.isInteger(error?.status)) throw deliveryPhotoUpstreamError(error.status, stage);
       fail('PHOTO_LOOKUP_FAILED');
-    } finally { clearTimeout(timer);signal?.removeEventListener('abort', abort); }
+    } finally { clearTimeout(timer);signal?.removeEventListener('abort', abort); if(ahead)abort(); }
   };
 }

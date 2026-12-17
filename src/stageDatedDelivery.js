@@ -7,7 +7,7 @@ import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {archiveAddressHash} from './stageArchivedDelivery.js';
 import {validateOpsmapSyncDay} from './opsmapSyncGeneration.js';
 import {createStageDeliveryAdminPhotoSession} from './opsmapStageDeliveryAdminSession.js';
-import {createDeliveryAdminPhotoTransport, readBoundedPhotoLoginJson} from './opsmapDeliveryAdminTransport.js';
+import {createDeliveryAdminPhotoTransport, readBoundedPhotoLoginJson, waitForPhotoSignal} from './opsmapDeliveryAdminTransport.js';
 import {driverPhone, driverVehicle, isReplacementDriver} from './privateDriverContact.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {validDeliveryPoint} from './opsmapDailyServer.js';
@@ -117,7 +117,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   const valid = (value,max)=>typeof value==='string'&&value.length<=max&&value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
   const account = reuse && valid(id,256) && valid(password,1024) ? createStageDeliveryAdminPhotoSession({id,password,fetchImpl}) : null;
   const hasSource = enabled && (!!account || /^[\x20-\x7e]{1,8192}$/.test(cookie));
-  const request = (url,signal) => account ? account.read(url,{signal}) : fetchImpl(url,{method:'GET',signal,redirect:'error',
+  const request = (url,signal,timing) => account ? account.read(url,{signal,timing}) : fetchImpl(url,{method:'GET',signal,redirect:'error',
     cache:'no-store',headers:{Accept:'application/json',Cookie:cookie}});
   const eventTransport=hasSource&&env.OPSMAP_STAGE_DELIVERY_EVENT_READ_APPROVED==='1' ? createDeliveryAdminPhotoTransport({
     hasApprovedSession:()=>hasSource,timeoutMs:2500,approvedRequest:(path,{signal})=>{
@@ -170,13 +170,13 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   const scope = Object.entries(syncCenters || {});
   if (!scope.length || scope.some(([center,id]) => !Object.hasOwn(SYNC_DELIVERY_SOURCES,center) ||
       id!==SYNC_DELIVERY_SOURCES[center])) throw error('DELIVERY_SOURCE_CENTER_CONFIG', 503);
-  const readerFor = id => createOperationalPhotoTaskReader({strictDated:true,async rawRequest(path, {method, signal}) {
+  const readerFor = id => createOperationalPhotoTaskReader({strictDated:true,async rawRequest(path, {method, signal, timing}) {
     const url = new URL(path, deliveryOrigin);
     if (method !== 'GET' || url.origin !== deliveryOrigin || url.pathname !== '/api/bali/task' || url.hash || url.username || url.password) {
       throw error('DELIVERY_SOURCE_REQUEST_REJECTED', 403);
     }
     url.searchParams.set('logisticsCenterId',id);
-    return request(url,signal);
+    return request(url,signal,timing);
   }});
   const read = readerFor('1');
   const readers = new Map(scope.map(([center,id]) => [center,{center,id,reader:id==='1'?read:readerFor(id)}]));
@@ -184,6 +184,13 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
 
   const inflight = new Map(), cached = new Map(), lastReads=new Map();
   const historyRetryAfter=new Map();
+  // 두 날짜를 동시에 읽을 때는 추가 페이지가 동시에 시작되지 않게 한다.
+  let extraPage;
+  const historyPages=timing=>({
+    timing,
+    canOverlap:()=>inflight.size===1&&!extraPage,
+    trackExtra:read=>extraPage=read.finally(()=>{extraPage=null;})
+  });
   // Share only pending exact-task reads; never attach contacts to a cached roster.
   let privateDriverReadCount = 0;
   const privateDriverReads = new Map();
@@ -192,10 +199,10 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     if (!hasSource) throw error('DELIVERY_SOURCE_SESSION_REQUIRED', 401);
     if (!validDate(date)) throw error('DELIVERY_SOURCE_DATE_INVALID', 400);
   }
-  async function readTasks(date, reader = read, expectedCenter = '1',signal,staffRoster=false) {
+  async function readTasks(date, reader = read, expectedCenter = '1',signal,staffRoster=false,history) {
     authorize(date);
     let tasks;
-    try { tasks = await reader(date,{signal}); }
+    try { tasks = await reader(date,{signal,history}); }
     catch (failure) {
       if(staffRoster&&signal?.aborted)throw rosterAbort(signal);
       let code = ({UPSTREAM_AUTH_REQUIRED:'DELIVERY_SOURCE_AUTH_REQUIRED', PHOTO_FORBIDDEN:'DELIVERY_SOURCE_FORBIDDEN',
@@ -227,18 +234,18 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     return {tasks,vehicles,observation};
   }
 
-  async function readSyncTasks(date,reader,center,sourceId,signal,staffRoster=false) {
+  async function readSyncTasks(date,reader,center,sourceId,signal,staffRoster=false,history) {
     let attempts=1;
     try {
       let result;
-      try {result=await readTasks(date,reader,sourceId,signal,staffRoster);}
+      try {result=await readTasks(date,reader,sourceId,signal,staffRoster,history);}
       catch(error) {
         const retryable=(!staffRoster&&error.code==='DELIVERY_SOURCE_TIMEOUT') || error.code==='DELIVERY_SOURCE_PROVIDER_TIMEOUT' ||
           error.code==='DELIVERY_SOURCE_READ_UNAVAILABLE' && [500,502,503,504].includes(error.diagnostic?.status);
         if(!retryable||signal?.aborted)throw error;
         await delay(250,undefined,{signal});
         attempts++;
-        result=await readTasks(date,reader,sourceId,signal,staffRoster);
+        result=await readTasks(date,reader,sourceId,signal,staffRoster,history);
       }
       if(staffRoster&&signal?.aborted)throw rosterAbort(signal);
       recordSource?.('delivery:'+sourceId,date,null,result.observation);
@@ -258,8 +265,16 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     }
   }
 
-  async function loadDate(date,{center,id,reader},signal) {
-    const {tasks,vehicles,observation} = await readSyncTasks(date,reader,center,id,signal,true);
+  async function loadDate(date,{center,id,reader},signal,history) {
+    if(extraPage){
+      try{await waitForPhotoSignal(extraPage,signal);}
+      catch{throw rosterAbort(signal);}
+    }
+    if(signal.aborted)throw rosterAbort(signal);
+    const started=performance.now();
+    const {tasks,vehicles,observation} = await readSyncTasks(date,reader,center,id,signal,true,history);
+    const readAt=performance.now();
+    history?.timing?.('historyPages',readAt-started);
     const groups = new Map();
     const rows = [], candidates=new Map();
     for (const task of tasks) {
@@ -289,6 +304,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
       groups.set(vehicle, stops);
     }
     for(const list of candidates.values())list.sort((a,b)=>String(a.task.id).localeCompare(String(b.task.id)));
+    history?.timing?.('historyNormalize',performance.now()-readAt);
     return {rows,candidates,revision:randomUUID(),eventReads:new Map(),views:new Map(),legacy:{date,generatedAt:new Date(now()).toISOString(),
       sourceReadState:'LIVE_VERIFIED',sourceError:null,sourceObservation:observation,centerScope:center,
       vehicles:[...groups].map(([vehicle,stops])=>{
@@ -313,7 +329,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     return {rows,byVehicle,source:datedDispatchSource(rows,{pages,rawRows,duplicateRows})};
   }
 
-  async function loadCenter(date,center,signal) {
+  async function loadCenter(date,center,signal,history) {
     if(signal?.aborted)throw cancelledRoster();
     authorize(date);
     const config=readers.get(center);
@@ -326,7 +342,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     if(existing&&!existing.controller.signal.aborted)return waitForRoster(existing,signal);
     if(existing){
       await existing.pending.catch(()=>{});
-      return loadCenter(date,center,signal);
+      return loadCenter(date,center,signal,history);
     }
     const stale=code=>({value:saved.value,freshUntil:Math.min(now()+15_000,saved.retainUntil),retainUntil:saved.retainUntil,error:code});
     const fallback=failure=>{
@@ -342,7 +358,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     const flight={controller:new AbortController(),waiters:0,settled:false};
     const budget=AbortSignal.timeout(staffRosterBudgetMs);
     const combined=AbortSignal.any([flight.controller.signal,budget]);
-    flight.pending = loadDate(date,config,combined).then(value => {
+    flight.pending = loadDate(date,config,combined,history).then(value => {
       if(combined.aborted)throw rosterAbort(combined);
       if (saved) {
         const rows=new Map(value.rows.map(row=>[row.taskId,row]));
@@ -379,14 +395,18 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   };
   readDate.retainedDates=()=>[...cached.keys()].map(key=>JSON.parse(key)).filter(
     ([date,center])=>center==='osan'&&readDate.readRetained(date)).map(([date])=>date);
-  readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal}={})=>{
+  readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal,timing}={})=>{
     const checked=new Set(), rows=new Map(), rosters=[];
     let versionsVerified=Boolean(scope?.version);
     let sourceReadState='NOT_REQUESTED';
     const key=scope?.center==='osan'&&JSON.stringify([scope.date,scope.center]);
-    if(key&&(!cached.get(key)||cached.get(key).retainUntil<=now())&&!(historyRetryAfter.get(key)>now())){
+    const saved=key&&cached.get(key);
+    const today=new Date(now()+9*3600000).toISOString().slice(0,10);
+    if(key&&(!saved||saved.retainUntil<=now()||scope.date===today&&saved.freshUntil<=now())&&!(historyRetryAfter.get(key)>now())){
       try {
-        await loadCenter(scope.date,scope.center,signal);
+        const joined=inflight.has(key), at=performance.now();
+        await loadCenter(scope.date,scope.center,signal,historyPages(timing));
+        timing?.(joined?'historySharedWait':'historyRoster',performance.now()-at);
         historyRetryAfter.delete(key);
       } catch (failure) {
         if(signal?.aborted)throw signal.reason;
@@ -396,6 +416,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
       }
     }
     if(signal?.aborted)throw signal.reason;
+    const filterAt=performance.now();
     for(const [scopeKey,slot] of cached){
       const [date,center]=JSON.parse(scopeKey);
       if(center!=='osan'||date<startDate||date>endDate||slot.retainUntil<=now())continue;
@@ -413,6 +434,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     }
     const data=[...rows.values()].sort((a,b)=>b.deliveryDate.localeCompare(a.deliveryDate));
     const version=versionsVerified&&checked.has(scope.date)?deliveryDigest([scope.version,rosters.sort()]):null;
+    timing?.('historyFilter',performance.now()-filterAt);
     return {data,version,meta:{source:'DELIVERY_ADMIN_DATED_ROSTER',readModel:null,coverage:'VERIFIED_DATED_ROSTERS_RANGE_UNCONFIRMED',
       coverageComplete:false,checkedRecordDates:[...checked].sort(),recordState:data.length?'DATED_RECORDS_OBSERVED':sourceReadState,
       projectionLimited:true}};

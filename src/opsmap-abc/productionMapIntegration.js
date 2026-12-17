@@ -309,7 +309,10 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
     req.historyBudget.check();
     let storedMeta=null, sourceVersion=null;
     let data;
-    if(await isStaffHistoryCenterUnsupported?.(customerCode)){
+    const timing=(name,ms)=>addStaffTiming(res,name,ms);
+    const unsupported=await isStaffHistoryCenterUnsupported?.(customerCode);
+    timing('historyCenter',performance.now()-readAt);
+    if(unsupported){
       req.historyBudget.check();
       return sendHistory({ok:true,data:[],meta:{
         complete:false,coverageComplete:false,recordState:'DELIVERY_CENTER_UNSUPPORTED',startDate,endDate
@@ -324,7 +327,7 @@ app.get("/api/map-phase2b/private/driver-history", async (req, res) => {
       catch(error){
         if(!readStoredStaffHistory||!['READ_MODEL_NOT_READY','READ_MODEL_RANGE_NOT_READY'].includes(error.message))throw error;
         const at=performance.now();
-        const stored=await readStoredStaffHistory({customerCode,startDate,endDate},{budget:req.historyBudget});
+        const stored=await readStoredStaffHistory({customerCode,startDate,endDate},{budget:req.historyBudget,timing});
         upstreamMs+=performance.now()-at;addStaffTiming(res,'upstream',performance.now()-at);
         data=stored.data;storedMeta=stored.meta;
         if (stored.version) sourceVersion='dated-roster:'+stored.version;
