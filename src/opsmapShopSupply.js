@@ -52,7 +52,7 @@ export async function writeShopSupply({directory,links=[],shopRecords=[],governm
     ['links',links,fields],
     ['shops',shopRecords,[...fields,'source','name','customerName','branch','status']],
     ['government',government,['buildingId','lat','lng','source','sourceUrl','license','sourceCrs','canonicalRoad','canonicalLot','measurementKind','observedAt']],
-    ['points',shopEvidence?.rows??[],[...fields,'lat','lng']],
+    ['points',shopEvidence?.rows??[],[...fields,'lat','lng','observation']],
     ['representatives',rows,['queryHash','datasetSha256','sourceDataset','datasetDate','scope','postal','boundHash','reference','lat','lng']]
   ]){
     const buckets=new Map(),group=index.parts[kind]={};
@@ -170,14 +170,21 @@ export function withShopSupply(base,config,{appRoot=process.cwd()}={}){
     for(const key of Object.keys(catalog))if(key!=='prepareForMissing')delete catalog[key];
     Object.assign(catalog,original);
   };
-  const catalog={...original,async prepareForMissing(targets,at=Date.now()){
+  const catalog={...original,async prepareForMissing(targets,at=Date.now(),deadline){
     const current=++generation;
     reset();
     const stats={files:0,bytes:0,status:'IDLE'};
     let next=original;
     if(!targets.length)cache.last=null;
     if(targets.length)try{
-      next=await select(base,config,appRoot,targets,at,stats,cache);
+      let source=config;
+      if(Number.isFinite(deadline)&&(config.manifest||config.directory&&!config.file)){
+        // ZIP 보완에 남은 시간을 모두 쓰지 않고 기존 주소 공급자 처리 시간을 남긴다.
+        const seconds=Math.floor((deadline-at)/1000)-20;
+        if(seconds<1)return {...stats,status:'DEFERRED'};
+        source={...config,seconds:Math.min(seconds,Number(config.seconds)||45)};
+      }
+      next=await select(base,source,appRoot,targets,at,stats,cache);
       stats.status='READY';
     }catch{cache.last=null;stats.status='UNAVAILABLE';}
     if(current!==generation)return {...stats,status:'STALE'};

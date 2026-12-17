@@ -100,7 +100,8 @@ def main():
                         raise ValueError()
                     if a[29] not in ids and a[19] not in pnus and re.sub(r'[\s._,·()\-]', '', a[1]+a[2]).lower() not in names:
                         continue
-                    send(['M', a[31], a[24], a[29], a[33], a[19], a[1], a[2], a[38], a[37]])
+                    send(['M', a[31], a[24], a[29], a[33], a[19], a[1], a[2], a[38], a[37],
+                          hashlib.sha256(a[0].encode('utf8')).hexdigest() if a[0].strip() else None])
 
 
 if __name__ == '__main__':

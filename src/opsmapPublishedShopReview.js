@@ -86,8 +86,42 @@ export function publishedParcel(catalog,row,at){
   }
   if(!rows.length||!rows.every(r=>sameParcel(r)&&buildings.get(r.buildingId)===jusoComparisonKey(r.road)&&
     typeof r.lat==='number'&&typeof r.lng==='number'&&hasFixedCoordinatePoint(r)))return null;
-  const p=observedMedoid(rows);
+  const p=observedMedoid(rows)??dominantObservation(rows,buildings,query,link);
   return p?addressPoint(data,link,query,row.customerCode,coordinateAddressHash(row.basicAddress),at,observedAt,p,'PNU:'+link.pnu):null;
+}
+
+// 공식 주소 대조를 마친 행만 사용한다. 한 상권 식별자가 여러 행에 있어도 한 표다.
+function dominantObservation(rows,buildings,query,link){
+  const seen=new Map(),sites=new Map();
+  for(const r of rows){
+    if(!syncHash(r.observation))return null;
+    const id=JSON.stringify([r.buildingId,r.lat,r.lng]);
+    if(seen.has(r.observation)&&seen.get(r.observation)!==id)return null;
+    seen.set(r.observation,id);
+    if(!sites.has(id))sites.set(id,{row:r,votes:new Set()});
+    sites.get(id).votes.add(r.observation);
+    if(sites.size>128)return null;
+  }
+  // 도로명 혼재 시 지번 자체가 등록주소이고 모든 건물이 관측된 경우에만 필지 표시점을 검토한다.
+  if(new Set(buildings.values()).size>1&&(!isSame(query,link.lot)||
+      new Set(rows.map(r=>r.buildingId)).size!==buildings.size))return null;
+  const candidates=new Map();
+  for(const {row:a} of sites.values()){
+    const cluster=[...sites.values()].filter(({row:b})=>a.buildingId===b.buildingId&&distance(a,b)<=10);
+    const votes=cluster.reduce((n,p)=>n+p.votes.size,0);
+    if(votes<3||votes*3<=seen.size*2)continue;
+    // 다른 공식 건물에도 서로 다른 관측 위치가 밀집해 있으면 한쪽을 대표로 단정하지 않는다.
+    const rivals=[...sites.values()].filter(({row:b})=>b.buildingId!==a.buildingId);
+    if(rivals.some(({row:b},i)=>rivals.slice(i+1).some(({row:c})=>
+      b.buildingId===c.buildingId&&distance(b,c)<=10)))return null;
+    const p=observedMedoid(cluster.map(x=>x.row),cluster.map(x=>x.votes.size));
+    if(p)candidates.set(JSON.stringify([p.buildingId,p.lat,p.lng]),p);
+  }
+  if(candidates.size===1)return candidates.values().next().value;
+  return null;
+}
+function distance(a,b){
+  return Math.hypot((a.lat-b.lat)*111195,(a.lng-b.lng)*111195*Math.cos((a.lat+b.lat)*Math.PI/360));
 }
 
 function addressPoint(data,link,query,customerCode,addressHash,at,observedAt,p,identifier){
@@ -102,7 +136,8 @@ function addressPoint(data,link,query,customerCode,addressHash,at,observedAt,p,i
 
 // 실제 관측점 가운데 다른 점까지의 거리 합이 가장 작은 점을 고른다.
 // 지점 수가 지나치게 많거나 한 쌍이라도 10m를 넘으면 외부 검증으로 넘긴다.
-export function observedMedoid(rows){
+export function observedMedoid(rows,weights=null){
+  const weight=weights?new Map(rows.map((p,i)=>[p,weights[i]])):null;
   const pts=[...new Map(rows.map(p=>[[p.lat,p.lng].join(','),p])).values()]
     .sort((a,b)=>a.lat-b.lat||a.lng-b.lng);
   if(!pts.length||pts.length>128)return null;
@@ -111,7 +146,7 @@ export function observedMedoid(rows){
     const a=pts[i],b=pts[j];
     const d=Math.hypot((a.lat-b.lat)*111195,(a.lng-b.lng)*111195*Math.cos((a.lat+b.lat)*Math.PI/360));
     if(!Number.isFinite(d)||d>10)return null;
-    sums[i]+=d;sums[j]+=d;
+    sums[i]+=d*(weight?.get(b)??1);sums[j]+=d*(weight?.get(a)??1);
   }
   return pts[sums.indexOf(Math.min(...sums))];
 }

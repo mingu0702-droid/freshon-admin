@@ -81,7 +81,7 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
       ensure(size<=8*1024*1024);
       const lines=(buffer+piece).split('\n');buffer=lines.pop();
       for(const line of lines){
-        const [kind,road,lot,buildingId,postal,pnu,name,branch,lat,lng]=JSON.parse(line);
+        const [kind,road,lot,buildingId,postal,pnu,name,branch,lat,lng,observation]=JSON.parse(line);
         const row={road,lot,buildingId,postal,pnu};
         if(kind==='L'){
           if(!desired.has(addressKey(road))&&!desired.has(addressKey(lot)))continue;
@@ -91,7 +91,7 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
           ensure(kind==='M'&&points.length<12000);
           const shop={...row,name,branch,source:'MARKET'};
           if(names.has(shopSupplyKey(shop)))shops.push(shop);
-          points.push({...row,lat:Number(lat),lng:Number(lng)});
+          points.push({...row,observation,lat:Number(lat),lng:Number(lng)});
         }
       }
     }

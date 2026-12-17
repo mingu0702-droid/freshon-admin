@@ -97,7 +97,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     const queryKey=syncDigest([terms,addressHash,row.postalCode,source.version]);
     let delivery;
     try{delivery=await readDeliveryEvidence?.(code);}catch{delivery=null;}
-    const key=syncDigest(['address-v3',catalog.parcelLinks?'parcel-v2':null,options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
+    const key=syncDigest(['address-v3',catalog.parcelLinks?'parcel-v3':null,options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
       catalog.evidenceRevision?.(row.basicAddress,row),target.deliveryReview]);
     const old=start.checkpoint.shopReviews?.[code];
     // 저장 이력보다 현재 원장의 실제 좌표를 우선한다.

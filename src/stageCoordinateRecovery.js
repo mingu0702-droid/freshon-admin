@@ -230,7 +230,7 @@ export async function runPublishedCoordinateRecovery({
     }
     if(catalog.prepareForMissing){
       const pending=stores.filter(row=>!currentPoints.has(row.customerCode)&&!row.manualProtected&&row.coordinateSource!=='MANUAL_PIN');
-      archives.shopSupply=await catalog.prepareForMissing(pending,now());
+      archives.shopSupply=await catalog.prepareForMissing(pending,now(),shopReview?.deadline);
       shopReview?.refresh?.(catalog);
     }
     const missing=({customerCode,center,deliveryAddressHash})=>{

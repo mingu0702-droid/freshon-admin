@@ -246,6 +246,7 @@ with zipfile.ZipFile('m.zip','w') as z:
   const row={customerCode:'TEST',customerName:'가상점',basicAddress:'경기도 오산시 원동 1',postalCode:'18100'};
   await put(1);
   const c=open();
+  assert.equal((await c.prepareForMissing([row],at,at+15000)).status,'DEFERRED');
   assert.equal((await c.prepareForMissing([row],at)).status,'READY');
   assert.equal(publishedParcel(c,row,at)?.lat,37.1);
   assert.equal((await c.prepareForMissing([row],at)).reused,true);
@@ -257,4 +258,28 @@ with zipfile.ZipFile('m.zip','w') as z:
   assert.equal((await open().prepareForMissing([row],at)).status,'UNAVAILABLE');
   assert.equal((await c.prepareForMissing([row],at+3)).status,'UNAVAILABLE');
   assert.equal(c.shopEvidence,undefined);
+});
+
+test('분산 관측은 독립 상권 건수와 주소별 군집을 검증하고 실제 관측점만 표시한다',()=>{
+  const b=fixture(1),link={...b.links[0],pnu:'1234567890100010000'};
+  const row={customerCode:'TEST',basicAddress:link.road,postalCode:link.postal};
+  const atPoint=(i,lat)=>({...link,lat,lng:127.1,observation:syncDigest(i)});
+  const choose=rows=>publishedParcel({parcelLinks:()=>[link],shopEvidence:{...b.shopEvidence,rows}},row,at);
+  const rows=[atPoint(1,37.1),atPoint(2,37.1),atPoint(3,37.10002),atPoint(4,37.101)];
+  const selected=choose(rows);
+  assert.equal(selected?.lat,37.1);
+  assert.equal(selected?.coordinateSource,'ADDRESS_REPRESENTATIVE');
+  assert.equal(choose([...rows].reverse()).lat,37.1);
+  assert.equal(choose([...rows,atPoint(5,37.101)]),null);
+  assert.equal(choose([...rows,atPoint(1,37.101)]),null);
+  assert.equal(choose(rows.map(r=>({...r,observation:null}))),null);
+  assert.equal(choose([...rows,{...rows[0],road:'경기도 오산시 경기대로 2'}]),null);
+  assert.equal(choose([rows[0],rows[0],rows[0],rows[3]]),null);
+});
+test('동일 필지의 다른 건물에도 별도 밀집군이 있으면 자동 선정하지 않는다',()=>{
+  const b=fixture(1),a={...b.links[0],pnu:'1234567890100010000'};
+  const other={...a,buildingId:'2'.repeat(25),road:'경기도 오산시 경기대로 2'};
+  const row={customerCode:'TEST',basicAddress:a.lot,postalCode:a.postal};
+  const rows=Array.from({length:10},(_,i)=>({...i<8?a:other,observation:syncDigest(i),lat:i<8?37.1:37.101+i/1000000,lng:127.1}));
+  assert.equal(publishedParcel({parcelLinks:()=>[a,other],shopEvidence:{...b.shopEvidence,rows}},row,at),null);
 });
