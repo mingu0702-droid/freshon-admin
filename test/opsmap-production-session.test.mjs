@@ -406,3 +406,50 @@ test('detail gate brackets every source read with signed, fresh proofs and denie
     onRead=undefined;
   }
 });
+
+test('갱신 저장 후 검증은 서명과 절대 기한을 유지하고 한 번만 다시 읽는다',async t=>{
+ for(const scenario of ['normal','old','stale','read503','repeat503','conflict','later','other','order','unsigned','logout','revision','expired','absolute']){
+   const g=github(),env={OPSMAP_PRODUCTION_SESSION_ENABLED:'1',GITHUB_CACHE_REPO:'mingu0702-droid/freshon-cache',GITHUB_TOKEN:'fixture',
+  OPSMAP_MANUAL_PIN_GITHUB_BRANCH:'production/opsmap-auth',MAP_STAFF_SESSION_SECRET:'a'.repeat(43)};
+  const key='4'.repeat(64),fp='5'.repeat(64),other='6'.repeat(64);
+  let now=Date.now(),writes=0,reads=0,started=false;
+  const entry={expiresAt:now+600000,idleExpiresAt:now+60000},next={...entry,idleExpiresAt:now+120000};
+  const b=createProductionStaffSessionStore({env,now:()=>now,fetchImpl:g.fetch});
+  await b.set(key,entry,fp);
+  const old=await g.fetch('https://fixture/contents/');
+  const a=createProductionStaffSessionStore({env,now:()=>now,fetchImpl:async(u,o)=>{
+   if(o.method==='PUT'){
+    writes++;
+    if(scenario==='conflict'&&writes===1)return Response.json({},{status:409});
+    const response=await g.fetch(u,o); started=true;
+    if(scenario==='other')await b.set(other,next,fp);
+    if(scenario==='later')await b.touch(key,{...next,idleExpiresAt:now+130000},fp);
+    if(scenario==='order')await b.set(key,{idleExpiresAt:next.idleExpiresAt,expiresAt:entry.expiresAt},fp);
+    if(scenario==='absolute')await b.set(key,{...next,expiresAt:entry.expiresAt+1},fp);
+    if(scenario==='unsigned')g.snapshot().sessions[key].idleExpiresAt++;
+    if(scenario==='logout')await b.delete(key);
+    if(scenario==='revision')g.snapshot().credentialFingerprint='0'.repeat(64);
+    if(scenario==='expired')now=next.idleExpiresAt;
+    return response;
+   }
+   if(started&&u.includes('/contents/')){
+    reads++;
+    if(scenario==='stale'||scenario==='old'&&reads===1)return old.clone();
+    if(scenario==='repeat503'||scenario==='read503'&&reads===1)return Response.json({},{status:503});
+   }
+   return g.fetch(u,o);
+  }});
+  const begin=performance.now(),touch=a.touch(key,next,fp);
+  const errors={stale:'readback-stale',repeat503:'readback-fetch',unsigned:'readback-signature',revision:'readback-revision',expired:'readback-expired',absolute:'session-readback'};
+  if(errors[scenario])await assert.rejects(touch,e=>e.storePhase===errors[scenario]);
+  else assert.equal(await touch,scenario!=='logout',scenario);
+  assert.equal(reads,['old','stale','read503','repeat503'].includes(scenario)?2:1);
+  assert.equal(writes,scenario==='conflict'?2:1);
+  t.diagnostic('비교 '+scenario+' '+writes+' '+reads+' '+Math.round(performance.now()-begin));
+  if(scenario==='later'){
+    assert.ok(await a.touch(key,next,fp));
+    assert.equal(writes,1);
+    assert.equal((await b.get(key,fp)).idleExpiresAt,now+130000);
+  }
+ }
+});

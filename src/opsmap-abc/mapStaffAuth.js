@@ -222,7 +222,8 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     let session;
     try{session=await readSession(req,activity,true,(phase,ms)=>addStaffTiming(res,phase,ms));}
     catch(error){
-      const phase=['repository-proof','session-read','session-decode','session-capacity','session-write','session-readback']
+      const phase=['repository-proof','session-read','session-decode','session-capacity','session-write','session-readback',
+        'readback-access','readback-decode','readback-fetch','readback-stale','readback-signature','readback-revision','readback-expired']
         .find(p=>p===error?.storePhase)??'unknown';
       const status=error?.upstreamStatus;
       console.warn(JSON.stringify({component:'staff-session-store',operation:activity?'renew':'verify',phase,

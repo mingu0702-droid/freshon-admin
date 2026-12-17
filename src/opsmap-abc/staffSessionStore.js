@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import crypto from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 
@@ -77,6 +78,45 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     if(parallelValidation||parallelContents)pendingRead.startContents();
     return pendingRead.ready;
   }
+  // 서명은 원래 순서로 검증한다. 검증된 본문에서 유휴 기한만 단조 증가할 수 있다.
+  function compatible(key,current,expected){
+    if(!valid(key,current)||!(current.idleExpiresAt>=expected.idleExpiresAt))return false;
+    const body=({signature,idleExpiresAt,...fields})=>fields;
+    return isDeepStrictEqual(body(current),body(expected));
+  }
+  async function confirmWrite(key,expected,previousKey,priorSha,renew,onTiming){
+    for(let attempt=0;attempt<2;attempt++){
+      if(attempt)await delay(200);
+      let snapshot;
+      const started=performance.now();
+      try{snapshot=await read();}
+      catch(e){
+        if(!attempt&&e.retryable===true){
+          onTiming?.('sessionRetryRead',performance.now()-started);
+          continue;
+        }
+        throw failure(e.storePhase==='repository-proof'?'readback-access':e.storePhase==='session-decode'?'readback-decode':'readback-fetch',e.upstreamStatus);
+      }
+      const {state,sha}=snapshot,actual=state.sessions[key];
+      if(expected&&state.credentialFingerprint!==expected.fingerprint&&!(sha===priorSha&&!renew))
+        fail('readback-revision');
+      if(actual&&!valid(key,actual))fail('readback-signature');
+      if(expected&&actual&&compatible(key,actual,expected)&&state.credentialFingerprint===expected.fingerprint&&
+        (!previousKey||!state.sessions[previousKey])){
+        if(now()>=actual.idleExpiresAt||now()>=actual.expiresAt)fail('readback-expired');
+        if(actual.idleExpiresAt>expected.idleExpiresAt)onTiming?.('sessionLaterRenewal',performance.now()-started);
+        return true;
+      }
+      if(!expected&&!actual)return true;
+      if(renew&&!actual)return false;
+      if(sha!==null&&sha===priorSha){
+        if(attempt)fail('readback-stale');
+        onTiming?.('sessionRetryStale',performance.now()-started);
+        continue;
+      }
+      fail('session-readback');
+    }
+  }
   async function write(key,entry,requireExisting=false,previousKey=null,onTiming){
     const phase=async(name,fn)=>{
       if(!onTiming)return fn();
@@ -92,6 +132,12 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
         if(!valid(id,value)||at>=value.expiresAt||at>=value.idleExpiresAt)delete state.sessions[id];
       }
       if(requireExisting&&(!valid(key,state.sessions[key])||state.sessions[key].fingerprint!==entry.fingerprint||state.credentialFingerprint!==entry.fingerprint))return false;
+      if(requireExisting){
+        const existing=state.sessions[key];
+        if(existing.expiresAt!==entry.expiresAt)return false;
+        if(compatible(key,existing,entry))return true;
+        if(!compatible(key,existing,{...entry,idleExpiresAt:existing.idleExpiresAt}))return false;
+      }
       if(previousKey)delete state.sessions[previousKey];
       if(entry){
         if(state.credentialFingerprint!==entry.fingerprint){state.sessions={};state.credentialFingerprint=entry.fingerprint;}
@@ -112,10 +158,7 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
       }
       await result.body?.cancel();
       pendingRead=null;
-      const {state:saved}=await phase('sessionRenewReadback',read);
-      if(JSON.stringify(saved.sessions[key]||null)!==JSON.stringify(state.sessions[key]||null)||
-        (entry&&saved.credentialFingerprint!==entry.fingerprint)||(previousKey&&saved.sessions[previousKey]))fail('session-readback');
-      return true;
+      return phase('sessionRenewReadback',()=>confirmWrite(key,state.sessions[key],previousKey,sha,requireExisting,onTiming));
     }));
     writeTail=work;
     if(!requireExisting)identityWriteTail=work;
