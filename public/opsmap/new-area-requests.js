@@ -201,10 +201,17 @@
     const session=root.MapStaffEntry?.session?.();
     return session?.authenticated && Date.now()<Math.min(session.expiresAt,session.idleExpiresAt) ? session.expiresAt : null;
   }
+  // 단건 조회보다 판단용 캐시가 먼저 열리는 경우에도 같은 세대를 공유한다.
+  function ensureAddressGeneration(generation) {
+    if(addressGeneration===generation)return;
+    resetStageAddress();
+    addressGeneration=generation;
+  }
   function stageStoredAddressCache(generation, version) {
     const sessionExpiry = staffSessionExpiry();
     if (!archiveView() ||
         !sessionExpiry || !/^[a-f0-9]{64}$/.test(generation || '')) return null;
+    ensureAddressGeneration(generation);
     if (storedBatch?.generation !== generation || storedBatch.version !== version || storedBatch.sessionExpiry !== sessionExpiry) {
       storedBatch = {generation,version,sessionExpiry,entries:new Map()};
     }
@@ -248,7 +255,7 @@
     if (!archiveView()||signal?.aborted) return Promise.resolve(null);
     const variants=stageAddressVariants(query);
     if (!variants.length) return Promise.resolve(null);
-    if(addressGeneration!==generation){resetStageAddress();addressGeneration=generation;}
+    ensureAddressGeneration(generation);
     const key=stageAddressKey(variants),sessionExpiry=staffSessionExpiry();
     const cached=readRetainedAddress(key,sessionExpiry);
     if(cached&&!(external==='resolve'&&cached.status==='ADDRESS_NOT_MATCHED'))return Promise.resolve(cached);
