@@ -78,6 +78,7 @@ export function withAddressRepresentatives(base, bytes, expected) {
   if(file.shopRecords&&(!Array.isArray(file.shopRecords)||file.shopRecords.length>1500||
       file.shopRecords.some(item=>!['MARKET','LICENSE','PLACE'].includes(item?.source))))throw Error('SHOP_INDEX_INVALID');
   return {
+    representativePostalVersion:file.postalSha256,
     shopEvidence:file.shopEvidence,shopVersion:expected,shopRecords:file.shopRecords??[],
     addressLink:byPostal,
     ...(base.canResolve&&{canResolve:(addr,row)=>base.canResolve(addr,row)||Boolean(resolve(addr,row?.postalCode))}),

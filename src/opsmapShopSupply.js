@@ -105,6 +105,8 @@ async function select(base,config,appRoot,targets,at,stats){
   stats.files++;stats.bytes+=header.length;
   const index=JSON.parse(header);
   requireValid(index.schema===schema&&syncHash(index.postalSha256)&&Number.isSafeInteger(index.validThrough)&&at<=index.validThrough);
+  // 서로 다른 우편 원장으로 만든 기존 대표점과 새 분할 증빙은 결합하지 않는다.
+  if(base.representativePostalVersion)requireValid(base.representativePostalVersion===index.postalSha256);
   const read=(kind,ids)=>selectParts(dir,index,kind,ids,stats);
   const shops=await read('shops',targets.map(shopSupplyKey));
   requireValid(shops.every(r=>['MARKET','LICENSE','PLACE'].includes(r.source)));
@@ -143,14 +145,21 @@ async function select(base,config,appRoot,targets,at,stats){
 // 기본 원장과 무관한 보완 자료는 실패 시 전체 묶음을 버린다. 부분 응답으로 단일 후보를 만들지 않는다.
 export function withShopSupply(base,config,{appRoot=process.cwd()}={}){
   const original={...base,addressLink:base.addressLink??(()=>null)};
+  let generation=0;
+  const reset=()=>{
+    for(const key of Object.keys(catalog))if(key!=='prepareForMissing')delete catalog[key];
+    Object.assign(catalog,original);
+  };
   const catalog={...original,async prepareForMissing(targets,at=Date.now()){
+    const current=++generation;
+    reset();
     const stats={files:0,bytes:0,status:'IDLE'};
     let next=original;
     if(targets.length)try{
       next=await select(base,config,appRoot,targets,at,stats);
       stats.status='READY';
     }catch{stats.status='UNAVAILABLE';}
-    for(const key of Object.keys(catalog))if(key!=='prepareForMissing')delete catalog[key];
+    if(current!==generation)return {...stats,status:'STALE'};
     Object.assign(catalog,next);
     return stats;
   }};

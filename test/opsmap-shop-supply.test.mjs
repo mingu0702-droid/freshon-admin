@@ -91,3 +91,19 @@ test('정기 실행의 미확보 대상만 선별하고 원장 저장 뒤 다음
   assert.equal(repeat.result.located,1);
   assert.equal(state.ledger.records.S10.length,1);
 });
+
+test('기존 대표점의 우편 버전이 다르면 새 분할 자료를 섞지 않는다',async t=>{
+  const directory=await temporary(t),bundle=fixture(1);
+  const config=await writeShopSupply({directory,...bundle});
+  const targets=[{basicAddress:bundle.links[0].road,customerName:bundle.shopRecords[0].name}];
+  const old=withShopSupply({...base,representativePostalVersion:syncDigest('prior')},config);
+  assert.equal((await old.prepareForMissing(targets,at)).status,'UNAVAILABLE');
+  assert.equal(old.shopEvidence,undefined);
+  const c=withShopSupply({...base,representativePostalVersion:bundle.postalSha256},config);
+  assert.equal((await c.prepareForMissing(targets,at)).status,'READY');
+  const prior=c.prepareForMissing(targets,at);
+  assert.equal(c.shopEvidence,undefined);
+  await c.prepareForMissing([],at);
+  assert.equal((await prior).status,'STALE');
+  assert.equal(c.shopEvidence,undefined);
+});
