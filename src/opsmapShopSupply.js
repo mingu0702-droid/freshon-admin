@@ -1,3 +1,4 @@
+import {openRegionalFeed} from './opsmapRegionalFeed.js';
 import path from 'node:path';
 import {realpath,writeFile} from 'node:fs/promises';
 import {gzipSync,gunzipSync} from 'node:zlib';
@@ -18,6 +19,7 @@ const fields=['road','lot','buildingId','postal','pnu'];
 const keys={
   links:r=>[addressKey(r.road),addressKey(r.lot)],
   shops:r=>[shopSupplyKey(r)],
+  government:r=>[r.buildingId],
   points:r=>[r.buildingId,r.pnu],
   representatives:r=>[r.queryHash]
 };
@@ -32,7 +34,7 @@ async function checkedRead(dir,file,hash){
 }
 
 // 내용 주소로 변경된 분할 파일만 신규 작성한다. 마지막에 생성한 목록의 검증값이 게시 단위다.
-export async function writeShopSupply({directory,links=[],shopRecords=[],shopEvidence,rows=[],postalSha256,
+export async function writeShopSupply({directory,links=[],shopRecords=[],government=[],shopEvidence,rows=[],postalSha256,
   validThrough,appRoot=process.cwd()}){
   const dir=await privateCoverageDirectory(directory,appRoot);
   requireValid(syncHash(postalSha256)&&Number.isSafeInteger(validThrough));
@@ -49,6 +51,7 @@ export async function writeShopSupply({directory,links=[],shopRecords=[],shopEvi
   for(const [kind,items,columns] of [
     ['links',links,fields],
     ['shops',shopRecords,[...fields,'source','name','customerName','branch','status']],
+    ['government',government,['buildingId','lat','lng','source','sourceUrl','license','sourceCrs','canonicalRoad','canonicalLot','measurementKind','observedAt']],
     ['points',shopEvidence?.rows??[],[...fields,'lat','lng']],
     ['representatives',rows,['queryHash','datasetSha256','sourceDataset','datasetDate','scope','postal','boundHash','reference','lat','lng']]
   ]){
@@ -99,7 +102,12 @@ async function selectParts(dir,index,kind,ids,stats){
   return output;
 }
 
-async function select(base,config,appRoot,targets,at,stats){
+async function select(base,config,appRoot,targets,at,stats,cache){
+  if(config.manifest||config.directory&&!config.file){
+    const input=await openRegionalFeed(config,appRoot,targets,at,stats,addressKey,cache);
+    if(base.representativePostalVersion&&base.representativePostalVersion!==input.postalSha256)throw Error('POSTAL_VERSION');
+    return assemble(base,input,input.links,input.shops,input.points,input.government,[],input.hash);
+  }
   const dir=await privateCoverageDirectory(path.dirname(config.file),appRoot);
   const header=await checkedRead(dir,path.basename(config.file),config.sha256);
   stats.files++;stats.bytes+=header.length;
@@ -113,7 +121,11 @@ async function select(base,config,appRoot,targets,at,stats){
   const queries=targets.flatMap(t=>[t.basicAddress,...prepareShopAddress(t.basicAddress,t.postalCode).queries]);
   const links=await read('links',[...queries,...shops.flatMap(s=>[s.road,s.lot,...prepareShopAddress(s.road,s.postal).queries,...prepareShopAddress(s.lot,s.postal).queries])].filter(Boolean).map(addressKey));
   const evidence=await read('points',links.flatMap(l=>[l.buildingId,l.pnu]));
+  const government=index.parts.government?await read('government',links.map(l=>l.buildingId)):[];
   const reps=await read('representatives',queries.map(q=>prepareRecoveryCoordinateAddress(q).queryHash));
+  return assemble(base,index,links,shops,evidence,government,reps,config.sha256);
+}
+function assemble(base,index,links,shops,evidence,government,reps,version){
   const unique=new Map();
   for(const r of reps){
     requireValid(!unique.has(r.queryHash));
@@ -145,13 +157,14 @@ async function select(base,config,appRoot,targets,at,stats){
     if(prior&&!options.some(x=>fields.slice(0,4).every(k=>x[k]===prior[k])))return [];
     return options;
   }
-  return {...wrapped,addressLink,parcelLinks,shopVersion:config.sha256,shopRecords:shops,
+  return {...wrapped,addressLink,parcelLinks,government,shopVersion:version,shopRecords:shops,
     shopEvidence:index.evidence&&{...index.evidence,sharded:true,rows:evidence},shopValidThrough:index.validThrough};
 }
 
 // 기본 원장과 무관한 보완 자료는 실패 시 전체 묶음을 버린다. 부분 응답으로 단일 후보를 만들지 않는다.
 export function withShopSupply(base,config,{appRoot=process.cwd()}={}){
   const original={...base,addressLink:base.addressLink??(()=>null)};
+  const cache={};
   let generation=0;
   const reset=()=>{
     for(const key of Object.keys(catalog))if(key!=='prepareForMissing')delete catalog[key];
@@ -162,10 +175,11 @@ export function withShopSupply(base,config,{appRoot=process.cwd()}={}){
     reset();
     const stats={files:0,bytes:0,status:'IDLE'};
     let next=original;
+    if(!targets.length)cache.last=null;
     if(targets.length)try{
-      next=await select(base,config,appRoot,targets,at,stats);
+      next=await select(base,config,appRoot,targets,at,stats,cache);
       stats.status='READY';
-    }catch{stats.status='UNAVAILABLE';}
+    }catch{cache.last=null;stats.status='UNAVAILABLE';}
     if(current!==generation)return {...stats,status:'STALE'};
     Object.assign(catalog,next);
     return stats;

@@ -1,7 +1,7 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
-import {publishedRepresentative,publishedParcel} from './opsmapPublishedShopReview.js';
+import {publishedRepresentative,publishedParcel,verifiedPoint,governmentProof} from './opsmapPublishedShopReview.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
 import {hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
 import {jusoComparisonKey,postalLinkIndex} from './opsmapRecoverySearch.js';
@@ -63,14 +63,6 @@ export function confirmAddress(row,match,catalog,delivery){
   return {query,link,basis:original?'REGISTERED_ADDRESS':'DELIVERY_BUILDING'};
 }
 
-function verifiedPoint(result,link){
-  const p=result?.candidate;
-  return result?.status==='REVIEW_ONLY'&&p?.source==='juso'&&p.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API&&
-    p.measurementKind==='BUILDING_ENTRANCE'&&p.buildingId===link.buildingId&&
-    isSame(p.canonicalRoad,link.road)&&isSame(p.canonicalLot,link.lot)&&
-    typeof p.lat==='number'&&typeof p.lng==='number'&&hasFixedCoordinatePoint(p);
-}
-
 // 기존 작업자 잠금과 공급자 예약을 공유한다. 별도 예약·인증·시작 경로는 만들지 않는다.
 // source.lookup은 승인된 지역 색인 전체 일치 결과만 반환한다. 원격 장소 호출은 연결하지 않는다.
 export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,registryVersion,dispatchVersion,
@@ -99,13 +91,13 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     if(!unresolved(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
     if(!hasReviewRoom(start.checkpoint.shopReviews,code,reserved)){count('LIMIT');continue;}
     const ext=externalEligible(start.checkpoint.providerReviews?.candidates?.[code],addressHash);
-    if(!ext&&!catalog.shopEvidence)continue;
+    if(!ext&&!catalog.shopEvidence&&!catalog.government?.length)continue;
     const terms=shopSearchTerms(row);
     if(!terms.length&&!catalog.parcelLinks)continue;
     const queryKey=syncDigest([terms,addressHash,row.postalCode,source.version]);
     let delivery;
     try{delivery=await readDeliveryEvidence?.(code);}catch{delivery=null;}
-    const key=syncDigest(['address-v3',catalog.parcelLinks?'parcel-v1':null,options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
+    const key=syncDigest(['address-v3',catalog.parcelLinks?'parcel-v2':null,options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
       catalog.evidenceRevision?.(row.basicAddress,row),target.deliveryReview]);
     const old=start.checkpoint.shopReviews?.[code];
     // 저장 이력보다 현재 원장의 실제 좌표를 우선한다.
@@ -118,12 +110,12 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     summary.reviewed++;
     try{
       const parcel=!delivery?.conflict&&!delivery?.buildingId&&
-        (!target.deliveryReview||target.deliveryReview==='DELIVERY_ADDRESS_UNVERIFIED')&&publishedParcel(catalog,row,now());
+        (!target.deliveryReview||target.deliveryReview==='DELIVERY_ADDRESS_UNVERIFIED')&&(governmentProof(catalog,row,now())||publishedParcel(catalog,row,now()));
       if(parcel){
         record.status='VERIFIED_PENDING';
         if(options.publishJuso===true&&source.permanentEvidenceApproved===true){
           decision.point=parcel;
-          record.proof={basis:'REGISTERED_ADDRESS',sources:['MARKET'],manual:false};
+          record.proof={basis:'REGISTERED_ADDRESS',sources:parcel.coordinateSource==='BUILDING_VERIFIED'?['JUSO']:['MARKET'],manual:false};
         }
         continue;
       }

@@ -1,10 +1,39 @@
 import {postalLinkIndex,jusoComparisonKey} from './opsmapRecoverySearch.js';
 import {shopIndex,prepareShopAddress,matchShop} from './opsmapShopRecovery.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
-import {OFFICIAL_BUSINESS_SOURCE} from './opsmapOfficialAddressLookup.js';
+import {OFFICIAL_ADDRESS_COORDINATE_API,OFFICIAL_BUSINESS_SOURCE} from './opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {DISPLAY_REPRESENTATIVE_POLICY,validRepresentative,representativeTypes} from './opsmapCoordinateRepresentative.js';
+
+const isSame=(a,b)=>Boolean(jusoComparisonKey(a))&&jusoComparisonKey(a)===jusoComparisonKey(b);
+export function verifiedPoint(result,link){
+  const p=result?.candidate;
+  return result?.status==='REVIEW_ONLY'&&p?.source==='juso'&&p.sourceUrl===OFFICIAL_ADDRESS_COORDINATE_API&&
+    p.measurementKind==='BUILDING_ENTRANCE'&&p.buildingId===link.buildingId&&
+    isSame(p.canonicalRoad,link.road)&&isSame(p.canonicalLot,link.lot)&&
+    typeof p.lat==='number'&&typeof p.lng==='number'&&hasFixedCoordinatePoint(p);
+}
+
+// 이전 승인 묶음에서 보관한 정부 응답은 상호 검색과 분리한다. 주소 변경과 건물 충돌은 허용하지 않는다.
+export function governmentProof(catalog,row,at){
+  if(!catalog.government?.length)return null;
+  const input=prepareShopAddress(row.basicAddress,row.postalCode);
+  if(input.postalConflict||input.requiresBuildingProof||input.queries.length!==1)return null;
+  const query=input.queries[0],link=catalog.addressLink?.(query,input.postcode);
+  if(!link||!postalLinkIndex([link])(query,link.postal))return null;
+  const found=catalog.government.filter(p=>p.buildingId===link.buildingId);
+  if(found.length!==1)return null;
+  const p=found[0];
+  if(p.sourceCrs!=='EPSG:5179'||p.license!=='공공데이터 제공 조건'||!Number.isSafeInteger(p.observedAt)||
+    p.observedAt<=0||p.observedAt>at||!verifiedPoint({status:'REVIEW_ONLY',candidate:p},link))return null;
+  const addressHash=coordinateAddressHash(row.basicAddress);
+  const evidenceSha256=syncDigest([addressHash,link,p,catalog.shopVersion]);
+  return {customerCode:row.customerCode,addressHash,lat:p.lat,lng:p.lng,coordinateSource:'BUILDING_VERIFIED',
+    coordinateAccuracy:'BUILDING',evidenceSource:'OFFICIAL_ADDRESS_DATA',measurementKind:'BUILDING_LOCATION',
+    observedAt:new Date(p.observedAt).toISOString(),verifiedAt:new Date(at).toISOString(),evidenceSha256,
+    sourceDataset:OFFICIAL_ADDRESS_COORDINATE_API,sourceDatasetSha256:evidenceSha256};
+}
 
 // 주소와 건물번호를 우편자료에 대조한 공공 상권자료만 사용한다. 장소 검색 좌표를 받지 않는다.
 export function publishedRepresentative(data,link,query,customerCode,addressHash,at){
@@ -35,12 +64,27 @@ export function publishedParcel(catalog,row,at){
   if(!link||links.length>1500||!/^\d{10}[12](?!0000)\d{8}$/.test(link.pnu)||a.postcode&&a.postcode!==link.postal)return null;
   const number=link.lot.match(/(?:^|\s)(산)?\s*(\d{1,4})(?:-(\d{1,4}))?$/);
   if(!number||link.pnu.slice(10)!==(number[1]?'2':'1')+number[2].padStart(4,'0')+(number[3]??'0').padStart(4,'0'))return null;
-  const same=r=>r.pnu===link.pnu&&r.postal===link.postal&&
-    jusoComparisonKey(r.road)===jusoComparisonKey(link.road)&&jusoComparisonKey(r.lot)===jusoComparisonKey(link.lot);
-  if(!links.every(r=>same(r)&&postalLinkIndex([r])(query,r.postal)))return null;
-  const ids=new Set(links.map(r=>r.buildingId));
-  const rows=data.rows.filter(r=>r.pnu===link.pnu||ids.has(r.buildingId));
-  if(!rows.length||!rows.every(r=>same(r)&&(!r.buildingId||ids.has(r.buildingId))&&
+  const sameParcel=r=>r.pnu===link.pnu&&r.postal===link.postal&&jusoComparisonKey(r.lot)===jusoComparisonKey(link.lot);
+  // 지번 검색의 경우 한 필지의 서로 다른 공식 도로명도 각각 우편 원장에서 입증해야 한다.
+  if(!links.every(r=>sameParcel(r)&&postalLinkIndex([r])(query,r.postal)))return null;
+  const buildings=new Map();
+  for(const r of links){
+    const road=jusoComparisonKey(r.road);
+    if(!road||buildings.has(r.buildingId)&&buildings.get(r.buildingId)!==road)return null;
+    buildings.set(r.buildingId,road);
+  }
+  // 동일 건물번호로 다른 필지가 섞인 경우 그 행의 위치를 쓰지 않는다.
+  // 동일 필지·동일 건물에서 우편번호나 도로명이 충돌하면 전체 보류한다.
+  const rows=[];
+  for(const r of data.rows){
+    if(!buildings.has(r.buildingId))continue;
+    if(r.pnu!==link.pnu){
+      if(jusoComparisonKey(r.lot)===jusoComparisonKey(link.lot))return null;
+      continue;
+    }
+    rows.push(r);
+  }
+  if(!rows.length||!rows.every(r=>sameParcel(r)&&buildings.get(r.buildingId)===jusoComparisonKey(r.road)&&
     typeof r.lat==='number'&&typeof r.lng==='number'&&hasFixedCoordinatePoint(r)))return null;
   const p=observedMedoid(rows);
   return p?addressPoint(data,link,query,row.customerCode,coordinateAddressHash(row.basicAddress),at,observedAt,p,'PNU:'+link.pnu):null;
@@ -102,12 +146,14 @@ export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJu
   };
   function refresh(next){
     catalog=next;localIndex=null;
-    source.version=syncDigest(['registered-postal-v3',catalog.shopVersion??null]);
+    source.version=syncDigest(['registered-postal-v4',catalog.shopVersion??null]);
     source.validThrough=Math.min(deadline,catalog.shopValidThrough??deadline);
   }
   refresh(catalog);
   function canResolveLocally(row){
-    if(!catalog.shopEvidence||!row)return false;
+    if(!row)return false;
+    if(governmentProof(catalog,row,Date.now()))return true;
+    if(!catalog.shopEvidence)return false;
     if(publishedParcel(catalog,row,Date.now()))return true;
     const a=prepareShopAddress(row.basicAddress,row.postalCode);
     if(a.postalConflict||a.requiresBuildingProof||a.queries.length!==1)return false;

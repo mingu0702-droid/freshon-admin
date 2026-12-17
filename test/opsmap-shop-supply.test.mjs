@@ -173,3 +173,88 @@ test('분할 공급 실제 실행에서 미확보 수별 로컬 비용과 저장
     await run(list);assert.equal(state.ledger.revision,rev);
   }
 });
+
+import {governmentProof} from '../src/opsmapPublishedShopReview.js';
+import {OFFICIAL_ADDRESS_COORDINATE_API} from '../src/opsmapOfficialAddressLookup.js';
+
+test('정부 보관 응답은 동일 건물·양쪽 주소·출처·시점이 검증될 때만 재사용한다',async t=>{
+  const directory=await temporary(t),bundle=fixture(1),link=bundle.links[0];
+  const row={customerCode:'T1',basicAddress:link.road,postalCode:link.postal};
+  const point={source:'juso',sourceUrl:OFFICIAL_ADDRESS_COORDINATE_API,buildingId:link.buildingId,
+    measurementKind:'BUILDING_ENTRANCE',canonicalRoad:link.road,canonicalLot:link.lot,lat:37.1,lng:127.1,
+    sourceCrs:'EPSG:5179',license:'공공데이터 제공 조건',observedAt:at-1};
+  const c=withShopSupply(base,await writeShopSupply({directory,...bundle,government:[point]}));
+  await c.prepareForMissing([row],at);
+  assert.equal(createPublishedShopReview({catalog:{...c,shopEvidence:null,government:[{...point,observedAt:1}]},deadline:at+100}).canResolveLocally(row),true);
+  assert.equal(governmentProof(c,row,at)?.coordinateSource,'BUILDING_VERIFIED');
+  for(const bad of [{canonicalLot:'다른 필지'},{canonicalRoad:'다른 도로'},{observedAt:at+1},{license:''},{buildingId:'0'.repeat(25)}])
+    assert.equal(governmentProof({...c,government:[{...point,...bad}]},row,at),null);
+  assert.equal(governmentProof({...c,government:[point,point]},row,at),null);
+  assert.equal(governmentProof(c,{...row,postalCode:'99999'},at),null);
+});
+test('동일 필지 복수 도로명은 공식 연결별 관측점을 대조하고 다른 필지 위치는 제외한다',()=>{
+  const b=fixture(1),a={...b.links[0],pnu:'1234567890100010000'};
+  const second={...a,road:'경기도 오산시 경기대로 3',buildingId:'2'.repeat(25)};
+  const row={customerCode:'T2',basicAddress:a.lot,postalCode:a.postal};
+  const other={...a,pnu:'1234567890100020000',lot:'경기도 오산시 원동 2',lat:37.2,lng:127.1};
+  const c={parcelLinks:()=>[a,second],shopEvidence:{...b.shopEvidence,rows:[
+    {...a,lat:37.1,lng:127.1},{...second,lat:37.10001,lng:127.1},other]}};
+  assert.ok(publishedParcel(c,row,at));
+  assert.equal(publishedParcel(c,{...row,basicAddress:a.road},at),null);
+  assert.equal(publishedParcel({...c,shopEvidence:{...c.shopEvidence,rows:[other]}},row,at),null);
+});
+test('미승인 지역 공급 묶음은 열지 않고 기존 원장을 유지한다',async t=>{
+  const dir=await temporary(t),manifest=path.join(dir,'manifest.json');
+  await writeFile(manifest,'{}');
+  const c=withShopSupply(base,{manifest,approved:[]});
+  assert.equal((await c.prepareForMissing([],at)).status,'IDLE');
+  assert.equal((await c.prepareForMissing([{basicAddress:fixture(1).links[0].road}],at)).status,'UNAVAILABLE');
+  assert.equal(c.resolveMany,base.resolveMany);
+});
+
+import {spawnSync} from 'node:child_process';
+import {syncSha256} from '../src/opsmapSyncGeneration.js';
+test('승인 지역 원본 복원·반복 사용·새 세대 자동 인식과 손상 시 격리',async t=>{
+  const directory=await temporary(t);
+  const made=spawnSync(process.platform==='win32'?'python':'python3',['-I','-X','utf8','-c',`
+import csv,io,zipfile
+h=['']*24
+h[13]='건물관리번호'
+p=['']*24
+for i,x in {0:'18100',1:'경기도',3:'오산시',8:'경기대로',10:'0',11:'1',12:'0',13:'1'*25,16:'1234567890',17:'원동',20:'0',21:'1',23:'0'}.items():
+    p[i]=x
+with zipfile.ZipFile('p.zip','w') as z:
+    z.writestr('경기도.txt','|'.join(h)+chr(10)+'|'.join(p)+chr(10))
+m=['']*39
+m[29]='건물관리번호'
+buf=io.StringIO()
+w=csv.writer(buf)
+w.writerow(m)
+for i,x in {1:'가상점',19:'1234567890100010000',24:'경기도 오산시 원동 1',29:'1'*25,31:'경기도 오산시 경기대로 1',33:'18100',37:'127.1',38:'37.1'}.items():
+    m[i]=x
+w.writerow(m)
+with zipfile.ZipFile('m.zip','w') as z:
+    z.writestr('상권_경기_202609.csv',buf.getvalue())
+`],{cwd:directory,windowsHide:true});
+  assert.equal(made.status,0);
+  const file=async name=>({file:path.join(directory,name),sha256:syncSha256(await readFile(path.join(directory,name)))});
+  const postal=await file('p.zip'),market={...await file('m.zip'),source:OFFICIAL_BUSINESS_SOURCE,date,postalSha256:postal.sha256};
+  const release=n=>Buffer.from(JSON.stringify({schema:'opsmap-regional-v1',postal,market,validThrough:at+n}));
+  const approved=[syncSha256(release(2)),syncSha256(release(1))];
+  const put=async i=>writeFile(path.join(directory,approved[i]+'.json'),release(2-i));
+  const open=()=>withShopSupply(base,{directory,approved});
+  const row={customerCode:'TEST',customerName:'가상점',basicAddress:'경기도 오산시 원동 1',postalCode:'18100'};
+  await put(1);
+  const c=open();
+  assert.equal((await c.prepareForMissing([row],at)).status,'READY');
+  assert.equal(publishedParcel(c,row,at)?.lat,37.1);
+  assert.equal((await c.prepareForMissing([row],at)).reused,true);
+  await put(0);
+  assert.equal((await c.prepareForMissing([row],at)).status,'READY');
+  assert.equal(c.shopVersion,approved[0]);
+  assert.equal((await open().prepareForMissing([row],at)).status,'READY');
+  await writeFile(market.file,'invalid');
+  assert.equal((await open().prepareForMissing([row],at)).status,'UNAVAILABLE');
+  assert.equal((await c.prepareForMissing([row],at+3)).status,'UNAVAILABLE');
+  assert.equal(c.shopEvidence,undefined);
+});

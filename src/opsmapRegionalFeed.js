@@ -1,0 +1,106 @@
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {realpath,stat} from 'node:fs/promises';
+import path from 'node:path';
+import {boundedRead,privateCoverageDirectory} from './shadowCoverage/coverageFiles.js';
+import {syncHash,syncSha256} from './opsmapSyncGeneration.js';
+import {prepareShopAddress,shopSupplyKey} from './opsmapShopRecovery.js';
+import {postalLinkIndex} from './opsmapRecoverySearch.js';
+import {OFFICIAL_BUSINESS_SOURCE} from './opsmapOfficialAddressLookup.js';
+
+const helper=fileURLToPath(new URL('../scripts/read-shop-regions.py',import.meta.url));
+const ensure=x=>{if(!x)throw Error('REGIONAL_SUPPLY_INVALID');};
+const scoped=async(file,appRoot)=>{
+  ensure(path.isAbsolute(file));
+  const dir=await privateCoverageDirectory(path.dirname(file),appRoot);
+  const actual=await realpath(file);
+  ensure(path.dirname(actual)===dir&&(await stat(actual)).isFile());
+  return actual;
+};
+
+export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKey,cache){
+  // 승인된 해시의 불변 세대만 읽는다. 새 세대 전환 중이거나 손상됐으면 부분 자료를 사용하지 않는다.
+  ensure(Array.isArray(config.approved)&&config.approved.length>0&&config.approved.length<=16&&config.approved.every(syncHash));
+  // 사전 승인한 불변 목록 중 제공자가 게시한 최신 세대를 사용한다. 부분 파일이나 변조는 이전 버전으로 숨기지 않는다.
+  let selected=config.manifest;
+  if(config.directory){
+    const dir=await privateCoverageDirectory(config.directory,appRoot);
+    selected=null;
+    for(const id of config.approved){
+      const candidate=path.join(dir,id+'.json');
+      try{await stat(candidate);}catch(e){if(e.code==='ENOENT')continue;throw e;}
+      selected=candidate;break;
+    }
+    ensure(selected);
+  }
+  const manifest=await scoped(selected,appRoot);
+  const bytes=await boundedRead(manifest,65536);
+  const hash=syncSha256(bytes);
+  ensure(config.approved.includes(hash)&&(!config.directory||path.basename(manifest)===hash+'.json'));
+  const release=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
+  ensure(release.schema==='opsmap-regional-v1'&&Number.isSafeInteger(release.validThrough)&&release.validThrough>=at);
+  const {postal,market}=release;
+  ensure(syncHash(postal.sha256)&&syncHash(market.sha256)&&market.postalSha256===postal.sha256&&
+    market.source===OFFICIAL_BUSINESS_SOURCE&&/^\d{4}-\d{2}-\d{2}$/.test(market.date)&&Date.parse(market.date)<=at);
+  const regions=new Set(),tails=new Set(),names=new Set(),queries=[];
+  for(const r of targets){
+    const a=prepareShopAddress(r.basicAddress,r.postalCode);
+    if(a.postalConflict)continue;
+    for(const q of a.queries){
+      const parts=q.split(' ');
+      if(parts.length<3)continue;
+      regions.add(parts[0]);tails.add(parts.slice(-2).join(''));queries.push(q);
+    }
+    const key=shopSupplyKey(r);
+    if(key)names.add(key);
+  }
+  ensure(queries.length>0&&queries.length<=1500);
+  const covers=old=>old&&[...regions].every(x=>old.regions.has(x))&&
+    [...names].every(x=>old.names.has(x))&&queries.every(x=>old.queries.has(x));
+  if(cache.last?.data.hash===hash&&covers(cache.last)){
+    Object.assign(stats,{files:1,bytes:bytes.length,reused:true});
+    return cache.last.data;
+  }
+  cache.last=null;
+  const government=release.government??[];
+  ensure(Array.isArray(government)&&government.length<=1500);
+  const desired=new Set(queries.map(addressKey));
+  const args={regions:[...regions],tails:[...tails],names:[...names],parent:process.pid,
+    seconds:Math.max(1,Math.min(120,Number(config.seconds)||45))};
+  for(const k of ['postal','market'])args[k]={file:await scoped(release[k].file,appRoot),sha256:release[k].sha256};
+  const links=[],shops=[],points=[];
+  const child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-X','utf8',helper],
+    {windowsHide:true,stdio:['pipe','pipe','ignore'],env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
+  const done=new Promise(resolve=>{child.once('error',()=>resolve(false));child.once('close',code=>resolve(code===0));});
+  const timer=setTimeout(()=>child.kill('SIGKILL'),(args.seconds+4)*1000);
+  child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(args));child.stdout.setEncoding('utf8');
+  let buffer='',size=0;
+  try{
+    for await(const piece of child.stdout){
+      size+=Buffer.byteLength(piece);
+      ensure(size<=8*1024*1024);
+      const lines=(buffer+piece).split('\n');buffer=lines.pop();
+      for(const line of lines){
+        const [kind,road,lot,buildingId,postal,pnu,name,branch,lat,lng]=JSON.parse(line);
+        const row={road,lot,buildingId,postal,pnu};
+        if(kind==='L'){
+          if(!desired.has(addressKey(road))&&!desired.has(addressKey(lot)))continue;
+          ensure(links.length<12000);
+          postalLinkIndex([row]);links.push(row);
+        }else{
+          ensure(kind==='M'&&points.length<12000);
+          const shop={...row,name,branch,source:'MARKET'};
+          if(names.has(shopSupplyKey(shop)))shops.push(shop);
+          points.push({...row,lat:Number(lat),lng:Number(lng)});
+        }
+      }
+    }
+    ensure(!buffer&&await done);
+    ensure(syncSha256(await boundedRead(manifest,65536))===hash);
+    Object.assign(stats,{files:3,bytes:size+bytes.length,regions:regions.size});
+    const data={government,links,shops,points,hash,postalSha256:postal.sha256,validThrough:release.validThrough,
+      evidence:{source:market.source,date:market.date,datasetSha256:market.sha256}};
+    cache.last={regions,names,queries:new Set(queries),data};
+    return data;
+  }finally{clearTimeout(timer);if(child.exitCode===null&&!child.signalCode)child.kill('SIGKILL');}
+}
