@@ -122,7 +122,7 @@ export function createFreshonCurrentDetail({baseUrl,getSession,fetchImpl=fetch})
           cancel=()=>reject(budget.reason);
           budget.addEventListener('abort',cancel,{once:true});
         });
-        try{return await Promise.race([getSession(force),stopped]);}
+        try{return await Promise.race([getSession(force,timing),stopped]);}
         catch(error){
           // Login can return a normal status but no valid session cookie.
           if([200,302,303,401].includes(error?.status))throw upstream(401);

@@ -1,4 +1,3 @@
-import { chromium, request } from "playwright";
 import { config } from "../config.js";
 import {loginFreshonOverHttp} from "./freshonHttpSession.js";
 
@@ -117,6 +116,7 @@ async function seedFreshonCookies(context) {
 }
 
 async function createLoggedInContext({ forceLogin = false } = {}) {
+  const { chromium, request } = await import("playwright");
   if (forceLogin) await loginFreshonSession();
   const sessionCookie = freshonMemoryCookie || config.freshonCookie;
   if (sessionCookie) {

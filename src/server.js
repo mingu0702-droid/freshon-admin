@@ -2379,7 +2379,13 @@ async function buildDailyRouteFromDeliveryAdmin({ date, vehicle, center = "" }) 
   };
 }
 
-async function ensureFreshonSession(force = false) {
+async function ensureFreshonSession(force = false, timing) {
+  // 세션 교체 중에는 무효화된 세션을 다시 사용하지 않는다.
+  if (freshonSession.loginPromise) {
+    const joinedAt=performance.now();
+    try { return await freshonSession.loginPromise; }
+    finally { timing?.('freshonLoginWait',performance.now()-joinedAt); }
+  }
   if (!force && freshonSession.cookie) return freshonSession.cookie;
   if (!force && config.freshonCookie && !freshonSession.cookie) {
     freshonSession.cookie = config.freshonCookie;
@@ -2387,10 +2393,14 @@ async function ensureFreshonSession(force = false) {
     return freshonSession.cookie;
   }
   if (!config.freshonId || !config.freshonPassword) throw new Error("FRESHON_ID and FRESHON_PASSWORD are not configured for automatic Freshon login.");
-  if (freshonSession.loginPromise) return freshonSession.loginPromise;
   freshonSession.loginPromise = (async () => {
+    const moduleAt=performance.now();
     const { loginFreshonSession } = await import("./scraper/freshonDailyRoute.js");
-    const result = await loginFreshonSession();
+    timing?.('freshonModule',performance.now()-moduleAt);
+    const loginAt=performance.now();
+    let result;
+    try { result=await loginFreshonSession(); }
+    finally { timing?.('freshonLogin',performance.now()-loginAt); }
     freshonSession.cookie = result.cookie;
     freshonSession.expiresAt = Date.now() + 20 * 60 * 1000;
     recordAuthDiagnostic("freshon", { loginStatus: result.loginStatus, cookieCount: result.cookieCount, hasCookie: Boolean(result.cookie), lastError: null });
@@ -2399,7 +2409,7 @@ async function ensureFreshonSession(force = false) {
   try {
     return await freshonSession.loginPromise;
   } catch (error) {
-    recordAuthDiagnostic("freshon", { loginStatus: error.status || null, lastError: error.message || String(error) });
+    recordAuthDiagnostic("freshon", { loginStatus: error.status || null, lastError: "FRESHON_LOGIN_FAILED" });
     throw error;
   } finally {
     freshonSession.loginPromise = null;
