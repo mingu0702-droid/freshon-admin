@@ -3,9 +3,9 @@ import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreC
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
 import {publishedRepresentative} from './opsmapPublishedShopReview.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
-import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
+import {hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
 import {jusoComparisonKey,postalLinkIndex} from './opsmapRecoverySearch.js';
-import {matchShop,shopSearchTerms} from './opsmapShopRecovery.js';
+import {matchShop,shopSearchTerms,prepareShopAddress} from './opsmapShopRecovery.js';
 
 const day=86400000;
 const isSame=(a,b)=>Boolean(jusoComparisonKey(a))&&jusoComparisonKey(a)===jusoComparisonKey(b);
@@ -25,9 +25,14 @@ function unresolved(target,state,manualCodes){
   const point=pointAt(ledger,code);
   const job=cp?.jobs?.[code],review=cp?.providerReviews?.candidates?.[code];
   if(cp?.bindings?.[code]!==addressHash||cp.archive?.allBindings?.[code]!==addressHash||
-    job?.status!=='PENDING_OFFICIAL_COVERAGE'||!job.geoapifyPending||review?.addressHash!==addressHash||
-    review.status!=='FAILURE_RECORDED'||review.candidate||point?.addressHash===addressHash||
+    job?.status!=='PENDING_OFFICIAL_COVERAGE'||!job.geoapifyPending||
+    (review?.addressHash===addressHash&&review.candidate)||point?.addressHash===addressHash||
     point?.coordinateSource==='MANUAL_PIN'||ledger.records[code]&&!point)return false;
+  return true;
+}
+
+function externalEligible(review,hash){
+  if(review?.addressHash!==hash||review.status!=='FAILURE_RECORDED'||review.candidate)return false;
   const checked=review.checked??[];
   // 일시 장애·한도 보류·조회 생략을 주소 검색 실패로 바꾸지 않는다.
   return checked.some(x=>x.provider==='juso'&&eligibleReviews.has(x.status))&&
@@ -38,7 +43,7 @@ function unresolved(target,state,manualCodes){
 export function confirmAddress(row,match,catalog,delivery){
   const c=match.candidate;
   const postal=row.postalCode||c.postal||catalog.addressLink?.(c.road)?.postal;
-  const current=prepareFreshonLogisticsAddress(row.basicAddress,postal);
+  const current=prepareShopAddress(row.basicAddress,postal);
   if(current.postalConflict||current.queries.length!==1||current.requiresBuildingProof||!current.postcode)return null;
   const query=current.queries[0];
   const link=catalog.addressLink?.(c.road,current.postcode);
@@ -80,17 +85,24 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
   const current=cp=>cp?.registryVersion===registryVersion&&cp.dispatchVersion===dispatchVersion&&cp.evidenceVersion===evidenceVersion;
   const start=await store.read();
   if(!current(start.checkpoint))return { ...summary, stale:true };
+  const writeBudget=reviewWriteBudget(start,5);
+  let reserved=0;
   const memo=new Map(),proofs=new Map(),decisions=[];
-  for(const target of targets.values()){
-    if(decisions.length>=5||now()>=deadline)break;
+  const ordered=[...targets.values()].sort((a,b)=>
+    (start.checkpoint.shopReviews?.[a.code]?.at??0)-(start.checkpoint.shopReviews?.[b.code]?.at??0));
+  for(const target of ordered){
+    if(decisions.length>=writeBudget||now()>=deadline)break;
     const {row,addressHash,code}=target;
     if(!unresolved(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
+    if(!hasReviewRoom(start.checkpoint.shopReviews,code,reserved)){count('LIMIT');continue;}
+    const ext=externalEligible(start.checkpoint.providerReviews?.candidates?.[code],addressHash);
+    if(!ext&&!catalog.shopEvidence)continue;
     const terms=shopSearchTerms(row);
     if(!terms.length)continue;
     const queryKey=syncDigest([terms,addressHash,row.postalCode,source.version]);
     let delivery;
     try{delivery=await readDeliveryEvidence?.(code);}catch{delivery=null;}
-    const key=syncDigest(['address-v2',options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
+    const key=syncDigest(['address-v3',options.logicVersion??null,ext,options.publishJuso===true,source.permanentEvidenceApproved===true,queryKey,addressHash,delivery?.buildingId,delivery?.date,delivery?.verified,delivery?.conflict,
       catalog.evidenceRevision?.(row.basicAddress,row),target.deliveryReview]);
     const old=start.checkpoint.shopReviews?.[code];
     // 저장 이력보다 현재 원장의 실제 좌표를 우선한다.
@@ -98,6 +110,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     if(previous&&(!previous.nextAt||previous.nextAt>now()||previous.attempts>=3))continue;
     const record={key,addressHash,at:now(),attempts:(previous?.attempts??0)+1,sourceVersion:source.version};
     const decision={target,record,old};
+    if(!old)reserved++;
     decisions.push(decision);
     summary.reviewed++;
     try{
@@ -106,7 +119,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
         memo.set(queryKey,Promise.resolve().then(()=>source.lookup(terms,{customerName:row.customerName??row.name,basicAddress:row.basicAddress,postalCode:row.postalCode})));
       }
       const records=await memo.get(queryKey);
-      const match=matchShop(row,records);
+      const match=matchShop(row,records,catalog);
       record.status=match.status;
       if(match.status!=='MATCH')continue;
       if(target.deliveryReview&&target.deliveryReview!=='DELIVERY_ADDRESS_UNVERIFIED'){record.status='DELIVERY_CONFLICT';continue;}
@@ -127,6 +140,8 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
         }
         continue;
       }
+      if(!ext){record.status='LOCAL_EVIDENCE_MISSING';continue;}
+      if(options.publishJuso!==true||source.permanentEvidenceApproved!==true){record.status='PUBLISH_DISABLED';continue;}
       if(options.jusoBudgetProtected!==true||typeof reviewJuso!=='function'){record.status='QUOTA_UNAVAILABLE';continue;}
       const binding=syncDigest(link);
       if(!proofs.has(binding)){
@@ -165,10 +180,10 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
   for(const {old,target,record,point} of decisions){
     const {code}=target;
     if(!unresolved(target,state,manualCodes)||JSON.stringify(reviews[code])!==JSON.stringify(old)||
-      JSON.stringify(cp.providerReviews.candidates[code])!==JSON.stringify(start.checkpoint.providerReviews.candidates[code])){
+      JSON.stringify(cp.providerReviews?.candidates?.[code])!==JSON.stringify(start.checkpoint.providerReviews?.candidates?.[code])){
       count('STALE');continue;
     }
-    if(!old&&Object.keys(reviews).length>=1000){count('LIMIT');continue;}
+    if(!hasReviewRoom(reviews,code)){count('LIMIT');continue;}
     if(point){
       if(source.permanentEvidenceApproved!==true||options.publishJuso!==true||
         JSON.stringify(pointAt(start.ledger,code))!==JSON.stringify(pointAt(state.ledger,code))){count('STALE');continue;}

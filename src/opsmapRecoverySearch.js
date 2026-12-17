@@ -25,14 +25,14 @@ function modern(query) {
 }
 
 // 관할 분리는 우편번호와 건물 식별자가 검증된 공공 색인에서만 허용한다.
-function priorDistrict(key) {
+export function priorDistrict(key) {
   return key?.replace(/^인천광역시(?:검단구|서해구)/,'인천광역시서구')
     .replace(/^인천광역시영종구/,'인천광역시중구')
     .replace(/^경기도화성시(?:만세구|효행구|병점구|동탄구)/,'경기도화성시');
 }
 export function postalLinkIndex(rows=[]) {
   if(!Array.isArray(rows)||rows.length>1500)throw Error('SEARCH_LINK_SCHEMA');
-  const byQuery=new Map();
+  const byQuery=new Map(),unique=new Map();
   for(const entry of rows){
     const {road,lot,postal,buildingId}=entry??{};
     if(!/^\d{5}$/.test(postal)||!/^(?!0{25})\d{25}$/.test(buildingId)||
@@ -43,13 +43,18 @@ export function postalLinkIndex(rows=[]) {
     for(const address of [road,lot]){
       const key=jusoComparisonKey(address);
       for(const alias of new Set([key,priorDistrict(key)])){
+        unique.set(alias,!unique.has(alias)||unique.get(alias)===postal?postal:null);
         const id=alias+'|'+postal,old=byQuery.get(id);
         // 한 주소에 두 건물 또는 다른 지번이 있으면 전환 근거로 쓸 수 없다.
         byQuery.set(id,!byQuery.has(id)||old&&old.buildingId===buildingId&&old.road===road&&old.lot===lot?link:null);
       }
     }
   }
-  return (address,postal)=>byQuery.get(jusoComparisonKey(address)+'|'+postal)??null;
+  return (address,postal)=>{
+    const key=jusoComparisonKey(address);
+    const zip=postal==null||postal===''?unique.get(key):postal;
+    return zip?byQuery.get(key+'|'+zip)??null:null;
+  };
 }
 
 export function recoverySearchPlan(prepared,postal,verifiedLotAddress,addressLink){

@@ -1,4 +1,4 @@
-import {postalLinkIndex,jusoComparisonKey} from './opsmapRecoverySearch.js';
+import {postalLinkIndex} from './opsmapRecoverySearch.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
@@ -75,20 +75,11 @@ export function withAddressRepresentatives(base, bytes, expected) {
   if(file.shopEvidence&&(!Array.isArray(file.shopEvidence.rows)||file.shopEvidence.rows.length>1500))
     throw Error('SHOP_EVIDENCE_INVALID');
   const byPostal=postalLinkIndex(links);
-  const unique=new Map();
-  for(const link of links)for(const address of [link.road,link.lot]){
-    const id=jusoComparisonKey(address);
-    unique.set(id,unique.has(id)&&unique.get(id)!==link.postal?null:link.postal);
-  }
   if(file.shopRecords&&(!Array.isArray(file.shopRecords)||file.shopRecords.length>1500||
       file.shopRecords.some(item=>!['MARKET','LICENSE','PLACE'].includes(item?.source))))throw Error('SHOP_INDEX_INVALID');
   return {
     shopEvidence:file.shopEvidence,shopVersion:expected,shopRecords:file.shopRecords??[],
-    addressLink(address,postal){
-      if(postal)return byPostal(address,postal);
-      const known=unique.get(jusoComparisonKey(address));
-      return known?byPostal(address,known):null;
-    },
+    addressLink:byPostal,
     ...(base.canResolve&&{canResolve:(addr,row)=>base.canResolve(addr,row)||Boolean(resolve(addr,row?.postalCode))}),
     evidenceRevision(address,row){
       const known=base.evidenceRevision?.(address,row);

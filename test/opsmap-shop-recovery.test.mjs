@@ -22,7 +22,7 @@ test('검색용 관리 표기만 제거하고 숫자와 계약 표시가 없는 
 });
 test('동명이점·우편 충돌·타 지점 거절, 영업 상태 독립',()=>{
   for(const [records,state] of [
-    [[shop,shop],'AMBIGUOUS'],[[shop,{...shop,road:road+'3',source:'MARKET'}],'AMBIGUOUS'],
+    [[shop,shop],'MATCH'],[[shop,{...shop,road:road+'3',source:'MARKET'}],'AMBIGUOUS'],
     [[{...shop,status:'CLOSED'}],'MATCH'],[[{...shop,status:'MOVED'}],'MATCH'],
     [[{...shop,source:'MARKET'}],'MATCH'],[[{...shop,postal:'00001'}],'POSTAL_CONFLICT'],
     [[{...shop,road:'경기도 평택시 경기대로 12'}],'NO_MATCH'],[[{...shop,name:'연습24 시청2점'}],'NO_MATCH'],
@@ -57,7 +57,7 @@ function scenario({published,evidence,records=[shop],stores=[row],manual=false,v
         return {status:'REVIEW_ONLY',candidate:{source:'juso',sourceUrl:OFFICIAL_ADDRESS_COORDINATE_API,measurementKind:'BUILDING_ENTRANCE',
           buildingId:conflict?'2'.repeat(25):buildingId,canonicalRoad:road,canonicalLot:lot,lat:37,lng:127}};
       }}});
-  return {run,stats,read:()=>state,advance:()=>{t+=86400001}};
+  return {run,stats,store,read:()=>state,advance:()=>{t+=86400001}};
 }
 test('공식 보완 증빙과 고객별 상태를 한 번에 저장하고 재기동 후 중복 호출을 방지한다',async()=>{
   const s=scenario({stores:[row,{...row,customerCode:'T2'}]});const result=await s.run();
@@ -72,9 +72,9 @@ test('수동·확보·주소공급자 장애를 상호 검색으로 우회하지
   }
 });
 test('공식 결과 충돌·세대 교체·저장 미승인·복수 후보는 좌표 보류',async()=>{
-  for(const cfg of [{conflict:true},{stale:true},{approved:false},{records:[shop,shop]}]){
+  for(const cfg of [{conflict:true},{stale:true},{approved:false},{records:[shop,{...shop,road:road+'2'}]}]){
     const s=scenario(cfg);await s.run();assert.equal(s.stats.index,1);
-    assert.equal(s.stats.juso,cfg.records?0:1);assert.deepEqual(s.read().ledger.records,{});
+    assert.equal(s.stats.juso,cfg.records||cfg.approved===false?0:1);assert.deepEqual(s.read().ledger.records,{});
   }
 });
 test('장애 재시도 간격과 최대 횟수를 지킨다',async()=>{
@@ -108,7 +108,7 @@ test('수집기 지역 색인과 동일 건물 공공 대표좌표의 검증 경
   assert.equal(resolve().coordinateSource,'ADDRESS_REPRESENTATIVE');
   data.rows.push({...link,lat:37.1,lng:127});
   assert.equal(resolve(),null);
-  const opts=createPublishedShopReview({catalog:{...catalog,shopRecords:[shop,{...shop,road:road+'3'}]},
+  const opts=createPublishedShopReview({catalog:{...catalog,shopRecords:[shop,{...shop,road:road+'3',lot:undefined,buildingId:'2'.repeat(25)}]},
     deadline:clock+10000,reviewJuso:async()=>{},publishJuso:false});
   assert.deepEqual((await opts.source.lookup([],row)).map(r=>r.road),[road]);
   assert.equal(opts.publishJuso,false);
@@ -128,4 +128,69 @@ test('수집 실행부의 게시 색인은 기존 주소 기반 실패 후에만
   const off=scenario({published:{...published,publishJuso:false},evidence:data});
   assert.equal((await off.run()).located,0);
   assert.deepEqual(off.read().ledger.records,{});
+});
+
+function localCase(provider='PROVIDER_TIMEOUT'){
+  let requests=0;
+  const evidence={date:'2026-09-30',datasetSha256:v,source:OFFICIAL_BUSINESS_SOURCE,rows:[{...link,lat:37,lng:127}]};
+  const published=createPublishedShopReview({deadline:clock+60000,publishJuso:true,
+    reviewJuso:async()=>{requests++;throw Error('UNEXPECTED_LOOKUP');},
+    catalog:{...catalog,shopVersion:v,shopEvidence:evidence,shopRecords:[shop]}});
+  return {...scenario({published,evidence,provider}),published,requests:()=>requests};
+}
+test('외부 이력 없음·시간초과·한도·일부 공급자 생략에도 독립된 지역 증빙만 사용한다',async()=>{
+  for(const mode of ['NONE','PROVIDER_TIMEOUT','QUOTA_UNAVAILABLE','SKIP']){
+    const s=localCase(mode),c=s.read().checkpoint.providerReviews.candidates;
+    if(mode==='NONE')delete c.T1;
+    if(mode==='SKIP')c.T1.checked.pop();
+    assert.equal((await s.run()).located,1);
+    assert.equal(s.requests(),0);
+  }
+});
+test('게시와 영구 저장 각각 보류 후 승인하면 한 번만 반영한다',async()=>{
+  for(const key of ['publishJuso','permanentEvidenceApproved']){
+    const s=localCase(),owner=key==='publishJuso'?s.published:s.published.source;
+    owner[key]=false;
+    assert.equal((await s.run()).located,0);
+    assert.equal(s.read().checkpoint.shopReviews.T1.status,'VERIFIED_PENDING');
+    owner[key]=true;
+    assert.equal((await s.run()).located,1);
+    await s.run();
+    assert.equal(s.read().ledger.records.T1.length,1);
+    assert.equal(s.requests(),0);
+  }
+});
+test('최종 쓰기 충돌 후 기존 자료에서 재시작해 같은 고객을 중복 게시하지 않는다',async()=>{
+  const s=localCase(),commit=s.store.commit;
+  s.store.commit=async state=>{if(state.ledger.records.T1)throw Error('CAS_CONFLICT');return commit(state);};
+  await assert.rejects(s.run(),/CAS_CONFLICT/);
+  assert.deepEqual(s.read().ledger.records,{});
+  s.store.commit=commit;
+  await s.run();await s.run();
+  assert.equal(s.read().ledger.records.T1.length,1);
+  assert.equal(s.requests(),0);
+});
+import {observedMedoid} from '../src/opsmapPublishedShopReview.js';
+test('관측점 전체 직경과 순서 독립성을 확인하고 평균점을 만들지 않는다',()=>{
+  const pts=[0,2,7].map(m=>({lat:37+m/111200,lng:127}));
+  assert.equal(observedMedoid(pts).lat,pts[1].lat);
+  assert.equal(observedMedoid([...pts].reverse()).lat,pts[1].lat);
+  assert.equal(observedMedoid([...pts,{lat:37.00027,lng:127}]),null);
+});
+
+test('보류 중 근거자료 또는 검증 버전 변경은 재판정하고 변경 없는 경우 재시도하지 않는다',async()=>{
+  const s=localCase();
+  s.published.publishJuso=false;
+  await s.run();
+  const key=()=>s.read().checkpoint.shopReviews.T1.key;
+  const k1=key();
+  await s.run();assert.equal(key(),k1);
+  s.published.source.version=syncDigest('next-source');
+  await s.run();const k2=key();assert.notEqual(k2,k1);
+  s.published.logicVersion='next-check';
+  await s.run();assert.notEqual(key(),k2);
+  assert.equal(s.read().ledger.revision,0);
+  s.published.publishJuso=true;
+  assert.equal((await s.run()).located,1);
+  assert.equal(s.requests(),0);
 });

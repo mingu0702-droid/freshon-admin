@@ -53,11 +53,16 @@ export function confirmedRecoveryStops({official,freshon}, date){
   return output;
 }
 
+import {withShopSupply} from './opsmapShopSupply.js';
 import {withAddressRepresentatives} from './opsmapAddressRepresentativeSupplement.js';
 
 export async function openApprovedCoordinateCatalog(source,{appRoot=process.cwd()}={}){
   const base=await openBaseCatalog(source,appRoot);
-  const config=source.representativeIndex;
+  const approved=await openRepresentatives(base,source.representativeIndex,appRoot);
+  return source.shopSupply?withShopSupply(approved,source.shopSupply,{appRoot}):approved;
+}
+
+async function openRepresentatives(base,config,appRoot){
   if(!config)return base;
   if(!path.isAbsolute(config.file||'')||!syncHash(config.sha256))throw Error('ADDRESS_PROOF_CONFIG');
   let file=config.file;
@@ -93,7 +98,7 @@ async function openBaseCatalog(source,appRoot){
 }
 
 export async function runPublishedCoordinateRecovery({
-  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog, providerBatchSize, providerConcurrency, flushProviderResults, shopReview
+  state, national, history, wms, catalog, evidenceVersion, baselineVersion, readBaselinePoints, now=Date.now, batchSize=50, reviewMissingAddress, readOperating, reviewBacklog, providerBatchSize, providerConcurrency, expandedRecovery=false, flushProviderResults, shopReview
 }){
   const started=now(), kstNow=started+kst;
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
@@ -117,7 +122,7 @@ export async function runPublishedCoordinateRecovery({
       providerReview[status]=(providerReview[status]??0)+1;
     }
   };
-  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,providerBatchSize,providerConcurrency,afterProviderGroup,shopReview,async readInputs(old,ledger){
+  const result=await runCoordinateRecoveryBatch({store:state,catalog,now,batchSize,bootstrapBatchSize,onPendingAddress,reviewBacklog,providerBatchSize,providerConcurrency,expandedRecovery,afterProviderGroup,shopReview,async readInputs(old,ledger){
     const recent=old?.archive;
     const active=new Map(Object.entries(recent?.activity||{}).filter(([,last])=>last>=oldest));
     const scopes=new Set((recent?.scopes||[]).filter(name=>name.slice(0,10)>=oldest));
@@ -222,6 +227,11 @@ export async function runPublishedCoordinateRecovery({
         ...(alreadyProtected&&{manualProtected:true}),...(historicalAddressMismatch&&{historicalAddressMismatch:true}),
         currentAddressHash:row.addressHash,lastDeliveryDate:operatingDates?.get(row.customerCode),
         ...(previous&&previous!==row.addressHash&&!coordinates&&{addressChanged:true})});
+    }
+    if(catalog.prepareForMissing){
+      const pending=stores.filter(row=>!currentPoints.has(row.customerCode)&&!row.manualProtected&&row.coordinateSource!=='MANUAL_PIN');
+      archives.shopSupply=await catalog.prepareForMissing(pending,now());
+      shopReview?.refresh?.(catalog);
     }
     const missing=({customerCode,center,deliveryAddressHash})=>{
       const point=currentPoints.get(customerCode);

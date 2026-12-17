@@ -1,3 +1,4 @@
+import {hasReviewRoom} from './opsmapReviewCapacity.js';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
@@ -249,7 +250,7 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       return {result:noPoint('ADDRESS_CHANGED_BEFORE_REVIEW_SAVE')};
     const review = state.checkpoint.providerReviews ?? {};
     const candidates = {...review.candidates};
-    if (!candidates[customer.customerCode] && Object.keys(candidates).length >= 1000)
+    if (!hasReviewRoom(candidates,customer.customerCode))
       return {result:noPoint('REVIEW_LIMIT')};
     const candidate=result.candidate;
     let ledger=state.ledger;
