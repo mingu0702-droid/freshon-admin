@@ -504,9 +504,15 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     const list=await releases();
     if(list.some(result=>result.status!=='fulfilled'))return null;
     const other=new Map(list[0].value.entries.map(entry=>[entry.date,Date.parse(entry.observedAt)]));
-    return new Map(list[1].value.entries.filter(entry=>
-      entry.format===WMS_OFFICIAL_ROUND_FORMAT && !Object.hasOwn(manifest,entry.date) &&
-      !(other.get(entry.date)>Date.parse(entry.observedAt))).map(entry=>[entry.date,entry]));
+    const calendar=new Map(),superseded=new Set();
+    for(const entry of list[1].value.entries){
+      if(entry.format!==WMS_OFFICIAL_ROUND_FORMAT||Object.hasOwn(manifest,entry.date))continue;
+      if(other.get(entry.date)>Date.parse(entry.observedAt))superseded.add(entry.date);
+      else calendar.set(entry.date,entry);
+    }
+    // Keep superseded evidence out of every official total and calendar iterator.
+    Object.defineProperty(calendar,'hasNewerDispatch',{value:date=>superseded.has(date)});
+    return calendar;
   };
   read.availableDates=async()=>{
     const list=await releases();

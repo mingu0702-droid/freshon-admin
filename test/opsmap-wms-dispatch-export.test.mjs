@@ -724,6 +724,12 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal(storedCorrection.source,'WMS_CONFIRMED_DISPATCH_FRESHON_JSON');
   assert.equal(storedCorrection.total,552);
   const afterLegacyAdvance=projectOpsmapWmsDispatch(storedCorrection);
+  const staleCalendar=await reader(pairedEnv).officialCalendar();
+  assert.equal(staleCalendar.has(pairDate),false);
+  const guarded=officialDay({...afterLegacyAdvance,date:pairDate,center:'osan'},staleCalendar,pairDate);
+  assert.equal(guarded.amountWindow.reason,'NEWER_DISPATCH_WITHOUT_MATCHING_ROUND');
+  assert.equal(guarded.amounts.state,'UNAVAILABLE');
+  assert.equal(guarded.route.rows.length,afterLegacyAdvance.route.rows.length);
   assert.equal(afterLegacyAdvance.amounts.observedAt,correctionAt);
   assert.equal(afterLegacyAdvance.route.observedAt,correctionAt);
   assert.equal(afterLegacyAdvance.amounts.vehicles[0].waypointCount,null);

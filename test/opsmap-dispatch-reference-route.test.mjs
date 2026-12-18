@@ -441,3 +441,30 @@ test('미게시 일자와 보관 검증은 선행 준비하지 않으며 준비 
   assert.equal(reads,0);
   assert.equal(fallback.route.rows[0].postalCode,null);
 });
+
+test('조회 중 도착한 공식 회차는 보관본만 1회 재검증하고 판본 변경·장애 시 금액을 보류한다',async t=>{
+  const app=express(),stamp='2026-11-21T02:00:00.000Z';
+  let attempts=0,checks=0,behavior='ready';
+  const read=async()=>({date,center:'osan',route:{state:'VERIFIED',source:'WMS_CONFIRMED_DISPATCH_FRESHON_JSON',
+    rows:[{vehicle:'101'}],observedAt:'2026-11-21T01:00:00.000Z'},amounts:{state:'VERIFIED',date}});
+  read.officialCalendar=()=>new Map([[date,{observedAt:stamp,sha256:behavior==='changed'&&attempts?'b':'a'}]]);
+  read.archiveOnly=async()=>{
+    attempts++;
+    if(behavior==='error')throw Error();
+    const meta={state:'VERIFIED',observedAt:stamp,source:'WMS_CONFIRMED_DISPATCH_OFFICIAL_ROUND',roundId:'pair'};
+    return {date,center:'osan',route:{...meta,sourceComplete:true,rows:[{vehicle:'102'}]},
+      amounts:{...meta,date,vehicles:[{amount:123}],sourceTotals:{amount:123,deliveryCount:1}}};
+  };
+  mountOpsmapDispatchReference(app,{read,today:()=>date,requireStaff(req,res,next){checks++;next()}});
+  const listener=app.listen(0,'127.0.0.1');await once(listener,'listening');
+  t.after(()=>new Promise(resolve=>listener.close(resolve)));
+  for(behavior of ['ready','changed','error']){
+    checks=attempts=0;
+    const r=await fetch('http://127.0.0.1:'+listener.address().port+'/api/map-phase2b/private/dispatch-reference-day?date='+date);
+    assert.equal(r.status,200);
+    const v=await r.json();
+    assert.equal(v.amounts.state,behavior==='ready'?'VERIFIED':'UNAVAILABLE');
+    assert.equal(v.route.rows[0].vehicle,behavior==='ready'?'102':'101');
+    assert.equal(attempts,1);assert.equal(checks,2);
+  }
+});
