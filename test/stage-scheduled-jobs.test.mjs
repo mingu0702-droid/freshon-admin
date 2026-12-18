@@ -940,3 +940,20 @@ test('healthy signed morning does not acquire probes or write wait state',async(
   assert.equal(r.counts.writes,writes);
   assert.deepEqual(r.published,['recent','fixed','national','postal','wms']);
 });
+
+test('transient absent object resumes after restart and unblocks national then postal',async()=>{
+ const {store}=fixture(),calls=[];
+ let clock=start;
+ const open=()=>createStageScheduledJobs({store,secret,now:()=>clock,recoverInterruptedJobs:true,requireCoherentPublication:true,
+ measure:async()=>memory(180),log(){},async execute({kind,workerRecovery}){
+ calls.push(kind);
+ if(kind==='fixed'&&!workerRecovery)return {state:'FAILED',error:'FIXED_STORE_CREATE_TRANSIENT'};
+ return {state:'PUBLISHED'};
+ }});
+ await open().accept(receipt,['recent','fixed','national','postal','wms']);
+ for(let i=0;i<4;i++)await open().drain();
+ assert.deepEqual(calls,['recent','fixed','wms']);
+ clock+=60001;
+ for(let i=0;i<5;i++)await open().drain();
+ assert.deepEqual(calls,['recent','fixed','wms','fixed','national','postal']);
+});

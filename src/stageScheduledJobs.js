@@ -179,7 +179,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
   const measureMemory=()=>readMemoryWithin(signal=>measure(undefined,{signal}),memoryTimeoutMs);
-  let uncommittedNational;
+  let uncommittedNational,lastDailyReport;
   const stamp=data=>createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(data)).digest();
   function verify(value,date,night) {
     if(!value)return null;
@@ -257,8 +257,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       state:misOnly?'MIS_'+state:state,...fields}));
   };
   function nextAttempt(job,reason,expiresAt) {
-    const retryAt=now()+retryDelayMs;
-    const eligible=recentKinds.includes(job.kind)&&recentRetry.has(reason)||
+    const createRetry=job.kind==='fixed'&&recoverInterruptedJobs&&requireCoherentPublication&&reason==='FIXED_STORE_CREATE_TRANSIENT';
+    const retryAt=now()+(createRetry?60_000:retryDelayMs);
+    const eligible=createRetry||recentKinds.includes(job.kind)&&recentRetry.has(reason)||
       job.kind==='national'&&(reason===registryCountDrift||incrementalRegistryRetry.has(reason))||
       recoverInterruptedJobs&&reason==='OPSMAP_JOBS_WORKER_LOST'&&recoverableWorkerLoss.has(job.kind);
     return eligible&&(job.attempts??1)<2&&retryAt<expiresAt?retryAt:null;
@@ -289,6 +290,16 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     let {record,sha}=await read(date,night);
     if(!record)return {done:true};
     observeExpiry?.(record.expiresAt);
+    if(!night&&namespace==='primary-jobs'&&requireCoherentPublication){
+      const tasks=record.jobs.map(j=>({kind:j.kind,state:j.state,
+        ...(Number.isSafeInteger(j.retryAt)&&{retryAt:j.retryAt}),
+        ...(/^[A-Z][A-Z0-9_]{1,95}$/.test(j.error??'')&&{error:j.error})}));
+      const verified=['recent','fixed','national','postal'].every(k=>
+        tasks.some(j=>j.kind===k&&verifiedPublication.has(j.state)));
+      const summary=JSON.stringify({component:'opsmap-daily-publication-status',date,
+        state:verified?'DEPENDENCIES_VERIFIED':'INCOMPLETE',tasks});
+      if(summary!==lastDailyReport){lastDailyReport=summary;log(summary);}
+    }
     const oldLease=record.lease;
     if(oldLease?.until>now())return {nextAt:oldLease.until+1000};
     const national=record.jobs.find(job=>job.kind==='national');
@@ -502,7 +513,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       next.initialFailure={error:next.error,finishedAt:next.finishedAt};
     }
     const workerRecovery=resumeWindow||next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
-      next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
+      (next.error==='OPSMAP_JOBS_WORKER_LOST'||next.kind==='fixed'&&next.error==='FIXED_STORE_CREATE_TRANSIENT')&&signedWorkerRecovery.has(next.kind);
     const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
     next.state='RUNNING';
     if(isPublicationRecovery)next.publicationRecoveryAt=now();
@@ -654,7 +665,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     await confirmResult(date,night,receipt.runId,lease.kind,completion);
     output(receipt.runId,lease.kind,completion.retryAt?'RETRY_QUEUED':state,{error:failure,memory:memorySummary,
-      ...(checkpointOnly&&{checkpointOnly:true})});
+      ...(completion.retryAt&&{retryAt:completion.retryAt}),...(checkpointOnly&&{checkpointOnly:true})});
     return {nextAt:now()};
   }
 

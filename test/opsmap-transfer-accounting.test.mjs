@@ -36,10 +36,14 @@ test('accounts for completed gzip bodies, KST periods and bounded privacy-safe c
   assert.equal(gunzipSync(body).toString(),content);
   await request(startup,'HEAD');
   await request('/opsmap/api/map-phase2b/private/driver-history');
+  await request('/opsmap/api/map-phase2b/auth/session');
+  await request('/opsmap/api/map-phase2b/private/dispatch-reference-day?date=private-identifier');
   time += 120_000;
   const result = await request('/internal/opsmap/scheduled-sync','POST');
   await request('/opsmap/api/map-phase2b/private/transfer-usage');
   const {byDay,byMonth}=accounting.read();
+  assert.equal(byDay['2026-12-31'].wms.requests,1);
+  assert.equal(byDay['2026-12-31'].auth.requests,1);
   assert.deepEqual(byDay['2026-12-31'].startup,{bytes:body.length,requests:2});
   assert.deepEqual(byDay['2026-12-31'].history,{bytes:0,requests:1});
   assert.deepEqual(byMonth['2027-01'],{collection:{bytes:result.body.length,requests:1}});

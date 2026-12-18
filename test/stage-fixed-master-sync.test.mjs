@@ -992,3 +992,45 @@ test('dedicated Osan rows survive the daily projection without retention or indi
     assert.deepEqual(row.slice(1),['오산직송','osan','VERIFIED_MASTER',[...Array(6).fill('오산직송'),'오산신규']]);
   }
 });
+
+test('only a confirmed absent transient candidate can take over the same dispatch scope once',async()=>{
+ for(const late of [false,true]){
+ const store=memory(),write=store.write;
+ let tick=start,missing,calls=0;
+ const publish=(value,workerRecovery=false)=>syncStageFixedMaster({store,receipt:value,now:()=>tick,scope:{...scope,dispatchScoped:true},
+    readMaster:async()=>{calls++;return source(workerRecovery?'205':tick===start?'122':'206')},workerRecovery,loadBaseline:reader(base()).load});
+ const prior=await publish(receipt(tick));
+ tick+=24*hour;
+ const run=receipt(tick);
+ store.write=async(f,...args)=>{if(f.includes('/projection-')){missing=[f,...args];throw Object.assign(Error(),{code:'FIXED_STORE_CREATE_TRANSIENT'})}return write(f,...args)};
+ await assert.rejects(publish(run),{code:'FIXED_STORE_CREATE_TRANSIENT'});
+ assert.equal((await store.read(head)).value.current.version,prior.version);
+ store.write=write;
+ tick+=60000;
+ if(late){
+   await write(...missing);
+   await assert.rejects(publish(run,true),{code:'FIXED_STORE_LATE_OBJECT_REVIEW'});
+   assert.equal(calls,2);
+   assert.equal((await store.read(head)).value.current.version,prior.version);
+ }else{
+   assert.equal((await publish(run,true)).state,'PUBLISHED');
+   assert.equal((await publish(run,true)).state,'ALREADY_VERIFIED');
+ }
+ }
+});
+
+test('stale RUNNING readback reconciles once without replaying a successful source',async()=>{
+ const store=memory(),read=store.read,write=store.write;
+ let delayed,armed=false,reads=0,calls=0;
+ store.write=async(name,value,...rest)=>{
+   if(name===head&&value.attempt?.state==='VERIFIED'){delayed=await read(name);armed=true}
+   return write(name,value,...rest);
+ };
+ store.read=async name=>{
+   if(name===head&&armed){armed=false;reads++;return delayed}
+   return read(name);
+ };
+ const result=await syncStageFixedMaster({store,receipt:receipt(start),now:()=>start,scope,
+   readMaster:async()=>{calls++;return source('122')},loadBaseline:reader(base()).load});
+ assert.equal(result.state,'PUBLISHED');assert.equal(reads,1);assert.equal(calls,1);
+});

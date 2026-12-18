@@ -113,9 +113,9 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
       : /^fixed-master-daily-v1\/(?:dispatch|jobs(?:-wms-night)?)-\d{4}-\d{2}-\d{2}\.json$/.test(file);
     const dailyFile = file===headFile || checkpoint || /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file);
     const ref=url.searchParams.get('ref');
-    const exactProjection=write && /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file) &&
+    const exactProjection=write && (file===headFile||/^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file)) &&
       /^[a-f0-9]{40}$/.test(ref||'');
-    const read = method==='GET' && ((dailyFile || file===baselineFile) && url.searchParams.size===1 &&
+    const read = method==='GET' && (write&&endpoint===root+'/git/ref/heads/'+branch&&!url.search||(dailyFile || file===baselineFile) && url.searchParams.size===1 &&
       (ref===branch || exactProjection) || !url.search && (endpoint===root ||
       endpoint.startsWith(root+'/git/blobs/') && /^[a-f0-9]{40}$/.test(endpoint.split('/').at(-1))));
     const put = method==='PUT' && write && dailyFile && !url.search && JSON.parse(options.body).branch===branch;
@@ -123,7 +123,7 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
     return fetchImpl(input,{...options,redirect:'error'});
   }
   const api=createPrivateGithubJsonStore({env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_BRANCH:branch,
-    GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:token},fetchImpl:scopedFetch,diagnoseReads:retryReads});
+    GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:token},fetchImpl:scopedFetch,diagnoseReads:retryReads,recoverWrites:write&&opsmapArchiveSite(env)==='primary'});
   const read=retryReads ? async (name,options)=>{
     try{return await api.read(name,options);}
     catch(error){
@@ -165,7 +165,11 @@ async function readHead(store) {
 }
 
 async function verifiedObject(store, ref, {writeConflict,commit}={}) {
-  const {value,sha}=await store.read(objectFile(ref),{ref:commit});
+  let {value,sha}=await store.read(objectFile(ref),{ref:commit});
+  if(commit&&value===null&&sha===null){
+    await new Promise(resolve=>setTimeout(resolve,500));
+    ({value,sha}=await store.read(objectFile(ref),{ref:commit}));
+  }
   if (value===null && sha===null) {
     if(writeConflict)throw writeConflict;
     throw Object.assign(fail('FIXED_STORE_DAILY_OBJECT'),{fixedDiagnostic:{reason:commit?'COMMITTED_OBJECT_MISSING':'OBJECT_NOT_FOUND'}});
@@ -255,8 +259,10 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   const fieldRecovery=failedScopedRun&&(customerRecovery||old.count===1&&head.lastFailure.code==='FIXED_MASTER_EXCEL_FIELD');
   const storageRecovery=failedScopedRun&&receipt.date===publicationStorageIncidentDate&&old.count===1&&
     head.lastFailure.code==='FIXED_STORE_INVALID';
+  const delayedCreate=failedScopedRun&&old.count===1&&head.lastFailure.code==='FIXED_STORE_CREATE_TRANSIENT'&&
+    hash.test(head.lastFailure.pendingVersion??'')&&head.lastFailure.generation===scope.generation;
   const takeover=workerRecovery&&sameDay&&old.runId===runId&&
-    (fieldRecovery||storageRecovery||old.count===1&&old.state==='RUNNING');
+    (fieldRecovery||storageRecovery||delayedCreate||old.count===1&&old.state==='RUNNING');
   if (!takeover&&old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
   if (old?.runId===runId&&!takeover || !takeover&&sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
     return {state:'RETRY_HELD',runId};
@@ -280,8 +286,12 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
       }
     }
   }
-  let phase='BASELINE_READ';
+  let phase='BASELINE_READ',pendingVersion;
   try {
+    if(delayedCreate){
+      const late=await store.read(objectFile({version:head.lastFailure.pendingVersion}));
+      if(late.sha||late.value)throw fail('FIXED_STORE_LATE_OBJECT_REVIEW');
+    }
     const saved=head.current ? await verifiedObject(store,head.current) : null;
     const fallback=loadBaseline ? await Promise.resolve().then(loadBaseline).catch(error=>{if(!saved)throw error;return null;}) : null;
     const approved=fallback ? validateFixedEnvelope(fallback,{materialize:false}).envelope : null;
@@ -309,7 +319,7 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
         phase='CANDIDATE_READ';
         const present=await store.read(file);
         if (present.value!==null || present.sha!==null) break;
-        phase='CANDIDATE_WRITE';
+        phase='CANDIDATE_WRITE';pendingVersion=current.version;
         try {
           commit=await store.write(file,envelope,null,{confirmCommit:true});
           writeConflict=undefined;
@@ -341,13 +351,19 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
         observations,lastSuccess,...(latest.retainedByDate || retainedCodes.length?{retainedByDate}:{})};
     });
     phase='HEAD_READBACK';
-    const committed=(await readHead(store)).head;
+    let committed=(await readHead(store)).head;
+    if(committed.attempt?.runId===runId&&committed.attempt.startedAt===attempt.startedAt&&
+       committed.attempt.state==='RUNNING'){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      committed=(await readHead(store)).head;
+    }
     if (committed.observations?.[observedDay]?.runId!==runId ||
         committed.observations[observedDay].ref.version!==current.version) throw fail('FIXED_STORE_DAILY_READBACK');
     return {state:unchanged?'VERIFIED_NOOP':'PUBLISHED',runId,version:current.version,checkedAt:at,...(fieldRecovery&&{fieldRecovery:true}),...coverage};
   } catch (error) {
     const code=failureCode(error);
-    await finish(()=>({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code}})).catch(()=>{});
+    await finish(()=>({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code,
+      ...(phase==='CANDIDATE_WRITE'&&code==='FIXED_STORE_CREATE_TRANSIENT'&&{pendingVersion,generation:scope.generation})}})).catch(()=>{});
     throw Object.assign(fail(code),{fixedDiagnostic:{...error.fixedDiagnostic,phase}});
   }
 }

@@ -181,7 +181,7 @@ export function verifiedNationalRegistryMembership(approved,previous,{orderCusto
   return {membership,excludedCustomers,orderCustomersByCenter,skipRefresh};
 }
 
-export function createStageNationalRegistrationSource({env=process.env,fetchImpl=fetch,login,membership,allowFullScopeScan=true,
+export function createStageNationalRegistrationSource({env=process.env,fetchImpl=fetch,login,membership,allowFullScopeScan=true,scopeFirst=false,
   excludedCustomers,orderCustomersByCenter,skipRefresh,onScan}={}) {
   if (!stageNationalRegistryEnabled(env) || (env.FRESHON_BASE_URL && new URL(env.FRESHON_BASE_URL).origin!==freshonOrigin))
     throw failure('NATIONAL_REGISTRY_SOURCE_APPROVAL');
@@ -376,7 +376,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       ...(verifiedChanges?{activeCustomers:rows.map(row=>row.customerCode)}:{})};
   }
 
-  function selectedRecord(row) {
+  function selectedRecord(row,scopeOnly=false) {
     const status=readField(row,contract.activeField);
     const centers=contract.centerField==='logCdName'?centerNames:centerCodes;
     const centerGroup=SYNC_CENTERS.find(center=>centers[center]===readField(row,contract.centerField));
@@ -384,6 +384,10 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     const updated=readField(row,contract.updatedAtField??'updateDate')??'';
     const sourceUpdatedAt=/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(updated)
       ? updated.replace(' ','T')+'+09:00' : updated;
+    if(scopeOnly){
+      if(!customerCode(row.estCd))throw failure('NATIONAL_REGISTRY_ROW_INVALID');
+      return {customerCode:row.estCd,centerGroup,sourceUpdatedAt};
+    }
     const zip=String(row.zipCode??'').trim().replace(/(?<=^\d{3})-(?=\d{2}$)/,'');
     return {...rowOf({customerCode:row.estCd,customerName:row.estName??'',basicAddress:readField(row,contract.addressField)??'',
       centerGroup,lifecycle:status==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
@@ -575,7 +579,10 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         const changes=[], seen=new Set();
         let previous=Infinity,passedCutoff=false,dateOnly=false;
         for(const [index,raw] of rows.entries()){
-          const row=selectedRecord(raw);
+          // Keep page-wide identity, ordering and scope checks. Never project a
+          // non-operating customer's display fields into an operating delta.
+          const metadataOnly=scopeFirst&&operatingCodes instanceof Set&&!operatingCodes.has(raw.estCd);
+          const row=selectedRecord(raw,metadataOnly);
           const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
           const timestamp=Date.parse(calendarOnly?row.sourceUpdatedAt+'T00:00:00+09:00':row.sourceUpdatedAt);
           const reason=row.centerGroup!==center?'CENTER_MISMATCH':
@@ -589,6 +596,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
           previous=timestamp;
           if(calendarOnly?row.sourceUpdatedAt<lowerDay:timestamp<cutoff)passedCutoff=true;
           else {
+            if(metadataOnly)continue;
             dateOnly||=calendarOnly;
             changes.push(row);
           }
@@ -1000,7 +1008,7 @@ export function createStageNationalRegistryStorage({env=process.env, fetchImpl=f
     env.OPSMAP_STAGE_SYNC_READ_TOKEN || env.OPSMAP_SNAPSHOT_STORE_TOKEN || env.OPSMAP_SHADOW_GITHUB_READ_TOKEN;
   if (!token || !/^[A-Za-z0-9+/]{43}=$/.test(encoded||'')) return null;
   const root='https://api.github.com/repos/'+repository;
-  const store=createPrivateGithubJsonStore({now,
+  const store=createPrivateGithubJsonStore({now,recoverWrites:write&&opsmapArchiveSite(env)==='primary',
     env:{GITHUB_CACHE_REPO:repository,GITHUB_TOKEN:token,GITHUB_CACHE_BRANCH:branch,GITHUB_CACHE_DIR:'opsmap-stage'},
     fetchImpl(input,options={}) {
       const url=new URL(input), method=options.method||'GET';
@@ -1008,8 +1016,8 @@ export function createStageNationalRegistryStorage({env=process.env, fetchImpl=f
       const name=endpoint.startsWith(base)?endpoint.slice(base.length):'';
       const allowedName=name===headName || /^stage-national-registry-v1\/registry-[a-f0-9]{64}\.json$/.test(name);
       const ref=url.searchParams.get('ref');
-      const exactObject=write && name!==headName && /^[a-f0-9]{40}$/.test(ref||'');
-      const read=method==='GET'&&(allowedName&&url.searchParams.size===1&&(ref===branch||exactObject) || endpoint===root&&!url.search);
+      const exactObject=write && allowedName && /^[a-f0-9]{40}$/.test(ref||'');
+      const read=method==='GET'&&(write&&endpoint===root+'/git/ref/heads/'+branch&&!url.search||allowedName&&url.searchParams.size===1&&(ref===branch||exactObject) || endpoint===root&&!url.search);
       const update=write&&method==='PUT'&&allowedName&&!url.search&&JSON.parse(options.body||'{}').branch===branch;
       if ((!read&&!update) || url.username || url.password || url.hash) throw failure('NATIONAL_REGISTRY_STORAGE_SCOPE');
       return fetchImpl(input,{...options,redirect:'error'});

@@ -81,7 +81,7 @@ export function validateFixedEnvelope(value,{materialize=true}={}) {
 
 // Reuses existing GITHUB_* credentials. Explicitly refuses public repositories.
 // Contents API SHA CAS gives atomic replace/lease across overlapping processes.
-export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,now=Date.now,diagnoseReads=false,logStorageFailure,writeLease}={}) {
+export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,now=Date.now,diagnoseReads=false,logStorageFailure,writeLease,recoverWrites=false,pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}) {
   const repo=env.GITHUB_CACHE_REPO,token=env.GITHUB_TOKEN,branch=env.GITHUB_CACHE_BRANCH||'main';
   const prefix=(env.GITHUB_CACHE_DIR||'freshon-cache').replace(/^\/+|\/+$/g,'');
   const root=`https://api.github.com/repos/${repo}`;
@@ -156,7 +156,66 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       return JSON.parse(Buffer.concat(chunks,length).toString('utf8'));
     }catch{fail('FIXED_STORE_INVALID');}
   }
-  async function write(name,value,sha,{confirmBlob=false,confirmCommit=false,notAfter=Infinity,priority=false}={}){
+  // Only the collector's approved, immutable projections and CAS heads opt in.
+  // Wait outside the archive lease. Never repeat a PUT on a failed readback.
+  async function write(name,value,sha,options={}){
+    const allowed=recoverWrites&&branch==='stage/opsmap-snapshots'&&prefix==='opsmap-stage'&&
+      /^(?:fixed-master-daily-v1\/(?:head|projection-[a-f0-9]{64})|stage-national-registry-v1\/(?:head|registry-[a-f0-9]{64}))\.json$/.test(name);
+    if(!allowed)return writeOnce(name,value,sha,options);
+    const day=t=>Math.floor((t+32400000)/86400000),start=now();
+    const until=Math.min(options.notAfter??Infinity,start+85000,(day(start)+1)*86400000-32400000);
+    let failure,expected;
+    for(const wait of [0,2000,5000,15000,1000]){
+      if(failure){
+        const delay=Math.max(wait,(failure.retryAt??0)-now());
+        if(now()+delay+1000>=until)break;
+        await pause(delay);
+        if(now()>=until)break;
+        const refResponse=await request(root+'/git/ref/heads/'+branch);
+        if(!refResponse.ok)fail('FIXED_STORE_READ');
+        const ref=await refResponse.json().catch(()=>null);
+        const commit=ref?.object?.sha;
+        if(ref?.ref!=='refs/heads/'+branch||ref.object?.type!=='commit'||!/^[a-f0-9]{40}$/.test(commit??''))fail('FIXED_STORE_VERIFY');
+        const inspect=async(path,rev)=>{
+          const r=await request(url(path)+'?ref='+encodeURIComponent(rev));
+          if(r.status===404)return null;
+          if(!r.ok)fail('FIXED_STORE_READ');
+          const meta=await r.json().catch(()=>null);
+          if(meta?.type!=='file'||meta.path!==prefix+'/'+path||!/^[a-f0-9]{40}$/.test(meta.sha??''))fail('FIXED_STORE_VERIFY');
+          return meta.sha;
+        };
+        const current=await inspect(name,commit);
+        if(current===expected)return options.confirmCommit?commit:options.confirmBlob?expected:undefined;
+        if(current!==(sha??null))fail('FIXED_STORE_CONFLICT');
+        if(wait===1000){
+          if(name.startsWith('fixed-master-daily-v1/projection-')&&!sha&&failure.code!=='FIXED_STORE_VERIFY'&&
+              failure.code!=='FIXED_STORE_CONFLICT')fail('FIXED_STORE_CREATE_TRANSIENT');
+          break;
+        }
+        if(failure.code==='FIXED_STORE_VERIFY')continue;
+        if(!name.endsWith('/head.json')){
+          const path=name.split('/')[0]+'/head.json';
+          const head=await inspect(path,commit);
+          if(!head||head!==await inspect(path,branch))fail('FIXED_STORE_CONFLICT');
+        }
+        if(now()>=until)break;
+      }
+      try{return await writeOnce(name,value,sha,failure?{...options,notAfter:until}:options);}
+      catch(e){
+        if(!['FIXED_STORE_NETWORK','FIXED_STORE_VERIFY'].includes(e.code)&&
+           !((e.code==='FIXED_STORE_WRITE'||e.code==='FIXED_STORE_CONFLICT')&&
+           (transientReadStatus.has(e.fixedDiagnostic?.status)||e.fixedDiagnostic?.status===409||
+           e.fixedDiagnostic?.status===403&&e.fixedDiagnostic?.reason==='RATE_LIMITED'&&e.retryAt)))throw e;
+        failure=e;
+        if(!expected){
+          const bytes=Buffer.from(JSON.stringify(value));
+          expected=crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+        }
+      }
+    }
+    throw failure;
+  }
+  async function writeOnce(name,value,sha,{confirmBlob=false,confirmCommit=false,notAfter=Infinity,priority=false}={}){
     await guard();
     const bytes=Buffer.from(JSON.stringify(value),'utf8');
     const submit=timeout=>request(url(name),{method:'PUT',body:JSON.stringify({
@@ -172,7 +231,7 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       const message=typeof observed?.message==='string'?observed.message:'';
       const refMismatch=message.match(/\bis at ([0-9a-f]{40}) but expected ([0-9a-f]{40})\b/i);
       const shaField=Array.isArray(observed?.errors)&&observed.errors.some(item=>item?.field==='sha');
-      const rateLimited=/rate limit|abuse detection/i.test(message)||r.headers.has('retry-after');
+      const rateLimited=r.headers.get('x-ratelimit-remaining')==='0'||/rate limit|abuse detection/i.test(message)||r.headers.has('retry-after');
       const reason=refMismatch||/cannot lock ref|reference update failed/i.test(message)?'BRANCH_REF_CONFLICT':
         /sha (must match|does not match|was not supplied|wasn.t supplied)/i.test(message)||shaField?'FILE_SHA_REJECTED':
         rateLimited?'RATE_LIMITED':status===422?'VALIDATION_REJECTED':status===409?'CONFLICT_UNCLASSIFIED':'WRITE_HTTP';
@@ -186,6 +245,11 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
         ...(/^[a-f0-9:]{6,80}$/i.test(requestId??'')&&{requestId}),
         ...(refMismatch&&{currentRef:refMismatch[1].slice(0,12),expectedRef:refMismatch[2].slice(0,12)})};
       reportFailure?.(detail);
+      const after=r.headers.get('retry-after'),reset=r.headers.get('x-ratelimit-reset');
+      const hinted=after?(/^\d+$/.test(after)?now()+Number(after)*1000:Date.parse(after)):0;
+      const retryAt=Math.max(hinted||0,r.headers.get('x-ratelimit-remaining')==='0'&&reset?Number(reset)*1000:0);
+      if(retryAt||status===429||reason==='RATE_LIMITED')
+        throw Object.assign(Error(code),{code,retryAt:retryAt||now()+60000,fixedDiagnostic:{reason,status}});
       fail(code,{reason,status});
     }
     if(confirmBlob||confirmCommit){

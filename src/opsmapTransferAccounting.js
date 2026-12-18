@@ -4,12 +4,14 @@ const retainedDays = 62;
 const reportInterval = 6 * 3_600_000;
 
 const categories = {
-  startup: '지도 로딩', search: '주소·매장 검색', history: '배송이력',
+  auth: '직원 인증', wms: 'WMS 조회', startup: '지도 로딩', search: '주소·매장 검색', history: '배송이력',
   boundary: '경계자료', collection: '정기수집 HTTP 응답', registry: '등록·기준호차',
   analysis: '대량 판정', other: '기타'
 };
 
 function categoryFor(path) {
+  if (/\/map-phase2b\/auth\/(?:session|login|logout)$/.test(path)) return 'auth';
+  if (/\/private\/dispatch-reference-(?:day|period|overlaps)$/.test(path)) return 'wms';
   if (/(?:legal-boundar|franchise-boundar|(?:admin|administrative-region)-boundar|map-boundary-assets)/.test(path)) return 'boundary';
   if (/scheduled|stage-sync|official-round|coordinate-recovery/.test(path)) return 'collection';
   if (/delivery-history|recent-delivery|recent-operations|driver-history/.test(path)) return 'history';

@@ -938,3 +938,20 @@ test('one incremental publication covers new, moved, returning and postcode-only
   assert.equal(saved.rows.find(r=>r.customerCode==='S50702').verifiedLocation,undefined);
   assert.equal(saved.rows.find(r=>r.customerCode==='S50705').lifecycle,'ACTIVE');
 });
+
+test('non-member text excluded only after full page key, order, status and center checks',async()=>{
+ const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+ FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+ rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+ const make=(estCd,estName)=>({estCd,estName,address:'합성로 1',logCd:'011',useYn:'Y',updateDate:'2026-12-18'});
+ const data=[make('S1','합성점'),make('S2','https://example.invalid')];
+ const scan=(scopeFirst=true,ids=['S1'])=>createStageNationalRegistrationSource({env,scopeFirst,
+ fetchImpl:async()=>Response.json({data,totalCnt:data.length})}).readUpdatedSince('osan','Y','2026-12-17T06:00:00+09:00',{operatingCodes:new Set(ids)});
+ await assert.rejects(scan(false),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ assert.deepEqual((await scan()).changes.map(x=>x.customerCode),['S1']);
+ await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ data[1].estCd='invalid';
+ await assert.rejects(scan(),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ data[1].estCd='S2';data[1].logCd='012';
+ await assert.rejects(scan());
+});
