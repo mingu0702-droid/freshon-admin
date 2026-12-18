@@ -15,12 +15,31 @@ const archiveRoots={
   legacyPinsArchive:'production/opsmap-manual-pins',stagePinsArchive:'stage/opsmap-manual-pins'
 };
 
+// 본서버 기동 전체에서 일시적인 보관 저장소 읽기 실패 한 번만 보완한다.
+export function primaryStartupRead(request,pause=()=>new Promise(resolve=>setTimeout(resolve,400))){
+  let remaining=true;
+  return async suffix=>{
+    let response;
+    try{
+      response=await request(suffix);
+      if(!remaining||![500,502,503,504].includes(response.status)||response.headers?.has?.('retry-after'))return response;
+    }catch(error){
+      if(!remaining||!(error?.name==='TimeoutError'||['ECONNRESET','ETIMEDOUT','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT'].includes(error?.cause?.code)))throw error;
+    }
+    remaining=false;
+    await response?.body?.cancel().catch(()=>{});
+    console.info(JSON.stringify({component:'opsmap-primary-start',phase:'archive-retry'}));
+    await pause();
+    return request(suffix);
+  };
+}
+
 async function checkArchiveBaselines(env,fetchImpl,{baselineOnly=false}={}) {
   const evidence=primaryPreservationEvidence(env);
-  const fetchArchive=suffix=>fetchImpl(archiveRepo+suffix,{redirect:'error',signal:AbortSignal.timeout(10000),headers:{
+  const fetchArchive=primaryStartupRead(suffix=>fetchImpl(archiveRepo+suffix,{redirect:'error',signal:AbortSignal.timeout(10000),headers:{
     Authorization:'Bearer '+env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,
     Accept:'application/vnd.github+json','User-Agent':'opsmap-primary-preservation'
-  }});
+  }}));
   const request=async suffix=>{
     const response=await fetchArchive(suffix);
     if(!response.ok)throw Error('OPSMAP_PRIMARY_ARCHIVE_UNAVAILABLE');
@@ -108,7 +127,10 @@ export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fet
       if(!(await readApprovedOsanRegistryRecoveryManifest({env:operational}))?.held)throw Error('RECOVERY_MANIFEST_MISSING');
     }catch{throw Error('OPSMAP_PRIMARY_RECOVERY_MANIFEST');}
   }
+  const started=performance.now();
+  console.info(JSON.stringify({component:'opsmap-primary-start',phase:'archive-check'}));
   await checkArchiveBaselines(operational,fetchImpl,{baselineOnly});
+  console.info(JSON.stringify({component:'opsmap-primary-start',phase:'archive-verified',ms:Math.round(performance.now()-started)}));
   const [{createStageVerificationApp,createStageSyncReaders},{createStageShadowRuntime},{createStageWmsDispatchExportReader}]=
     await Promise.all([import('./stageVerificationEntry.js'),import('./shadowCoverage/stageArchive.js'),import('./opsmapWmsDispatchExport.js')]);
   const syncReaders=createStageSyncReaders({env:operational,fetchImpl});

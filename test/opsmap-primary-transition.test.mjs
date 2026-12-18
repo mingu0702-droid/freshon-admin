@@ -7,7 +7,7 @@ import {createSnapshotTransfer,sendSnapshotTransfer} from '../src/opsmapTransfer
 import {createFixedVehicleCache} from '../src/opsmap-abc/fixedVehicleCache.js';
 import {fixedEnvelope} from '../src/fixedVehicleStore.js';
 import {opsmapScheduleConfig,verifyOpsmapScheduleReceipt} from '../src/opsmapScheduledRun.js';
-import {createPrimaryOperationalMap,primaryMapDispatch,primaryOperationalEnv} from '../src/productionOpsmapPromotion.js';
+import {primaryStartupRead,createPrimaryOperationalMap,primaryMapDispatch,primaryOperationalEnv} from '../src/productionOpsmapPromotion.js';
 import {stageFixedMasterStorage} from '../src/stageFixedMasterSync.js';
 import {CHARTER_OWNER_PUBLISH_ROUTE,configuredCharterArchive} from '../src/opsmapCharterPrivateArchive.js';
 
@@ -135,4 +135,37 @@ test('promotion keeps legacy pin operations but no longer forwards photo routes 
   assert.deepEqual(forwarded,['/opsmap/','/api/map-phase2b/preview/snapshot','/internal/opsmap/scheduled-sync',CHARTER_OWNER_PUBLISH_ROUTE,'/api/map-phase2b/private/delivery-photos/discover']);
   assert.deepEqual(passed,[CHARTER_OWNER_PUBLISH_ROUTE+'/unconfigured','/opsmap/api/map-phase2b/private/manual-pins',
     '/api/uploads']);
+});
+
+test('본서버 기동 보관자료 검사는 전체에서 일시 장애 한 번만 재조회한다',async()=>{
+  for(const first of [500,502,503,504,'timeout','reset']){
+    const calls=[];
+    let pauses=0;
+    const read=primaryStartupRead(async path=>{
+      calls.push(path);
+      if(calls.length===1){
+        if(first==='timeout')throw new DOMException('','TimeoutError');
+        if(first==='reset')throw new Error('',{cause:{code:'ECONNRESET'}});
+        return new Response('',{status:first});
+      }
+      return new Response('',{status:calls.length===2?200:503});
+    },async()=>{pauses++;});
+    assert.equal((await read('a')).status,200);
+    assert.equal((await read('b')).status,503);
+    assert.deepEqual(calls,['a','a','b']);
+    assert.equal(pauses,1);
+  }
+});
+
+test('정상·인증·한도·저장소 미존재 및 재시도 대기 지시는 반복하지 않는다',async()=>{
+  for(const status of [200,401,403,404,409,429,503]){
+    let calls=0;
+    const read=primaryStartupRead(async()=>{
+      calls++;
+      return new Response('',{status,headers:status===503?{'Retry-After':'60'}:{}});
+    },()=>assert.fail());
+    assert.equal((await read('a')).status,status);
+    assert.equal(calls,1);
+  }
+  await assert.rejects(primaryStartupRead(async()=>{throw Error('invalid');},()=>assert.fail())('a'),/invalid/);
 });

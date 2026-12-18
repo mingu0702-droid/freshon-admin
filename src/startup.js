@@ -18,5 +18,6 @@ if (process.env.RENDER_SERVICE_ID === STAGE_SERVICE && process.env.RENDER_EXTERN
     app.emit('opsmap-stage-listening');
   });
 } else {
+  console.info(JSON.stringify({component:'opsmap-primary-start',phase:'import'}));
   await import('./server.js');
 }
