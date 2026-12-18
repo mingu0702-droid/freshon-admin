@@ -384,6 +384,17 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       ...(verifiedChanges?{activeCustomers:rows.map(row=>row.customerCode)}:{})};
   }
 
+  function displayName(value) {
+    if(!scopeFirst||typeof value!=='string'||validText(value,200))return value;
+    // Drop the entire marked trailing note before any projection or checkpoint.
+    // Ambiguous labels, unsafe prefixes and unrelated fields still fail closed.
+    const parts=/^([^\x00-\x1f\x7f]{1,200}?)[ \t(\[\/_-]+비번(?=[^가-힣A-Za-z]|$)/u.exec(value);
+    const prefix=parts?.[1].trim();
+    if(!prefix||!/[가-힣A-Za-z]/.test(prefix)||!validText(prefix,200)||
+       /(?:출입|현관|비밀|비번|패스|암호|연락처|전화|잠금|카드키|번호키|문앞|\d{6,})/u.test(prefix))
+      throw failure('NATIONAL_REGISTRY_ROW_INVALID');
+    return prefix;
+  }
   function selectedRecord(row,scopeOnly=false) {
     const status=readField(row,contract.activeField);
     const centers=contract.centerField==='logCdName'?centerNames:centerCodes;
@@ -397,7 +408,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       return {customerCode:row.estCd,centerGroup,sourceUpdatedAt};
     }
     const zip=String(row.zipCode??'').trim().replace(/(?<=^\d{3})-(?=\d{2}$)/,'');
-    return {...rowOf({customerCode:row.estCd,customerName:row.estName??'',basicAddress:readField(row,contract.addressField)??'',
+    return {...rowOf({customerCode:row.estCd,customerName:displayName(row.estName??''),basicAddress:readField(row,contract.addressField)??'',
       centerGroup,lifecycle:status==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
   }
 
@@ -1256,9 +1267,14 @@ export function createStageNationalRegistryReader({store,now=Date.now,log=()=>{}
   }};
 }
 
+function resumeProtectedTail(head,receipt){
+  return receipt.date==='2026-12-19'&&head.attempt?.id===receipt.runId&&head.attempt.state==='FAILED'&&
+    head.attempt.at==='2026-12-18T22:06:54.017Z'&&head.attempt.nationalRetry===true&&hash(head.attempt.progress)&&
+    head.lastError==='NATIONAL_REGISTRY_ROW_INVALID'&&!!head.operating;
+}
 export async function readRegistryRecoveryBaseline(store,receipt,reason){
   const {head}=await readHead(store);
-  if(head.attempt?.id!==receipt.runId||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||
+  if(head.attempt?.id!==receipt.runId||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!resumeProtectedTail(head,receipt)||
       head.lastError!==reason||kstDay(Date.parse(head.attempt.at))!==receipt.date||
       !head.operating||!currentRegistryPublication(head)||!currentRegistrySuccessAt(head)||
       kstDay(Date.parse(currentRegistrySuccessAt(head)))>=receipt.date)return null;
@@ -1318,11 +1334,12 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       (!isRegistryWindowIncident(receipt,now())||!operatingOverlay||!head.operating||!prepareIncremental||
        !sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry||head.attempt.progress!=null))
     return {state:'ALREADY_ATTEMPTED'};
+  const resumeTail=nationalRetry&&sameRun&&useOverlay&&resumeProtectedTail(head,receipt);
   const lateSourceRetry=sameRun&&head.attempt.nationalRetry===true&&
     isNationalRegistryLateSourceRetry(receipt.date,now(),head.lastError);
   const checkpointReplay=nationalRetry&&sameRun&&head.attempt.nationalRetry===true&&hash(head.attempt.progress)&&
     isPublicationCheckpointRetry(receipt.date,now(),head.lastError)&&head.attempt.checkpointReplay!==true;
-  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry&&!checkpointReplay||
+  if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry&&!checkpointReplay&&!resumeTail||
       !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
   if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
   const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{}),
@@ -1344,6 +1361,9 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     if(prepareIncremental){
       if(!head.current||!previousSuccessAt)throw failure('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
       const checkpoint=attempt.progress?await decodeRegistryObject(store,{version:attempt.progress}):null;
+      if(resumeTail&&(!incrementalScopes.every(({key})=>Object.hasOwn(checkpoint?.window?.completed??{},key))||
+         checkpoint.window.pending||checkpoint.upperBound!=='2026-12-18T22:07:12.727Z'))
+        throw failure('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
       const next=await prepareIncremental({previous,official,
         reconcileScope:nationalRetry&&!checkpointReplay&&['NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE',
           'NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH'].includes(head.lastError),ref:previousRef,lowerBound:currentRegistryIncrementalThrough(head),checkpoint,checkpointReplay,allowFullScopeScan:!useOverlay,
