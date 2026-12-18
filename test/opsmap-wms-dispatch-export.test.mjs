@@ -759,3 +759,25 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   files.set('release-index-v1.json',{...jsonIndex,value:{...jsonIndex.value,entries:withoutType}});
   await assert.rejects(reader()(date5),{code:'WMS_EXPORT_RELEASE_INDEX_INVALID'});
 });
+
+test('official distinct shipment addresses preserve separate stops without a false map location',()=>{
+  const round=officialRound(date,observedAt);
+  const p=round.plan.rows[0],d=round.dispatch.rows;
+  p.STOP_LOC_CNT=2;
+  p.SELL_AMT=305;
+  d[1].addressHash='a'.repeat(64);
+  const bytes=encodeWmsOfficialRound(round,date);
+  assert.equal(JSON.parse(bytes).dispatch.length,3);
+  const {data}=decodeWmsOfficialRound(bytes,{date,observedAt});
+  const projected=projectOpsmapWmsDispatch(data);
+  const v=projected.amounts.vehicles[0];
+  assert.deepEqual([v.waypointCount,v.deliveryCount,v.uniqueCustomerCount,v.amount],[2,2,1,305]);
+  assert.equal(projected.route.rows[0].coordinateVerified,false);
+  assert.equal(data.vehicles[0].details[0].addressHash,null);
+  assert.equal(JSON.stringify(projected).includes('delivery-1'),false);
+  p.STOP_LOC_CNT=1;
+  assert.throws(()=>encodeWmsOfficialRound(round,date),{code:'WMS_EXPORT_OFFICIAL_STOP_MATCH'});
+  p.STOP_LOC_CNT=2;
+  delete d[1].addressHash;
+  assert.throws(()=>encodeWmsOfficialRound(round,date),{code:'WMS_EXPORT_OFFICIAL_CUSTOMER_MATCH'});
+});

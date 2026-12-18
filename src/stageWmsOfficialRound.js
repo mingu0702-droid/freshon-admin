@@ -94,6 +94,9 @@ function reconcile({date,observedAt,plans,dispatch}) {
     if(ROUTE_CD)byCode.set(ROUTE_CD,byCode.has(ROUTE_CD)?null:group);
   }
   const unassigned={vehicle:'미배정',amount:0,waypointCount:null,deliveryCount:0,detailTotal:0,details:new Map()};
+  // Preserve individual delivery IDs in the signed dispatch. A grouped map row
+  // must never acquire a single customer's current point for multiple addresses.
+  const stops=new Map();
   const seen=new Set();
   for(const row of dispatch){
     if(seen.has(row.DLVRY_NO))fail('DUPLICATE_DELIVERY');
@@ -110,8 +113,17 @@ function reconcile({date,observedAt,plans,dispatch}) {
     }else fail('DISPATCH_MATCH');
     const {CUST_CD:customerCode,CUST_NM:customerName,addressHash,SELL_AMT:amount}=row;
     const detail=group.details.get(customerCode);
-    if(detail&&(detail.addressHash!==addressHash||detail.customerName!==customerName))fail('CUSTOMER_MATCH');
-    group.details.set(customerCode,{customerCode,customerName,addressHash,amount:sum(detail?.amount??0,amount)});
+    if(detail&&detail.customerName!==customerName)fail('CUSTOMER_MATCH');
+    const key=group.vehicle+'|'+customerCode;
+    const proofs=stops.get(key)??new Set();
+    if(detail&&detail.addressHash!==addressHash){
+      if(!addressHash||proofs.has(null)||group===unassigned)fail('CUSTOMER_MATCH');
+    }
+    proofs.add(addressHash);
+    stops.set(key,proofs);
+    const separated=proofs.size>1;
+    group.details.set(customerCode,{customerCode,customerName,addressHash:separated?null:addressHash,
+      ...(separated?{multipleDestinations:true}:{}),amount:sum(detail?.amount??0,amount)});
     group.deliveryCount++;
     group.detailTotal=sum(group.detailTotal,amount);
   }
@@ -123,7 +135,12 @@ function reconcile({date,observedAt,plans,dispatch}) {
   if(unassigned.deliveryCount)groups.push(unassigned);
   for(const group of groups){
     const {vehicle,waypointCount,details,amount:sales,detailTotal}=group;
-    if(vehicle!=='미배정'&&waypointCount!==details.size)fail('STOP_MATCH');
+    if(vehicle!=='미배정'){
+      let evidenced=0;
+      for(const code of details.keys())evidenced+=stops.get(vehicle+'|'+code).size;
+      if(waypointCount!==evidenced||
+        (evidenced>details.size&&(evidenced!==group.deliveryCount||sales!==detailTotal)))fail('STOP_MATCH');
+    }
     if((!group.deliveryCount&&sales!==detailTotal)||Math.abs(sales-detailTotal)>10)fail('AMOUNT_MATCH');
     amount=sum(amount,sales);
     detailAmount=sum(detailAmount,detailTotal);

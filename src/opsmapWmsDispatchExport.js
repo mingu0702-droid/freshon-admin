@@ -167,7 +167,7 @@ export function withVerifiedWmsAddresses(primary, evidence) {
     if (stops.size!==alternate.details.length) return vehicle;
     return {...vehicle,details:vehicle.details.map(row=>{
       const stop=stops.get(row.customerCode);
-      return !row.addressHash&&stop&&stop.amount===row.amount&&/^[a-f0-9]{64}$/.test(stop.addressHash||'')
+      return !row.multipleDestinations&&!row.addressHash&&stop&&stop.amount===row.amount&&/^[a-f0-9]{64}$/.test(stop.addressHash||'')
         ?{...row,addressHash:stop.addressHash}:row;
     })};
   })};
