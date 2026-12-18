@@ -758,3 +758,20 @@ test('a compact authenticated result can be selected before the full snapshot ar
  controller.abort();
  assert.equal(f.queries.length,0);
 });
+
+test('행정구역에 없는 짧은 상호와 리로 끝나는 등록 상호는 외부 조회 없이 후보를 표시한다',async()=>{
+ const rows=[store('S991104','N+_가상빵집베이커리_12345_직배','서울 중구 예시로 15'),
+   store('S991105','N+_가상점_12345_직배','서울 중구 예시로 17')];
+ const f=fixture({rows,remote:async()=>assert.fail('unexpected upstream lookup')});
+ Object.assign(f.context,{primaryStartup:true,nationalRegistryPublished:()=>true});
+ let regions=0;
+ f.context.window.OpsmapAdministrativeRegions={possible:()=>true,match:async()=>{regions++;return []}};
+ vm.runInContext(declaration('executePeriodSearch'),f.context);
+ for(const q of ['가상빵집베이커리','가상점']){
+  await f.context.executePeriodSearch(q,f.context.startSearchTrace(),0,new AbortController());
+  assert.equal(f.node('#results').buttons.length,1,q);
+ }
+ assert.equal(regions,2);
+ assert.equal(f.queries.length,0);
+ assert.equal(f.fallback.length,0);
+});

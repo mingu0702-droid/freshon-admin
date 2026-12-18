@@ -5194,11 +5194,12 @@
     const storeNameSearch=primaryStartup&&!/^\d{19}$/.test(text)&&normalizeSearchText(text).length>=2;
     const addressName=storeNameSearch&&address?normalizeSearchText(text).replace(/\s/g,''):'';
     let overlappingNames=[];
+    let regionPriority=possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4);
     const showLocalNames=(startupNames=null)=>{
       if(!storeNameSearch)return false;
       let rows=code
         ?[currentSearchStore(code)??startupNames?.find(row=>row.customerCode===code)].filter(row=>row&&!customerRegistry?.isRetired?.(row.customerCode))
-        :rankLocalStoreNames(text,{startupNames,exactOnly:barePlace||possibleRegion&&!/\s/.test(text)&&(/(?:광역시|특별시|자치시|자치도|[동읍면군구시도리])$/.test(text)||text.length<4)});
+        :rankLocalStoreNames(text,{startupNames,exactOnly:barePlace||regionPriority});
       if(addressName&&rows.length){
         // Don't take an ordinary road/lot number away from address search
         // just because its digits also occur somewhere in a store name.
@@ -5226,10 +5227,10 @@
       (!address||!Phase2bUi.parseAddress(text).base);
     if(possibleRegion){
       trace.mark('regionIndexStart');
-      const regions=await window.OpsmapAdministrativeRegions.match(text).catch(()=>[]);
+      const regions=await window.OpsmapAdministrativeRegions.match(text).catch(()=>null);
       trace.mark('regionIndexEnd');
       if(!active())return;
-      if(regions.length){
+      if(regions?.length){
         const choose=async region=>{
           if(!active())return;
           if(regions.length>1)trace.mark('candidateSelected');
@@ -5259,6 +5260,11 @@
         if(regions.length===1)return choose(regions[0]);
         showAddressCandidates(regions.map(region=>({...region,placeName:region.name,address:region.label})),choose,$('#results'),{mapPreview:false});
         setSearchState('같은 이름의 행정구역이 있습니다 · 지역을 선택해 주세요.');trace.finish('matches');return;
+      }
+      // 지명 우선 검색이 실제로 끝난 뒤에만 짧은 상호와 행정구역 접미어 상호를 다시 검토한다.
+      if(regions?.length===0&&regionPriority&&!barePlace&&storeNameSearch){
+        regionPriority=false;
+        if(showLocalNames())return;
       }
     }
     const keywordCandidatesAllowed=()=>!code&&!address&&window.KAKAO_MAP_CONFIG?.allowExternalAddressLookup===true&&
