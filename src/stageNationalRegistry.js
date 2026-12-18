@@ -120,7 +120,15 @@ function rowOf(value, withPoint=false, partial=false) {
   if (!customerCode(code) || !SYNC_CENTERS.includes(centerGroup) || !['ACTIVE','DELETED'].includes(lifecycle) ||
       !validText(customerName,200) || !validText(basicAddress,500) ||
       lifecycle==='ACTIVE'&&!partial&&!customerName.trim() ||
-      sourceUpdatedAt!=='' && !time(sourceUpdatedAt)) throw failure('NATIONAL_REGISTRY_ROW_INVALID');
+      sourceUpdatedAt!=='' && !time(sourceUpdatedAt)) {
+    const field=(text,max,label)=>typeof text!=='string'?label+'_TYPE':text.length>max?label+'_LENGTH':
+      /[\x00-\x1f\x7f]/.test(text)?label+'_CONTROL':label+'_PROTECTED';
+    const reason=!customerCode(code)?'CUSTOMER_CODE':!SYNC_CENTERS.includes(centerGroup)?'CENTER':
+      !['ACTIVE','DELETED'].includes(lifecycle)?'LIFECYCLE':!validText(customerName,200)?field(customerName,200,'NAME'):
+      !validText(basicAddress,500)?field(basicAddress,500,'ADDRESS'):
+      lifecycle==='ACTIVE'&&!partial&&!customerName.trim()?'NAME_EMPTY':'SOURCE_TIMESTAMP';
+    throw Object.assign(failure('NATIONAL_REGISTRY_ROW_INVALID'),{registryDiagnostic:{reason}});
+  }
   const addressHash = customerRegistryAddressHash(basicAddress);
   if (value.addressHash!==undefined && value.addressHash!==addressHash) throw failure('NATIONAL_REGISTRY_ADDRESS_HASH');
   if (withPoint && verifiedLocation !== undefined &&
@@ -581,8 +589,11 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         for(const [index,raw] of rows.entries()){
           // Keep page-wide identity, ordering and scope checks. Never project a
           // non-operating customer's display fields into an operating delta.
-          const metadataOnly=scopeFirst&&operatingCodes instanceof Set&&!operatingCodes.has(raw.estCd);
-          const row=selectedRecord(raw,metadataOnly);
+          // Expanded windows also contain unchanged records. Validate the full
+          // ordering proof first, and only project fields of eligible changes.
+          const scoped=scopeFirst&&operatingCodes instanceof Set;
+          const metadataOnly=scoped&&!operatingCodes.has(raw.estCd);
+          const row=selectedRecord(raw,scoped);
           const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
           const timestamp=Date.parse(calendarOnly?row.sourceUpdatedAt+'T00:00:00+09:00':row.sourceUpdatedAt);
           const reason=row.centerGroup!==center?'CENTER_MISMATCH':
@@ -598,7 +609,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
           else {
             if(metadataOnly)continue;
             dateOnly||=calendarOnly;
-            changes.push(row);
+            changes.push(scoped?selectedRecord(raw):row);
           }
         }
         scanned+=rows.length;
