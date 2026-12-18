@@ -697,6 +697,30 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal(archivePair.source,WMS_OFFICIAL_ROUND_SOURCE);
   assert.equal(archivePair.vehicles[0].waypointCount,1);
   assert.equal((await reader()(date)).total,1501);
+  let agendaReads=0,warmArchives=0;
+  const preparedSource=createStageWmsDispatchExportReader({env:pairedEnv,fetchImpl:(u,opts)=>{
+    const file=new URL(u).pathname.split('/').pop();
+    if(file.endsWith('index-v1.json'))agendaReads++;
+    if(file.includes(pairDate))warmArchives++;
+    return fetchImpl(u,opts);
+  }});
+  const warmPub={generation:'g',postalGeneration:'p',registry:new Map([['S91001',{center:'osan'}]])};
+  const warmReader=createOpsmapDispatchReferenceReader({getPublication:()=>warmPub,readWmsExport:preparedSource,
+    readCurrentRegistry:async()=>null,readDated:async()=>assert.fail('live must not run')});
+  await warmReader.prepareToday(()=>pairDate,async()=>false);
+  assert.equal(agendaReads,0);
+  const reports=[];
+  const prime=()=>warmReader.prepareToday(()=>pairDate,async()=>true,out=>reports.push(out));
+  await Promise.all([prime(),prime()]);
+  await prime();
+  assert.equal(reports.length,1);
+  assert.equal(agendaReads,2);
+  assert.ok(warmArchives>0);
+  const beforeWarm=warmArchives;
+  const click=await warmReader.day(pairDate);
+  assert.equal(click.route.roundId,archivePair.roundId);
+  assert.equal(warmArchives,beforeWarm);
+  assert.equal(agendaReads,4);
   const pairProjection=createOpsmapDispatchReferenceReader({getPublication:()=>null,readWmsExport:reader(pairedEnv)});
   const pairedDay=await pairProjection(pairDate);
   assert.equal(pairedDay.amounts.vehicles[0].waypointCount,1);
@@ -725,7 +749,10 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
     {code:'WMS_EXPORT_OFFICIAL_ROUND_CONFLICT'});
   assert.deepEqual(counters(),beforeFreshon);
   const nextCapture=officialRound(pairDate,'2026-11-29T12:02:00.000Z','89abcdef');
+  const refreshReader=createOpsmapDispatchReferenceReader({getPublication:()=>warmPub,readWmsExport:reader(pairedEnv)});
+  await refreshReader.prepareToday(()=>pairDate,async()=>true);
   const correctedPair=await upPair({round:nextCapture,reconcileExisting:true});
+  assert.equal((await refreshReader.day(pairDate)).amounts.observedAt,'2026-11-29T12:02:00.000Z');
   assert.equal(correctedPair.state,'PUBLISHED');
   assert.equal(correctedPair.supersedes,releasedPair.sha256);
   assert.equal((await upPair({round:nextCapture,reconcileExisting:true})).state,'VERIFIED_NOOP');

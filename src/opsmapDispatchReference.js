@@ -247,7 +247,41 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
   }
   read.dayExport=dayExport;
   read.officialCalendar=()=>readWmsExport?.officialCalendar?.()??null;
-  read.day=(date,timing)=>read(date,getPublication(),false,false,false,timing,true);
+  let requestedDate,preparing,attemptedDate;
+  // 공동 게시본만 준비한다. 실제 날짜 API는 기존 인증 및 서명·버전 검증을 거친다.
+  read.prepareToday=async(today,capacity,report)=>{
+    const date=today();
+    if(preparing||attemptedDate===date||requestedDate===date||modelCache.has(date)||
+        !readWmsExport?.officialCalendar||!readWmsExport.expirePreparedIndexes)return;
+    preparing=true;
+    const timing={},start=performance.now();
+    let state='SKIPPED',began=false;
+    try{
+      const publication=getPublication();
+      if(!publication?.generation||!publication.registry?.size||!publication.postalGeneration||
+          !await capacity()||today()!==date||requestedDate===date)return;
+      attemptedDate=date;
+      began=true;
+      const calendar=await measureWms(timing,'wmsCalendar',()=>read.officialCalendar());
+      const entry=calendar?.get(date);
+      if(!entry||requestedDate===date||today()!==date||!await capacity())return;
+      // archiveOnly prevents a missing export from falling through to a live or dated source.
+      const day=await read(date,publication,false,false,true,timing,true);
+      state=verifiedAmountDay(day,entry)&&!day.route.projectionFailure?'VERIFIED':'UNVERIFIED';
+    }catch{state='UNAVAILABLE';}
+    finally{
+      preparing=false;
+      if(began){
+        readWmsExport.expirePreparedIndexes();
+        report?.({state,elapsedMs:Math.round(performance.now()-start),timing});
+      }
+    }
+  };
+  read.day=(date,timing)=>{
+    requestedDate=date;
+    if(preparing&&attemptedDate===date)readWmsExport.expirePreparedIndexes();
+    return read(date,getPublication(),false,false,false,timing,true);
+  };
   read.dated=(date,timing)=>read(date,getPublication(),true,false,false,timing);
   read.archiveOnly=(date,timing)=>read(date,getPublication(),false,false,true,timing);
 

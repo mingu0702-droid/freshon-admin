@@ -6,6 +6,7 @@ import {isSmallInteractiveSearchResponse} from './opsmap-abc/staffLatency.js';
 import {fileURLToPath} from 'node:url';
 import {versionPublicShell} from './opsmapStaticVersions.js';
 import {readFileSync} from 'node:fs';
+import {readFile as readWmsCapacity} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import {mountProductionMapApi} from './opsmap-abc/productionMapIntegration.js';
@@ -568,7 +569,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   },readNationalScope:async()=>{
     return stageNationalRegistryScope(await readScheduleRegistry());
   },readNationalCompletion:receipt=>readStageNationalRegistryCompletion(syncStorage.nationalRegistry,receipt)});
-  let startupReader;
+  let startupReader,prepareToday;
   // Start after listen and reuse the same in-flight, read-only load as user queries.
   if(archiveSite) app.once('opsmap-stage-listening',()=>{
     void remotePostal?.verifyReference();
@@ -688,6 +689,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         .filter(([center,id])=>SYNC_CENTERS.includes(center)&&!readDatedDelivery.liveCenters.includes(center)&&dates[id]?.length)
         .map(([center,id])=>[center,dates[id]]));
     },requireStaff:(req,res,next)=>staffView(req,res,next),searchIndex:primary,
+      afterOperatingStart:primary?()=>{if(prepareToday)setTimeout(prepareToday,1200).unref();}:undefined,
       scheduledFailed:()=>scheduledPublicationFailed(scheduledSuccessAt,scheduledFailure?.completedAt),
       recovery:exactStageService?snapshotRecovery:undefined,
       restoreMs:exactStageService?()=>baselineRestoreMs:undefined,read:startupReader});
@@ -1035,6 +1037,21 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
           preparePostcodes:generation=>postalCoverage?.prepareDispatchPostcodes?.(generation),
           readPostcodes:(codes,generation,timing)=>generation ? postalCoverage?.dispatchPostcodes(codes,generation,timing) : null,
         });
+        if(primary)prepareToday=()=>{
+          const capacity=async()=>{
+            if(scheduledRefresh||fileRestorePending||baselineRefresh||!startupReader?.operatingReady()||
+                scheduledRun?.date!==today()||scheduledState!=='VERIFIED_SCHEDULED_PROJECTION'||
+                scheduledRun.generation!==validation.active()?.generation||!scheduledRun.sourceReadComplete||
+                !['PUBLISHED','VERIFIED_NOOP'].includes(scheduledRun.state))return false;
+            const [bytes,limit]=await Promise.all(['memory.current','memory.max'].map(async file=>
+              Number(await readWmsCapacity('/sys/fs/cgroup/'+file,'utf8'))));
+            return Number.isSafeInteger(bytes)&&bytes>0&&Number.isSafeInteger(limit)&&
+              Math.min(limit,512*1024**2)-Math.max(bytes,process.memoryUsage.rss())>=128*1024**2;
+          };
+          void read.prepareToday(today,capacity,event=>console.info(JSON.stringify({
+            component:'stage-wms-preparation',...event,rssMiB:Math.round(process.memoryUsage.rss()/1024**2)
+          }))).catch(()=>{});
+        };
         const readDispatchOverlaps=createOpsmapDispatchOverlapsReader({
           getPublication(){
             const active=validation.active();

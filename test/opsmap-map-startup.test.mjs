@@ -280,7 +280,8 @@ test('retained startup and known versions expose collection failure without repl
   let successAt='2026-11-07T22:00:00Z';
   let failureAt=null;
   const requireStaff=(req,res,next)=>req.get('X-Test-Staff')==='1'?next():res.sendStatus(401);
-  mountMapStartup(app,{requireStaff,read,scheduledFailed:()=>scheduledPublicationFailed(successAt,failureAt)});
+  let starts=0;
+  mountMapStartup(app,{requireStaff,read,afterOperatingStart:()=>{starts++;},scheduledFailed:()=>scheduledPublicationFailed(successAt,failureAt)});
   const server=app.listen(0,'127.0.0.1');
   t.after(()=>new Promise(resolve=>server.close(resolve)));
   await new Promise(resolve=>server.once('listening',resolve));
@@ -301,11 +302,13 @@ test('retained startup and known versions expose collection failure without repl
   assert.equal(same.headers.get('X-Opsmap-Startup-Retained'),'1');
   assert.equal(same.headers.get('X-Opsmap-Scheduled-Failed'),'1');
   assert.equal((await fetch(url)).status,401);
+  assert.equal(starts,1);
   successAt='2026-11-08T23:00:00Z';available=true;
   const restored=await fetch(url,{headers:{...headers,'X-Opsmap-Known-Startup':known}});
   assert.equal(restored.headers.get('X-Opsmap-Startup-Retained'),null);
   assert.equal(restored.headers.get('X-Opsmap-Scheduled-Failed'),null);
   assert.equal((await restored.json()).notModified,true);
+  assert.equal(starts,2);
 });
 
 test('운영 원장이 바뀔 때만 갱신 주기에 준비하고 직원 요청과 공유하며 실패 시 기존 검증본을 유지한다',async()=>{

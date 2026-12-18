@@ -205,7 +205,7 @@ export function scheduledPublicationFailed(successAt,failureAt) {
   return Number.isFinite(failure)&&(!Number.isFinite(success)||failure>success);
 }
 
-export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false,scheduledFailed,datedArchive}) {
+export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,searchIndex=false,scheduledFailed,datedArchive,afterOperatingStart}) {
   if(searchIndex)app.get('/api/map-phase2b/private/store-name-index',requireStaff,async(req,res)=>{
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
     if(Object.keys(req.query).length)return res.status(400).end();
@@ -261,6 +261,10 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
       if(stored&&Object.keys(stored).length)res.set('X-Opsmap-Dated-Archive',JSON.stringify(stored));
       if(result.retained)res.set('X-Opsmap-Startup-Retained','1');
       if(scheduledFailed?.())res.set('X-Opsmap-Scheduled-Failed','1');
+      if(afterOperatingStart&&req.method==='GET'&&req.get('X-Opsmap-Operating-Startup')==='1'&&
+          !result.retained&&!res.hasHeader('X-Opsmap-Scheduled-Failed')){
+        res.once('finish',()=>{if(res.statusCode===200)afterOperatingStart();});
+      }
       if (known===result.version)
         return res.json({ok:true,notModified:true,meta:result.meta});
       res.type('application/json');

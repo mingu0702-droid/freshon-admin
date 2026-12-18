@@ -360,7 +360,7 @@ function readWmsIndex(store) {
     }).finally(()=>{pending=null;});
     return pending;
   };
-  return {store,ready,hasDate:date=>cached?.entries.some(entry=>entry.date===date)};
+  return {store,ready,expire(){cached=undefined;},hasDate:date=>cached?.entries.some(entry=>entry.date===date)};
 }
 
 export function createStageWmsDispatchExportReader({env=process.env,readSecret=readFile,fetchImpl=fetch,includeOfficial=true}={}) {
@@ -541,6 +541,8 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     Object.defineProperty(calendar,'hasNewerDispatch',{value:date=>superseded.has(date)});
     return calendar;
   };
+  // 준비 시점의 색인으로 직원의 첫 조회를 확정하지 않는다.
+  read.expirePreparedIndexes=()=>{for(const index of indexes)index.expire();};
   read.availableDates=async()=>{
     const list=await releases();
     const dates=list.flatMap(result=>result.status==='fulfilled'?result.value.entries.map(entry=>entry.date):[]);
