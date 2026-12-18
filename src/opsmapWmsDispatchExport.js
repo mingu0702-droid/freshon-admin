@@ -199,7 +199,7 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
       const addressCurrent=known&&!known.addressChanged&&known.coordinateStatus!=='CONFLICT'&&
         known.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED';
       const matched=Boolean(addressCurrent&&known.center==='osan'&&row.addressHash&&row.addressHash===known.addressHash);
-      const recovered=vehicle==='미배정'||!recoveryRows.has(row.customerCode)||row.customerCode==='S191541'||
+      const recovered=row.multipleDestinations||vehicle==='미배정'||!recoveryRows.has(row.customerCode)||row.customerCode==='S191541'||
         isManualProtected?.(row.customerCode)?null:
         projectedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings);
       if (!matched&&!recovered) unmatched++;
@@ -210,7 +210,7 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
         const located=matched&&pointBound&&known.hasPoint===true&&known.coordinateStatus!=='MISSING'&&
           Number.isFinite(known.lat)&&Number.isFinite(known.lng)&&
           known.lat>=33&&known.lat<=39.5&&known.lng>=124&&known.lng<=132;
-        const dated = !located&&!recovered&&officialRound&&exported.sourceComplete===true&&registry instanceof Map
+        const dated = !row.multipleDestinations&&!located&&!recovered&&officialRound&&exported.sourceComplete===true&&registry instanceof Map
           ? projectedDatedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings,isManualProtected) : null;
         const historical = !located&&!recovered&&!dated&&officialRound&&exported.sourceComplete===true&&
           registry instanceof Map&&row[datedBuildingProof]&&row.customerCode!=='S191541'&&
@@ -271,7 +271,7 @@ export function withVerifiedWmsAddresses(primary, evidence) {
     let routeChanged=false;
     const details=vehicle.details.map(row=>{
       const match=freshonStops.get(row.customerCode);
-      if(officialCounts.get(row.customerCode)!==1||match?.vehicle!==vehicle.vehicle||
+      if(row.multipleDestinations||officialCounts.get(row.customerCode)!==1||match?.vehicle!==vehicle.vehicle||
           !addressDigest.test(match.stop.addressHash||'')||row.addressHash&&row.addressHash!==match.stop.addressHash)return row;
       const stop=match.stop;
       const amountReview=Number.isSafeInteger(stop.amount)&&stop.amount!==row.amount
