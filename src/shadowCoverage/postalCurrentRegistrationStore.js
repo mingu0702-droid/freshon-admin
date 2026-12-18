@@ -45,14 +45,14 @@ export function createStageCurrentPostalRefreshStore({env=process.env,fetchImpl=
   const encoded=env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64||'', key=Buffer.from(encoded,'base64');
   const token=write?env.OPSMAP_STAGE_SYNC_WRITE_TOKEN:stagePostalReadToken(env);
   if(!token||key.length!==32||key.toString('base64')!==encoded)throw error();
-  const api=createPrivateGithubJsonStore({now,env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_DIR:prefix,GITHUB_CACHE_BRANCH:branch,GITHUB_TOKEN:token},
+  const api=createPrivateGithubJsonStore({now,recoverWrites:write&&opsmapArchiveSite(env)==='primary',env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_DIR:prefix,GITHUB_CACHE_BRANCH:branch,GITHUB_TOKEN:token},
     fetchImpl(input,options={}){
       const url=new URL(input),address=url.origin+url.pathname,method=options.method||'GET';
       const base=root+'/contents/'+prefix+'/';
       const name=address.startsWith(base)?address.slice(base.length):'';
       const known=name===headName||versionName.test(name);
-      const read=method==='GET'&&(address===root&&!url.search||
-        known&&url.searchParams.size===1&&url.searchParams.get('ref')===branch);
+      const read=method==='GET'&&((address===root||write&&address===root+'/git/ref/heads/'+branch)&&!url.search||
+        known&&url.searchParams.size===1&&(url.searchParams.get('ref')===branch||write&&hex40.test(url.searchParams.get('ref')||'')));
       const update=write&&method==='PUT'&&known&&!url.search&&JSON.parse(options.body).branch===branch;
       if((!read&&!update)||url.username||url.password||url.hash)throw error();
       return fetchImpl(input,{...options,redirect:'error'});

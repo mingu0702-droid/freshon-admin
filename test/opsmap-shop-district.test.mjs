@@ -207,10 +207,34 @@ test('승인된 변경 원본만 분할하고 검증 실패 시 현재 게시 �
  const run=()=>prepareGitFeed(d,m,now,build);
  assert.equal((await run()).changed,2);
  assert.equal((await run()).state,'UNCHANGED');
+ const {inspectGitFeed}=await import('../scripts/prepare-shop-git-feed.mjs');
+ assert.equal((await inspectGitFeed(d,now)).expiry,'EXPIRING');
+ await assert.rejects(prepareGitFeed(d,{...m,validThrough:m.validThrough+1},now,build));
+ assert.deepEqual(calls,['postal','market']);
+ m.notices={postal:{hash:hash('np')},market:{hash:hash('nm')}};
  m.postal.date='2026-12-07';m.market.postalSha256=m.postal.sha256=hash('new');
  assert.equal((await run()).changed,0);
  assert.deepEqual(calls,['postal','market','postal']);
  const file=join(d,'current.json'),prev=await readFile(file);
  m.market.postalSha256=hash('bad');
  await assert.rejects(run());assert.deepEqual(await readFile(file),prev);
+});
+
+test('만료 임박 및 만료를 구분하고 원본 변경 없는 연장을 거절한다',async t=>{
+ const {feedStatus,verifyReplacement}=await import('../scripts/shop-public-format.mjs');
+ const m=manifest(),day=86400000;
+ assert.equal(feedStatus(m,now-7*day).expiry,'VALID');
+ assert.equal(feedStatus(m,now-6*day).expiry,'EXPIRING');
+ assert.equal(feedStatus(m,m.validThrough+1).expiry,'EXPIRED');
+ const later={...m,validThrough:m.validThrough+day};
+ assert.throws(()=>verifyReplacement(m,later));
+ assert.throws(()=>verifyReplacement(m,{...later,market:{...m.market,date:'2026-11-01'}}));
+ assert.throws(()=>verifyReplacement(m,{...later,market:{...m.market,sha256:hash('fake')}}));
+ const directory=await temp(t),stats={};
+ let reads=0;
+ const read=async p=>{if(p)reads++;return Buffer.from(JSON.stringify(m));};
+ await assert.rejects(prepareDistrict({directory,read},[{basicAddress:'서울 중구 가상로 1'}],m.validThrough+1,stats,process.cwd(),{}));
+ assert.equal(stats.expiry,'EXPIRED');
+ assert.equal(stats.postalDate,m.postal.date);
+ assert.equal(reads,0);
 });

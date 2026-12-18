@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {pipeline} from 'node:stream/promises';
-import {pointer,feedBranch,validateFeed,OFFICIAL_BUSINESS_SOURCE} from './shop-public-format.mjs';
+import {pointer,feedBranch,validateFeed,verifyReplacement,OFFICIAL_BUSINESS_SOURCE} from './shop-public-format.mjs';
 
 const repo='/repos/mingu0702-droid/freshon-cache';
 const verify=v=>{if(!v)throw Error('SUPPLY_BLOCKED');};
@@ -88,6 +88,7 @@ export async function publishApproved({token,fetcher=fetch,prepare=build,now=Dat
   verify(spec.automaticRead===true&&spec.validThrough>now&&Number.isSafeInteger(spec.validThrough));
   for(const k of kinds)verify(/^[a-f0-9]{64}$/.test(spec[k].sha256)&&(!prev||spec[k].date>=prev[k].date));
   verify(spec.market.postalSha256===spec.postal.sha256);
+  verifyReplacement(prev,spec);
   if(prev&&prev.approval===approval.sha){validateFeed(prev,now);return {status:'UNCHANGED',uploads:0};}
   if(prev)verify(spec.previousManifestSha256===hash(Buffer.from(before.content,'base64')));
   const dir=await mkdtemp(join(tmpdir(),'opsmap-public-'));

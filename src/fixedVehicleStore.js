@@ -159,25 +159,44 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
   // Only the collector's approved, immutable projections and CAS heads opt in.
   // Wait outside the archive lease. Never repeat a PUT on a failed readback.
   async function write(name,value,sha,options={}){
-    const allowed=recoverWrites&&branch==='stage/opsmap-snapshots'&&prefix==='opsmap-stage'&&
+    const snapshot=branch==='stage/opsmap-snapshots'&&prefix==='opsmap-stage';
+    const postal=branch==='stage/opsmap-postal-v1'&&prefix==='opsmap-stage/postal-v1'&&
+      /^current-registration-(?:head-v1|object-[a-f0-9]{64})\.json$/.test(name);
+    const recent=snapshot&&/^recent-operations-v1\/(?:current|night-dispatch-checkpoint|(?:day|night-dispatch)-\d{4}-\d{2}-\d{2}|source-\d{4}-\d{2}-\d{2}-(?:delivery_admin|freshon_orders)-(?:osan|yeongnam|honam))\.json$/.test(name);
+    // Running leases and heartbeats have their own deadline and confirmation protocol.
+    const checkpoint=snapshot&&value?.lease===null&&Number.isSafeInteger(value?.expiresAt)&&
+      /^fixed-master-daily-v1\/primary-jobs(?:-wms-night)?-\d{4}-\d{2}-\d{2}\.json$/.test(name);
+    const master=snapshot&&
       /^(?:fixed-master-daily-v1\/(?:head|projection-[a-f0-9]{64})|stage-national-registry-v1\/(?:head|registry-[a-f0-9]{64}))\.json$/.test(name);
-    if(!allowed)return writeOnce(name,value,sha,options);
+    if(!recoverWrites||!(master||postal||recent||checkpoint))return writeOnce(name,value,sha,options);
     const day=t=>Math.floor((t+32400000)/86400000),start=now();
-    const until=Math.min(options.notAfter??Infinity,start+85000,(day(start)+1)*86400000-32400000);
+    const until=Math.min(options.notAfter??Infinity,checkpoint?value.expiresAt:Infinity,start+85000,(day(start)+1)*86400000-32400000);
     let failure,expected;
+    const retryableRead=r=>[408,500,502,503,504].includes(r.status)&&!r.headers.has('retry-after')&&r.headers.get('x-ratelimit-remaining')!=='0';
     for(const wait of [0,2000,5000,15000,1000]){
       if(failure){
         const delay=Math.max(wait,(failure.retryAt??0)-now());
         if(now()+delay+1000>=until)break;
         await pause(delay);
         if(now()>=until)break;
-        const refResponse=await request(root+'/git/ref/heads/'+branch);
+        const probe=async url=>{
+          try{
+            const response=await request(url);
+            return retryableRead(response)?null:response;
+          }catch(problem){
+            if(problem?.code==='FIXED_STORE_NETWORK')return null;
+            throw problem;
+          }
+        };
+        const refResponse=await probe(root+'/git/ref/heads/'+branch);
+        if(!refResponse)continue;
         if(!refResponse.ok)fail('FIXED_STORE_READ');
         const ref=await refResponse.json().catch(()=>null);
         const commit=ref?.object?.sha;
         if(ref?.ref!=='refs/heads/'+branch||ref.object?.type!=='commit'||!/^[a-f0-9]{40}$/.test(commit??''))fail('FIXED_STORE_VERIFY');
         const inspect=async(path,rev)=>{
-          const r=await request(url(path)+'?ref='+encodeURIComponent(rev));
+          const r=await probe(url(path)+'?ref='+encodeURIComponent(rev));
+          if(!r)return undefined;
           if(r.status===404)return null;
           if(!r.ok)fail('FIXED_STORE_READ');
           const meta=await r.json().catch(()=>null);
@@ -185,6 +204,7 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
           return meta.sha;
         };
         const current=await inspect(name,commit);
+        if(current===undefined)continue;
         if(current===expected)return options.confirmCommit?commit:options.confirmBlob?expected:undefined;
         if(current!==(sha??null))fail('FIXED_STORE_CONFLICT');
         if(wait===1000){
@@ -193,10 +213,18 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
           break;
         }
         if(failure.code==='FIXED_STORE_VERIFY')continue;
-        if(!name.endsWith('/head.json')){
+        // A stale commit view after a lost response cannot authorize another write.
+        // Confirm the old object on the live branch too; CAS still guards the final PUT.
+        const currentBranch=await inspect(name,branch);
+        if(currentBranch===undefined||currentBranch===expected)continue;
+        if(currentBranch!==current)fail('FIXED_STORE_CONFLICT');
+        if(master&&!name.endsWith('/head.json')){
           const path=name.split('/')[0]+'/head.json';
           const head=await inspect(path,commit);
-          if(!head||head!==await inspect(path,branch))fail('FIXED_STORE_CONFLICT');
+          if(head===undefined)continue;
+          const currentHead=await inspect(path,branch);
+          if(currentHead===undefined)continue;
+          if(!head||head!==currentHead)fail('FIXED_STORE_CONFLICT');
         }
         if(now()>=until)break;
       }
