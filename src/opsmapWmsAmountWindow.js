@@ -35,7 +35,8 @@ export function officialDay(day,calendar,today) {
   const rows=(route?.rows??[]).map(({amountReview,...row})=>row);
   return {...day,route:{...route,rows},amounts:{date,state:'UNAVAILABLE',observedAt:null,vehicles:[],
     ...(amounts?.exportFailure?{exportFailure:amounts.exportFailure}:{})},
-    amountWindow:{...range,day:!calendar||entry?'UNVERIFIED':'MISSING'}};
+    amountWindow:{...range,day:!calendar||entry?'UNVERIFIED':'MISSING',
+      ...(!entry&&calendar?.hasNewerDispatch?.(date)&&{reason:'NEWER_DISPATCH_WITHOUT_MATCHING_ROUND'})}};
 }
 
 export function officialPeriod(period,before,after,today) {
