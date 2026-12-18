@@ -86,3 +86,102 @@ test('다른 배송일이 추가 페이지 진행 중 진입해도 총 동시 �
   assert.equal(peak(),2);
   assert.equal(calls.length,10);
 });
+
+function targetedFixture({fault}={}){
+  const calls=[];
+  let now=Date.parse(date+'T03:00:00Z');
+  const reader=createStageDatedDeliveryReader({env,now:()=>now,async fetchImpl(url,{signal}){
+    await wait(10,null,{signal});
+    const code=url.searchParams.get('customerErpCodeLike');
+    const page=Number(url.searchParams.get('page'));
+    assert.equal(url.searchParams.get('logisticsCenterId'),'1');
+    calls.push(code?'target':'center');
+    const task=(id,customer)=>({id,logisticsCenterId:1,enteringDatedAt:date+'T00:00:00+09:00',
+      customer:{erpCode:customer},carrier:{fixedNo:'101'},status:'COMPLETED'});
+    if(code){
+      assert.equal(code,'S1201');
+      if(fault==='denied')return new Response(null,{status:403});
+      if(fault==='bad')return new Response(null,{status:400});
+      const content=[task(1201,'S1201'),task(12011,'S12011')];
+      if(fault==='empty')content.length=0;
+      if(fault==='missing')content.shift();
+      if(fault==='paging'||fault==='drift'){
+        const batch=page===0?Array.from({length:50},(_,i)=>task(3000+i,'S1201'+i)):[task(1201,'S1201')];
+        return Response.json({content:batch,totalElements:fault==='drift'&&page===1?52:51,totalPages:2,number:page});
+      }
+      if(fault==='center')content[0].logisticsCenterId=4;
+      if(fault==='sparse')delete content[0].logisticsCenterId;
+      return Response.json({content,totalElements:content.length,totalPages:1,number:0});
+    }
+    const content=Array.from({length:page===4?2:300},(_,i)=>{
+      const id=page*300+i+1;
+      return task(id,'S'+id);
+    });
+    return Response.json({content,totalElements:1202,totalPages:5,number:page});
+  }});
+  return {calls,reader,advance:()=>{now+=61000;}};
+}
+test('오산 기사이력 고객코드 한정 조회와 센터 전체 조회의 정확한 일치 및 보관 범위 분리',async()=>{
+ const q=query(date,'S1201'), options={customerFirst:true};
+ const a=targetedFixture(),b=targetedFixture();
+ let t=performance.now();
+ const old=await a.reader.readStaffHistory(q);
+ const before=performance.now()-t;
+ t=performance.now();
+ const [first,second]=await Promise.all([b.reader.readStaffHistory(q,options),b.reader.readStaffHistory(q,options)]);
+ const after=performance.now()-t;
+ assert.equal(old.data.length,1);
+ assert.deepEqual(first.data,old.data);
+ assert.deepEqual(second,first);
+ assert.deepEqual(b.calls,['target']);
+ assert.equal(a.calls.length,5);
+ assert.equal(b.reader.readRetained(date),null);
+ assert.deepEqual(await b.reader.readStaffHistory(q,options),first);
+ assert.equal(b.calls.length,1);
+ b.advance();
+ await b.reader.readStaffHistory(q,options);
+ assert.equal(b.calls.length,2);
+ await b.reader(date);
+ assert.equal(b.calls.length,7);
+ assert.deepEqual((await b.reader.readStaffHistory(q,options)).data,first.data);
+ assert.equal(b.calls.length,7);
+ console.log('격리 전후 밀리초',Math.round(before),Math.round(after));
+});
+test('부분 일치만 있거나 센터 근거가 없으면 기존 목록으로 검증, 권한·센터 오류는 우회 금지',async()=>{
+ for(const fault of ['missing','empty','sparse','bad','denied','center']){
+  const f=targetedFixture({fault});
+  const result=await f.reader.readStaffHistory(query(date,'S1201'),{customerFirst:true});
+  const blocked=['denied','center'].includes(fault);
+  assert.equal(result.data.length,blocked?0:1,fault);
+  assert.equal(f.calls.length,blocked?1:6,fault);
+  if(blocked)assert.equal(result.version,null);
+ }
+});
+
+test('다음 페이지의 정확 일치 보존 및 총건수 변경 시 센터 자료로 대조',async()=>{
+ for(const fault of ['paging','drift']){
+  const f=targetedFixture({fault});
+  const result=await f.reader.readStaffHistory(query(date,'S1201'),{customerFirst:true});
+  assert.equal(result.data.length,1);
+  assert.equal(f.calls.length,fault==='paging'?2:7);
+  assert.equal(f.reader.readRetained(date)===null,fault==='paging');
+ }
+});
+
+test('센터 자료와 고객별 응답의 분리 및 여러 고객 연속 조회 시 센터 자료 재사용',async()=>{
+ const calls=[];
+ const reader=createStageDatedDeliveryReader({env,now:()=>Date.parse(date+'T03:00:00Z'),async fetchImpl(url){
+  const code=url.searchParams.get('customerErpCodeLike');
+  calls.push(code?'customer':'center');
+  const content=Array.from({length:5},(_,i)=>({id:1000+i,logisticsCenterId:1,customer:{erpCode:'S'+(1000+i)},
+    enteringDatedAt:date+'T00:00:00+09:00',carrier:{fixedNo:String(110+i)},status:'COMPLETED'}))
+    .filter(task=>!code||task.customer.erpCode===code);
+  return Response.json({content,totalElements:content.length,totalPages:1,number:0});
+ }});
+ for(let i=0;i<5;i++){
+  const result=await reader.readStaffHistory(query(date,'S'+(1000+i)),{customerFirst:true});
+  assert.deepEqual(result.data.map(row=>row.vehicle),[String(110+i)]);
+  assert.equal(result.data[0].driverPhone,null);
+ }
+ assert.deepEqual(calls,['customer','customer','customer','center']);
+});
