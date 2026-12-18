@@ -992,3 +992,20 @@ test('dedicated Osan rows survive the daily projection without retention or indi
     assert.deepEqual(row.slice(1),['오산직송','osan','VERIFIED_MASTER',[...Array(6).fill('오산직송'),'오산신규']]);
   }
 });
+
+test('Dec18 signed worker reclaims one failed projection write without replacing prior success on failure',async()=>{
+ const store=memory(),write=store.write;
+ let tick=Date.parse('2026-12-17T06:13:00+09:00');
+ const publish=(value,workerRecovery=false)=>syncStageFixedMaster({store,receipt:value,now:()=>tick,scope:{...scope,dispatchScoped:true},
+    readMaster:async()=>source(workerRecovery?'205':value.date==='2026-12-18'?'206':'122'),workerRecovery,loadBaseline:reader(base()).load});
+ const prior=await publish(receipt(tick));
+ tick+=24*hour;
+ const run={...receipt(tick),version:2,origin:'APPS_SCRIPT_TIME_TRIGGER',audience:(await import('../src/stageScope.js')).PRIMARY_ORIGIN};
+ store.write=async(f,...args)=>{if(f.includes('/projection-'))throw Object.assign(Error(),{code:'FIXED_STORE_WRITE'});return write(f,...args)};
+ await assert.rejects(publish(run),{code:'FIXED_STORE_WRITE'});
+ assert.equal((await store.read(head)).value.current.version,prior.version);
+ store.write=write;
+ tick+=16*hour;
+ assert.equal((await publish(run,true)).state,'PUBLISHED');
+ assert.equal((await publish(run,true)).state,'ALREADY_VERIFIED');
+});

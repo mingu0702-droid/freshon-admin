@@ -208,8 +208,8 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
         env.OPSMAP_GITHUB_WRITE_COORDINATION_REF==='stage/opsmap-write-coordination',
       allowDeliveryCheckpointRecovery:splitRecent.includes('recent-delivery'),recoverInterruptedJobs:Boolean(requiredDailyJobs),
       requireCoherentPublication:Boolean(requiredDailyJobs),
-      async execute({receipt,kind,signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery}) {
-        const scope=kind==='fixed'?await readFixedScope():null;
+      async execute({receipt,kind,signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery,repair=false}) {
+        const scope=kind==='fixed'?await readFixedScope(repair?receipt.date:undefined):null;
         const registryScope=kind==='national'&&scopedRegistry?await readNationalScope():null;
         signal.throwIfAborted();
         if(kind==='fixed'&&!scope)return {state:'FAILED',error:'FIXED_MASTER_DAILY_SCOPE_UNAVAILABLE'};
@@ -217,7 +217,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
           ...(nationalRetry?{nationalRetry}:{}),
           ...(postalRebind?{postalRebind}:{}),
           ...(checkpointOnly?{checkpointOnly}:{}),...(workerRecovery?{workerRecovery}:{}),
-          taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery)},signal);
+          ...(repair&&{repair:true}),taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery,repair)},signal);
       }});
     app.once('opsmap-stage-listening',()=>scheduleJobs(0));
   }

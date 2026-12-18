@@ -940,3 +940,35 @@ test('healthy signed morning does not acquire probes or write wait state',async(
   assert.equal(r.counts.writes,writes);
   assert.deepEqual(r.published,['recent','fixed','national','postal','wms']);
 });
+
+test('signed Dec18 storage failure resumes only its three unfinished steps across restarts',async()=>{
+ const date='2026-12-18',t=h=>Date.parse(date+'T'+h+':00+09:00');
+ for(const mode of ['ok','expired','nightPending','otherFailure','wrongSlot','failedAgain']){
+ const now=()=>t(mode==='expired'?'23:35':'22:15'),files=new Map(),calls=[];
+ for(const night of [false,true]){
+ const issued=t(night?'21:10':'06:13');
+ const data={version:1,receipt:{date,version:2,origin:'APPS_SCRIPT_TIME_TRIGGER',audience:PRIMARY_ORIGIN,
+ issuedAt:new Date(issued).toISOString(),runId:receipt.runId,slot:Math.floor(issued/3600000)+(mode==='wrongSlot'?1:0)},
+ expiresAt:night?t('22:00'):issued+10800000,lease:null,jobs:night?[{kind:'wms-night',state:mode==='nightPending'?'PENDING':'PUBLISHED'}]:[
+ ...['recent','recent-delivery','recent-orders','wms'].map(kind=>({kind,state:'PUBLISHED',attempts:1})),
+ {kind:'recent-repair',state:'RECOVERY_CHECKPOINTED',attempts:1},
+ {kind:'fixed',state:'FAILED',attempts:1,error:mode==='otherFailure'?'FIXED_STORE_READ':'FIXED_STORE_WRITE'},
+ {kind:'national',state:'SKIPPED',error:'NATIONAL_REGISTRY_INCREMENTAL_FIXED_UNAVAILABLE'},
+ {kind:'postal',state:'SKIPPED',error:'POSTAL_REGISTRY_DEPENDENCY_UNAVAILABLE'}]};
+ files.set('fixed-master-daily-v1/primary-jobs-'+(night?'wms-night-':'')+date+'.json',{sha:1,value:{...data,
+ proof:createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(data)).digest('hex')}});
+ }
+ const store={async read(f){return structuredClone(files.get(f))},async write(f,v,s){assert.equal(s,files.get(f).sha);files.set(f,{value:structuredClone(v),sha:s+1})}};
+ for(let i=0;i<5;i++)await createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+ requireCoherentPublication:true,now,measure:async()=>memory(200),log(){},
+ async execute({receipt,kind,workerRecovery,nationalRetry,postalRebind,checkpointOnly,repair}){
+ const task={receipt,scheduledKind:kind,workerRecovery,nationalRetry,postalRebind,checkpointOnly,repair,
+ taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery,repair)};
+ verifyStageScheduledTask(task,secret,now);
+ assert.throws(()=>verifyStageScheduledTask({...task,repair:false},secret,now));
+ calls.push(kind);
+ return mode==='failedAgain'?{state:'FAILED',error:'FIXED_STORE_WRITE'}:{state:'PUBLISHED'};
+ }}).drain();
+ assert.deepEqual(calls,mode==='ok'?['fixed','national','postal']:mode==='failedAgain'?['fixed']:[],mode);
+ }
+});

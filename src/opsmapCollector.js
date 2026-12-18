@@ -126,9 +126,10 @@ export function createOpsmapCollectorApp({
     },
     readNationalCompletion:receipt=>readStageNationalRegistryCompletion(nationalStore,receipt),
     readNationalScope:async()=>stageNationalRegistryScope(await activeRegistry()),
-    readFixedScope:async()=>{
+    readFixedScope:async expectedDate=>{
       if(!readDispatch)return null;
       const dispatch=await readDispatch();
+      if(expectedDate&&dispatch?.endDate!==expectedDate)return null;
       const active=await activeRegistry();
       return stageDispatchFixedMasterScope(active,dispatch);
     }});

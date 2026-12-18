@@ -103,28 +103,51 @@ export function stageWmsNightDate(receipt,at=Date.now()) {
   return slot.date;
 }
 
-const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false)=>createHmac('sha256',secret)
+// 승인된 12월 18일 저장 실패만 재개한다. 원래 서명, 기한, 성공 작업은 변경하지 않는다.
+const restoreEnd=Date.parse('2026-12-18T23:35:00+09:00');
+export function withinApprovedRepair(receipt,at){
+  return receipt?.date==='2026-12-18'&&primaryMorning(receipt,Date.parse(receipt.issuedAt))&&
+    at>=Date.parse('2026-12-18T22:00:00+09:00')&&at<restoreEnd;
+}
+function repairStep(record,at){
+  if(!withinApprovedRepair(record.receipt,at)||record.lease||record.jobs.length!==8||
+    !record.jobs.every(j=>finished.has(j.state)&&!j.retryAt))return null;
+  const by=k=>record.jobs.find(j=>j.kind===k);
+  const ok=j=>j&&!j.error&&verifiedPublication.has(j.state);
+  if(!['recent','recent-orders','recent-delivery','wms'].every(k=>ok(by(k)))||
+    by('recent-repair')?.state!=='RECOVERY_CHECKPOINTED')return null;
+  const f=by('fixed'),n=by('national'),p=by('postal');
+  if(!f||!n||!p||p.state!=='SKIPPED'||p.error!==postalStorageDependency||p.attempts)return null;
+  const skipped=n.state==='SKIPPED'&&n.error===fixedStorageDependency&&!n.attempts;
+  if(f.state==='FAILED'&&f.error==='FIXED_STORE_WRITE'&&f.attempts===1&&skipped)return f;
+  if(!ok(f)||!f.approvedRepairAt||f.attempts!==2)return null;
+  if(skipped)return n;
+  return ok(n)&&n.approvedRepairAt&&n.attempts===1?p:null;
+}
+const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false,repair=false)=>createHmac('sha256',secret)
   .update('opsmap-stage-jobs-task-v1\0')
-  .update(JSON.stringify(checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
-export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false) {
-  return taskStamp(receipt,kind,secret,retry,checkpointOnly,workerRecovery).toString('hex');
+  .update(JSON.stringify(repair?[receipt,kind,'approved-storage-repair',workerRecovery]:checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
+export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false,repair=false) {
+  return taskStamp(receipt,kind,secret,retry,checkpointOnly,workerRecovery,repair).toString('hex');
 }
 export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nationalRetry=false,postalRebind=false,
-  checkpointOnly=false,workerRecovery=false}={},secret,now=Date.now) {
+  checkpointOnly=false,workerRecovery=false,repair=false}={},secret,now=Date.now) {
   const issued=Date.parse(receipt?.issuedAt);
   const nowAt=now();
   const lateNationalRetry=nationalRetry===true&&scheduledKind==='national'&&inRegistryStorageRecoveryWindow(receipt?.date,nowAt);
   const publicationRecovery=publicationRecoveryWindow(receipt?.date,nowAt)&&
     (nationalRetry===true&&scheduledKind==='national'||workerRecovery===true&&scheduledKind==='fixed');
-  if(typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
+  if(typeof repair!=='boolean'||repair&&(!withinApprovedRepair(receipt,nowAt)||
+      !['fixed','national','postal'].includes(scheduledKind)||workerRecovery!==(scheduledKind==='fixed')||
+      nationalRetry||postalRebind||checkpointOnly)||typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
       !hash.test(receipt?.runId||'')||receipt.date!==kstDay(nowAt)||
       !Number.isFinite(issued)||issued>nowAt+10*60_000||
-      nowAt-issued>(checkpointOnly||lateNationalRetry||publicationRecovery?24*3600_000:retentionMs+10*60_000)||
+      nowAt-issued>(repair||checkpointOnly||lateNationalRetry||publicationRecovery?24*3600_000:retentionMs+10*60_000)||
       typeof nationalRetry!=='boolean'||nationalRetry&&scheduledKind!=='national'||
       typeof postalRebind!=='boolean'||postalRebind&&(scheduledKind!=='postal'||receipt.date!==registryIncidentDate)||
       typeof checkpointOnly!=='boolean'||checkpointOnly&&scheduledKind!=='recent-delivery'||
       typeof workerRecovery!=='boolean'||workerRecovery&&(!signedWorkerRecovery.has(scheduledKind)||nationalRetry||postalRebind||checkpointOnly)||
-      !timingSafeEqual(Buffer.from(taskProof,'hex'),taskStamp(receipt,scheduledKind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery))) {
+      !timingSafeEqual(Buffer.from(taskProof,'hex'),taskStamp(receipt,scheduledKind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery,repair))) {
     throw error('OPSMAP_JOBS_TASK_AUTH');
   }
   if(scheduledKind==='wms-night')stageWmsNightDate(receipt,now());
@@ -213,8 +236,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         if(saved?.receipt.runId===runId&&saved.lease?.id===lease.id&&saved.lease.kind===lease.kind&&
            saved.lease.until===lease.until&&
            Boolean(saved.lease.checkpointOnly)===Boolean(lease.checkpointOnly)&&
-           Boolean(saved.lease.publicationRecovery)===Boolean(lease.publicationRecovery)&&
-           (saved.expiresAt>now()||lease.checkpointOnly||
+           Boolean(saved.lease.repair)===Boolean(lease.repair)&&Boolean(saved.lease.publicationRecovery)===Boolean(lease.publicationRecovery)&&
+           (saved.expiresAt>now()||lease.checkpointOnly||lease.repair&&withinApprovedRepair(saved.receipt,now())||
              lease.publicationRecovery&&allowPublicationRecovery&&publicationRecoveryWindow(date,now())||lease.kind==='national'&&
              inRegistryStorageRecoveryWindow(date,now()))&&lease.until>now())return;
         if(saved?.lease&&saved.lease.id!==lease.id)throw error('FIXED_STORE_CONFLICT');
@@ -345,7 +368,12 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         if(needsNationalRecovery||checkpointRetry)publicationRecovery=national;
       }
     }
-    if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery&&!publicationRecovery&&
+    let repair=coherent&&recoverInterruptedJobs&&!night&&namespace==='primary-jobs'&&repairStep(record,now());
+    if(repair){
+      const nightRun=(await read(date,true)).record;
+      if(!nightRun||nightRun.lease||nightRun.jobs[0].state!=='PUBLISHED'||nightRun.jobs[0].error)repair=null;
+    }
+    if(!repair&&record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery&&!publicationRecovery&&
         !(oldLease?.publicationRecovery&&canRecoverPublication)){
       const missed=night&&record.jobs[0].state==='PENDING';
       if(missed){
@@ -454,7 +482,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       const [upstream]=dependency(job);
       return !upstream||(coherent?verifiedPublication.has(upstream.state):upstream.state!=='PENDING');
     });
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery||gapRepair))||checkpointRecovery||storageRecovery||publicationRecovery;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery||gapRepair))||checkpointRecovery||storageRecovery||publicationRecovery||repair;
     if(!next){
       if(readyPlan.length)return {nextAt:Math.min(...readyPlan.map(job=>job.retryAt??now()))};
       // Only finalize dependents after eligible upstream recovery and independent jobs have run.
@@ -473,7 +501,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       }
       return done();
     }
-    const dailyDeadline=next===storageRecovery?Date.parse(date+'T23:55:00+09:00'):
+    const dailyDeadline=next===repair?restoreEnd:next===storageRecovery?Date.parse(date+'T23:55:00+09:00'):
       next===publicationRecovery?Date.parse(date+'T20:00:00+09:00'):
       next===checkpointRecovery?Date.parse(date+'T00:00:00+09:00')+86_400_000:record.expiresAt;
     let memory;
@@ -493,7 +521,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const checkpointOnly=next===checkpointRecovery;
     const isPublicationRecovery=next===publicationRecovery;
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs,...(checkpointOnly&&{checkpointOnly:true}),
-      ...(isPublicationRecovery&&{publicationRecovery:true})};
+      ...(next===repair&&{repair:true}),...(isPublicationRecovery&&{publicationRecovery:true})};
     const isScopedRegistryFollowup=next===scopedRegistryFollowup;
     record.lease=lease;
     const resumeWindow=next===windowRecovery&&next.attempts===2;
@@ -501,9 +529,10 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       next.windowRepairAt=now();
       next.initialFailure={error:next.error,finishedAt:next.finishedAt};
     }
-    const workerRecovery=resumeWindow||next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
+    const workerRecovery=next===repair&&next.kind==='fixed'||resumeWindow||next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
       next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
     const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
+    if(next===repair)next.approvedRepairAt=now();
     next.state='RUNNING';
     if(isPublicationRecovery)next.publicationRecoveryAt=now();
     if(isScopedRegistryFollowup)next.scopedFollowupAt=now();
@@ -614,7 +643,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     },memorySampleMs);
     memoryWatch.unref?.();
     let result;
-    try {result=await execute({receipt,kind:lease.kind,signal:controller.signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery});}
+    try {result=await execute({receipt,kind:lease.kind,signal:controller.signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery,...(lease.repair&&{repair:true})});}
     catch(problem){result={state:'FAILED',error:problem.code||problem.message};}
     finally {
       alive=false;
