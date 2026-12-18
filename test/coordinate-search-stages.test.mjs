@@ -178,3 +178,24 @@ test('정부 HTTP 원문 UTF-8 손상은 JSON 파싱 및 건물 판정 전에 �
   assert.equal((await lookup({address:lot,postcode:postal})).status,'INVALID_RESPONSE');
   assert.equal(calls,1);
 });
+
+test('기존 정부 검색 하나로 복수 건물 관련 지번만 증빙하며 좌표 조회를 늘리지 않는다',async()=>{
+ const {createRelatedParcelEvidence}=await import('../src/opsmapJusoCoordinateReview.js');
+ const relatedParcels=createRelatedParcelEvidence();
+ const related='전남 목포시 가상동 2-8';
+ let calls=0;
+ const lookup=await createJusoCoordinateReview({env,relatedParcels,transform:()=>[127,37],allowRequest:()=>true,
+   fetchImpl:async(url,{body})=>{
+     calls++;assert.equal(body.get('addInfoYn'),'Y');
+     const one={...row,hstryYn:'0',relJibun:related};
+     return Response.json({results:{common:{errorCode:'0',totalCount:2},juso:[one,{...one,bdMgtSn:'1'.repeat(24)+'2'}]}});
+   }});
+ const result=await lookup({address:road,postcode:postal});
+ assert.notEqual(result.status,'REVIEW_ONLY');
+ assert.equal(calls,1);
+ const other={...link,lot:related};
+ assert.equal(relatedParcels.confirm(link,other),'OFFICIAL_RELATED_LOT');
+ for(const bad of [{lot:related+'1'},{postal:'54321'},{buildingId:'1'.repeat(24)+'9'},{road:road+'-2'}])
+   assert.equal(relatedParcels.confirm(link,{...other,...bad}),undefined);
+ assert.equal(createRelatedParcelEvidence().confirm(link,other),undefined);
+});

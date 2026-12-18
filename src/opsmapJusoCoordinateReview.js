@@ -44,7 +44,27 @@ async function responseRows(response) {
   return {status:count?'FOUND':'NO_RESULT',rows};
 }
 
-export async function createJusoCoordinateReview({env=process.env,quota,allowRequest,fetchImpl=fetch,transform}={}) {
+// 현재 수집 실행 동안만 사용한다. 정부 응답의 다른 필드나 좌표를 후보 근거로 복사하지 않는다.
+export function createRelatedParcelEvidence(){
+  const links=new Set();
+  const key=(id,road,base,postal,lot)=>JSON.stringify([id,jusoComparisonKey(road),jusoComparisonKey(base),postal,jusoComparisonKey(lot)]);
+  function remember(row){
+    if(String(row.hstryYn)!=='0'||typeof row.relJibun!=='string'||row.relJibun.length>2048||
+      typeof row.bdMgtSn!=='string'||!row.bdMgtSn.startsWith(row.admCd)||!buildingId.test(row.bdMgtSn))return;
+    for(const lot of row.relJibun.split(/[,;|]/).map(s=>s.trim())){
+      if(links.size>=2048||!lot||!/\s(?:산\s*)?\d{1,4}(?:-\d{1,4})?$/.test(lot))continue;
+      links.add(key(row.bdMgtSn,row.roadAddrPart1,row.jibunAddr,zip(row.zipNo),lot));
+    }
+  }
+  function confirm(base,p){
+    if(base.buildingId!==p.buildingId||base.postal!==p.postal||!jusoComparisonKey(p.lot)||
+       jusoComparisonKey(base.road)!==jusoComparisonKey(p.road))return;
+    if(links.has(key(base.buildingId,base.road,base.lot,base.postal,p.lot)))return 'OFFICIAL_RELATED_LOT';
+  }
+  return {remember,confirm};
+}
+
+export async function createJusoCoordinateReview({env=process.env,quota,allowRequest,fetchImpl=fetch,transform,relatedParcels}={}) {
   const searchKey=env.OPSMAP_JUSO_ADDRESS_API_KEY?.trim(), coordKey=env.OPSMAP_JUSO_COORDINATE_API_KEY?.trim();
   const providerLimit=env.OPSMAP_JUSO_DAILY_LIMIT==='provider';
   const limit=providerLimit?Number.MAX_SAFE_INTEGER:Number(env.OPSMAP_JUSO_DAILY_LIMIT);
@@ -85,7 +105,7 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
         return true;
       };
       const lookupAddress=async query=>{
-        const response=await request('addrLinkApi.do',{confmKey:searchKey,keyword:query,currentPage:1,countPerPage:10},signal);
+        const response=await request('addrLinkApi.do',{confmKey:searchKey,keyword:query,...(relatedParcels&&{addInfoYn:'Y'}),currentPage:1,countPerPage:10},signal);
         if(response.status==='QUOTA_BLOCKED')blocked=true;
         return response;
       };
@@ -114,6 +134,9 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       const identifiable=exactLot.filter(row=>officialAddressKey(row.roadAddrPart1)&&officialAddressKey(row.jibunAddr)&&
         buildingId.test(row.bdMgtSn??'')&&attrs.every(key=>checks[key].test(String(row[key]??''))));
       if (identifiable.length!==exactLot.length) return {status:'BUILDING_UNVERIFIED',reason:'BUILDING_IDENTITY_INCOMPLETE'};
+      if(relatedParcels&&prepared.addressKind==='ROAD'){
+        for(const row of identifiable)relatedParcels.remember(row);
+      }
       const matched=[...new Map(identifiable.map(row=>[
         [row.bdMgtSn,...attrs.map(key=>String(row[key])),jusoComparisonKey(row.roadAddrPart1),jusoComparisonKey(row.jibunAddr)].join('|'),row
       ])).values()];

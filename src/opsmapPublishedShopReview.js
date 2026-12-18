@@ -191,7 +191,7 @@ export function observedMedoid(rows,weights=null){
 }
 
 // 게시된 우편 색인의 도로명과 지번을 함께 사용한다. 가입·영업 상태 조회는 없다.
-export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJuso}){
+export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJuso,relatedParcels}){
   if(!catalog.addressLink||(!reviewJuso&&!catalog.shopEvidence&&!catalog.prepareForMissing))return;
   let localIndex;
   const source={
@@ -220,6 +220,7 @@ export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJu
   };
   function refresh(next){
     catalog=next;localIndex=null;
+    if(relatedParcels&&catalog.parcelLinks)catalog.confirmedParcelRelation=relatedParcels.confirm;
     source.version=syncDigest(['registered-postal-v5',catalog.shopVersion??null]);
     source.validThrough=Math.min(deadline,catalog.shopValidThrough??deadline);
   }

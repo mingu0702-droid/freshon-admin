@@ -11,7 +11,7 @@ import {createProductionGeocodeBudgetGithubStore} from '../src/opsmap-abc/manual
 import {opsmapPrimaryCollector} from '../src/stageScope.js';
 import {createStageNationalRegistryReader,createStageNationalRegistryStorage,createStageNationalRegistrationSource} from '../src/stageNationalRegistry.js';
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
-import {createJusoCoordinateReview} from '../src/opsmapJusoCoordinateReview.js';
+import {createJusoCoordinateReview,createRelatedParcelEvidence} from '../src/opsmapJusoCoordinateReview.js';
 import {definitiveJusoReview} from '../src/opsmapCoordinateRecoveryQueue.js';
 import {reviewCoordinateSources,recoveryCustomerFetch,recoveryCustomerFailure} from '../src/opsmapCoordinateProviderChain.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
@@ -89,7 +89,8 @@ async function main(){
   }
   const jusoReviewMemo=new Map();
   const attemptsByCode=new Map();
-  const juso=await createJusoCoordinateReview({env,async allowRequest(request,onDenied){
+  const relatedParcels=createRelatedParcelEvidence();
+  const juso=await createJusoCoordinateReview({env,relatedParcels,async allowRequest(request,onDenied){
     const {addressHash}=request;
     const at=Date.now();
     const until=(lastJuso.get(addressHash)??-Infinity)+geoapifyAddressRetryMs;
@@ -260,7 +261,7 @@ async function main(){
   } : null;
   const readOperating=()=>createNightDispatchOperatingReader({archive:dispatchArchive})();
   const {createPublishedShopReview}=await import('../src/opsmapPublishedShopReview.js');
-  const shopReview=createPublishedShopReview({catalog,deadline:providerStartDeadline,reviewJuso,
+  const shopReview=createPublishedShopReview({catalog,relatedParcels,deadline:providerStartDeadline,reviewJuso,
     publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'});
   const result=await runPublishedCoordinateRecovery({...config,catalog,expandedRecovery:fullRecovery,shopReview,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(baseSource),

@@ -102,14 +102,20 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     const old=start.checkpoint.shopReviews?.[code];
     // 저장 이력보다 현재 원장의 실제 좌표를 우선한다.
     const previous=old?.status!=='SAVED'&&old?.key===key?old:null;
-    if(previous&&(!previous.nextAt||previous.nextAt>now()||previous.attempts>=3))continue;
+    const waiting=previous&&(!previous.nextAt||previous.nextAt>now()||previous.attempts>=3);
+    // 기존 보류를 해제할 근거는 이번 회차의 독립 증빙과 검증된 대표점뿐이다. 추가 외부 호출은 하지 않는다.
+    let proven;
+    try{proven=waiting&&catalog.confirmedParcelRelation&&!delivery?.conflict&&!delivery?.buildingId&&
+      (!target.deliveryReview||target.deliveryReview==='DELIVERY_ADDRESS_UNVERIFIED')&&
+      options.publishJuso===true&&source.permanentEvidenceApproved===true&&publishedParcel(catalog,row,now());}catch{count('PARCEL_REVIEW_INVALID');continue;}
+    if(waiting&&!proven)continue;
     const record={key,addressHash,at:now(),attempts:(previous?.attempts??0)+1,sourceVersion:source.version};
     const decision={target,record,old};
     if(!old)reserved++;
     decisions.push(decision);
     summary.reviewed++;
     try{
-      const parcel=!delivery?.conflict&&!delivery?.buildingId&&
+      const parcel=proven||!delivery?.conflict&&!delivery?.buildingId&&
         (!target.deliveryReview||target.deliveryReview==='DELIVERY_ADDRESS_UNVERIFIED')&&(governmentProof(catalog,row,now())||publishedParcel(catalog,row,now()));
       if(parcel){
         record.status='VERIFIED_PENDING';
