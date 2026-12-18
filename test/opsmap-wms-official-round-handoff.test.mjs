@@ -223,7 +223,9 @@ function nightGas({dayRecheck=false,nightly=true,owner=true,reconciled=true,fail
       if(failure)throw failure;
       return [plans,details];
     },
+    soAdapterJson_:JSON.parse,
     swfRows_:(source,warehouse,day)=>{
+      Object.defineProperty(source,'getContentText',{configurable:true,value:()=>JSON.stringify({DS_TOTALCOUNT:source.length,DS_OUT:source})});
       assert.equal(warehouse,'011');
       assert.equal(day,'20261127');
       return source;
@@ -417,5 +419,42 @@ test('소유자 보고 성공만으로 누락된 증빙이나 중복 배송번�
    x.api.night({triggerUid:uid},receipt,nightStart);
    assert.equal(x.requests.length,0);
    assert.equal(x.calls.length,2);
+ }
+});
+
+test('오전·야간 원천 총건수 누락, 숫자형 오염, 양쪽 불일치 차단',()=>{
+ for(const count of [null,undefined,-1,1.5,'3',999]){
+  for(const side of [0,1]){
+   const x=nightGas();
+   let index=0;
+   x.context.soAdapterJson_=raw=>{const body=JSON.parse(raw);if(index++===side)body.DS_TOTALCOUNT=count;return body;};
+   x.api.night({triggerUid:uid},receipt,nightStart);
+   assert.equal(x.requests.length,0);
+  }
+ }
+});
+test('동일 호차 동일 고객 복수 착수는 고유 배송 ID와 서로 다른 배송시점 근거가 모두 필요',()=>{
+ for(const mode of ['valid','same','missing','duplicate','amount','other','incomplete']){
+  const x=nightGas(),send=x.context.swfSend_;
+  x.context.swfSend_=spec=>{
+    const [plans,rows]=structuredClone(send(spec));
+    rows[1].CUST_CD=rows[0].CUST_CD;
+    rows[0].addressHash='a'.repeat(64);
+    if(mode!=='missing')rows[1].addressHash=(mode==='same'?'a':'b').repeat(64);
+    if(mode==='duplicate')rows[1].DLVRY_NO=rows[0].DLVRY_NO;
+    if(mode==='incomplete')plans[0].STOP_LOC_CNT=3;
+    return [plans,rows];
+  };
+  x.context.swfReport_=()=>({code:'011',fullyReconciled:false,unmatched:1,stopMismatches:1,
+    stopConflicts:mode==='other'?1:0,dispatchMismatches:0,unresolvedRows:0,duplicateRows:0,processedRows:3,
+    amountMismatches:mode==='amount'?1:0,amountVerification:{difference:0},assignedRows:2,unassignedDispatchRows:1});
+  x.api.night({triggerUid:uid},receipt,nightStart);
+  assert.equal(x.requests.length,mode==='valid'?1:0,mode);
+  if(mode==='valid'){
+    const pair=JSON.parse(x.requests[0].payload);
+    assert.equal(pair.dispatch.rows.length,3);
+    assert.equal(new Set(pair.dispatch.rows.map(row=>row.DLVRY_NO)).size,3);
+    assert.equal(pair.dispatch.rows[1].addressHash,'b'.repeat(64));
+  }
  }
 });

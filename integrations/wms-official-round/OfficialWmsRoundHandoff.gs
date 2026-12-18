@@ -143,13 +143,64 @@ function opsmapWmsWaveIdentity_(plans,dispatch){
   const rows=list=>list.map(row=>{
     const source={};
     for(const field of Object.keys(row)){
-      if(OPSMAP_WMS_PLAN_FIELDS_.includes(field)||OPSMAP_WMS_DETAIL_FIELDS_.includes(field)||
+      if(field==='addressHash'||OPSMAP_WMS_PLAN_FIELDS_.includes(field)||OPSMAP_WMS_DETAIL_FIELDS_.includes(field)||
           /(?:STOP|LOC_|ADDR|DEST|CANCEL|CNCL|SPLIT|DIVIDE|DLVRY|DISPATCH|ORDER|ORD_|_STATUS|_STATE|_SEQ|ROUTE|_VER)/.test(field))
         source[field]=row[field];
     }
     return JSON.stringify(canonical(source));
   }).sort();
   return JSON.stringify([rows(plans),rows(dispatch)]);
+}
+
+function opsmapWmsCountedRows_(response,ymd){
+  const rows=swfRows_(response,'011',ymd);
+  const body=soAdapterJson_(response.getContentText('UTF-8'));
+  if(!Number.isSafeInteger(body?.DS_TOTALCOUNT)||!Array.isArray(body.DS_OUT)||
+     body.DS_TOTALCOUNT!==body.DS_OUT.length||!Array.isArray(rows)||rows.length!==body.DS_TOTALCOUNT)
+    throw Error('OPSMAP_WMS_COUNT_MISMATCH');
+  return rows;
+}
+
+function opsmapWmsShipmentProof_(row){
+  return typeof row.addressHash==='string'&&/^[a-f0-9]{64}$/.test(row.addressHash)?row.addressHash:null;
+}
+
+function opsmapWmsStopProof_(report,plans,dispatch){
+  // 원본 시트 계산과 분리. 오직 착수 불일치만 있는 경우 재검증한다.
+  if(report?.code!=='011'||!report.stopMismatches||report.stopMismatches!==report.unmatched||
+      report.stopConflicts!==0||report.dispatchMismatches!==0||report.unresolvedRows!==0||
+      report.duplicateRows!==0||report.processedRows!==dispatch.length||report.amountMismatches!==0||
+      report.emptyDetailWithAmount||report.amountVerification?.difference!==0||
+      report.assignedRows+report.unassignedDispatchRows!==dispatch.length||
+      report.planUnassignedAmount!=null&&report.planUnassignedAmount!==report.unassignedAmount)return false;
+  const assigned=new Map();
+  for(const row of dispatch){
+    if(row.DISPATCH_YN!=='Y')continue;
+    const key=String(row.DISPATCH_NO).trim();
+    if(!assigned.has(key))assigned.set(key,[]);
+    assigned.get(key).push(row);
+  }
+  let verified=0;
+  for(const plan of plans){
+    if(plan.DISPATCH_YN==='N')continue;
+    const rows=assigned.get(String(plan.DISPATCH_NO).trim())||[];
+    const count=Number(String(plan.STOP_LOC_CNT).replace(/,/g,''));
+    const byCustomer=new Map();
+    for(const row of rows){
+      const code=String(row.CUST_CD).trim();
+      if(!byCustomer.has(code))byCustomer.set(code,[]);
+      byCustomer.get(code).push(row);
+    }
+    if(count===byCustomer.size)continue;
+    if(count<=byCustomer.size||count!==rows.length)return false;
+    for(const group of byCustomer.values()){
+      if(group.length<2)continue;
+      const proofs=group.map(opsmapWmsShipmentProof_);
+      if(proofs.some(value=>!value)||new Set(proofs).size!==group.length)return false;
+    }
+    verified++;
+  }
+  return verified===report.stopMismatches;
 }
 
 function opsmapWmsCheckWave_(plans,dispatch,ymd){
@@ -179,6 +230,7 @@ function opsmapWmsCheckWave_(plans,dispatch,ymd){
   for(const row of dispatch){
     sameScope(row,true);
     amount(row.SELL_AMT);
+    if(row.addressHash!=null&&!opsmapWmsShipmentProof_(row))fail();
     const delivery=id(row.DLVRY_NO),group=id(row.DISPATCH_NO);
     if(!delivery||deliveries.has(delivery)||!id(row.CUST_CD))fail();
     deliveries.add(delivery);
@@ -239,12 +291,12 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
         ]);
         observedAt=Date.now();
         guard();
-        plans=swfRows_(planResponse,'011',ymd);
-        dispatch=swfRows_(dispatchResponse,'011',ymd);
+        plans=opsmapWmsCountedRows_(planResponse,ymd);
+        dispatch=opsmapWmsCountedRows_(dispatchResponse,ymd);
         if(!Array.isArray(plans)||!Array.isArray(dispatch)||plans.length>=10000||dispatch.length>=10000)
           throw Error('OPSMAP_WMS_NIGHT_SCOPE');
         const report=swfReport_(plans,dispatch,'011');
-        if(report?.code!=='011'||report.fullyReconciled!==true||!plans.length||!dispatch.length){
+        if(report?.code!=='011'||(report.fullyReconciled!==true&&!opsmapWmsStopProof_(report,plans,dispatch))||!plans.length||!dispatch.length){
           if(morning&&report?.code==='011'&&!plans.length&&dispatch.length)
             sonSave_(stateKey,marker(attempt===1?'SOURCE_PENDING':'SOURCE_UNRESOLVED'));
           throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
@@ -263,7 +315,8 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     const fresh=opsmapWmsHandoffSettings_();
     if(!allowed(fresh)||fresh.audience!==settings.audience)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
     const payload=opsmapWmsPairPayload_(date,Utilities.getUuid(),observedAt,
-      opsmapWmsMinimizeRows_(plans,OPSMAP_WMS_PLAN_FIELDS_),opsmapWmsMinimizeRows_(dispatch,OPSMAP_WMS_DETAIL_FIELDS_));
+      opsmapWmsMinimizeRows_(plans,OPSMAP_WMS_PLAN_FIELDS_),opsmapWmsMinimizeRows_(dispatch,
+        OPSMAP_WMS_DETAIL_FIELDS_.concat('addressHash')));
     if(!payload)throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
     const state=opsmapPostWmsOfficialRound_({date,captured:observedAt,payload},fresh,Date.now());
     sonSave_(stateKey,marker(state));
