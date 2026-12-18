@@ -38,7 +38,7 @@ function opsmapCollectorKeepalive_(now, properties) {
   if (properties.getProperty(OPSMAP_COLLECTOR_WAKE_SLOT_) === slot) return;
   properties.setProperty(OPSMAP_COLLECTOR_WAKE_SLOT_, slot);
 
-  let status = null;
+  let status = null, vacant = false;
   try {
     const response = UrlFetchApp.fetch('https://freshon-admin-stage-preview-template.onrender.com/api/health', {
       method: 'get', followRedirects: false, muteHttpExceptions: true
@@ -47,6 +47,7 @@ function opsmapCollectorKeepalive_(now, properties) {
     if (status === 200) {
       const body = response.getContentText();
       const health = body.length <= 512 ? JSON.parse(body) : null;
+      vacant = health?.ok === true && health.scope === 'collector' && !Object.prototype.hasOwnProperty.call(health,'dailyQueue');
       if (health?.ok === true && health.scope === 'collector' && health.dailyQueue?.pending === false &&
           Number.isSafeInteger(health.dailyQueue.expiresAt) &&
           String(health.dailyQueue.expiresAt) === properties.getProperty(OPSMAP_COLLECTOR_DAILY_EXPIRY_)) {
@@ -55,4 +56,5 @@ function opsmapCollectorKeepalive_(now, properties) {
     }
   } catch { /* Preserve the accepted expiry after a temporary health failure. */ }
   console.log(JSON.stringify({component:'opsmap-collector-wake',status}));
+  return vacant;
 }

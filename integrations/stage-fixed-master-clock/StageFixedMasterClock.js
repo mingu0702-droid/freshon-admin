@@ -4,6 +4,9 @@ const OPSMAP_STAGE_CLOCK_ENDPOINT = 'https://freshon-admin-stage-preview-templat
 const OPSMAP_PRIMARY_PROFILE = 'PRIMARY_HOURLY_WMS_V1';
 const OPSMAP_PRIMARY_AUDIENCE = 'https://freshon-admin-1.onrender.com';
 function opsmapStageFixedMasterClockTick(event) {
+  return opsmapDispatchClock_(event, false);
+}
+function opsmapDispatchClock_(event, recovery) {
   let runId = null, lock = null;
   try {
     const properties = PropertiesService.getScriptProperties();
@@ -18,7 +21,15 @@ function opsmapStageFixedMasterClockTick(event) {
     }
     const hourly = primary||settings.profile === OPSMAP_STAGE_HOURLY_PROFILE;
 
-    const triggerId = String(event?.triggerUid ?? '');
+    const eventId = String(event?.triggerUid ?? '');
+    if (recovery) {
+      if (!primary || properties.getProperty('OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1')!=='1' ||
+          !eventId || eventId!==properties.getProperty('OPSMAP_PRIMARY_HEALTH_TRIGGER_ID')) return;
+      const health = ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='opsmapPrimaryHealthClockTick');
+      if (health.length!==1 || health[0].getTriggerSource()!==ScriptApp.TriggerSource.CLOCK ||
+          health[0].getUniqueId()!==eventId) return;
+    }
+    const triggerId = recovery ? settings.triggerId : eventId;
     const secret = properties.getProperty(primary?'OPSMAP_PRIMARY_CLOCK_SECRET':'OPSMAP_STAGE_SYNC_SCHEDULER_SECRET');
     if (!/^\d{1,30}$/.test(triggerId) || settings.triggerId !== triggerId ||
         typeof secret !== 'string' || secret.length < 32 || secret.length > 512) {
@@ -42,6 +53,8 @@ function opsmapStageFixedMasterClockTick(event) {
     // Match the receipt consumed by verifyOpsmapScheduleReceipt.
     const time = new Date();
     const issuedAt = time.toISOString();
+    if(recovery && !(time.getTime()>=Date.parse('2026-12-19T06:40:00+09:00') &&
+        time.getTime()<Date.parse('2026-12-19T06:50:00+09:00')))return;
     const slot = Math.floor(time.getTime() / 3600000);
     const hour = (slot + 9) % 24;
     if (hourly && hour !== 6 && hour !== 20 && hour !== 21) return;
@@ -64,6 +77,7 @@ function opsmapStageFixedMasterClockTick(event) {
     // Keep the signed primary run identity while changing its delivery address.
     const collector = primary && properties.getProperty('OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1')==='1';
     const endpoint = primary && !collector ? OPSMAP_PRIMARY_AUDIENCE+'/internal/opsmap/scheduled-sync' : OPSMAP_STAGE_CLOCK_ENDPOINT;
+    if (recovery && (!collector || night)) return;
     const target = endpoint + (night ? '/wms-night' : '');
     const options = {
       method: 'post',

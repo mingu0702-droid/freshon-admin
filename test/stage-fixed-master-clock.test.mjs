@@ -181,3 +181,42 @@ test('status reads a single Stage CLOCK identity without exposing executor or cr
   assert(!JSON.stringify(data).includes(executorHash));
   assert(!JSON.stringify(data).includes(secret));
 });
+
+test('승인된 상태점검에서 미접수 일일 요청만 한 슬롯에서 보완한다',()=>{
+ const app=source+'\n'+['PrimaryHealthClock','OpsmapCollectorKeepalive'].map(n=>readFileSync(new URL(n+'.js',directory),'utf8')).join('\n');
+ for(const mode of ['ok','accepted','ack','complete','busy','invalid','user','multiple','unready','past','early','later','missing','rate','lost']){
+  const now=Date.parse((mode==='past'?'2026-12-18':'2026-12-19')+'T06:'+(mode==='early'?'38':mode==='later'?'58':'48')+':55+09:00');
+  const id='5885',health='opsmapPrimaryHealthClockTick',sent=[];
+  const values=new Map(Object.entries({
+    OPSMAP_STAGE_SYNC_DISPATCH_V1:JSON.stringify({enabled:true,profile:'PRIMARY_HOURLY_WMS_V1',triggerId,executorHash}),
+    OPSMAP_PRIMARY_CLOCK_SECRET:primaryKey,OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1:'1',OPSMAP_PRIMARY_COLLECTOR_WAKE_V1:'1',
+    OPSMAP_PRIMARY_HEALTH_TRIGGER_ID:id
+  }));
+  if(mode==='ack')values.set('OPSMAP_PRIMARY_CLOCK_ACK_DAILY',String(Math.floor(now/3600000)));
+  const lock=()=>({tryLock:()=>mode!=='busy',releaseLock(){}});
+  const ctx=vm.createContext({
+   Date:class extends Date{constructor(){super(now);}static now(){return now;}},
+   LockService:{getUserLock:lock,getScriptLock:lock},
+   PropertiesService:{getScriptProperties:()=>({getProperty:k=>values.get(k),setProperty:(k,v)=>values.set(k,v),deleteProperty:k=>values.delete(k)})},
+   ScriptApp:{TriggerSource:{CLOCK:'CLOCK'},getProjectTriggers:()=>[clockTrigger(health,id),...(mode==='missing'?[]:[clockTrigger()]),...(mode==='multiple'?[clockTrigger(health,id)]:[])]},
+   Session:{getEffectiveUser:()=>({getEmail:()=>mode==='user'?'':owner})},
+   Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},formatDate:()=> '2026-12-19',sleep(){},
+    computeDigest:(_,v)=>[...createHash('sha256').update(v).digest()],
+    computeHmacSha256Signature:(v,k)=>[...createHmac('sha256',k).update(v).digest()]},
+   UrlFetchApp:{fetch(u,o){
+     if(o.method==='get')return {getResponseCode:()=>mode==='unready'?429:200,getContentText:()=>JSON.stringify({ok:true,scope:'collector',...(['accepted','complete'].includes(mode)?{dailyQueue:{pending:mode==='accepted'}}:{})})};
+     sent.push({u,p:JSON.parse(o.payload)});
+     if(mode==='lost'&&sent.length===1)throw Error('lost');
+     return {getResponseCode:()=>mode==='rate'?429:202,getContentText:()=>JSON.stringify({state:'ACCEPTED',runId:sent.at(-1).p.runId,expiresAt:now+3600000})};
+   }},console:{log(){}}
+  });
+  vm.runInContext(app,ctx);
+  for(let i=0;i<2;i++)ctx[health]({triggerUid:mode==='invalid'?'1':id});
+  assert.equal(sent.length,mode==='lost'?2:['ok','rate'].includes(mode)?1:0,mode);
+  for(const {u,p} of sent){
+    assert.equal(u,url);
+    const checked=verifyOpsmapScheduleReceipt(p,{secret:primaryKey,scheduleId:triggerId,executorHash,now:()=>now,audience:PRIMARY_ORIGIN});
+    assert.equal(checked.runId,sent[0].p.runId);
+  }
+ }
+});
