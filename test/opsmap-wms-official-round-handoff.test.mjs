@@ -242,10 +242,11 @@ test('nightly owner clock offers one same-wave Osan tomorrow pair without changi
   api.night(trigger,receipt,nightStart);
   assert.deepEqual(receipt,unchanged);
   assert.equal(context.SON_METER_,null);
-  assert.deepEqual(calls,['login',[
+  const expected=[
     {warehouse:'011',day:'20261127',dispatch:false},
     {warehouse:'011',day:'20261127',dispatch:true}
-  ]]);
+  ];
+  assert.deepEqual(calls,['login',expected,expected]);
   assert.equal(requests.length,1);
   assert.equal(state.get(nightStateKey).state,'ACKNOWLEDGED');
   assert.doesNotMatch(requests[0].payload,/PRIVATE/);
@@ -288,7 +289,7 @@ test('nightly owner clock keeps one attempt when the provider or receiver result
     const {api,requests,calls,state,messages}=nightGas(args);
     api.night({triggerUid:uid},receipt,nightStart);
     api.night({triggerUid:uid},receipt,nightStart);
-    assert.equal(calls.length,2);
+    assert.equal(calls.length,args.acknowledgement?3:2);
     assert.equal(requests.length,args.acknowledgement?1:0);
     assert.ok(['ATTEMPTED','NOT_ACKNOWLEDGED'].includes(state.get(nightStateKey).state));
     assert.doesNotMatch(messages.join('\n'),/PRIVATE/);
@@ -338,7 +339,7 @@ test('아침 공식 회차는 별도 허용, 동일 시계 및 완전 대조 후
  const pair=JSON.parse(x.requests[0].payload);
  assert.equal(pair.plan.observedAt,pair.dispatch.observedAt);
  assert.equal(pair.plan.date,date);
- assert.equal(x.calls.length,2);
+ assert.equal(x.calls.length,3);
  assert.equal(x.state.has(nightStateKey),false);
  const p=nightGas({dayRecheck:true,nightTime:started});
  const send=p.context.swfSend_;
@@ -350,5 +351,71 @@ test('아침 공식 회차는 별도 허용, 동일 시계 및 완전 대조 후
  started+=30*60000;
  p.context.Date.now=()=>started;
  run(p);run(p);
- assert.equal(p.calls.length,4);assert.equal(p.requests.length,1);
+ assert.equal(p.calls.length,5);assert.equal(p.requests.length,1);
+});
+
+test('야간·오전 각자 연속 두 번 같은 회차만 전송, 불안정하면 3쌍 이후 보류',()=>{
+ for(const morning of [true,false])for(const stable of [true,false]){
+  const started=morning?Date.parse('2026-11-26T21:45:00Z'):nightStart;
+  const x=nightGas({dayRecheck:true,nightTime:started});
+  const r=morning?{...receipt,scheduledAt:started,requestId:'R'+uid+'_'+started}:receipt;
+  if(morning)x.state.set('clock-request-'+r.requestId,{first:false,uid,scheduledAt:started,day:date});
+  const send=x.context.swfSend_;
+  let wave=0;
+  x.context.swfSend_=spec=>{
+    const pair=structuredClone(send(spec));
+    wave++;
+    pair[1][0].DLVRY_NO='wave-'+(stable?Math.min(wave,2):wave);
+    if(wave===3)pair[1].reverse();
+    return pair;
+  };
+  x.api.night({triggerUid:uid},r,started);
+  x.api.night({triggerUid:uid},r,started);
+  assert.equal(wave,3);
+  assert.equal(x.requests.length,stable?1:0);
+  assert.equal(x.state.get(morning?'OPSMAP_WMS_OFFICIAL_MORNING_V1':nightStateKey).state,stable?'ACKNOWLEDGED':'SOURCE_CHANGED');
+  if(stable)assert.ok(JSON.parse(x.requests[0].payload).dispatch.rows.some(row=>row.DLVRY_NO==='wave-2'));
+ }
+});
+
+test('금액·배정·분할·삭제·추가·취소·배송지 변동 시 같은 총액이어도 재검사',()=>{
+ for(const mutate of [
+  ([p,d])=>{p[0].SELL_AMT++; d[0].SELL_AMT++;},
+  ([p,d])=>{d[0].CUST_CD=d[1].CUST_CD;},
+  ([p,d])=>{d[0].STOP_LOC_ID='second';},
+  ([p,d])=>{d[0].SPLIT_YN='Y';},
+  ([p,d])=>{d[0].CNCL_YN='Y';},
+  ([p,d])=>{d[0].ADDR='changed';},
+  ([p,d])=>{d.pop();},
+  ([p,d])=>{d.push({...unassigned,DLVRY_NO:'EXTRA'});},
+  ([p,d])=>{p[0].STOP_LOC_CNT++;},
+  ([p,d])=>{d[0]={...unassigned,DLVRY_NO:d[0].DLVRY_NO};},
+  ([p,d])=>{d[2]={...d[0],DLVRY_NO:d[2].DLVRY_NO};},
+  ([p,d])=>{p[0].ROUTE_NM='101';d[0].ROUTE_NM=d[1].ROUTE_NM='101';}
+ ]){
+  const x=nightGas(),send=x.context.swfSend_;
+  let calls=0;
+  x.context.swfSend_=spec=>{const pair=structuredClone(send(spec));if(++calls===2)mutate(pair);return pair;};
+  x.api.night({triggerUid:uid},receipt,nightStart);
+  assert.equal(calls,3);
+  assert.equal(x.requests.length,0);
+ }
+});
+
+test('소유자 보고 성공만으로 누락된 증빙이나 중복 배송번호 승인 금지',()=>{
+ for(const mutate of [
+   ([p,d])=>{delete d[0].DLVRY_NO;},
+   ([p,d])=>{delete p[0].STOP_LOC_CNT;},
+   ([p,d])=>{d[0].DLVRY_NO=d[1].DLVRY_NO;},
+   ([p,d])=>{delete d[0].SELL_AMT;},
+   ([p,d])=>{d[0].WH_CD='012';},
+   ([p,d])=>{d[0].DLVRY_DATE='20260101';},
+   ([p,d])=>{d[0].DISPATCH_NO='missing';}
+ ]){
+   const x=nightGas(),send=x.context.swfSend_;
+   x.context.swfSend_=spec=>{const pair=send(spec);mutate(pair);return pair;};
+   x.api.night({triggerUid:uid},receipt,nightStart);
+   assert.equal(x.requests.length,0);
+   assert.equal(x.calls.length,2);
+ }
 });

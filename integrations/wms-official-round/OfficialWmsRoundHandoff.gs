@@ -132,6 +132,62 @@ function opsmapOwnNightWmsClock_(event,receipt,started){
     request.scheduledAt===receipt.scheduledAt&&request.day===sopKstDay_(new Date(started));
 }
 
+// 두 독립 관측의 업무 원천 행을 비교한다. 비교용 문자열은 메모리에서만 사용하고
+// 실제 전송은 기존 허용 필드로 제한한다. 행 순서와 객체 필드 순서는 무관하다.
+function opsmapWmsWaveIdentity_(plans,dispatch){
+  function canonical(value){
+    if(Array.isArray(value))return value.map(canonical);
+    if(!value||typeof value!=='object')return value;
+    return Object.keys(value).sort().map(name=>[name,canonical(value[name])]);
+  }
+  const rows=list=>list.map(row=>{
+    const source={};
+    for(const field of Object.keys(row)){
+      if(OPSMAP_WMS_PLAN_FIELDS_.includes(field)||OPSMAP_WMS_DETAIL_FIELDS_.includes(field)||
+          /(?:STOP|LOC_|ADDR|DEST|CANCEL|CNCL|SPLIT|DIVIDE|DLVRY|DISPATCH|ORDER|ORD_|_STATUS|_STATE|_SEQ|ROUTE|_VER)/.test(field))
+        source[field]=row[field];
+    }
+    return JSON.stringify(canonical(source));
+  }).sort();
+  return JSON.stringify([rows(plans),rows(dispatch)]);
+}
+
+function opsmapWmsCheckWave_(plans,dispatch,ymd){
+  const fail=()=>{throw Error('OPSMAP_WMS_INCOMPLETE_PAIR');};
+  const id=value=>String(value??'').trim().replace(/^(?:null|undefined)$/i,'');
+  const amount=value=>{
+    if(!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(id(value)))fail();
+    const n=Number(id(value).replace(/,/g,''));
+    if(!Number.isSafeInteger(n))fail();
+    return n;
+  };
+  const groups=new Map(),deliveries=new Set();
+  const sameScope=(row,required)=>{
+    if((required||id(row.WH_CD))&&id(row.WH_CD).padStart(3,'0')!=='011')fail();
+    if((required||id(row.DLVRY_DATE))&&id(row.DLVRY_DATE).replace(/[-.]/g,'')!==ymd)fail();
+  };
+  for(const row of plans){
+    sameScope(row,false);
+    amount(row.SELL_AMT);
+    const group=id(row.DISPATCH_NO);
+    if(groups.has(group))fail();
+    if(!group){
+      if(id(row.DISPATCH_YN)!=='N'||id(row.ROUTE_NM)!=='미배정')fail();
+    }else if(amount(row.STOP_LOC_CNT)<0||!(id(row.ROUTE_NM)||id(row.VEHICLE_NO)||id(row.ROUTE_CD)))fail();
+    groups.set(group,true);
+  }
+  for(const row of dispatch){
+    sameScope(row,true);
+    amount(row.SELL_AMT);
+    const delivery=id(row.DLVRY_NO),group=id(row.DISPATCH_NO);
+    if(!delivery||deliveries.has(delivery)||!id(row.CUST_CD))fail();
+    deliveries.add(delivery);
+    if(group){
+      if(id(row.DISPATCH_YN)!=='Y'||!groups.has(group)||!(id(row.ROUTE_CD_ORG)||id(row.ROUTE_NM)))fail();
+    }else if(id(row.DISPATCH_YN)!=='N'||id(row.ROUTE_CD_ORG)||id(row.ROUTE_NM)||id(row.ROUTE_CD))fail();
+  }
+}
+
 function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   // This hook runs after the existing clock releases its Sheet lease. Its
   // result cannot affect the MIS receipt or any other scheduled job.
@@ -175,20 +231,34 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
       guard();
       const session=swfLiveLogin_(sonDriverCredential_(current.file),{});
       const ymd=date.replace(/-/g,'');
-      const [planResponse,dispatchResponse]=swfSend_([
-        swfSpec_(session,'011',ymd,false),swfSpec_(session,'011',ymd,true)
-      ]);
-      observedAt=Date.now();
-      plans=swfRows_(planResponse,'011',ymd);
-      dispatch=swfRows_(dispatchResponse,'011',ymd);
+      let previous=null,stable=false;
+      for(let sample=0;sample<3;sample++){
+        guard();
+        const [planResponse,dispatchResponse]=swfSend_([
+          swfSpec_(session,'011',ymd,false),swfSpec_(session,'011',ymd,true)
+        ]);
+        observedAt=Date.now();
+        guard();
+        plans=swfRows_(planResponse,'011',ymd);
+        dispatch=swfRows_(dispatchResponse,'011',ymd);
+        if(!Array.isArray(plans)||!Array.isArray(dispatch)||plans.length>=10000||dispatch.length>=10000)
+          throw Error('OPSMAP_WMS_NIGHT_SCOPE');
+        const report=swfReport_(plans,dispatch,'011');
+        if(report?.code!=='011'||report.fullyReconciled!==true||!plans.length||!dispatch.length){
+          if(morning&&report?.code==='011'&&!plans.length&&dispatch.length)
+            sonSave_(stateKey,marker(attempt===1?'SOURCE_PENDING':'SOURCE_UNRESOLVED'));
+          throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
+        }
+        opsmapWmsCheckWave_(plans,dispatch,ymd);
+        const identity=opsmapWmsWaveIdentity_(plans,dispatch);
+        if(previous===identity){stable=true;break;}
+        previous=identity;
+      }
+      if(!stable){
+        sonSave_(stateKey,marker('SOURCE_CHANGED'));
+        throw Error('OPSMAP_WMS_SOURCE_CHANGED');
+      }
     }finally{SON_METER_=before;}
-    const report=swfReport_(plans,dispatch,'011');
-    if(report?.code!=='011'||report.fullyReconciled!==true){
-      // A non-empty dispatch still awaiting its plan may be read once more by the existing owner clock.
-      if(morning&&report?.code==='011'&&Array.isArray(plans)&&!plans.length&&Array.isArray(dispatch)&&dispatch.length)
-        sonSave_(stateKey,marker('SOURCE_PENDING'));
-      throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
-    }
     guard();
     const fresh=opsmapWmsHandoffSettings_();
     if(!allowed(fresh)||fresh.audience!==settings.audience)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
