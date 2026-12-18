@@ -14,6 +14,9 @@ function opsmapWmsHex_(bytes){
   return bytes.map(byte=>(byte&255).toString(16).padStart(2,'0')).join('');
 }
 
+// 승인된 소유자 코드 릴리스에서만 적용한다. 별도 속성을 설치하지 않는다.
+// 이전 야간 허용 프로젝트의 누락된 항목에만 적용하며 명시적 차단을 존중한다.
+const OPSMAP_WMS_MORNING_RELEASE_=true;
 function opsmapWmsHandoffSettings_(){
   const props=PropertiesService.getScriptProperties();
   let settings;
@@ -23,7 +26,10 @@ function opsmapWmsHandoffSettings_(){
   if(!/^[A-Za-z0-9+/]{43}=$/.test(encoded||''))return null;
   const key=Utilities.base64Decode(encoded);
   if(key.length!==32||Utilities.base64Encode(key)!==encoded)return null;
-  return {audience:settings.audience,key,nightly:settings.nightly===true,dayRecheck:settings.dayRecheck===true};
+  const nightly=settings.nightly===true;
+  const dayRecheck=Object.prototype.hasOwnProperty.call(settings,'dayRecheck')
+    ?settings.dayRecheck===true:nightly&&OPSMAP_WMS_MORNING_RELEASE_;
+  return {audience:settings.audience,key,nightly,dayRecheck};
 }
 
 function opsmapWmsMinimizeRows_(rows,fields){
@@ -252,7 +258,12 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   const allowed=value=>morning?value?.dayRecheck:value?.nightly;
   let attempt=1;
   const marker=state=>({date,audience:settings.audience,at:Date.now(),state,attempt});
-  let claimed,current,settings;
+  let claimed,current,settings,transmitting=false;
+  let stage='SCOPE',samples=0,renewed=false;
+  const trace=(state,summary={})=>console.log(JSON.stringify({
+    component:'opsmap-wms-official-observation',date,period:morning?'MORNING':'NIGHT',
+    attempt,stage,samples,renewed,state,...summary
+  }));
   try{
     sonOwnerEffective_();
     settings=opsmapWmsHandoffSettings_();
@@ -281,24 +292,50 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     try{
       SON_METER_={calls:0,check:guard};
       guard();
-      const session=swfLiveLogin_(sonDriverCredential_(current.file),{});
+      const login=()=>{
+        stage='LOGIN';
+        const session=swfLiveLogin_(sonDriverCredential_(current.file),{});
+        guard();
+        return session;
+      };
+      let session=login();
       const ymd=date.replace(/-/g,'');
       let previous=null,stable=false;
       for(let sample=0;sample<3;sample++){
         guard();
+        samples++;
+        stage='READ';
         const [planResponse,dispatchResponse]=swfSend_([
           swfSpec_(session,'011',ymd,false),swfSpec_(session,'011',ymd,true)
         ]);
         observedAt=Date.now();
         guard();
-        plans=opsmapWmsCountedRows_(planResponse,ymd);
-        dispatch=opsmapWmsCountedRows_(dispatchResponse,ymd);
+        const responses=[planResponse,dispatchResponse];
+        const statuses=responses.map(response=>response?.getResponseCode?.());
+        if(statuses.includes(403))throw Error('WMS_HTTP_403');
+        if(statuses.some(value=>[408,429,500,502,503,504].includes(value)))
+          throw Error('OPSMAP_WMS_SOURCE_TRANSIENT');
+        try{
+          plans=opsmapWmsCountedRows_(planResponse,ymd);
+          dispatch=opsmapWmsCountedRows_(dispatchResponse,ymd);
+        }catch(error){
+          // 세션 경계를 넘어 관측을 합치지 않는다. 남은 두 쌍을 읽을 수 있을 때만 갱신한다.
+          if(error?.message!=='WMS_AUTH_REJECTED'||renewed||sample>0)throw error;
+          guard();
+          const check=opsmapWmsHandoffSettings_();
+          if(!allowed(check)||check.audience!==settings.audience)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
+          renewed=true;
+          previous=null;
+          session=login();
+          continue;
+        }
+        stage='VERIFY';
         if(!Array.isArray(plans)||!Array.isArray(dispatch)||plans.length>=10000||dispatch.length>=10000)
           throw Error('OPSMAP_WMS_NIGHT_SCOPE');
         const report=swfReport_(plans,dispatch,'011');
         if(report?.code!=='011'||(report.fullyReconciled!==true&&!opsmapWmsStopProof_(report,plans,dispatch))||!plans.length||!dispatch.length){
           if(morning&&report?.code==='011'&&!plans.length&&dispatch.length)
-            sonSave_(stateKey,marker(attempt===1?'SOURCE_PENDING':'SOURCE_UNRESOLVED'));
+            throw Error('OPSMAP_WMS_SOURCE_PENDING');
           throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
         }
         opsmapWmsCheckWave_(plans,dispatch,ymd);
@@ -314,15 +351,40 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     guard();
     const fresh=opsmapWmsHandoffSettings_();
     if(!allowed(fresh)||fresh.audience!==settings.audience)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
+    stage='PAYLOAD';
     const payload=opsmapWmsPairPayload_(date,Utilities.getUuid(),observedAt,
       opsmapWmsMinimizeRows_(plans,OPSMAP_WMS_PLAN_FIELDS_),opsmapWmsMinimizeRows_(dispatch,
         OPSMAP_WMS_DETAIL_FIELDS_.concat('addressHash')));
     if(!payload)throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
+    const totals={assignedRows:0,unassignedRows:0,assignedAmount:0,unassignedAmount:0,stops:0};
+    const numeric=value=>Number(String(value).replace(/,/g,''));
+    for(const row of plans)if(row.DISPATCH_NO){
+      totals.stops+=numeric(row.STOP_LOC_CNT);
+      totals.assignedAmount+=numeric(row.SELL_AMT);
+    }
+    for(const row of dispatch){
+      if(row.DISPATCH_YN==='N'){
+        totals.unassignedRows++;
+        totals.unassignedAmount+=numeric(row.SELL_AMT);
+      }else totals.assignedRows++;
+    }
+    stage='HANDOFF';
+    transmitting=true;
     const state=opsmapPostWmsOfficialRound_({date,captured:observedAt,payload},fresh,Date.now());
-    sonSave_(stateKey,marker(state));
-  }catch(_){
-    // Capture or acknowledgement failures are separate from the MIS result.
-    // The pre-request marker prevents retries when a write outcome is unknown.
-    if(claimed)console.warn('OPSMAP_WMS_OFFICIAL_NIGHT_NOT_ACKNOWLEDGED');
+    sonSave_(stateKey,{...marker(state),observedAt});
+    trace(state,{observedAt,...totals});
+  }catch(error){
+    if(!claimed)return;
+    // 재확인은 전송 전 일시 장애에만 허용한다. 전송 결과가 불명확하면 절대 재전송하지 않는다.
+    const pending=morning&&!transmitting&&(
+      stage==='VERIFY'&&error?.message==='OPSMAP_WMS_SOURCE_PENDING'||
+      stage==='READ'&&(error?.message==='OPSMAP_WMS_SOURCE_TRANSIENT'||
+        /^WMS_HTTP_(408|429|500|502|503|504)$/.test(error?.message)));
+    const state=transmitting?'RESULT_UNKNOWN':pending?(attempt===1?'SOURCE_PENDING':'SOURCE_UNRESOLVED'):
+      error?.message==='OPSMAP_WMS_SOURCE_CHANGED'?'SOURCE_CHANGED':
+      error?.message==='WMS_AUTH_REJECTED'?'SOURCE_AUTH_REJECTED':
+      error?.message==='WMS_HTTP_403'?'SOURCE_FORBIDDEN':'NOT_SENT';
+    if(pending)try{sonSave_(stateKey,marker(state));}catch(_){trace('MARKER_FAILED');return;}
+    trace(state);
   }
 }

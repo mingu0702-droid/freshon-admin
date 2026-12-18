@@ -458,3 +458,82 @@ test('동일 호차 동일 고객 복수 착수는 고유 배송 ID와 서로 �
   }
  }
 });
+
+const dayStart=Date.parse('2026-11-26T21:45:00Z');
+function morningWave(x,started=dayStart){
+  x.context.Date.now=()=>started;
+  const r={...receipt,scheduledAt:started,requestId:'R'+uid+'_'+started};
+  x.state.set('clock-request-'+r.requestId,{first:false,uid,scheduledAt:started,day:date});
+  x.api.night({triggerUid:uid},r,started);
+}
+function existingClock(x){
+  const props=x.context.PropertiesService.getScriptProperties();
+  x.context.PropertiesService.getScriptProperties=()=>({getProperty(key){
+    const value=props.getProperty(key);
+    if(key!=='OPSMAP_WMS_OFFICIAL_HANDOFF_V1')return value;
+    const settings=JSON.parse(value);
+    delete settings.dayRecheck;
+    return JSON.stringify(settings);
+  }});
+  return x;
+}
+function waveSummary(x){
+ return x.messages.map(m=>JSON.parse(m)).findLast(r=>r.component==='opsmap-wms-official-observation');
+}
+test('기존 승인 시계는 신규 속성 없이 오전 실행, 야간 미승인과 명시적 거부 보호',()=>{
+ for(const [x,count] of [[existingClock(nightGas()),1],[existingClock(nightGas({nightly:false})),0],
+  [existingClock(nightGas({owner:false})),0],[nightGas({dayRecheck:false}),0],[nightGas({dayRecheck:'true'}),0]]){
+   morningWave(x);morningWave(x);
+   assert.equal(x.requests.length,count);
+   if(count){
+    const stat=waveSummary(x);
+    assert.equal(stat.state,'ACKNOWLEDGED');
+    assert.equal(stat.assignedAmount,2000);assert.equal(stat.stops,2);
+    assert.equal(stat.assignedRows,2);assert.equal(stat.unassignedRows,1);
+    assert.equal(stat.unassignedAmount,25);
+    assert.doesNotMatch(x.messages.join(' '),/PRIVATE|DLVRY_NO|CUST_CD|Signature/);
+   }
+ }
+});
+test('세션 거부를 한 번 재인증하고 갱신 뒤 연속 두 관측만 인계',()=>{
+ for(const mode of ['renew','twice','late','403','invalid']){
+  const x=existingClock(nightGas());
+  const rows=x.context.swfRows_;
+  let calls=0;
+  x.context.swfRows_=(...args)=>{
+   calls++;
+   if(mode==='403')throw Error('WMS_HTTP_403');
+   if(mode==='invalid')throw Error('PRIVATE');
+   if(mode==='twice'||calls===(mode==='late'?3:2))throw Error('WMS_AUTH_REJECTED');
+   return rows(...args);
+  };
+  morningWave(x);morningWave(x,dayStart+30*60000);
+  assert.equal(x.requests.length,mode==='renew'?1:0);
+  assert.equal(x.calls.filter(c=>c==='login').length,['renew','twice'].includes(mode)?2:1);
+  assert.equal(waveSummary(x).state,({renew:'ACKNOWLEDGED',twice:'SOURCE_AUTH_REJECTED',
+    late:'SOURCE_AUTH_REJECTED','403':'SOURCE_FORBIDDEN',invalid:'NOT_SENT'})[mode]);
+  assert.doesNotMatch(x.messages.join(' '),/PRIVATE/);
+ }
+});
+test('오전 일시 오류만 기존 다음 시계에서 한 번 재확인, 권한 및 전송 불명 차단',()=>{
+ for(const mode of ['recover','permanent','forbidden','unknown']){
+  const x=existingClock(nightGas());
+  const send=x.context.swfSend_;
+  let seen=0;
+  x.context.swfSend_=spec=>{
+   seen++;
+   const response=send(spec);
+   response[0].getResponseCode=()=>mode==='forbidden'?403:mode==='permanent'||mode==='recover'&&seen===1?503:200;
+   return response;
+  };
+  let attempts=0;
+  if(mode==='unknown')x.context.UrlFetchApp.fetch=()=>{attempts++;throw Error('PRIVATE');};
+  for(const delta of [0,1,30,60])morningWave(x,dayStart+delta*60000);
+  assert.equal(x.requests.length,mode==='recover'?1:0);
+  assert.equal(attempts,mode==='unknown'?1:0);
+  assert.equal(seen,({recover:3,permanent:2,forbidden:1,unknown:2})[mode]);
+  assert.equal(waveSummary(x).state,({recover:'ACKNOWLEDGED',permanent:'SOURCE_UNRESOLVED',
+    forbidden:'SOURCE_FORBIDDEN',unknown:'RESULT_UNKNOWN'})[mode]);
+  assert.doesNotMatch(x.messages.join(' '),/PRIVATE/);
+ }
+});
