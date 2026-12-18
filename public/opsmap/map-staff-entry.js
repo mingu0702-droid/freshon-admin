@@ -102,7 +102,8 @@
     const owner=epoch;confirmingOwner=owner;
     const request = () => auth('session', activity ? {headers:{'x-map-staff-activity':'1'}} : {});
     confirming=request().catch(async error=>{
-      if(!primary||owner!==epoch||logoutRequired||![408,500,502,503,504].includes(error.status))throw error;
+      const interrupted=error?.name==='TypeError' && !error.status && navigator.onLine!==false;
+      if(!primary||owner!==epoch||logoutRequired||(!interrupted&&![408,500,502,503,504].includes(error.status)))throw error;
       // 서버 저장 응답을 잃어도 활동 기록 쓰기를 반복하지 않는다. 확인 전 업무 화면을 숨긴다.
       const previous = session;
       const covered = previous && document.body.dataset.mapStaffState === 'authenticated';

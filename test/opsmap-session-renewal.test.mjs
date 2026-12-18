@@ -80,3 +80,18 @@ test('10초 세션 시간 제한은 요청 및 본문 수신 단계 모두 한 �
     assert.deepEqual(calls,['1',null]);
   }
 });
+
+test('온라인 순간 단절에서만 상태를 한 번 읽고 오프라인·거절 시 복귀 금지',async()=>{
+  for(const online of [true,false]){
+    const calls=[];
+    const c=harness(async(path,opts)=>{
+      calls.push(!!opts?.headers);
+      if(calls.length===1)throw new TypeError('connection');
+      return {authenticated:false};
+    });
+    c.navigator={onLine:online};
+    if(online)assert.equal((await c.confirmSession(true)).authenticated,false);
+    else await assert.rejects(c.confirmSession(true),TypeError);
+    assert.deepEqual(calls,online?[true,false]:[true]);
+  }
+});
