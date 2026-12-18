@@ -5,7 +5,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {boundedRead,privateCoverageDirectory} from './shadowCoverage/coverageFiles.js';
 import {syncSha256} from './opsmapSyncGeneration.js';
 import {prepareShopAddress} from './opsmapShopRecovery.js';
-import {pointer,feedBranch,validateFeed} from '../scripts/shop-public-format.mjs';
+import {pointer,feedBranch,validateFeed,feedStatus,verifyReplacement} from '../scripts/shop-public-format.mjs';
 export {pointer,feedBranch,validateFeed};
 
 const check=x=>{if(!x)throw Error('SHOP_PARTS_INVALID');};
@@ -127,13 +127,16 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
   }
   async function open(bytes,offline){
     check(bytes?.length<=512*1024);
-    const m=validateFeed(decode(bytes),at);
+    const m=decode(bytes);
+    const status=feedStatus(m,at);
+    if(status.expiry==='EXPIRED')Object.assign(stats,status);
+    validateFeed(m,at);
     if(config.expectedPostal)check(m.postal.sha256===config.expectedPostal);
     const hash=syncSha256(bytes),packs=[];
     if(previous&&!offline){
       let old;
-      try{old=validateFeed(decode(previous),at);}catch{}
-      if(old)for(const k of types)check(m[k].date>=old[k].date);
+      try{const prior=decode(previous);feedStatus(prior,at);old=prior;}catch{}
+      verifyReplacement(old,m);
     }
     if(!offline&&previous&&previous.equals(bytes)&&cache.last?.data.hash===hash){
       stats.sameRelease=true;
@@ -167,6 +170,7 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
       packs.push(pack);
     }
     check(packs.length>0);
+    Object.assign(stats,status);
     return {release:m,bytes,hash,packs,async commit(){
       if(offline||previous?.equals(bytes))return;
       // 한 작업의 구버전이 다른 작업이 게시한 검증 목록을 되돌릴 수 없다.

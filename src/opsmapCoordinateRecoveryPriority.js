@@ -113,6 +113,10 @@ export function createCoordinateRecoveryPriority({
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
         ...(result.archives?.shopSupply&&{shopSupply:{
           status:['IDLE','READY','UNAVAILABLE','STALE','DEFERRED'].includes(result.archives.shopSupply.status)?result.archives.shopSupply.status:'UNKNOWN',
+          expiry:['VALID','EXPIRING','EXPIRED'].includes(result.archives.shopSupply.expiry)?result.archives.shopSupply.expiry:null,
+          validThrough:count(result.archives.shopSupply.validThrough),
+          ...Object.fromEntries(['marketDate','postalDate'].filter(key=>/^\d{4}-\d\d-\d\d$/.test(result.archives.shopSupply[key])).map(key=>[key,result.archives.shopSupply[key]])),
+          offline:result.archives.shopSupply.offline===true,invalid:result.archives.shopSupply.invalid===true,
           githubReads:count(result.archives.shopSupply.githubReads),downloads:count(result.archives.shopSupply.downloads),
           downloadBytes:count(result.archives.shopSupply.downloadBytes),files:count(result.archives.shopSupply.files),bytes:count(result.archives.shopSupply.bytes),
           reviewed:count(result.result?.shopReview?.reviewed),saved:count(result.result?.shopReview?.saved)}}),

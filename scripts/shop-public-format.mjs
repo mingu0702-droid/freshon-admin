@@ -6,6 +6,23 @@ const check=x=>{if(!x)throw Error('SHOP_PARTS_INVALID');};
 const max=32*1024**2;
 const types=['postal','market'];
 const syncHash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+// 상태 확인은 만료본도 구분하되 실제 사용은 validateFeed(m,at)를 별도로 통과해야 한다.
+export function feedStatus(m,at){
+  validateFeed(m,Math.min(at,m.validThrough));
+  const remaining=m.validThrough-at;
+  return {validThrough:m.validThrough,postalDate:m.postal.date,marketDate:m.market.date,
+    expiry:remaining<0?'EXPIRED':remaining<=7*86400000?'EXPIRING':'VALID'};
+}
+export function verifyReplacement(old,next){
+  if(!old)return;
+  let changed=false;
+  for(const k of types){
+    const same=old[k].sha256===next[k].sha256;
+    check(same?old[k].date===next[k].date:old[k].date<next[k].date);
+    changed||=!same;
+  }
+  check(changed||next.validThrough<=old.validThrough);
+}
 export function validateFeed(m,at){
   check(!m.government&&m.schema==='opsmap-district-v1'&&Number.isSafeInteger(m.validThrough)&&m.validThrough>=at&&
     m.market.source===OFFICIAL_BUSINESS_SOURCE&&m.market.postalSha256===m.postal.sha256);
