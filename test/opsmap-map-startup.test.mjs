@@ -342,3 +342,23 @@ test('운영 원장이 바뀔 때만 갱신 주기에 준비하고 직원 요청
   assert.equal(retained.retained,true);
   assert.equal(scoped.operatingReady(),true);
 });
+
+test('Chrome 압축 우선순위 동률과 Brotli 거절, 두 차례 인증 유지',async t=>{
+  const app=express();
+  const rows=Array.from({length:300},(_,i)=>registryRow(i));
+  const read=reader({snapshot:()=>base,registry:()=>({ref:{version,count:rows.length,checkedAt},rows}),
+    fixed:()=>({ok:true,meta:fixedMeta(1),data:[fixedRow(0)],transferVersion:sha('fixed-transfer')})});
+  let checks=0;
+  mountMapStartup(app,{requireStaff:(_req,_res,next)=>{checks++;return next();},read});
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>server.close());
+  await new Promise(r=>server.once('listening',r));
+  const url='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/map-startup';
+  const get=enc=>fetch(url,{headers:{'accept-encoding':enc}});
+  const br=await get('gzip, deflate, br, zstd'),gz=await get('gzip, br;q=0');
+  assert.equal(br.headers.get('content-encoding'),'br');
+  assert.equal(gz.headers.get('content-encoding'),'gzip');
+  assert.equal(br.headers.get('cache-control'),'private, no-store');
+  assert.deepEqual(await br.json(),await gz.json());
+  assert.equal(checks,4);
+});

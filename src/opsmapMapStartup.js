@@ -229,7 +229,10 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
     const started=performance.now();
     const acceptsGzip=req.acceptsEncodings('gzip','identity')==='gzip';
-    const acceptsBr=Boolean(req.get('Accept-Encoding')) && req.acceptsEncodings('br','gzip','identity')==='br';
+    // Chrome lists gzip first even for equal priorities. Prefer the smaller representation on a tie.
+    const encodings=req.get('Accept-Encoding')||'';
+    const acceptsBr=Boolean(encodings) && (req.acceptsEncodings('br','gzip','identity')==='br' ||
+      (!encodings.includes(';') && encodings.toLowerCase().split(',').some(name=>name.trim()==='br')));
     const known=req.get('X-Opsmap-Known-Startup');
     let result, identity;
     const phases={auth:res.locals.mapAuthMs};
