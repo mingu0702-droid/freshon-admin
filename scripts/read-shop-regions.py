@@ -51,8 +51,7 @@ def files(q,kind,areas,suffix):
                     yield z,item
 
 
-def main():
-    q = json.load(sys.stdin.buffer)
+def scan(q):
     areas = {region(x) for x in q['regions']}
     areas.intersection_update('서울 경기 인천 강원 충남 충북 세종 대전 경남 경북 대구 제주 부산 울산 전북 전남광주'.split())
     if not areas or len(areas) > 17:
@@ -112,6 +111,28 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        request = json.load(sys.stdin.buffer)
+        if not request.get('packs'):
+            scan(request)
+        else:
+            # 한 지역의 검증된 두 파일만 한 단위로 전달한다.
+            until = time.monotonic() + request['seconds']
+            for pack in request['packs']:
+                remaining = until - time.monotonic()
+                result = 'PARSE_TIMEOUT'
+                if remaining > 0:
+                    try:
+                        scan(dict(request, packs=[pack], seconds=remaining))
+                        result = 'OK'
+                    except UnicodeError:
+                        result = 'PART_ENCODING'
+                    except zipfile.BadZipFile:
+                        result = 'ZIP_CORRUPT'
+                    except OSError:
+                        result = 'STORAGE_READ'
+                    except (ValueError, IndexError, csv.Error):
+                        if time.monotonic() < until:
+                            result = 'PART_FORMAT'
+                print(json.dumps(['PACK_END', result]))
     except Exception:
         sys.exit(2)

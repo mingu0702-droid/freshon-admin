@@ -122,6 +122,16 @@ for k in ['postal','market']:
    read:async p=>p?files.get(p.sha256):Buffer.from(JSON.stringify(m))},{appRoot:process.cwd()});
  const st=await data.prepareForMissing([1,2].map(i=>({basicAddress:'서울 중구 가상로 '+i})),now);
  assert.equal(st.status,'READY');
+ for(const kind of ['postal','market']){
+   const body=Buffer.from('가상 손상 ZIP '+kind);
+   files.set(hash(body),body);
+   m[kind].parts['서울-강남구']={bytes:body.length,asset:4,rows:1,sha256:hash(body)};
+ }
+ const mixed=await data.prepareForMissing(['서울 중구 가상로 2','서울 강남구 가상로 2'].map(basicAddress=>({basicAddress})),now);
+ assert.equal(mixed.reason,'ZIP_CORRUPT');
+ assert.equal(mixed.readyAreas,1);
+ assert.equal(data.acceptsDistrict({basicAddress:'서울 강남구 가상로 2'}),false);
+ assert.equal(data.acceptsDistrict({basicAddress:'서울 중구 가상로 2'}),true);
  assert.equal(st.invalidLinks,1);
  assert.equal(data.addressLink('서울 중구 가상로 1'),null);
  assert.deepEqual(data.parcelLinks('서울 중구 가상동 1'),[]);
@@ -325,4 +335,111 @@ test('승인 길이를 초과한 공급 스트림은 다음 묶음을 받기 전
  const fake=async()=>({ok:true,body:(async function*(){for(let i=0;i<3;i++){chunks++;yield Buffer.from('AB');}})()});
  await assert.rejects(build('market',{url:'https://www.data.go.kr/test.zip',bytes:1},dir,fake));
  assert.equal(chunks,1);
+});
+
+test('지역별 다운로드 손상 분리와 파일별 원인, 일치 해시 재사용',async t=>{
+ const directory=await temp(t),m=manifest(),files=new Map(),fetched=new Map();
+ for(const area of ['서울-중구','서울-강남구']){
+   for(const k of ['market','postal']){
+     const bytes=Buffer.from(k+area),sha256=hash(bytes);
+     m[k].parts[area]={sha256,bytes:bytes.length,asset:1,rows:1};
+     files.set(sha256,bytes);
+   }
+ }
+ const targets=['중구','강남구','중구'].map(c=>({basicAddress:'서울 '+c+' 가상로 1'}));
+ const bad=m.market.parts['서울-강남구'].sha256;
+ let damaged=true;
+ const read=async p=>{
+   if(!p)return Buffer.from(JSON.stringify(m));
+   fetched.set(p.sha256,(fetched.get(p.sha256)??0)+1);
+   const b=files.get(p.sha256);
+   return damaged&&p.sha256===bad?Buffer.alloc(b.length):b;
+ };
+ const stats={};
+ const first=await prepareDistrict({directory,read},targets,now,stats,process.cwd(),{});
+ assert.equal(stats.reason,'PART_HASH');
+ assert.equal(stats.downloads,4);
+ assert.deepEqual([...first.available],['서울-중구']);
+ damaged=false;
+ const next={};
+ const ready=await prepareDistrict({directory,read},targets,now,next,process.cwd(),{});
+ assert.equal(ready.packs.length,2);
+ assert.equal(next.downloads,1);
+ assert.equal(fetched.get(m.postal.parts['서울-중구'].sha256),1);
+});
+test('내부 잔여량 보호와 실제 API 거절 원인을 구분한다',async()=>{
+ for(const [status,headers,expected] of [[200,{'x-ratelimit-remaining':'499'},'RATE_RESERVE'],[429,{},'HTTP_429']]){
+   const reader=releaseReader('fixture',async()=>new Response(null,{status,headers}));
+   await assert.rejects(reader({asset:2,bytes:20}),{supplyReason:expected});
+ }
+});
+test('공급자 후행 준비는 일괄 저장된 건물을 다운로드하지 않는다',async t=>{
+ const {runPublishedCoordinateRecovery}=await import('../src/stageCoordinateRecovery.js');
+ const {coordinateAddressHash}=await import('../src/opsmap-abc/opsmapAutoCoordinates.js');
+ const {syncDigest}=await import('../src/opsmapSyncGeneration.js');
+ const {reviseFixedCoordinateLedger}=await import('../src/fixedStoreCoordinates.js');
+ const digest=syncDigest('fixture'),at=Date.parse('2026-12-17T00:00:00Z'),observedAt=new Date(at).toISOString();
+ for(const size of [0,1,10,50,61,100]){
+   const rows=Array.from({length:size},(_,i)=>{
+     const basicAddress='경기도 오산시 가상로 '+(i+1);
+     return {customerCode:'S'+(500+i),customerName:'가상점',centerGroup:'osan',registered:true,basicAddress,
+       addressHash:coordinateAddressHash(basicAddress),lifecycle:'ACTIVE',postalCode:'18100'};
+   });
+   const initial={schema:'opsmap-fixed-store-coordinates-v1',revision:0,records:{}};
+   let state={version:null,ledger:{...initial,sha256:syncDigest(initial)},checkpoint:{archive:{allBindings:{}}}};
+   const pending=[],calls=[],staged=[];
+   const catalog={deferDistrict:true,canResolve:()=>false,resolveMany:async()=>({resolve:()=>null}),
+    async prepareForMissing(r){if(r.length)pending.push(...r.map(x=>x.customerCode));return {status:r.length?'UNAVAILABLE':'IDLE'};}};
+   const started=performance.now();
+   const result=await runPublishedCoordinateRecovery({catalog,state:{read:()=>state,commit({ledger,checkpoint}){
+     state={ledger,checkpoint,version:'stored'};
+   }},national:{read:()=>({rows,ref:{version:digest,dispatchVersion:digest}})},
+   history:{scanCoordinateHistory:()=>({version:digest}),readDay:()=>[],readCoordinateScope:()=>({})},
+   readOperating:()=>({complete:true,verifiedScopes:270,version:digest,endDate:'2026-12-17',rows:rows.map(r=>[r.customerCode,'2026-12-17'])}),
+   wms:{coordinateEvidenceVersion:()=>null},evidenceVersion:digest,now:()=>at,
+   expandedRecovery:true,providerBatchSize:100,providerConcurrency:2,reviewBacklog:true,shopReview:{deadline:at+300000},
+   reviewMissingAddress:async({row})=>{
+     calls.push(row.customerCode);
+     if(size>1&&row.customerCode===rows[size-1].customerCode)return {status:'FAILURE_RECORDED'};
+     staged.push({customerCode:row.customerCode,addressHash:row.addressHash,lat:37.1,lng:127.1,
+       coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',evidenceSource:'OFFICIAL_ADDRESS_DATA',
+       evidenceSha256:digest,observedAt,verifiedAt:observedAt,measurementKind:'BUILDING_LOCATION'});
+     return {status:'PENDING_BATCH_WRITE'};
+   },
+   flushProviderResults:async({hasNext})=>{
+     if(hasNext||!staged.length)return [];
+     state.ledger=reviseFixedCoordinateLedger(state.ledger,{expectedRevision:0,rows:staged,updatedAt:observedAt});
+     return staged.map(()=>({status:'AWAITING_STAFF_MAP_VERIFICATION'}));
+   }});
+   assert.equal(calls.length,size);
+   assert.equal(result.result.located,staged.length);
+   assert.deepEqual(pending,size>1?[rows.at(-1).customerCode]:[]);
+   t.diagnostic(JSON.stringify({size,requests:calls.length,residual:pending.length,elapsedMs:Math.round(performance.now()-started),
+    rssMiB:Math.round(process.resourceUsage().maxRSS/1024),supply:result.archives.shopSupply.status}));
+ }
+});
+
+test('시군구 37개까지 분산한 합성 시나리오의 공급자 전후 다운로드 비교',async t=>{
+ const dir=await temp(t),m=manifest(),files=new Map();
+ const rows=Array.from({length:100},(_,i)=>{
+   const city=String.fromCharCode(0xac00+i%37)+'구';
+   for(const kind of ['market','postal']){
+     const body=Buffer.alloc(16384,i%37+(kind==='market'?80:0));
+     files.set(hash(body),body);
+     m[kind].parts['서울-'+city]={bytes:body.length,asset:4,rows:1,sha256:hash(body)};
+   }
+   return {basicAddress:'서울 '+city+' 가상로 '+(i+1)};
+ });
+ const read=async p=>p?files.get(p.sha256):Buffer.from(JSON.stringify(m));
+ for(const n of [0,1,10,50,61,100]){
+   const run=async(key,targets)=>{
+     const stats={downloads:0,downloadBytes:0},started=performance.now();
+     if(targets.length)await prepareDistrict({directory:join(dir,key+n),read},targets,now,stats,process.cwd(),{});
+     return [stats.downloads,stats.downloadBytes,Math.round(performance.now()-started)];
+   };
+   const before=await run('pre',rows.slice(0,n)),after=await run('post',n>1?[rows[n-1]]:[]);
+   assert.equal(before[0],Math.min(n,37)*2);
+   assert.equal(after[0],n>1?2:0);
+   t.diagnostic(JSON.stringify({n,before,after,peakKiB:process.resourceUsage().maxRSS}));
+ }
 });

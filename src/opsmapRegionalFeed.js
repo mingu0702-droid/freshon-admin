@@ -1,4 +1,4 @@
-import {prepareDistrict} from './opsmapDistrictFeed.js';
+import {prepareDistrict,district} from './opsmapDistrictFeed.js';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {realpath,stat} from 'node:fs/promises';
@@ -48,7 +48,7 @@ async function original(config,appRoot,at){
 export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKey,cache){
   const start=performance.now();
   const source=config.district?await prepareDistrict(config,targets,at,stats,appRoot,cache):await original(config,appRoot,at);
-  const {release,bytes,hash,packs}=source;
+  const {release,bytes,hash,packs,available}=source;
   const {postal,market}=release;
   const regions=new Set(),tails=new Set(),names=new Set(),queries=[];
   for(const r of targets){
@@ -65,7 +65,7 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
   ensure(queries.length>0&&queries.length<=1500);
   const covers=old=>old&&[...regions].every(x=>old.regions.has(x))&&
     [...names].every(x=>old.names.has(x))&&queries.every(x=>old.queries.has(x));
-  if(cache.last?.data.hash===hash&&covers(cache.last)){
+  if(cache.last?.data.hash===hash&&covers(cache.last)&&(!packs||stats.readyAreas===stats.requestedAreas)){
     Object.assign(stats,{files:1,bytes:bytes.length,reused:true});
     return cache.last.data;
   }
@@ -81,10 +81,12 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
     ensure(args.seconds>0);
   }else for(const k of ['postal','market'])args[k]={file:await scoped(release[k].file,appRoot),sha256:release[k].sha256};
   const links=[],shops=[],points=[],blocked=new Set();
+  const orderedAreas=[...(available??[])];
+  let processed=0,confirmed=[0,0,0];
   const child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-X','utf8',helper],
     {windowsHide:true,stdio:['pipe','pipe','ignore'],env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
-  const done=new Promise(resolve=>{child.once('error',()=>resolve(false));child.once('close',code=>resolve(code===0));});
-  const timer=setTimeout(()=>child.kill('SIGKILL'),(args.seconds+4)*1000);
+  const done=new Promise(resolve=>{child.once('error',()=>{stats.reason??='PYTHON_START';resolve(false);});child.once('close',code=>resolve(code===0));});
+  const timer=setTimeout(()=>{stats.reason??='PARSE_TIMEOUT';child.kill('SIGKILL');},(args.seconds+4)*1000);
   child.stdin.on('error',()=>{});child.stdin.end(JSON.stringify(args));child.stdout.setEncoding('utf8');
   let buffer='',size=0;
   try{
@@ -94,6 +96,16 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
       const lines=(buffer+piece).split('\n');buffer=lines.pop();
       for(const line of lines){
         const [kind,road,lot,buildingId,postal,pnu,name,branch,lat,lng,observation]=JSON.parse(line);
+        if(kind==='PACK_END'){
+          ensure(packs&&processed<packs.length);
+          const area=orderedAreas[processed++];
+          if(road!=='OK'){
+            stats.reason??=['PART_ENCODING','ZIP_CORRUPT','STORAGE_READ','PARSE_TIMEOUT'].includes(road)?road:'PART_FORMAT';
+            available.delete(area);
+            [links.length,shops.length,points.length]=confirmed;
+          }else confirmed=[links.length,shops.length,points.length];
+          continue;
+        }
         const row={road,lot,buildingId,postal,pnu};
         if(kind==='L'){
           if(!desired.has(addressKey(road))&&!desired.has(addressKey(lot)))continue;
@@ -115,11 +127,19 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
       }
     }
     ensure(!buffer&&await done);
+    if(packs){
+      stats.readyAreas=available.size;
+      ensure(processed===packs.length&&available.size>0);
+    }
     await source.commit();
-    Object.assign(stats,{files:packs?1+2*packs.length:3,bytes:size+bytes.length,regions:regions.size});
+    Object.assign(stats,{files:packs?1+2*available.size:3,bytes:size+bytes.length,regions:regions.size});
     const data={blocked,government,links,shops,points,hash,postalSha256:postal.sha256,validThrough:release.validThrough,
       evidence:{source:market.source,date:market.date,datasetSha256:market.sha256}};
-    cache.last={regions,names,queries:new Set(queries),data};
+    if(packs)data.acceptsDistrict=row=>{
+      const a=prepareShopAddress(row.basicAddress,row.postalCode);
+      return !a.postalConflict&&a.queries.length>0&&a.queries.every(q=>available.has(district(q)));
+    };
+    if(!packs||stats.readyAreas===stats.requestedAreas)cache.last={regions,names,queries:new Set(queries),data};
     return data;
   }finally{clearTimeout(timer);if(child.exitCode===null&&!child.signalCode)child.kill('SIGKILL');}
 }

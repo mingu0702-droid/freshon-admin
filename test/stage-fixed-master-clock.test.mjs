@@ -182,7 +182,7 @@ test('status reads a single Stage CLOCK identity without exposing executor or cr
   assert(!JSON.stringify(data).includes(secret));
 });
 
-test('승인된 상태점검에서 미접수 일일 요청만 한 슬롯에서 보완한다',()=>{
+test('승인된 상태점검에서 미접수 일일 요청만 한 회차에서 보완한다',()=>{
  const app=source+'\n'+['PrimaryHealthClock','OpsmapCollectorKeepalive'].map(n=>readFileSync(new URL(n+'.js',directory),'utf8')).join('\n');
  for(const mode of ['ok','accepted','ack','complete','busy','invalid','user','multiple','unready','past','early','later','missing','rate','lost','absent','future','first429','denied','delay','normal','outage']){
   const now=Date.parse((mode==='past'?'2026-12-18':'2026-12-19')+'T06:'+(mode==='early'?'38':mode==='later'?'58':'48')+':55+09:00');
@@ -217,14 +217,129 @@ test('승인된 상태점검에서 미접수 일일 요청만 한 슬롯에서 �
     const initial=now-180000;
     ctx.Date=class extends Date{constructor(){super(initial);}static now(){return initial;}};
     ctx[handler]({triggerUid:triggerId});
-    ctx.Date=class extends Date{constructor(){super(now);}static now(){return now;}};
+    ctx.Date=class extends Date{constructor(ms=now){super(ms);}static now(){return now;}};
   }
   for(let i=0;i<2;i++)ctx[health]({triggerUid:mode==='invalid'?'1':id});
   assert.equal(sent.length,mode==='first429'?2:mode==='outage'?3:['ok','rate','lost','denied','normal','delay'].includes(mode)?1:0,mode);
   for(const {u,p} of sent){
     assert.equal(u,url);
-    const checked=verifyOpsmapScheduleReceipt(p,{secret:primaryKey,scheduleId:triggerId,executorHash,now:()=>now,audience:PRIMARY_ORIGIN});
+    const checked=verifyOpsmapScheduleReceipt(p,{secret:primaryKey,scheduleId:triggerId,executorHash,now:()=>now,audience:PRIMARY_ORIGIN,allowDailyRetry:true});
     assert.equal(checked.runId,sent[0].p.runId);
   }
  }
+});
+
+function retryHarness(start,after,scenario='normal'){
+ const app=source+'\n'+['PrimaryHealthClock','OpsmapCollectorKeepalive'].map(n=>readFileSync(new URL(n+'.js',directory),'utf8')).join('\n');
+ const id='5890',health='opsmapPrimaryHealthClockTick',requests=[],messages=[];
+ const instant=hhmm=>Date.parse('2026-12-21T'+hhmm+':00+09:00');
+ const flags=new Map(Object.entries({OPSMAP_STAGE_SYNC_DISPATCH_V1:JSON.stringify({
+   enabled:true,profile:'PRIMARY_HOURLY_WMS_V1',triggerId,executorHash}),
+   OPSMAP_PRIMARY_CLOCK_SECRET:primaryKey,OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1:'1',
+   OPSMAP_PRIMARY_COLLECTOR_WAKE_V1:'1',OPSMAP_PRIMARY_HEALTH_TRIGGER_ID:id}));
+ let now=instant(start),healthCalls=0,available=true,inFlight;
+ const props={getProperty:k=>flags.get(k),setProperty:(k,v)=>flags.set(k,v),deleteProperty:k=>flags.delete(k)};
+ const lock=()=>({tryLock:()=>true,releaseLock(){}});
+ const ctx=vm.createContext({
+   Date:class extends Date{constructor(ms=now){super(ms);}static now(){return now;}},
+   LockService:{getUserLock:lock,getScriptLock:lock},PropertiesService:{getScriptProperties:()=>props},
+   ScriptApp:{TriggerSource:{CLOCK:'CLOCK'},getProjectTriggers:()=>[clockTrigger(health,id),clockTrigger()]},
+   Session:{getEffectiveUser:()=>({getEmail:()=>owner})},
+   Utilities:{DigestAlgorithm:{SHA_256:'sha256'},Charset:{UTF_8:'utf8'},formatDate:()=> '2026-12-21',sleep(){},
+    computeDigest:(_,v)=>[...createHash('sha256').update(v).digest()],
+    computeHmacSha256Signature:(v,k)=>[...createHmac('sha256',k).update(v).digest()]},
+   UrlFetchApp:{fetch(url,o){
+     if(o.method==='get'){
+       healthCalls++;
+       if(!available)throw Error('unreachable');
+       return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({ok:true,scope:'collector',dailyQueue:inFlight})};
+     }
+     requests.push(JSON.parse(o.payload));
+     if(requests.length===1){
+       if(scenario==='lost')throw Error('network');
+       if(scenario==='interrupted')return {getResponseCode(){throw Error('interrupted')}};
+       return {getResponseCode:()=>429,getAllHeaders:()=>({'Retry-After':after})};
+     }
+     return {getResponseCode:()=>scenario==='retry429'?429:202,getContentText:()=>JSON.stringify({
+       state:'ACCEPTED',runId:requests.at(-1).runId,expiresAt:instant(start)+10800000})};
+   }},console:{log(s){messages.push(JSON.parse(s).queue)}}
+ });
+ vm.runInContext(app,ctx);
+ const initial=()=>ctx[handler]({triggerUid:triggerId});
+ initial();
+ return {requests,initial,messages,flags,instant,healthCalls:()=>healthCalls,
+   tick(t,live=true,queue){now=instant(t);available=live;inFlight=queue;ctx[health]({triggerUid:id});},
+   verify:(p,options={})=>verifyOpsmapScheduleReceipt(p,{secret:primaryKey,scheduleId:triggerId,executorHash,
+     now:()=>now,audience:PRIMARY_ORIGIN,allowDailyRetry:true,...options})};
+}
+
+test('06:13 429, 일시 휴면 및 복구 후 기존 상태점검으로 한 번만 전송',()=>{
+ const h=retryHarness('06:13','120');
+ h.initial();h.tick('06:19',false);h.tick('06:29',false);h.tick('06:39');h.tick('06:39');h.tick('06:49');
+ assert.equal(h.requests.length,2);
+ assert.equal(h.verify(h.requests[1]).runId,h.requests[0].runId);
+ assert.throws(()=>h.verify(h.requests[0]));
+});
+
+test('06:55 거절 후 07시의 새 서명만 허용, 원래 회차·만료 유지와 중복 수신 차단',async()=>{
+ const h=retryHarness('06:55','600');
+ h.tick('06:59');
+ assert.equal(h.requests.length,1);
+ h.tick('07:09');
+ const [first,next]=h.requests;
+ assert.equal(h.requests.length,2);
+ const verified=h.verify(next);
+ assert.equal(verified.runId,first.runId);
+ assert.equal(verified.issuedAt,first.issuedAt);
+ assert.equal(verified.slot,first.slot);
+ assert.throws(()=>h.verify({...next,retryAt:next.retryAt-1}));
+ assert.throws(()=>h.verify({...next,signature:first.signature}));
+ assert.throws(()=>h.verify(next,{night:true}));
+ assert.throws(()=>h.verify(next,{allowDailyRetry:false}));
+ const {createStageScheduledJobs}=await import('../src/stageScheduledJobs.js');
+ let entry=null,writes=0;
+ const store={async read(){return {value:entry,sha:null}},async write(_,next){entry=next;writes++}};
+ const open=()=>createStageScheduledJobs({store,secret:primaryKey,now:()=>h.instant('07:09'),execute:async()=>{},log(){}});
+ for(let i=0;i<2;i++)await open().accept(verified,['fixed'],{capAtIssue:true,includeExpiry:true});
+ assert.equal(writes,1);
+ assert.equal(entry.expiresAt,h.instant('06:55')+10800000);
+ h.tick('07:16');
+ assert.throws(()=>h.verify(next));
+});
+
+test('응답 유실과 상태 확인 장애가 겹쳐도 접수된 작업은 다시 보내지 않는다',()=>{
+ const h=retryHarness('06:59','0','lost');
+ h.tick('07:01',false);
+ const expiry=h.instant('06:59')+10800000;
+ h.tick('07:11',true,{pending:true,started:true,expiresAt:expiry});
+ h.tick('07:21',true,{pending:false,started:true,expiresAt:expiry});
+ assert.equal(h.requests.length,1);
+ assert.ok(h.messages.includes('STARTED')&&h.messages.includes('STOPPED'));
+ assert.equal(h.flags.has('OPSMAP_PRIMARY_COLLECTOR_DAILY_EXPIRY_V1'),false);
+});
+
+test('전송 뒤 실행 강제 종료 시 요청 전 보존한 시각으로 미접수 회차만 이어간다',()=>{
+ const h=retryHarness('06:55','0','interrupted');
+ h.tick('06:59');
+ assert.equal(h.requests.length,1);
+ h.tick('07:09');
+ assert.equal(h.requests.length,2);
+ assert.equal(h.verify(h.requests[1]).runId,h.requests[0].runId);
+});
+
+test('공급자 지정 대기시간 초과 또는 전체 장애 시 재검토 상태 보존, 무료 기동 연장 없음',()=>{
+ for(const delay of ['1800','invalid','0']){
+   const h=retryHarness('06:55',delay);
+   h.tick('07:09',delay!=='0');
+   const calls=h.healthCalls();
+   h.tick('07:19');
+   assert.equal(h.healthCalls(),calls);
+   assert.equal(h.requests.length,1);
+   assert.equal(JSON.parse(h.flags.get('OPSMAP_DAILY_UNCONFIRMED_V1')).held,true);
+   if(delay==='0')assert.ok(h.messages.includes('RETRY_WINDOW_EXPIRED'));
+ }
+ const h=retryHarness('06:55','0','retry429');
+ h.tick('07:00');h.tick('07:10');
+ assert.equal(h.requests.length,2);
+ assert.equal(JSON.parse(h.flags.get('OPSMAP_DAILY_UNCONFIRMED_V1')).held,true);
 });

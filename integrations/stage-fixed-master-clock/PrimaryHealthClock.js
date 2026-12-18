@@ -11,10 +11,23 @@ function opsmapPrimaryHealthSlot_(now) {
 function opsmapPrimaryHealthClockTick(event) {
   const now = Date.now();
   const properties = PropertiesService.getScriptProperties();
-  if (opsmapPrimaryHealthSlot_(now) === null && !opsmapCollectorWakeAllowed_(now, properties)) return;
+  const active=opsmapPrimaryHealthSlot_(now)!==null||opsmapCollectorWakeAllowed_(now,properties);
   const triggerId = properties.getProperty(OPSMAP_PRIMARY_HEALTH_TRIGGER);
   if (!triggerId || triggerId !== String(event?.triggerUid ?? '')) return;
 
+  const pending=opsmapDailyState_(properties);
+  if(pending&&!pending.held&&now>=pending.end){
+    const guard=LockService.getScriptLock();
+    if(guard.tryLock(100)){
+      try{
+        if(opsmapDailyState_(properties)?.sent===pending.sent){
+          opsmapDailyPending_(properties,pending.sent,pending.due,true);
+          console.log(JSON.stringify({component:'opsmap-collector-wake',queue:'RETRY_WINDOW_EXPIRED'}));
+        }
+      }finally{guard.releaseLock();}
+    }
+  }
+  if(!active)return;
   const lock = LockService.getUserLock();
   if (!lock.tryLock(100)) return;
   try {
@@ -25,7 +38,7 @@ function opsmapPrimaryHealthClockTick(event) {
       opsmapPrimaryHealthPing_(properties, slot, started);
     }
     const vacant = opsmapCollectorKeepalive_(started, properties);
-    if (vacant && (Math.floor(started/3600000)+9)%24===6 &&
+    if (vacant &&
         opsmapRetryDue_(properties,started)) opsmapDispatchClock_(event,true);
   } finally {
     lock.releaseLock();

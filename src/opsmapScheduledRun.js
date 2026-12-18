@@ -68,18 +68,22 @@ function recordSource(sources,key,date,error,evidence) {
       ...(evidence?.complete===true?{pages:evidence.pages,sourceRows:evidence.rawRows,uniqueDeliveries:evidence.responseRows,complete:true}:{})};
 }
 
-export function verifyOpsmapScheduleReceipt(value,{secret,scheduleId,executorHash,now=Date.now,night=false,audience}={}) {
+export function verifyOpsmapScheduleReceipt(value,{secret,scheduleId,executorHash,now=Date.now,night=false,audience,allowDailyRetry=false}={}) {
   const {version,origin,triggerId,principal,issuedAt,slot,date,runId,signature}=value || {};
   const time=typeof issuedAt==='string'?Date.parse(issuedAt):NaN;
+  const retry=Object.hasOwn(value??{},'retryAt'),at=now();
+  if(retry&&(!allowDailyRetry||night||!audience||!Number.isSafeInteger(value.retryAt)||
+      (slot+9)%24!==6||value.retryAt<time+65_000||Math.abs(at-value.retryAt)>maxDelay||
+      Math.max(value.retryAt,at)>=slot*HOUR+76*60_000))throw Error('OPSMAP_SCHEDULE_RECEIPT');
   if (typeof secret!=='string'||secret.length<32||secret.length>512||!/^\d{1,30}$/.test(scheduleId || '')||
       !syncHash(executorHash)||version!==(audience?2:1)||value?.audience!==audience||
       origin!==(night?'APPS_SCRIPT_TIME_TRIGGER_WMS_NIGHT':'APPS_SCRIPT_TIME_TRIGGER')||triggerId!==scheduleId||principal!==executorHash||
-      !Number.isFinite(time)||Math.abs(now()-time)>maxDelay||slot!==Math.floor(time/HOUR)||date!==kstDate(time)||
+      !Number.isFinite(time)||!retry&&Math.abs(at-time)>maxDelay||slot!==Math.floor(time/HOUR)||date!==kstDate(time)||
       runId!==syncDigest([version,origin,triggerId,principal,slot,...(audience?[audience]:[])])||
-      !syncHash(signature)||Object.keys(value).length!==(audience?10:9)) {
+      !syncHash(signature)||Object.keys(value).length!==(retry?11:audience?10:9)) {
     throw Error('OPSMAP_SCHEDULE_RECEIPT');
   }
-  const expected=signReceipt(value,secret);
+  const expected=signReceipt(value,secret,retry?'opsmap-daily-retry-v1:'+value.retryAt+':':'');
   if (!timingSafeEqual(Buffer.from(signature,'hex'),expected)) throw Error('OPSMAP_SCHEDULE_SIGNATURE');
   return {version,origin,triggerId,principal,issuedAt,slot,date,runId,...(audience?{audience}:{})};
 }
@@ -276,7 +280,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
   app.post(OPSMAP_SCHEDULED_ROUTE,express.json({limit:'2kb',inflate:false}), async (req,res)=>{
     res.set('Cache-Control','no-store');
     let receipt;
-    const config={...opsmapScheduleConfig(env),now};
+    const config={...opsmapScheduleConfig(env),now,allowDailyRetry:Boolean(requiredDailyJobs&&jobs&&observeDailyQueue&&!independent)};
     try {receipt=verifyOpsmapScheduleReceipt(req.body,config);}
     catch {return res.status(403).json({error:'OPSMAP_SCHEDULE_REJECTED'});}
     if((nightWms||opsmapArchiveSite(env)==='primary')&&(receipt.slot+9)%24!==6)
@@ -291,7 +295,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
       coordinateRecovery?.pause();
       let accepted;
       acceptingOfficial++;
-      try{accepted=await jobs.accept(receipt,jobPlan,{includeExpiry:!!observeDailyQueue});}
+      try{accepted=await jobs.accept(receipt,jobPlan,{includeExpiry:!!observeDailyQueue,capAtIssue:req.body.retryAt!==undefined});}
       catch{return res.status(503).json({error:'OPSMAP_JOBS_NOT_CONFIRMED'});}
       finally{acceptingOfficial--;}
       if(observeDailyQueue){

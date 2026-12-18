@@ -39,15 +39,12 @@ const publicationRecoveryWindow=(date,at)=>date===publicationStorageIncidentDate
   at>=Date.parse(date+'T06:00:00+09:00')&&at<Date.parse(date+'T20:00:00+09:00');
 export const isPublicationCheckpointRetry=(date,at,reason)=>publicationRecoveryWindow(date,at)&&
   reason==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED';
-const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
+const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_DISPLAY_REVIEW',
+  'NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHANGED',
   'NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT_CONFLICT','NATIONAL_REGISTRY_SOURCE_HTTP',
   'NATIONAL_REGISTRY_STORAGE_OBJECT','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 const dispatchGap='NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE';
-// Only the original signed morning queue may resume the failed first pass.
-const staleProjectionIncident=(date,reason)=>date==='2026-12-19'&&reason==='NATIONAL_REGISTRY_ROW_INVALID';
-// Bind the additional resume to the observed signed failure, not a new attempt.
-const tailIncident=(date,job)=>job?.attempts===2&&job.finishedAt===1797631738043&&staleProjectionIncident(date,job.error);
 const scopeMismatch='NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH';
 function primaryMorning(receipt,at){
   const issued=Date.parse(receipt.issuedAt);
@@ -56,7 +53,7 @@ function primaryMorning(receipt,at){
     receipt.date===kstDay(at)&&receipt.slot===slot&&Math.floor(issued/3600_000)===slot&&
     at>=issued&&at-issued<retentionMs;
 }
-export const nationalRegistryCanRetry=(date,code)=>staleProjectionIncident(date,code)||code===dispatchGap||code===scopeMismatch||code===registryCountDrift||incrementalRegistryRetry.has(code)||
+export const nationalRegistryCanRetry=(date,code)=>code===dispatchGap||code===scopeMismatch||code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'||
   date===windowIncidentDate&&code===windowIncidentError||
   date===publicationStorageIncidentDate&&(code===fixedStorageDependency||code==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
@@ -277,7 +274,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     return eligible&&(job.attempts??1)<2&&retryAt<expiresAt?retryAt:null;
   }
 
-  async function accept(receipt,plan,{night=false,includeExpiry=false}={}) {
+  async function accept(receipt,plan,{night=false,includeExpiry=false,capAtIssue=false}={}) {
     const date=receipt?.date;
     const slot=night?stageWmsNightWindow(receipt):null;
     if(!dayPattern.test(date||'')||date!==kstDay(now())||!hash.test(receipt.runId||'')||
@@ -285,7 +282,9 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         (night?(!slot||now()>=slot.expiresAt||plan.length!==1||plan[0]!=='wms-night'):plan.includes('wms-night'))) {
       throw error('OPSMAP_JOBS_RECEIPT');
     }
-    const candidate={version:1,receipt,expiresAt:slot?.expiresAt??now()+retentionMs,lease:null,
+    const base=capAtIssue?Math.min(now(),Date.parse(receipt.issuedAt)):now();
+    if(capAtIssue&&(!Number.isFinite(base)||base+retentionMs<=now()))throw error('OPSMAP_JOBS_RECEIPT');
+    const candidate={version:1,receipt,expiresAt:slot?.expiresAt??base+retentionMs,lease:null,
       jobs:plan.map(kind=>({kind,state:'PENDING'}))};
     let existing=await read(date,night);
     if(!existing.record){
@@ -417,8 +416,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     if(coherent&&recoverInterruptedJobs&&namespace==='primary-jobs'&&primaryMorning(record.receipt,now())&&
         validPrerequisite('fixed')&&recent&&national&&record.jobs.every(job=>finished.has(job.state))&&
         (!postal||postal.state==='SKIPPED'&&postal.error===postalStorageDependency&&!postal.attempts)){
-      if(national.state==='FAILED'&&(national.attempts===1||tailIncident(date,national))&&!national.retryAt&&
-          ([dispatchGap,scopeMismatch].includes(national.error)||staleProjectionIncident(date,national.error))){
+      if(national.state==='FAILED'&&national.attempts===1&&!national.retryAt&&
+          [dispatchGap,scopeMismatch].includes(national.error)){
         const repairRecent=recent.state==='FAILED'&&recent.attempts===1&&
           recent.error==='RECENT_OPERATIONS_EVIDENCE_INVALID'&&national.error===dispatchGap;
         if((repairRecent||validPrerequisite('recent'))&&verifyRecoveryScope){
@@ -464,7 +463,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
           if(gapRepair)delete national.scopeWait;
         }
       }else if(postal&&validPrerequisite('national')&&validPrerequisite('recent')&&
-          (national.attempts<=2||date==='2026-12-19'&&national.attempts===3&&national.tailRecovery===true)&&recent.attempts<=2)gapRepair=postal;
+          national.attempts<=2&&recent.attempts<=2)gapRepair=postal;
     }
     function dependency(job) {
       if(coherent&&['fixed','national'].includes(job.kind)&&recent?.state==='PENDING'&&
@@ -528,9 +527,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         next.attempts===1&&next.error==='OPSMAP_JOBS_WORKER_LOST'||
         requireCoherentPublication&&next.kind==='fixed'&&next.error==='FIXED_STORE_CREATE_TRANSIENT'&&
         next.attempts>=1&&next.attempts<=createBackoff.length);
-    const tailRecovery=next===gapRepair&&next===national&&tailIncident(date,next);
-    if(tailRecovery)next.tailRecovery=true;
-    const nationalRetry=tailRecovery||isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
+    const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
     next.state='RUNNING';
     if(isPublicationRecovery)next.publicationRecoveryAt=now();
     if(isScopedRegistryFollowup)next.scopedFollowupAt=now();

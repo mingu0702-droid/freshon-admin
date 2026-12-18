@@ -51,6 +51,13 @@ function opsmapCollectorKeepalive_(now, properties) {
       if (vacant) queue='NO_QUEUE_REPORTED';
       else if (health?.ok===true && health.scope==='collector' &&
           typeof health.dailyQueue?.pending==='boolean' && Number.isSafeInteger(health.dailyQueue.expiresAt)) {
+        const retry=typeof opsmapDailyState_==='function'&&opsmapDailyState_(properties);
+        const end=health.dailyQueue.expiresAt;
+        if(retry&&now<retry.end&&end>now&&end>=retry.sent&&end<=retry.sent+OPSMAP_COLLECTOR_DAILY_MS_+600000){
+          // 상태 확인은 재전송 억제와 기존 가동 한도 복원만 담당한다. 서명된 접수증을 만들지 않는다.
+          if(health.dailyQueue.pending)properties.setProperty(OPSMAP_COLLECTOR_DAILY_EXPIRY_,String(end));
+          opsmapDailyPending_(properties,retry.sent,retry.due,true);
+        }
         queue=health.dailyQueue.started===true?(health.dailyQueue.pending?'STARTED':'STOPPED'):'ACCEPTED_ONLY';
       }
       if (health?.ok === true && health.scope === 'collector' && health.dailyQueue?.pending === false &&

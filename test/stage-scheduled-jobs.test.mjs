@@ -743,26 +743,20 @@ test('signed gap receipt repairs recent then national then skipped postal once',
   }
 });
 
-test('Dec 19 stale projection recovery needs signed active receipt and verified scope; no second replay',async()=>{
- for(const variant of ['ok','stale','expired','wrong day','still invalid','checkpoint','repeat failure']){
-  const date=variant==='wrong day'?'2026-12-20':'2026-12-19',start=Date.parse(date+'T06:49:01+09:00');
+test('display recovery runs once on active future morning queues, never for historical incident codes',async()=>{
+ for(const date of ['2026-12-19','2026-12-20','2026-12-21','2028-01-12'])
+ for(const variant of ['ok','expired','still invalid','core failure']){
+  const start=Date.parse(date+'T06:49:01+09:00');
   const {store}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json');
   let clock=start;
   const calls=[];
   const open=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
     requireCoherentPublication:true,now:()=>clock,measure:async()=>memory(180),log(){},
-    async verifyRecoveryScope(){return {complete:true,verifiedScopes:270,version:'e'.repeat(64),
-      endDate:variant==='stale'?'2026-12-18':date};},
+    async verifyRecoveryScope(){throw Error('must not reopen a historical emergency path');},
     async execute({kind,nationalRetry}){
       calls.push(kind);
-      if(kind==='national'&&nationalRetry&&['checkpoint','repeat failure'].includes(variant)){
-        if(calls.filter(x=>x==='national').length===2){
-          clock=1797631738043;
-          return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
-        }
-        if(variant==='repeat failure')return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
-      }
-      if(kind==='national'&&(!nationalRetry||variant==='still invalid'))return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
+      if(kind==='national'&&(!nationalRetry||variant==='still invalid'))
+        return {state:'FAILED',error:variant==='core failure'?'NATIONAL_REGISTRY_ROW_INVALID':'NATIONAL_REGISTRY_DISPLAY_REVIEW'};
       return {state:'PUBLISHED'};
     }});
   const kinds=['recent','fixed','national','wms','postal','recent-delivery','recent-orders','recent-repair'];
@@ -771,7 +765,7 @@ test('Dec 19 stale projection recovery needs signed active receipt and verified 
   for(let i=0;i<8;i++)await open().drain();
   clock+=variant==='expired'?4*3600000:20*60000;
   for(let i=0;i<5;i++)await open().drain();
-  assert.deepEqual(calls,[...kinds.filter(k=>k!=='postal'),...(variant==='ok'?['national','postal']:variant==='still invalid'?['national']:variant==='checkpoint'?['national','national','postal']:variant==='repeat failure'?['national','national']:[])]);
+  assert.deepEqual(calls,[...kinds.filter(k=>k!=='postal'),...(variant==='ok'?['national','postal']:variant==='still invalid'?['national']:[])]);
  }
 });
 

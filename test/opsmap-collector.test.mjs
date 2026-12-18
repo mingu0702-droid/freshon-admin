@@ -141,6 +141,19 @@ test('collector serves no staff route and preserves the full signed morning and 
   const daily=files.get('fixed-master-daily-v1/primary-jobs-'+date+'.json').value;
   assert.equal(daily.receipt.runId,receipt.runId);
   assert.deepEqual(daily.jobs.map(job=>job.kind),['recent','fixed','national','wms','postal','recent-delivery','recent-orders','recent-repair']);
+  // 응답이 유실되고 시간대가 바뀌어도 기존 큐와 만료시각을 보존한다.
+  at=Date.parse(date+'T07:09:00+09:00');
+  const {version,origin,issuedAt,slot,runId,audience}=receipt;
+  const retry={...receipt,retryAt:at,signature:createHmac('sha256',secret)
+    .update('opsmap-daily-retry-v1:'+at+':')
+    .update(JSON.stringify([version,origin,triggerId,principal,issuedAt,slot,date,runId,audience])).digest('hex')};
+  assert.equal((await post(OPSMAP_SCHEDULED_ROUTE,receipt)).status,403);
+  assert.equal((await post(OPSMAP_SCHEDULED_ROUTE,{...retry,retryAt:at-1})).status,403);
+  const accepted=await post(OPSMAP_SCHEDULED_ROUTE,retry);
+  assert.equal(accepted.status,202);
+  assert.equal((await accepted.json()).expiresAt,daily.expiresAt);
+  assert.equal(files.size,1);
+  assert.equal((await post(OPSMAP_WMS_NIGHT_SCHEDULED_ROUTE,retry)).status,403);
   at=Date.parse(date+'T20:40:00+09:00');
   const evening=sign(at,true);
   const response=await post(OPSMAP_WMS_NIGHT_SCHEDULED_ROUTE,evening);

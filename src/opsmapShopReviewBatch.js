@@ -14,7 +14,7 @@ const eligibleReviews=new Set(['BUILDING_UNVERIFIED','NO_RESULT','NON_UNIQUE_RES
 const governmentStatus=new Set([...eligibleReviews,...transient,'INVALID_RESPONSE','ADDRESS_UNVERIFIED','PROVIDER_REJECTED']);
 const pointAt=(ledger,code)=>ledger.records[code]?.at(-1)?.point;
 
-function unresolved(target,state,manualCodes){
+export function unresolvedShop(target,state,manualCodes){
   const {row,addressHash,code}=target;
   if(!row||!['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(target.reason)||row.lifecycle!=='ACTIVE'||
     row.customerCode!==code||coordinateAddressHash(row.basicAddress)!==addressHash||
@@ -88,7 +88,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     if(decisions.length>=writeBudget||now()>=deadline)break;
     if(general>=5&&(!catalog.parcelLinks||readDeliveryEvidence))break;
     const {row,addressHash,code}=target;
-    if(!unresolved(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
+    if(!unresolvedShop(target,start,manualCodes)||!reviewBacklog&&!start.checkpoint.jobs[code].providerNewOrChanged)continue;
     if(!hasReviewRoom(start.checkpoint.shopReviews,code,reserved)){count('LIMIT');continue;}
     const ext=externalEligible(start.checkpoint.providerReviews?.candidates?.[code],addressHash);
     if(!ext&&!catalog.shopEvidence&&!catalog.government?.length)continue;
@@ -195,7 +195,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
   const rows=[],replacements=[];
   for(const {old,target,record,point} of decisions){
     const {code}=target;
-    if(!unresolved(target,state,manualCodes)||JSON.stringify(reviews[code])!==JSON.stringify(old)||
+    if(!unresolvedShop(target,state,manualCodes)||JSON.stringify(reviews[code])!==JSON.stringify(old)||
       JSON.stringify(cp.providerReviews?.candidates?.[code])!==JSON.stringify(start.checkpoint.providerReviews?.candidates?.[code])){
       count('STALE');continue;
     }

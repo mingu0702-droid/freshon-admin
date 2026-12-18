@@ -3,15 +3,30 @@ const OPSMAP_STAGE_HOURLY_PROFILE = 'STAGE_HOURLY_WMS_V1';
 const OPSMAP_STAGE_CLOCK_ENDPOINT = 'https://freshon-admin-stage-preview-template.onrender.com/internal/opsmap/scheduled-sync';
 const OPSMAP_PRIMARY_PROFILE = 'PRIMARY_HOURLY_WMS_V1';
 const OPSMAP_PRIMARY_AUDIENCE = 'https://freshon-admin-1.onrender.com';
-// 원본 서명과 요청은 저장하지 않는다. 동일한 오전 회차 내에서만 복구한다.
+// 원본 요청·인증정보 없이 06시 회차와 재확인 시각만 보존한다.
 const OPSMAP_DAILY_UNCONFIRMED_='OPSMAP_DAILY_UNCONFIRMED_V1';
 function opsmapRetryDue_(properties,now){
-  const slot=Math.floor(now/3600000);
+  const state=opsmapDailyState_(properties);
+  if(!state||state.held||state.due>now||now>=state.end)return false;
+  return properties.getProperty('OPSMAP_PRIMARY_CLOCK_ACK_DAILY')!==String(state.slot);
+}
+function opsmapDailyState_(properties){
   const value=properties.getProperty(OPSMAP_DAILY_UNCONFIRMED_);
-  if(!value||!/^\d{13}$/.test(value))return false;
-  const due=Number(value);
-  return (slot+9)%24===6 && Math.floor(due/3600000)===slot && due<=now &&
-    properties.getProperty('OPSMAP_PRIMARY_CLOCK_ACK_DAILY')!==String(slot);
+  if(!value)return null;
+  const legacy=/^\d{13}$/.test(value);
+  let item;
+  try{item=legacy?{sent:Number(value),due:Number(value)}:JSON.parse(value);}catch{return null;}
+  if(!Number.isSafeInteger(item?.sent)||!Number.isSafeInteger(item.due)||item.due<item.sent)return null;
+  const slot=Math.floor(item.sent/3600000);
+  if((slot+9)%24!==6)return null;
+  // 기존 기동 정책의 마지막 분(07:15)까지만 재접수할 수 있다.
+  return {legacy,sent:item.sent,due:item.due,slot,end:slot*3600000+(legacy?60:76)*60000,held:item.held===true};
+}
+function opsmapDailyPending_(props,sent,due,held=false){
+  const end=Math.floor(sent/3600000)*3600000+76*60000;
+  const stop=held||!Number.isSafeInteger(due)||due>=end;
+  props.setProperty(OPSMAP_DAILY_UNCONFIRMED_,JSON.stringify({sent,due:Number.isSafeInteger(due)?due:end,held:stop}));
+  return stop?'REVIEW_REQUIRED':'RETRY_PENDING';
 }
 function opsmapDailyRetryTime_(response,now){
   const headers=response?.getAllHeaders?.()||{};
@@ -69,9 +84,10 @@ function opsmapDispatchClock_(event, recovery) {
 
     // Match the receipt consumed by verifyOpsmapScheduleReceipt.
     const time = new Date();
-    const issuedAt = time.toISOString();
-    if(recovery&&!opsmapRetryDue_(properties,time.getTime()))return;
-    const slot = Math.floor(time.getTime() / 3600000);
+    const pending=opsmapDailyState_(properties);
+    if(recovery&&(!pending||!opsmapRetryDue_(properties,time.getTime())))return;
+    const issuedAt = recovery&&!pending.legacy ? new Date(pending.sent).toISOString() : time.toISOString();
+    const slot = recovery ? pending.slot : Math.floor(time.getTime() / 3600000);
     const hour = (slot + 9) % 24;
     if (hourly && hour !== 6 && hour !== 20 && hour !== 21) return;
     const night = hourly && (hour === 20 || hour === 21);
@@ -86,7 +102,8 @@ function opsmapDispatchClock_(event, recovery) {
     }
     const date = Utilities.formatDate(time, 'Asia/Seoul', 'yyyy-MM-dd');
     runId = stageFixedMasterClockDigest_(JSON.stringify([version, origin, triggerId, principal, slot,...audience]));
-    const signed = JSON.stringify([version, origin, triggerId, principal, issuedAt, slot, date, runId,...audience]);
+    const retryAt=recovery&&!pending.legacy?time.getTime():undefined;
+    const signed = (retryAt!==undefined?'opsmap-daily-retry-v1:'+retryAt+':':'')+JSON.stringify([version, origin, triggerId, principal, issuedAt, slot, date, runId,...audience]);
     const signature = stageFixedMasterClockHex_(
       Utilities.computeHmacSha256Signature(signed, secret, Utilities.Charset.UTF_8)
     );
@@ -94,17 +111,23 @@ function opsmapDispatchClock_(event, recovery) {
     const collector = primary && properties.getProperty('OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1')==='1';
     const endpoint = primary && !collector ? OPSMAP_PRIMARY_AUDIENCE+'/internal/opsmap/scheduled-sync' : OPSMAP_STAGE_CLOCK_ENDPOINT;
     if (recovery && (!collector || night)) return;
-    if(recovery){
-      const now=Date.now();
-      if(Math.floor(now/3600000)!==slot || !opsmapRetryDue_(properties,now))return;
-      // 잠금 안에서 먼저 소진하여 다음 상태 점검이 재전송하지 않도록 한다.
-      properties.deleteProperty(OPSMAP_DAILY_UNCONFIRMED_);
+    const daily=collector&&!night;
+    if(daily){
+      if(recovery){
+        if(!opsmapRetryDue_(properties,Date.now())||opsmapDailyState_(properties)?.sent!==pending.sent)return;
+        // 잠금 안에서 먼저 소진한다. 실행이 강제 종료돼도 같은 요청을 반복하지 않는다.
+        opsmapDailyPending_(properties,pending.sent,pending.due,true);
+      }else{
+        if(opsmapDailyState_(properties)?.slot===slot)return;
+        // GAS가 전송 중 종료되더라도 다음 기존 점검에서 접수를 확인한다.
+        opsmapDailyPending_(properties,time.getTime(),time.getTime()+360000);
+      }
     }
     const target = endpoint + (night ? '/wms-night' : '');
     const options = {
       method: 'post',
       contentType: 'application/json',
-      payload: JSON.stringify({version, origin, triggerId, principal, issuedAt, slot, date, runId, signature,
+      payload: JSON.stringify({version, origin, triggerId, principal, issuedAt, slot, date, runId, signature, retryAt,
         ...(primary?{audience:OPSMAP_PRIMARY_AUDIENCE}:{})}),
       followRedirects: false,
       muteHttpExceptions: true
@@ -114,7 +137,6 @@ function opsmapDispatchClock_(event, recovery) {
     catch (failure) { if (!collector) throw failure; }
     // A cold or restarting Free instance can briefly fail before admission.
     // Retry the same signed payload once so an uncertain 202 cannot duplicate work.
-    const daily=collector&&!night;
     const transient=r=>!r||[502,503,504].includes(r.getResponseCode());
     const now=new Date().getTime();
     const immediate=collector&&!recovery&&transient(response)&&
@@ -125,17 +147,21 @@ function opsmapDispatchClock_(event, recovery) {
       catch(error){if(!daily)throw error;response=null;}
     }
     const status = response?.getResponseCode()??null;
-    if(daily&&!recovery&&(status===429||transient(response))){
+    let disposition, retryNotBefore;
+    if(daily&&status!==202){
+      const canRetry=!recovery&&(status===429||transient(response));
+      const sent=recovery?pending.sent:time.getTime();
       const due=opsmapDailyRetryTime_(response,Date.now());
-      if(Math.floor(due/3600000)===slot)properties.setProperty(OPSMAP_DAILY_UNCONFIRMED_,String(due));
+      disposition=opsmapDailyPending_(properties,sent,due,!canRetry);
+      if(canRetry&&Number.isSafeInteger(due))retryNotBefore=due;
     }
     if (hourly && status === 202) {
-      if(daily&&properties.getProperty(OPSMAP_DAILY_UNCONFIRMED_))properties.deleteProperty(OPSMAP_DAILY_UNCONFIRMED_);
       properties.setProperty(acknowledgment, String(slot));
+      if(daily)properties.deleteProperty(OPSMAP_DAILY_UNCONFIRMED_);
       if (collector && !night) opsmapTrackCollectorDaily_(response, runId, time.getTime(), properties);
     }
     console.log(JSON.stringify({
-      component: 'opsmap-stage-fixed-master-dispatch', runId, status, issuedAt,
+      component: 'opsmap-stage-fixed-master-dispatch', runId, status, issuedAt, disposition, retryNotBefore,
       ...(hourly ? {purpose: night ? 'WMS_NIGHT' : 'DAILY'} : {})
     }));
   } catch (error) {

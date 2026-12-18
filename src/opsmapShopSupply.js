@@ -159,13 +159,13 @@ function assemble(base,index,links,shops,evidence,government,reps,version){
     if(prior&&!options.some(x=>fields.slice(0,4).every(k=>x[k]===prior[k])))return [];
     return options;
   }
-  return {...wrapped,addressLink,parcelLinks,government,shopVersion:version,shopRecords:shops,
+  return {...wrapped,addressLink,parcelLinks,government,acceptsDistrict:index.acceptsDistrict,shopVersion:version,shopRecords:shops,
     shopEvidence:index.evidence&&{...index.evidence,sharded:true,rows:evidence},shopValidThrough:index.validThrough};
 }
 
 // 기본 원장과 무관한 보완 자료는 실패 시 전체 묶음을 버린다. 부분 응답으로 단일 후보를 만들지 않는다.
 export function withShopSupply(base,config,{appRoot=process.cwd()}={}){
-  const original={...base,addressLink:base.addressLink??(()=>null)};
+  const original={...base,...(config.district&&{deferDistrict:true}),addressLink:base.addressLink??(()=>null)};
   const cache={};
   let generation=0;
   const reset=()=>{
@@ -188,7 +188,7 @@ export function withShopSupply(base,config,{appRoot=process.cwd()}={}){
       }
       next=await select(base,source,appRoot,targets,at,stats,cache);
       stats.status='READY';
-    }catch{cache.last=null;stats.status='UNAVAILABLE';}
+    }catch(e){cache.last=null;stats.status='UNAVAILABLE';stats.reason??=e?.code==='ENOSPC'?'STORAGE_FULL':'SUPPLY_CHECK';}
     if(current!==generation)return {...stats,status:'STALE'};
     Object.assign(catalog,next);
     return stats;

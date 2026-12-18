@@ -109,6 +109,17 @@ export async function runPublishedCoordinateRecovery({
   const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
   const bootstrapBatchSize=typeof catalog.canResolve==='function'?750:batchSize;
   const providerReview={};
+  // 정기 공급자 저장이 끝난 뒤 실제 미확보 대상의 시군구만 읽는다.
+  const deferred=catalog.deferDistrict&&shopReview&&reviewMissingAddress;
+  if(deferred){
+    archives.shopSupply=await catalog.prepareForMissing([],now(),shopReview.deadline);
+    shopReview.refresh?.(catalog);
+    shopReview={...shopReview,async prepareDistrict(rows){
+      archives.shopSupply=await catalog.prepareForMissing(rows,now(),shopReview.deadline);
+      shopReview.refresh?.(catalog);
+      return archives.shopSupply;
+    }};
+  }
   const onPendingAddress=reviewMissingAddress && (async target=>{
     try {
       const reviewed=await reviewMissingAddress(target);
@@ -232,7 +243,7 @@ export async function runPublishedCoordinateRecovery({
         currentAddressHash:row.addressHash,lastDeliveryDate:operatingDates?.get(row.customerCode),
         ...(previous&&previous!==row.addressHash&&!coordinates&&{addressChanged:true})});
     }
-    if(catalog.prepareForMissing){
+    if(catalog.prepareForMissing&&!deferred){
       const pending=stores.filter(row=>!currentPoints.has(row.customerCode)&&!row.manualProtected&&row.coordinateSource!=='MANUAL_PIN');
       archives.shopSupply=await catalog.prepareForMissing(pending,now(),shopReview?.deadline);
       shopReview?.refresh?.(catalog);

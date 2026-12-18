@@ -970,3 +970,52 @@ test('non-member text excluded only after full page key, order, status and cente
  data[1].estCd='S2';data[1].logCd='012';
  await assert.rejects(scan());
 });
+
+test('future scoped display review checkpoints only safe rows and retries unresolved identities without replaying lists',async()=>{
+ const env={RENDER_EXTERNAL_URL:STAGE_ORIGIN,RENDER_SERVICE_ID:STAGE_SERVICE,OPSMAP_STAGE_NATIONAL_REGISTRY_APPROVED:'1',
+ FRESHON_COOKIE:'fixture',OPSMAP_STAGE_NATIONAL_REGISTRY_CONTRACT_JSON:JSON.stringify({method:'POST',mode:'PAGED',
+ rowsKey:'data',totalField:'totalCnt',totalLocation:'BODY',centerField:'logCd',activeField:'useYn',addressField:'address'})};
+ const make=(estCd,estName)=>({estCd,estName,logCd:'011',useYn:'Y',address:'경기도 합성시 합성로 1',zipCode:'18100',updateDate:'2027-01-18 06:05:00'});
+ const entries=[make('S1','합성점 비밀번호 [비식별]'),make('S2','   '),make('S3','장'.repeat(201)),make('S4','문자\u0000차단'),
+  make('S5','***'),{...make('S6','확인점'),address:'주소 출입코드 [비식별]'},make('S7','정상점'),make('S8','미편입\u0000')];
+ let lists=0,failed=true,checkpoint,targetCheckpoint;
+ const exact=[];
+ const src=createStageNationalRegistrationSource({env,scopeFirst:true,fetchImpl:async(_u,o)=>{
+   const params=new URLSearchParams(o.body),code=params.get('estCd');
+   if(code){
+     exact.push(code);
+     return Response.json({data:[code==='S2'&&failed?entries[1]:make(code,'검증점')],totalCnt:1});
+   }
+   lists++;
+   const data=params.get('logCd')==='011'&&params.get('useYn')==='Y'?entries:[];
+   return Response.json({data,totalCnt:data.length});
+ }});
+ const operatingCodes=new Set(entries.slice(0,7).map(r=>r.estCd));
+ const opt={lowerBound:'2027-01-18T06:00:00+09:00',upperBound:'2027-01-18T06:10:00+09:00',
+   baseRegistryVersion:'f'.repeat(64),dispatchVersion:'b'.repeat(64),operatingCodes,
+   async saveCheckpoint(next){checkpoint=structuredClone(next);return true;}};
+ const window=await src.readIncrementalWindow(opt);
+ assert.equal(lists,6);
+ assert.equal(window.candidates.length,2);
+ assert.equal(window.candidates[0].customerName,'합성점');
+ assert.equal(window.displayReviews.length,5);
+ assert.doesNotMatch(JSON.stringify(checkpoint),/비식별|차단|미편입|장장|출입코드/);
+ const args={dispatch:{complete:true,verifiedScopes:270,version:opt.dispatchVersion,endDate:'2027-01-18',rows:[...operatingCodes].map(c=>[c])},
+   previousDispatch:{complete:true,verifiedScopes:270,version:'a'.repeat(64),endDate:'2027-01-17',rows:[['S2']]},
+   previousRows:[{customerCode:'S2',customerName:'기존점',basicAddress:entries[1].address,centerGroup:'osan',lifecycle:'ACTIVE',sourceUpdatedAt:'2027-01-17T06:01:00+09:00'}],
+   readCustomer:src.readScopedCustomer,window,targetCheckpointInterval:25,
+   async saveTargetCheckpoint(next){targetCheckpoint=structuredClone(next);return true;}};
+ await assert.rejects(planDispatchScopedNationalRegistry(args),{code:'NATIONAL_REGISTRY_DISPLAY_REVIEW'});
+ assert.equal(Object.keys(targetCheckpoint.outcomes).length,4);
+ assert.deepEqual(targetCheckpoint.reviewCodes,['S2']);
+ assert.equal(args.previousRows[0].customerName,'기존점');
+ failed=false;
+ const resumed=await src.readIncrementalWindow({...opt,checkpoint});
+ const result=await planDispatchScopedNationalRegistry({...args,window:resumed,targetCheckpoint});
+ assert.equal(lists,6);
+ assert.deepEqual(exact,['S2','S3','S4','S5','S6','S2']);
+ assert.equal(result.state,'SCOPED_COMPARISON_READY');
+ assert.equal(result.rows.length,7);
+ assert.equal(result.rows.find(r=>r.customerCode==='S2').customerName,'검증점');
+ assert.doesNotMatch(JSON.stringify(result),/비식별|차단|미편입|장장|출입코드/);
+});

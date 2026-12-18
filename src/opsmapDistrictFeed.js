@@ -8,7 +8,12 @@ import {prepareShopAddress} from './opsmapShopRecovery.js';
 import {pointer,feedBranch,validateFeed,feedStatus,verifyReplacement} from '../scripts/shop-public-format.mjs';
 export {pointer,feedBranch,validateFeed};
 
-const check=x=>{if(!x)throw Error('SHOP_PARTS_INVALID');};
+const fault=reason=>Object.assign(Error('SHOP_PARTS_INVALID'),{supplyReason:reason});
+const check=(x,reason='MANIFEST_INVALID')=>{if(!x)throw fault(reason);};
+const record=(stats,error,signal,fallback)=>{
+  stats.reason??=signal?.aborted?'PREPARE_TIMEOUT':error?.name==='TimeoutError'?'REQUEST_TIMEOUT':
+    error?.code==='ENOSPC'?'STORAGE_FULL':error?.supplyReason??fallback;
+};
 const types=['postal','market'];
 const root='https://api.github.com/repos/mingu0702-droid/freshon-cache';
 export function district(address){
@@ -39,7 +44,7 @@ export function releaseReader(token,fetchImpl=fetch){
     if(stats)stats.githubReads=(stats.githubReads??0)+1;
     let r=await fetchImpl(root+route,{signal,redirect:'manual',headers:{Authorization:'Bearer '+token,
       Accept:asset&&!gitPart?'application/octet-stream':'application/vnd.github.raw+json'}});
-    check(!r.headers.has('x-ratelimit-remaining')||Number(r.headers.get('x-ratelimit-remaining'))>=500);
+    check(!r.headers.has('x-ratelimit-remaining')||Number(r.headers.get('x-ratelimit-remaining'))>=500,'RATE_RESERVE');
     if(asset&&!gitPart&&r.status===302){
       const dest=new URL(r.headers.get('location'));
       check(dest.origin==='https://release-assets.githubusercontent.com'&&!dest.username&&!dest.password);
@@ -47,11 +52,11 @@ export function releaseReader(token,fetchImpl=fetch){
       r=await fetchImpl(dest,{signal,redirect:'error'});
     }
     if(!asset&&[401,403,404,410].includes(r.status))throw Error('SUPPLY_DISABLED');
-    check(r.ok&&r.body);
+    check(r.ok&&r.body,r.status===429?'HTTP_429':r.status===404?'PART_MISSING':r.status===403?'HTTP_403':'HTTP_ERROR');
     const limit=asset?part.bytes:512*1024;
     const chunks=[];let n=0;
     for await(const chunk of r.body){
-      n+=chunk.length;check(n<=limit);chunks.push(chunk);
+      n+=chunk.length;check(n<=limit,'RESPONSE_LIMIT');chunks.push(chunk);
     }
     if(stats)stats.inputBytes=(stats.inputBytes??0)+n;
     return Buffer.concat(chunks);
@@ -85,7 +90,7 @@ export function releaseReader(token,fetchImpl=fetch){
       }
       check(a.market.postalSha256===m.postal.sha256);
       return bytes;
-    }catch{throw Error('SUPPLY_DISABLED');}
+    }catch(e){if(stats)stats.reason=e instanceof TypeError?'ENCODING':'APPROVAL_INVALID';throw Error('SUPPLY_DISABLED');}
   };
 }
 async function atom(file,raw){
@@ -122,21 +127,24 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
   let raw;
   try{raw=await read(null,deadline,stats);stats.pointerReads=1;}
   catch(e){
+    record(stats,e,deadline,e.message==='SUPPLY_DISABLED'?'APPROVAL_MISSING':'MANIFEST_READ');
     if(e.message==='SUPPLY_DISABLED'){stats.disabled=true;throw e;}
     stats.offline=true;
   }
   async function open(bytes,offline){
     check(bytes?.length<=512*1024);
-    const m=decode(bytes);
+    let m;
+    try{m=decode(bytes);}catch(e){throw fault(e instanceof TypeError?'ENCODING':'MANIFEST_JSON');}
+    check(m.market?.postalSha256===m.postal?.sha256,'POSTAL_VERSION');
     const status=feedStatus(m,at);
-    if(status.expiry==='EXPIRED')Object.assign(stats,status);
+    if(status.expiry==='EXPIRED'){Object.assign(stats,status);throw fault('EXPIRED');}
     validateFeed(m,at);
-    if(config.expectedPostal)check(m.postal.sha256===config.expectedPostal);
+    if(config.expectedPostal)check(m.postal.sha256===config.expectedPostal,'POSTAL_VERSION');
     const hash=syncSha256(bytes),packs=[];
     if(previous&&!offline){
       let old;
       try{const prior=decode(previous);feedStatus(prior,at);old=prior;}catch{}
-      verifyReplacement(old,m);
+      try{verifyReplacement(old,m);}catch{throw fault('VERSION_CONFLICT');}
     }
     if(!offline&&previous&&previous.equals(bytes)&&cache.last?.data.hash===hash){
       stats.sameRelease=true;
@@ -145,33 +153,54 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
     for(const area of areas){
       if(m.postal.parts[area]){selected.add(area);continue;}
       // 시도 또는 시군구가 빠진 검색어로 전국 자료를 내려받거나 임의 지역을 지정하지 않는다.
+      stats.reason??='DISTRICT_MISSING';
       stats.unresolvedAreas=(stats.unresolvedAreas||0)+1;
     }
+    const available=new Set();
+    stats.requestedAreas=areas.size;
+    let halted=false;
     for(const area of selected){
-      const pack={region:area.split('-')[0]};
-      for(const k of types){
-        const part=m[k].parts[area],file=path.join(dir,part.sha256+'.zip');
-        let valid=false;
-        try{valid=syncSha256(await boundedRead(file,part.bytes))===part.sha256;}catch{}
-        if(!valid){
-          check(!offline&&stats.downloadBytes+part.bytes<=limit&&stats.downloads<100);
-          stats.downloadBytes+=part.bytes;stats.downloads++;
-          let task=downloaded.get(part.sha256);
-          if(!task){
-            task=Promise.resolve().then(()=>read(part,deadline,stats)).finally(()=>downloaded.delete(part.sha256));
-            downloaded.set(part.sha256,task);
+      try{
+        const pack={region:area.split('-')[0]};
+        for(const k of types){
+          const part=m[k].parts[area],file=path.join(dir,part.sha256+'.zip');
+          let valid=false;
+          try{valid=syncSha256(await boundedRead(file,part.bytes))===part.sha256;}catch{}
+          if(!valid){
+            check(!offline,'CACHE_MISS');
+            check(!deadline.aborted,'PREPARE_TIMEOUT');
+            check(!halted,'RATE_RESERVE');
+            let task=downloaded.get(part.sha256);
+            if(!task){
+              check(stats.reservedBytes+part.bytes<=limit,'BYTE_LIMIT');
+              check(stats.downloads<100,'FILE_LIMIT');
+              stats.reservedBytes+=part.bytes;stats.downloads++;
+              const signal=AbortSignal.any([deadline,AbortSignal.timeout(10000)]);
+              task=Promise.resolve().then(async()=>{
+                const b=await read(part,signal,stats);
+                stats.downloadBytes+=b.length;
+                check(b.length===part.bytes,'PART_SIZE');
+                check(syncSha256(b)===part.sha256,'PART_HASH');
+                await atom(file,b);
+              }).finally(()=>downloaded.delete(part.sha256));
+              downloaded.set(part.sha256,task);
+            }
+            await task;
           }
-          const b=await task;
-          check(b.length===part.bytes&&syncSha256(b)===part.sha256);
-          await atom(file,b);
+          pack[k]={file,sha256:part.sha256};
         }
-        pack[k]={file,sha256:part.sha256};
+        packs.push(pack);
+        available.add(area);
+      }catch(e){
+        record(stats,e,deadline,'PART_READ');
+        if(['RATE_RESERVE','HTTP_429','HTTP_403'].includes(e?.supplyReason))halted=true;
+        if(deadline.aborted)break;
       }
-      packs.push(pack);
     }
-    check(packs.length>0);
+    stats.readyAreas=available.size;
+    check(packs.length>0,'NO_COMPLETE_AREA');
     Object.assign(stats,status);
-    return {release:m,bytes,hash,packs,async commit(){
+    return {release:m,bytes,hash,packs,available,async commit(){
       if(offline||previous?.equals(bytes))return;
       // 한 작업의 구버전이 다른 작업이 게시한 검증 목록을 되돌릴 수 없다.
       const lock=latest+'.lock';
@@ -190,8 +219,8 @@ export async function prepareDistrict(config,targets,at,stats,appRoot,cache){
       }finally{await rmdir(lock);}
     }};
   }
-  stats.downloadBytes=0;stats.downloads=0;
-  if(raw)try{return await open(raw,false);}catch{stats.invalid=true;}
+  stats.downloadBytes=0;stats.downloads=0;stats.reservedBytes=0;
+  if(raw)try{return await open(raw,false);}catch(e){record(stats,e,deadline,'MANIFEST_INVALID');stats.invalid=true;if(!previous||previous.equals(raw))throw e;}
   stats.offline=true;
   return open(previous,true);
 }

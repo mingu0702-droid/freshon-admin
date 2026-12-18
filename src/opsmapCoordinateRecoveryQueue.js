@@ -280,7 +280,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   const todayRecovered = (old.date === date ? old.todayRecovered ?? 0 : 0) + recovered;
   const reasons = {};
   for (const job of Object.values(jobs)) reasons[job.status] = (reasons[job.status] ?? 0) + 1;
-  const metrics = {registered:plan.eligibleStores, located:plan.locatedStores + recovered,
+  let metrics = {registered:plan.eligibleStores, located:plan.locatedStores + recovered,
     missing:plan.eligibleStores - plan.locatedStores - recovered, unresolved:Object.keys(jobs).length + plan.unkeyed,
     todayNew:(old.date === date ? old.metrics?.todayNew ?? 0 : 0) + newlyMissing,
     todayRecovered, ...(promoted&&{promoted}), lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
@@ -294,6 +294,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
       await store.commit({version:snapshot.version, ledger, checkpoint});
   }
+  let retryFromDistrict;
   if (onPendingAddress && old.archive?.allBindings) {
     const priorGeoFollowup=([code,target])=>{
       const review=old.providerReviews?.candidates?.[code];
@@ -389,6 +390,36 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       batch.push(item);
     }
     for(const item of expedited)if(batch.includes(item))jobs[item[0]].sourceRetryUsed=true;
+    // 보완 우편 자료로만 새 공식 질의를 만들 수 있는 과거 보류건은
+    // 같은 실행에서 사용하지 않은 기존 예산 안에서만 처리한다.
+    if(shopReview?.prepareDistrict&&expandedRecovery&&reviewBacklog&&batch.length<providerBatchSize&&official.size<5){
+      retryFromDistrict=async(targets,state)=>{
+        const previousJobs=new Set(batch.map(([code])=>code));
+        const free=Math.min(5-official.size,providerBatchSize-batch.length);
+        if(free<=0||state.checkpoint.juso?.blockedUntil>now())return;
+        let remaining=reviewWriteBudget(state,free);
+        const seen=new Set(official.keys());
+        for(const [code,target] of targets){
+          if(remaining<=0||now()>=shopReview.deadline)break;
+          const previous=state.checkpoint.providerReviews?.candidates?.[code];
+          if(!previous||previousJobs.has(code)||previous.attemptedAt>at||
+             at-previous.attemptedAt>=(previous.candidate?7*retryMs:geoapifyAddressRetryMs))continue;
+          if(shopReview.canResolveLocally?.(target.row))continue;
+          const parsed=prepareFreshonLogisticsAddress(addressOf(target.row),target.row.postalCode);
+          if(parsed.requiresBuildingProof||parsed.postalConflict||!parsed.postcode||parsed.queries.length!==1)continue;
+          const address=parsed.queries[0],postcode=parsed.postcode;
+          const search=newOfficialSearch({address,postcode,registeredHash:target.addressHash,previous,
+            addressLink:catalog.addressLink(address,postcode),lastAttempts:state.checkpoint.juso?.lastAttempts,now:at});
+          if(!search||seen.has(search.scopeHash))continue;
+          seen.add(search.scopeHash);
+          remaining--;
+          const result=await onPendingAddress({...target,officialSearch:search,candidateRecheck:Boolean(previous.candidate),
+            newOrChanged:jobs[code].providerNewOrChanged===true,previousReview:true,priorJuso:null});
+          await afterProviderGroup?.({hasNext:false});
+          if(result===false)break;
+        }
+      };
+    }
     // Consume the one-shot allowance before I/O, using the existing CAS.
     await commitCheckpoint();
     for(let start=0; start<batch.length; start+=providerConcurrency){
@@ -403,10 +434,41 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     }
   } else await commitCheckpoint();
   if(shopReview&&metrics.missing>0&&plan.targets.size&&now()<shopReview.deadline){
-    const {recoverUnlocatedShops}=await import('./opsmapShopReviewBatch.js');
-    const shops=await recoverUnlocatedShops({targets:plan.targets,manualCodes,store,catalog,now,reviewBacklog,shopReview,
+    const {recoverUnlocatedShops,unresolvedShop}=await import('./opsmapShopReviewBatch.js');
+    let targets=plan.targets;
+    if(shopReview.prepareDistrict){
+      const current=await store.read(),cp=current.checkpoint;
+      if(cp?.registryVersion!==input.registryVersion||cp.dispatchVersion!==input.dispatchVersion||
+         cp.evidenceVersion!==input.evidenceVersion)return {...metrics,shopReview:{stale:true}};
+      targets=new Map([...targets].filter(([code,target])=>unresolvedShop(target,current,manualCodes)&&
+        (reviewBacklog||cp.jobs[code].providerNewOrChanged)));
+      // 공급자가 이미 저장한 현재 주소의 새 좌표만 최종 표시용 집계에 포함한다.
+      // 원장 체크포인트는 다음 정규 계산 전까지 공급자 처리 전 증빙으로 유지한다.
+      const verified=new Set();
+      for(const [code,t] of plan.targets){
+        if(!t.row||!t.addressHash||manualCodes.has(code)||!['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(t.reason))continue;
+        const prior=ledger.records[code]?.at(-1),actual=current.ledger.records[code]?.at(-1);
+        if(actual?.revision>ledger.revision&&actual.rollbackOf===null&&actual.point?.addressHash===t.addressHash&&
+           prior?.point?.addressHash!==t.addressHash&&actual.point.coordinateSource==='BUILDING_VERIFIED')verified.add(code);
+      }
+      if(verified.size&&verified.size<=metrics.missing){
+        metrics={...metrics,located:metrics.located+verified.size,missing:metrics.missing-verified.size,
+          todayRecovered:metrics.todayRecovered+verified.size};
+      }
+      if(!targets.size)return metrics;
+      const status=await shopReview.prepareDistrict([...targets.values()].map(t=>t.row));
+      if(status.status==='STALE')return metrics;
+      if(catalog.acceptsDistrict){
+        for(const [code,t] of targets)if(!catalog.acceptsDistrict(t.row))targets.delete(code);
+        await retryFromDistrict?.(targets,current);
+      }
+    }
+    const shops=await recoverUnlocatedShops({targets,manualCodes,store,catalog,now,reviewBacklog,shopReview,
       registryVersion:input.registryVersion,dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion});
     const {metrics:updated,...summary}=shops;
+    if(updated&&shopReview.prepareDistrict&&summary.saved<=metrics.missing)
+      return {...updated,located:metrics.located+summary.saved,missing:metrics.missing-summary.saved,
+        todayRecovered:metrics.todayRecovered+summary.saved,shopReview:summary};
     return {...(updated??metrics),shopReview:summary};
   }
   return metrics;
