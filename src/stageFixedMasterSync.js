@@ -113,7 +113,7 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
       : /^fixed-master-daily-v1\/(?:dispatch|jobs(?:-wms-night)?)-\d{4}-\d{2}-\d{2}\.json$/.test(file);
     const dailyFile = file===headFile || checkpoint || /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file);
     const ref=url.searchParams.get('ref');
-    const exactProjection=write && (file===headFile||/^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file)) &&
+    const exactProjection=write && (file===headFile||primary&&checkpoint||/^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file)) &&
       /^[a-f0-9]{40}$/.test(ref||'');
     const read = method==='GET' && (write&&endpoint===root+'/git/ref/heads/'+branch&&!url.search||(dailyFile || file===baselineFile) && url.searchParams.size===1 &&
       (ref===branch || exactProjection) || !url.search && (endpoint===root ||

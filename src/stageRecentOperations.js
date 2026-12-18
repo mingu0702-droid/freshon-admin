@@ -431,7 +431,7 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
   catch {return null;}
   const root='https://api.github.com/repos/'+repository, contents=root+'/contents/opsmap-stage/';
   const allowRepair=env.OPSMAP_STAGE_RECENT_OPERATIONS_AUTO_REPAIR_APPROVED==='1';
-  const client=createPrivateGithubJsonStore({now,
+  const client=createPrivateGithubJsonStore({now,recoverWrites:write&&opsmapArchiveSite(env)==='primary',
     env:{GITHUB_CACHE_REPO:repository,GITHUB_CACHE_BRANCH:branch,GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:token},
     fetchImpl(input,options={}) {
       const url=new URL(input), address=url.origin+url.pathname, method=options.method || 'GET';
@@ -441,8 +441,8 @@ export function createStageRecentOperationsStore({env=process.env,fetchImpl=fetc
         /^source-\d{4}-\d{2}-\d{2}-(delivery_admin|freshon_orders)-(osan|yeongnam|honam)\.json$/.test(file.slice(prefix.length));
       const recoveryClaim=file.startsWith(prefix+'repair-') && /^repair-\d{4}-\d{2}-\d{2}\.json$/.test(file.slice(prefix.length));
       const blob=address.startsWith(root+'/git/blobs/') && codeRevision.test(address.slice((root+'/git/blobs/').length));
-      const read=method==='GET' && ((file===currentFile || (write||coordinateHistory)&&daily||(write||coordinateHistory)&&sourceScope) && url.searchParams.size===1 && url.searchParams.get('ref')===branch ||
-        !url.search && (address===root || (write||withSha)&&blob));
+      const read=method==='GET' && ((file===currentFile || (write||coordinateHistory)&&daily||(write||coordinateHistory)&&sourceScope) && url.searchParams.size===1 && (url.searchParams.get('ref')===branch||write&&codeRevision.test(url.searchParams.get('ref')||'')) ||
+        !url.search && (write&&address===root+'/git/ref/heads/'+branch||address===root || (write||withSha)&&blob));
       const update=write && method==='PUT' && (file===currentFile || daily || sourceScope || allowRepair&&recoveryClaim) && !url.search &&
         JSON.parse(options.body).branch===branch;
       if ((!read && !update) || url.username || url.password || url.hash) throw Error('RECENT_OPERATIONS_STORAGE_SCOPE');

@@ -131,14 +131,14 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
   const encoded=env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64;
   if(!token||write&&(!writer||writer===token)||!/^[A-Za-z0-9+/]{43}=$/.test(encoded||''))return null;
   const key=Buffer.from(hkdfSync('sha256',Buffer.from(encoded,'base64'),context,Buffer.from('asset-encryption'),32));
-  const client=writable=>createPrivateGithubJsonStore({now,env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_BRANCH:branch,
+  const client=writable=>createPrivateGithubJsonStore({now,recoverWrites:writable,env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_BRANCH:branch,
     GITHUB_CACHE_DIR:prefix,GITHUB_TOKEN:writable?writer:token},fetchImpl:(input,options={})=>{
     const url=new URL(input),method=options.method||'GET',path=url.origin+url.pathname;
     const file=path.startsWith(root+'/contents/'+prefix+'/') ? path.slice((root+'/contents/'+prefix+'/').length):'';
     const allowed=file===baselineFile||file===checkpointFile||/^recent-operations-v1\/night-dispatch-\d{4}-\d{2}-\d{2}\.json$/.test(file)&&
       file>archiveFile(nightDispatchBaselineEnd);
-    if(url.username||url.password||url.hash||!(method==='GET'&&(path===root&&!url.search||
-        allowed&&url.searchParams.size===1&&url.searchParams.get('ref')===branch||
+    if(url.username||url.password||url.hash||!(method==='GET'&&((path===root||writable&&path===root+'/git/ref/heads/'+branch)&&!url.search||
+        allowed&&url.searchParams.size===1&&(url.searchParams.get('ref')===branch||writable&&file!==baselineFile&&/^[a-f0-9]{40}$/.test(url.searchParams.get('ref')||''))||
         path.startsWith(root+'/git/blobs/')&&/^[a-f0-9]{40}$/.test(path.split('/').at(-1))&&!url.search)||
         writable&&method==='PUT'&&allowed&&!url.search&&JSON.parse(options.body).branch===branch))throw fail('ARCHIVE_SCOPE');
     return fetchImpl(input,{...options,redirect:'error'});
