@@ -1,4 +1,9 @@
 # 미설치. 비공개 공급 저장소 전용. 기존 업무 예약과 무관하며 시간 트리거가 없다.
+# 과금 차단과 무료 잔여량은 설치 전에 확인한다. 이 작업만으로 요금제는 확인되지 않는다.
+# next-approved.json의 freeBudget에 검토 시각 checkedAt(UTC 밀리초, 24시간 이내),
+# paidExecutionBlocked=true, minutes(잔여 60분 이상), maxReadBytes(현재 분할본과 새 원본 합계 한도),
+# maxDeltaBytes(새 ZIP과 두 목록의 상한)를 승인된 원본과 함께 지정한다.
+# 실제 전송에는 Git 메타데이터와 고시 확인 요청이 별도로 포함된다.
 name: 검토 완료된 지역 공공자료 교체
 on:
   push:
@@ -12,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   supply:
-    if: github.repository == 'mingu0702-droid/freshon-cache' && github.event.repository.private && github.ref == 'refs/heads/opsmap-public-shop'
+    if: github.repository == 'mingu0702-droid/freshon-cache' && github.event.repository.private && github.ref_protected && github.ref == 'refs/heads/opsmap-public-shop'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -38,13 +43,26 @@ jobs:
           src=opsmap-public-shop
           node scripts/refresh-shop-feed.mjs --inspect "$src"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
-          git sparse-checkout add "/$src/parts/*.zip"
+          plan="$RUNNER_TEMP/current-parts.txt"
+          node scripts/refresh-shop-feed.mjs --plan "$src" "$src/next-approved.json" > "$plan"
+          [[ -s "$plan" ]] || exit 0
+          git sparse-checkout add --stdin < "$plan"
           out="$RUNNER_TEMP/reviewed-supply"
-          node scripts/refresh-shop-feed.mjs --prepare "$src" "$src/next-approved.json" "$out"
+          node scripts/refresh-shop-feed.mjs --runner "$src" "$src/next-approved.json" "$out"
           if [[ ! -d "$out" ]]; then exit 0; fi
+          [[ "$(git ls-remote origin refs/heads/opsmap-public-shop | cut -f1)" == "$GITHUB_SHA" ]]
           cp -r "$out/." "$src/"
           node scripts/prepare-shop-git-feed.mjs --status "$src"
-          git add -- "$src/approved.json" "$src/current.json" "$src/parts/*.zip"
+          git add -- "$src/approved.json" "$src/current.json"
+          shopt -s nullglob
+          for part in "$out"/parts/*.zip; do
+            name=$(basename "$part")
+            [[ "$name" =~ ^[0-9a-f]{64}\.zip$ ]]
+            printf '%s\0' "$src/parts/$name"
+          done > "$RUNNER_TEMP/changed-parts"
+          if [[ -s "$RUNNER_TEMP/changed-parts" ]]; then
+            git add --sparse --pathspec-from-file="$RUNNER_TEMP/changed-parts" --pathspec-file-nul
+          fi
           git diff --cached --quiet && exit 0
           git -c user.name='Public feed' -c user.email='feed@localhost' commit --quiet -m '검증된 지역 묶음과 승인 목록 교체'
           if ! git push --quiet origin HEAD:refs/heads/opsmap-public-shop; then

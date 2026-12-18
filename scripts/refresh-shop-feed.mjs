@@ -11,7 +11,7 @@ const kinds=['postal','market'], names=['approved.json','current.json'];
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const parse=b=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
 const guard=(ok,code)=>{if(!ok)throw Error(code)};
-const clean=s=>['SOURCE_APPROVAL','SOURCE_READ','SOURCE_SIZE','SOURCE_VERIFY','REGION_REVIEW','STALE_BASE','STAGING'].includes(s)?s:'BLOCKED';
+const clean=s=>['SOURCE_APPROVAL','SOURCE_READ','SOURCE_SIZE','SOURCE_VERIFY','REGION_REVIEW','STALE_BASE','STAGING','FREE_LIMIT','INPUT_LIMIT'].includes(s)?s:'BLOCKED';
 const regular=async path=>{guard((await lstat(path)).isFile(),'STAGING');return readFile(path)};
 
 export async function reviewSources(folder,now=Date.now(),fetcher=fetch){
@@ -19,6 +19,36 @@ export async function reviewSources(folder,now=Date.now(),fetcher=fetch){
  const approved=parse(await regular(join(folder,names[0])));
  const diff=await inspectNotices(approved.notices,fetcher);
  return {...current,postal:diff.postal.state,market:diff.market.state};
+}
+
+// 비공개 공급 실행기의 검토자가 확인한 한도와 판본을 연결한다.
+// 실행 환경의 실제 과금 차단과 무료 잔량 확인을 대신하지 않는다.
+export async function planRefresh(folder,spec,now=Date.now()){
+ const current=await inspectGitFeed(folder,now);
+ const raw=await regular(join(folder,'current.json')),m=parse(raw);
+ if(kinds.every(k=>m[k].sha256===spec[k]?.sha256&&m[k].date===spec[k]?.date)){
+   guard(m.validThrough===spec.validThrough,'SOURCE_APPROVAL');
+   return {parts:[],inputBytes:0,oldBytes:0};
+ }
+ guard(spec.automaticRead===true&&spec.previousManifestSha256===digest(raw),'STALE_BASE');
+ const b=spec.freeBudget;
+ guard(b?.paidExecutionBlocked===true&&Number.isSafeInteger(b.checkedAt)&&
+   b.checkedAt<=now&&now-b.checkedAt<86400000&&
+   Number.isSafeInteger(b.minutes)&&b.minutes>=60&&
+   Number.isSafeInteger(b.maxDeltaBytes)&&b.maxDeltaBytes>0&&b.maxDeltaBytes<=1024**3&&
+   Number.isSafeInteger(b.maxReadBytes)&&b.maxReadBytes>0&&b.maxReadBytes<=2*1024**3,'FREE_LIMIT');
+ const parts=new Set();
+ let inputBytes=0;
+ for(const kind of kinds){
+   const source=spec[kind];
+   if(m[kind].sha256!==source?.sha256){
+     guard(Number.isSafeInteger(source?.bytes)&&source.bytes>0&&source.bytes<=512*1024**2,'INPUT_LIMIT');
+     inputBytes+=source.bytes;
+   }
+   for(const p of Object.values(m[kind].parts))parts.add('/opsmap-public-shop/parts/'+p.sha256+'.zip');
+ }
+ guard(inputBytes+current.bytes<=b.maxReadBytes,'INPUT_LIMIT');
+ return {parts:[...parts].sort(),inputBytes,oldBytes:current.bytes,maxDeltaBytes:b.maxDeltaBytes};
 }
 
 export function checkRegions(before,after,spec){
@@ -40,7 +70,7 @@ export function checkRegions(before,after,spec){
 }
 
 // folder는 보호 브랜치의 읽기 전용 사본. 출력은 반드시 새 디렉터리에만 생성한다.
-export async function refresh(folder,out,spec,{now=Date.now(),prepare=build,fetcher=fetch}={}){
+export async function refresh(folder,out,spec,{now=Date.now(),prepare=build,fetcher=fetch,maxDeltaBytes=Infinity}={}){
  const old=await inspectGitFeed(folder,now),raw=await regular(join(folder,'current.json')),m=parse(raw);
  if(kinds.every(k=>m[k].sha256===spec[k]?.sha256&&m[k].date===spec[k]?.date)){
    guard(m.validThrough===spec.validThrough,'SOURCE_APPROVAL');
@@ -94,6 +124,9 @@ export async function refresh(folder,out,spec,{now=Date.now(),prepare=build,fetc
    }
    for(const name of names)await copyFile(join(tmp,name),join(out,name));
    await inspectGitFeed(out,now);
+   let total=bytes;
+   for(const name of names)total+=(await regular(join(out,name))).length;
+   guard(total<=maxDeltaBytes,'FREE_LIMIT');
    return {state:result.state,downloads,files,bytes,changed:result.changed};
  }finally{await rm(tmp,{recursive:true,force:true})}
 }
@@ -102,8 +135,12 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   const [mode,folder,input,out]=process.argv.slice(2);
   if(mode==='--inspect')console.log(JSON.stringify(await reviewSources(folder)));
   else{
-   guard(mode==='--prepare','SOURCE_APPROVAL');
-   console.log(JSON.stringify(await refresh(folder,out,parse(await regular(input)))));
+   guard(['--plan','--prepare','--runner'].includes(mode),'SOURCE_APPROVAL');
+   const spec=parse(await regular(input));
+   const plan=mode==='--prepare'?{}:await planRefresh(folder,spec);
+   if(mode==='--plan'){
+     for(const part of plan.parts)console.log(part);
+   }else console.log(JSON.stringify(await refresh(folder,out,spec,{maxDeltaBytes:plan.maxDeltaBytes})));
   }
  }catch(e){console.error('PUBLIC_REFRESH_'+clean(e.message));process.exitCode=1}
 }

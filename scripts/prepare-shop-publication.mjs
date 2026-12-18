@@ -42,13 +42,15 @@ export async function build(k,s,dir,fetcher){
   const url=new URL(s.url);
   const allowed=k==='postal'?['www.epost.go.kr','www.koreapost.go.kr']:['www.data.go.kr','www.sbiz.or.kr'];
   verify(url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&allowed.includes(url.hostname));
+  const maxBytes=s.bytes??512*1024**2;
+  verify(Number.isSafeInteger(maxBytes)&&maxBytes>0&&maxBytes<=512*1024**2);
   const r=await fetcher(url,{redirect:'error',signal:AbortSignal.timeout(300000)});
   verify(r.ok&&r.body);
   const file=join(dir,k+'.zip');
   let bytes=0;
   const digest=createHash('sha256');
   await pipeline(r.body,async function*(chunks){
-    for await(const c of chunks){bytes+=c.length;verify(bytes<=512*1024**2);digest.update(c);yield c;}
+    for await(const c of chunks){bytes+=c.length;verify(bytes<=maxBytes);digest.update(c);yield c;}
   },createWriteStream(file,{flags:'wx',mode:0o600}));
   verify(bytes>0&&(s.bytes===undefined||bytes===s.bytes)&&digest.digest('hex')===s.sha256);
   const worker=fileURLToPath(new URL('./build-shop-parts.py',import.meta.url));

@@ -284,3 +284,45 @@ test('공급 자료 지역 교체와 행수 급변은 정확한 행별 승인 �
  b.postal.parts={'서울-동구':{rows:1}};
  assert.throws(()=>checkRegions(a,b,s),/REGION_REVIEW/);
 });
+test('보호 공급 실행기는 과금 차단·신선한 검토 예산과 현재 목록에 속한 지역만 허용한다',async t=>{
+ const {prepareGitFeed}=await import('../scripts/prepare-shop-git-feed.mjs');
+ const {planRefresh,refresh}=await import('../scripts/refresh-shop-feed.mjs');
+ const {mkdir,readFile}=await import('node:fs/promises');
+ const folder=await temp(t);await mkdir(join(folder,'parts'));
+ const m=manifest();
+ for(const k of ['postal','market'])Object.assign(m[k],{districts:1,url:'https://www.data.go.kr/test.zip',bytes:k.length});
+ const prepare=async(k,s,dir)=>{
+   const raw=s.sha256===hash('v2')?'v2':k;
+   await writeFile(join(dir,hash(raw)+'.zip'),raw);
+   return {...make(k),sha256:s.sha256,parts:{'서울-중구':{bytes:raw.length,rows:1,sha256:hash(raw)}}};
+ };
+ await prepareGitFeed(folder,m,now,prepare);
+ await writeFile(join(folder,'parts',hash('old')+'.zip'),'old');
+ assert.deepEqual((await planRefresh(folder,m,now)).parts,[]);
+ const before=await readFile(join(folder,'current.json'));
+ m.automaticRead=true;m.previousManifestSha256=hash(before);
+ Object.assign(m.market,{sha256:hash('v2'),bytes:2,date:'2026-12-10'});
+ const limits={checkedAt:now,minutes:60,paidExecutionBlocked:true,maxReadBytes:14,maxDeltaBytes:65536};
+ for(const patch of [{minutes:59},{checkedAt:now-86400000},{paidExecutionBlocked:false},{maxReadBytes:13},{maxDeltaBytes:0}]){
+   m.freeBudget={...limits,...patch};
+   await assert.rejects(planRefresh(folder,m,now),/FREE_LIMIT|INPUT_LIMIT/);
+ }
+ m.freeBudget=limits;
+ const plan=await planRefresh(folder,m,now);
+ assert.deepEqual(plan.parts,['postal','market'].map(k=>'/opsmap-public-shop/parts/'+hash(k)+'.zip').sort());
+ assert.equal(plan.inputBytes,2);
+ assert.equal(plan.oldBytes,12);
+ await assert.rejects(refresh(folder,join(folder,'limited'),m,{now,prepare,maxDeltaBytes:2}),/FREE_LIMIT/);
+ assert.deepEqual(await readFile(join(folder,'current.json')),before);
+ const d=await refresh(folder,join(folder,'verified'),m,{now,prepare,maxDeltaBytes:plan.maxDeltaBytes});
+ assert.equal(d.files,1);
+});
+
+test('승인 길이를 초과한 공급 스트림은 다음 묶음을 받기 전에 중단한다',async t=>{
+ const {build}=await import('../scripts/prepare-shop-publication.mjs');
+ const dir=await temp(t);
+ let chunks=0;
+ const fake=async()=>({ok:true,body:(async function*(){for(let i=0;i<3;i++){chunks++;yield Buffer.from('AB');}})()});
+ await assert.rejects(build('market',{url:'https://www.data.go.kr/test.zip',bytes:1},dir,fake));
+ assert.equal(chunks,1);
+});
