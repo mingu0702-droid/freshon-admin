@@ -28,6 +28,8 @@ function fixture(){
     }
     assert.match(path,/coordinate-recovery-v1\/current\.json$/);
     if(options.method==='PUT'){
+      f.attempts=(f.attempts??0)+1;
+      if(f.block)return new Response(null,{status:f.block});
       const data=JSON.parse(options.body);
       if(data.sha!==f.sha)return new Response(null,{status:409});
       const bytes=Buffer.from(data.content,'base64');
@@ -35,6 +37,7 @@ function fixture(){
       f.content=data.content;
       f.sha=hash(Buffer.concat([Buffer.from('blob '+bytes.length+'\0'),bytes]),'sha1');
       f.puts++;
+      if(f.lost)throw Error('lost');
       return Response.json({content:{sha:f.badPut?'a'.repeat(40):f.sha}});
     }
     f.gets++;
@@ -121,3 +124,26 @@ for(const fault of ['sha','version','tag','old-authenticated-bytes']){
     assert.equal(f.gets,4);
   });
 }
+
+test('좌표 예약 응답 유실은 복호화 검증 후 계산과 쓰기 모두 한 번만 처리한다',async()=>{
+ const f=fixture(),worker=f.worker();
+ f.lost=true;
+ let calls=0;
+ const value=await worker.mutate(state=>{
+   calls++;
+   return {next:append(state),result:42};
+ });
+ assert.equal(value,42);
+ assert.equal(calls,1);
+ assert.equal(f.attempts,1);
+ assert.equal((await worker.read()).ledger.revision,1);
+});
+test('권한 오류 및 장기 429일 때 좌표 변경을 재실행하지 않는다',async()=>{
+ for(const block of [401,403,429]){
+   const f=fixture(),worker=f.worker();
+   f.block=block;
+   await assert.rejects(worker.mutate(state=>({next:append(state)})));
+   assert.equal(f.attempts,1);
+   assert.equal(f.puts,0);
+ }
+});

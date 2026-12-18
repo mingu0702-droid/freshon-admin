@@ -98,7 +98,9 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
     return workerSession?snapshot(state,true):state;
   }
   const read=workerSession?async()=>confirmed??=await readRemote():readRemote;
-  async function commit({version,ledger,checkpoint}){
+  const temporary=e=>e?.code==='FIXED_STORE_NETWORK'||e?.code==='FIXED_STORE_CONFLICT'||
+    e?.code==='FIXED_STORE_WRITE'&&[408,429,500,502,503,504].includes(e.fixedDiagnostic?.status);
+  async function commit({version,ledger,checkpoint},batchWrite=false){
     if(workerSession){
       if(!checkpoint||typeof checkpoint!=='object')throw failure('COORDINATE_STORE_INTEGRITY');
       ledger=snapshot(ledger);
@@ -133,6 +135,16 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
       }
     }catch(error){
       confirmed=undefined;
+      if(workerSession&&batchWrite&&temporary(error)&&error.code!=='FIXED_STORE_CONFLICT'){
+        // Acknowledgement may have been lost. Replaying a reservation would charge the same request twice.
+        if(error.retryAt>now()+5000)throw failure('COORDINATE_STORE_RATE_LIMIT');
+        await new Promise(resolve=>setTimeout(resolve,Math.max(1200,(error.retryAt||0)-now())));
+        const current=await readRemote().catch(()=>{throw failure('COORDINATE_STORE_READBACK')});
+        if(current.contentVersion===nextVersion){confirmed=current;return;}
+        if(current.version!==version)throw failure('COORDINATE_STORE_READBACK');
+        // Retry the identical mutation with its original compare-and-swap token, never recompute against another version.
+        return commit({version,ledger,checkpoint},false).catch(()=>{throw failure('COORDINATE_STORE_READBACK')});
+      }
       throw error;
     }
   }
@@ -155,11 +167,11 @@ export function createStageCoordinateRecoveryStore({env=process.env,fetchImpl=fe
               results.push([item,value.result]);
             }catch(error){results.push([item,undefined,error]);}
           }
-          if(state!==original)await commit(state);
+          if(state!==original)await commit(state,true);
           for(const [item,value,error] of results)error?item.reject(error):item.resolve(value);
           return;
         }catch(error){
-          if(attempt===0&&['FIXED_STORE_NETWORK','FIXED_STORE_PERMISSION','FIXED_STORE_CONFLICT','FIXED_STORE_WRITE'].includes(error?.code)){
+          if(attempt===0&&temporary(error)&&!error.retryAt){
             await new Promise(resolve=>setTimeout(resolve,1200));
           }else{
             for(const item of batch)item.reject(error);
