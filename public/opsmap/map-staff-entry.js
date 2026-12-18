@@ -90,6 +90,9 @@
       catch { throw Object.assign(Error('STAFF_AUTH_RESPONSE_INVALID'), { status: response.status }); }
       if (!response.ok) throw Object.assign(Error('STAFF_AUTH_FAILED'), { status: response.status, code: typeof value?.error === 'string' ? value.error : '' });
       return value;
+    } catch (error) {
+      if (controller.signal.aborted) throw Object.assign(Error('STAFF_AUTH_TIMEOUT'), {status:408});
+      throw error;
     } finally { clearTimeout(timeout); }
   }
   function confirmSession(activity = false) {
@@ -99,11 +102,29 @@
     const owner=epoch;confirmingOwner=owner;
     const request = () => auth('session', activity ? {headers:{'x-map-staff-activity':'1'}} : {});
     confirming=request().catch(async error=>{
-      if(!primary||owner!==epoch||logoutRequired||![500,502,503,504].includes(error.status))throw error;
+      if(!primary||owner!==epoch||logoutRequired||![408,500,502,503,504].includes(error.status))throw error;
+      // 서버 저장 응답을 잃어도 활동 기록 쓰기를 반복하지 않는다. 확인 전 업무 화면을 숨긴다.
+      const previous = session;
+      const covered = previous && document.body.dataset.mapStaffState === 'authenticated';
+      if (covered) {
+        document.body.dataset.mapStaffState='checking';
+        entryMode('checking');
+        message.textContent='직원 인증을 다시 확인하고 있습니다.';
+        entry.hidden=false;
+      }
       await new Promise(resolve=>setTimeout(resolve,400));
       if(owner!==epoch||logoutRequired)throw error;
       // 활동 갱신의 저장 결과가 불명확해도 재시도는 현재 유효기간을 새로 읽기만 한다.
-      return auth('session');
+      const result = await auth('session');
+      if (covered && owner===epoch && !logoutRequired && result?.authenticated===true) {
+        if (!session || result.expiresAt !== previous.expiresAt ||
+            !Number.isSafeInteger(result.expiresAt) || !Number.isSafeInteger(result.idleExpiresAt) ||
+            Math.min(result.expiresAt,result.idleExpiresAt)<=Date.now())
+          throw Object.assign(Error('STAFF_SESSION_RECHECK_INVALID'), {status:401});
+        entry.hidden=true;
+        document.body.dataset.mapStaffState='authenticated';
+      }
+      return result;
     }).finally(()=>{if(confirmingOwner===owner)confirming=null;});
     return confirming;
   }
@@ -280,7 +301,7 @@
   const logout = () => signOut('로그아웃되었습니다.');
   window.fetch = async (input, options = {}) => {
     if (!isMapRequest(input)) return rawFetch(input, options);
-    if (!session) throw Object.assign(Error('STAFF_LOGIN_REQUIRED'), { status: 401 });
+    if (!session || document.body.dataset.mapStaffState==='checking') throw Object.assign(Error('STAFF_LOGIN_REQUIRED'), { status: 401 });
     const owner = epoch, controller = new AbortController(), signal = options.signal || (input instanceof Request ? input.signal : null);
     const abort = () => controller.abort(); signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) controller.abort();
     requests.add(controller); let handedOff = false;
