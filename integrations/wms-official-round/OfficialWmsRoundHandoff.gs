@@ -246,6 +246,19 @@ function opsmapWmsCheckWave_(plans,dispatch,ymd){
   }
 }
 
+// 게시 실패가 확실한 전송 전 상태만 오전 보완한다. 과거 버전 및 응답 유실은 재게시 근거가 아니다.
+function opsmapMorningDecision_(night,date,audience,started){
+  if(night?.date!==date||night.audience!==audience||night.schema!==2||
+      night.attempt!==1||!Number.isSafeInteger(night.started)||!Number.isSafeInteger(night.at)||
+      night.started>night.at||night.at>=started||opsmapNightWmsDay_(night.started)!==date)
+    return 'NIGHT_UNKNOWN';
+  if(night.state==='ACKNOWLEDGED'&&Number.isSafeInteger(night.observedAt)&&
+      night.observedAt>=night.started&&night.observedAt<=night.at)return 'NIGHT_PUBLISHED';
+  if(night.sent===false&&['SOURCE_INCOMPLETE','SOURCE_CHANGED','SOURCE_PENDING'].includes(night.state))
+    return 'RECOVER';
+  return 'NIGHT_UNKNOWN';
+}
+
 function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   // This hook runs after the existing clock releases its Sheet lease. Its
   // result cannot affect the MIS receipt or any other scheduled job.
@@ -257,7 +270,7 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   const stateKey=morning?'OPSMAP_WMS_OFFICIAL_MORNING_V1':OPSMAP_WMS_NIGHT_STATE_;
   const allowed=value=>morning?value?.dayRecheck:value?.nightly;
   let attempt=1;
-  const marker=state=>({date,audience:settings.audience,at:Date.now(),state,attempt});
+  const marker=state=>({schema:2,date,audience:settings.audience,started,at:Date.now(),state,attempt});
   let claimed,current,settings,transmitting=false;
   let stage='SCOPE',samples=0,renewed=false;
   const trace=(state,summary={})=>console.log(JSON.stringify({
@@ -269,12 +282,18 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     settings=opsmapWmsHandoffSettings_();
     if(!allowed(settings)||!opsmapOwnNightWmsClock_(event,receipt,started)||
         Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_)return;
+    const disposition=()=>opsmapMorningDecision_(sonState_(OPSMAP_WMS_NIGHT_STATE_),date,settings.audience,started);
+    if(morning){
+      const decision=disposition();
+      if(decision!=='RECOVER'){trace(decision);return;}
+    }
     current=soRead_('ACTIVE','wms');
     if(!current?.file)return;
     claimed=soLock_(()=>{
+      if(morning&&disposition()!=='RECOVER')return false;
       const old=sonState_(stateKey);
       if(old?.date===date){
-        if(!morning||old.state!=='SOURCE_PENDING'||old.attempt!==1||old.audience!==settings.audience||
+        if(!morning||old.schema!==2||old.sent!==false||old.state!=='SOURCE_PENDING'||old.attempt!==1||old.audience!==settings.audience||
             !Number.isFinite(old.at)||started-old.at<20*60000)return false;
         attempt=2;
       }
@@ -284,7 +303,7 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     if(!claimed)return;
 
     const guard=()=>{
-      if(Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_||!opsmapOwnNightWmsClock_(event,receipt,started)||
+      if((morning&&disposition()!=='RECOVER')||Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_||!opsmapOwnNightWmsClock_(event,receipt,started)||
           soRead_('ACTIVE','wms')?.file!==current.file)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
     };
     const before=SON_METER_;
@@ -344,7 +363,6 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
         previous=identity;
       }
       if(!stable){
-        sonSave_(stateKey,marker('SOURCE_CHANGED'));
         throw Error('OPSMAP_WMS_SOURCE_CHANGED');
       }
     }finally{SON_METER_=before;}
@@ -376,15 +394,17 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   }catch(error){
     if(!claimed)return;
     // 재확인은 전송 전 일시 장애에만 허용한다. 전송 결과가 불명확하면 절대 재전송하지 않는다.
-    const pending=morning&&!transmitting&&(
+    const pending=!transmitting&&(
       stage==='VERIFY'&&error?.message==='OPSMAP_WMS_SOURCE_PENDING'||
       stage==='READ'&&(error?.message==='OPSMAP_WMS_SOURCE_TRANSIENT'||
         /^WMS_HTTP_(408|429|500|502|503|504)$/.test(error?.message)));
     const state=transmitting?'RESULT_UNKNOWN':pending?(attempt===1?'SOURCE_PENDING':'SOURCE_UNRESOLVED'):
+      !morning&&((stage==='VERIFY'&&['OPSMAP_WMS_NIGHT_UNVERIFIED','OPSMAP_WMS_INCOMPLETE_PAIR'].includes(error?.message))||
+        (stage==='READ'&&error?.message==='OPSMAP_WMS_COUNT_MISMATCH'))?'SOURCE_INCOMPLETE':
       error?.message==='OPSMAP_WMS_SOURCE_CHANGED'?'SOURCE_CHANGED':
       error?.message==='WMS_AUTH_REJECTED'?'SOURCE_AUTH_REJECTED':
       error?.message==='WMS_HTTP_403'?'SOURCE_FORBIDDEN':'NOT_SENT';
-    if(pending)try{sonSave_(stateKey,marker(state));}catch(_){trace('MARKER_FAILED');return;}
+    if(pending||state==='SOURCE_INCOMPLETE'||state==='SOURCE_CHANGED')try{sonSave_(stateKey,{...marker(state),sent:false});}catch(_){trace('MARKER_FAILED');return;}
     trace(state);
   }
 }

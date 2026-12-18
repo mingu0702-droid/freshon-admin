@@ -199,6 +199,11 @@ const uid='1234567890';
 const receipt={ok:true,source:'30-minute-clock',requestId:'R'+uid+'_'+scheduledAt,scheduledAt};
 const nightStateKey='OPSMAP_WMS_OFFICIAL_NIGHT_V1';
 
+function withNightFailure(x){
+  x.state.set(nightStateKey,{schema:2,attempt:1,started:nightStart,at:nightStart,date,audience:STAGE_ORIGIN,
+    state:'SOURCE_INCOMPLETE',sent:false});
+  return x;
+}
 function nightGas({dayRecheck=false,nightly=true,owner=true,reconciled=true,failure,acknowledgement,nightTime=nightStart}={}){
   const state=new Map([
     ['TRIGGERS',{clock:uid,bootstrap:'other'}],
@@ -293,7 +298,7 @@ test('nightly owner clock keeps one attempt when the provider or receiver result
     api.night({triggerUid:uid},receipt,nightStart);
     assert.equal(calls.length,args.acknowledgement?3:2);
     assert.equal(requests.length,args.acknowledgement?1:0);
-    assert.ok(['ATTEMPTED','NOT_ACKNOWLEDGED'].includes(state.get(nightStateKey).state));
+    assert.equal(state.get(nightStateKey).state,args.acknowledgement?'NOT_ACKNOWLEDGED':args.failure?'ATTEMPTED':'SOURCE_INCOMPLETE');
     assert.doesNotMatch(messages.join('\n'),/PRIVATE/);
   }
 });
@@ -335,15 +340,15 @@ test('아침 공식 회차는 별도 허용, 동일 시계 및 완전 대조 후
  };
  const off=nightGas({nightTime:started});
  run(off);assert.equal(off.calls.length,0);
- const x=nightGas({dayRecheck:true,nightTime:started});
+ const x=withNightFailure(nightGas({dayRecheck:true,nightTime:started}));
  run(x);run(x);
  assert.equal(x.requests.length,1);
  const pair=JSON.parse(x.requests[0].payload);
  assert.equal(pair.plan.observedAt,pair.dispatch.observedAt);
  assert.equal(pair.plan.date,date);
  assert.equal(x.calls.length,3);
- assert.equal(x.state.has(nightStateKey),false);
- const p=nightGas({dayRecheck:true,nightTime:started});
+ assert.equal(x.state.get(nightStateKey).state,'SOURCE_INCOMPLETE');
+ const p=withNightFailure(nightGas({dayRecheck:true,nightTime:started}));
  const send=p.context.swfSend_;
  p.context.swfSend_=spec=>[[],send(spec)[1]];
  p.context.swfReport_=plans=>({code:'011',fullyReconciled:!!plans.length});
@@ -361,7 +366,7 @@ test('야간·오전 각자 연속 두 번 같은 회차만 전송, 불안정하
   const started=morning?Date.parse('2026-11-26T21:45:00Z'):nightStart;
   const x=nightGas({dayRecheck:true,nightTime:started});
   const r=morning?{...receipt,scheduledAt:started,requestId:'R'+uid+'_'+started}:receipt;
-  if(morning)x.state.set('clock-request-'+r.requestId,{first:false,uid,scheduledAt:started,day:date});
+  if(morning)withNightFailure(x).state.set('clock-request-'+r.requestId,{first:false,uid,scheduledAt:started,day:date});
   const send=x.context.swfSend_;
   let wave=0;
   x.context.swfSend_=spec=>{
@@ -483,7 +488,7 @@ function waveSummary(x){
 test('기존 승인 시계는 신규 속성 없이 오전 실행, 야간 미승인과 명시적 거부 보호',()=>{
  for(const [x,count] of [[existingClock(nightGas()),1],[existingClock(nightGas({nightly:false})),0],
   [existingClock(nightGas({owner:false})),0],[nightGas({dayRecheck:false}),0],[nightGas({dayRecheck:'true'}),0]]){
-   morningWave(x);morningWave(x);
+   withNightFailure(x);morningWave(x);morningWave(x);
    assert.equal(x.requests.length,count);
    if(count){
     const stat=waveSummary(x);
@@ -497,7 +502,7 @@ test('기존 승인 시계는 신규 속성 없이 오전 실행, 야간 미승�
 });
 test('세션 거부를 한 번 재인증하고 갱신 뒤 연속 두 관측만 인계',()=>{
  for(const mode of ['renew','twice','late','403','invalid']){
-  const x=existingClock(nightGas());
+  const x=withNightFailure(existingClock(nightGas()));
   const rows=x.context.swfRows_;
   let calls=0;
   x.context.swfRows_=(...args)=>{
@@ -517,7 +522,7 @@ test('세션 거부를 한 번 재인증하고 갱신 뒤 연속 두 관측만 �
 });
 test('오전 일시 오류만 기존 다음 시계에서 한 번 재확인, 권한 및 전송 불명 차단',()=>{
  for(const mode of ['recover','permanent','forbidden','unknown']){
-  const x=existingClock(nightGas());
+  const x=withNightFailure(existingClock(nightGas()));
   const send=x.context.swfSend_;
   let seen=0;
   x.context.swfSend_=spec=>{
@@ -535,5 +540,57 @@ test('오전 일시 오류만 기존 다음 시계에서 한 번 재확인, 권�
   assert.equal(waveSummary(x).state,({recover:'ACKNOWLEDGED',permanent:'SOURCE_UNRESOLVED',
     forbidden:'SOURCE_FORBIDDEN',unknown:'RESULT_UNKNOWN'})[mode]);
   assert.doesNotMatch(x.messages.join(' '),/PRIVATE/);
+ }
+});
+
+test('야간 정상 게시와 전송 결과 불명은 구분하되 다음날 추가 원천 요청과 전송 모두 0회',()=>{
+ for(const mode of ['published','noop','unknown','rejected','denied']){
+   const x=existingClock(nightGas({acknowledgement:mode==='noop'?JSON.stringify({state:'VERIFIED_NOOP',date}):
+    mode==='rejected'?'{}':undefined}));
+   if(mode==='unknown')x.context.UrlFetchApp.fetch=()=>{throw Error('PRIVATE');};
+   if(mode==='denied')x.context.swfRows_=()=>{throw Error('WMS_HTTP_403');};
+   x.api.night({triggerUid:uid},receipt,nightStart);
+   const requests=x.requests.length,calls=x.calls.length;
+   x.context.soRead_=()=>{throw Error('UNEXPECTED_FILE_READ');};
+   morningWave(x);morningWave(x,dayStart+30*60000);
+   assert.equal(x.calls.length,calls);assert.equal(x.requests.length,requests);
+   assert.equal(waveSummary(x).period,'MORNING');
+   assert.equal(waveSummary(x).state,['published','noop'].includes(mode)?'NIGHT_PUBLISHED':'NIGHT_UNKNOWN');
+   assert.equal(x.state.has('OPSMAP_WMS_OFFICIAL_MORNING_V1'),false);
+ }
+});
+test('구버전·다른 영수증·비정상 시각·전송 의심·누락은 오전 조회 금지',()=>{
+ for(const override of [null,{schema:undefined},{date:'2026-11-26'},{audience:PRIMARY_ORIGIN},{started:dayStart},
+  {state:'SOURCE_FORBIDDEN'},{state:'ATTEMPTED'},{state:'NOT_ACKNOWLEDGED'},{state:'ACKNOWLEDGED'},
+  {sent:undefined},{sent:true},{attempt:2}]){
+  const x=withNightFailure(existingClock(nightGas()));
+  if(override)x.state.set(nightStateKey,{...x.state.get(nightStateKey),...override});
+  else x.state.delete(nightStateKey);
+  morningWave(x);assert.equal(x.calls.length,0);assert.equal(x.requests.length,0);
+  assert.equal(waveSummary(x).state,'NIGHT_UNKNOWN');
+ }
+});
+test('확인된 야간 전송 전 원천 미완성만 오전 보완하며 야간 상태를 유지한다',()=>{
+ for(const mode of ['partial','count','unstable','temporary']){
+  const x=existingClock(nightGas());
+  const original={...x.context};
+  let count=0;
+  if(mode==='partial')x.context.swfReport_=()=>({code:'011',fullyReconciled:false});
+  if(mode==='count')x.context.soAdapterJson_=()=>({DS_TOTALCOUNT:0,DS_OUT:[]});
+  if(mode==='unstable')x.context.swfSend_=spec=>{
+    const pair=structuredClone(original.swfSend_(spec));
+    pair[1][0].DLVRY_NO='WAVE-'+(++count);
+    return pair;
+  };
+  if(mode==='temporary')x.context.swfSend_=()=>{throw Error('WMS_HTTP_503');};
+  x.api.night({triggerUid:uid},receipt,nightStart);
+  assert.equal(x.requests.length,0);
+  const prior=x.state.get(nightStateKey);
+  assert.equal(prior.sent,false);
+  assert.equal(prior.state,mode==='temporary'?'SOURCE_PENDING':mode==='unstable'?'SOURCE_CHANGED':'SOURCE_INCOMPLETE');
+  Object.assign(x.context,original);
+  morningWave(x);morningWave(x,dayStart+30*60000);
+  assert.equal(x.requests.length,1);assert.equal(x.state.get(nightStateKey),prior);
+  assert.equal(x.state.get('OPSMAP_WMS_OFFICIAL_MORNING_V1').state,'ACKNOWLEDGED');
  }
 });
