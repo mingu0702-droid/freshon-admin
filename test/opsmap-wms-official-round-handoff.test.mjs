@@ -396,8 +396,8 @@ test('금액·배정·분할·삭제·추가·취소·배송지 변동 시 같�
   ([p,d])=>{d.pop();},
   ([p,d])=>{d.push({...unassigned,DLVRY_NO:'EXTRA'});},
   ([p,d])=>{p[0].STOP_LOC_CNT++;},
-  ([p,d])=>{d[0]={...unassigned,DLVRY_NO:d[0].DLVRY_NO};},
-  ([p,d])=>{d[2]={...d[0],DLVRY_NO:d[2].DLVRY_NO};},
+  ([p,d])=>{d[0]={...unassigned,DLVRY_NO:d[0].DLVRY_NO};p[0].SELL_AMT=1000;p[0].STOP_LOC_CNT=1;},
+  ([p,d])=>{d[2]={...d[0],DLVRY_NO:d[2].DLVRY_NO};p[0].SELL_AMT=3000;},
   ([p,d])=>{p[0].ROUTE_NM='101';d[0].ROUTE_NM=d[1].ROUTE_NM='101';}
  ]){
   const x=nightGas(),send=x.context.swfSend_;
@@ -409,11 +409,25 @@ test('금액·배정·분할·삭제·추가·취소·배송지 변동 시 같�
  }
 });
 
+test('호차별 1원 차이가 전체에서 상쇄돼도 전송 전 중단',()=>{
+ const x=nightGas();
+ x.context.swfSend_=()=>{
+   const {plans,details}=batch(2,2);
+   plans[0].SELL_AMT++;
+   plans[1].SELL_AMT--;
+   return [plans,details];
+ };
+ x.api.night({triggerUid:uid},receipt,nightStart);
+ assert.equal(x.requests.length,0);
+ assert.ok([...x.state.values()].some(row=>row?.state==='SOURCE_INCOMPLETE'&&row.sent===false));
+});
+
 test('소유자 보고 성공만으로 누락된 증빙이나 중복 배송번호 승인 금지',()=>{
  for(const mutate of [
    ([p,d])=>{delete d[0].DLVRY_NO;},
    ([p,d])=>{delete p[0].STOP_LOC_CNT;},
    ([p,d])=>{d[0].DLVRY_NO=d[1].DLVRY_NO;},
+   ([p,d])=>{p[0].SELL_AMT++;},
    ([p,d])=>{delete d[0].SELL_AMT;},
    ([p,d])=>{d[0].WH_CD='012';},
    ([p,d])=>{d[0].DLVRY_DATE='20260101';},

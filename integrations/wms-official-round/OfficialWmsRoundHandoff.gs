@@ -231,7 +231,7 @@ function opsmapWmsCheckWave_(plans,dispatch,ymd){
     if(!group){
       if(id(row.DISPATCH_YN)!=='N'||id(row.ROUTE_NM)!=='미배정')fail();
     }else if(amount(row.STOP_LOC_CNT)<0||!(id(row.ROUTE_NM)||id(row.VEHICLE_NO)||id(row.ROUTE_CD)))fail();
-    groups.set(group,true);
+    groups.set(group,{expected:amount(row.SELL_AMT),sum:0});
   }
   for(const row of dispatch){
     sameScope(row,true);
@@ -240,10 +240,17 @@ function opsmapWmsCheckWave_(plans,dispatch,ymd){
     const delivery=id(row.DLVRY_NO),group=id(row.DISPATCH_NO);
     if(!delivery||deliveries.has(delivery)||!id(row.CUST_CD))fail();
     deliveries.add(delivery);
+    const totals=groups.get(group);
+    if(totals){
+      totals.sum+=amount(row.SELL_AMT);
+      if(!Number.isSafeInteger(totals.sum))fail();
+    }
     if(group){
       if(id(row.DISPATCH_YN)!=='Y'||!groups.has(group)||!(id(row.ROUTE_CD_ORG)||id(row.ROUTE_NM)))fail();
     }else if(id(row.DISPATCH_YN)!=='N'||id(row.ROUTE_CD_ORG)||id(row.ROUTE_NM)||id(row.ROUTE_CD))fail();
   }
+  // 호차 간 1원 차이가 전체 합계에서 상쇄되어도 같은 판본으로 게시하지 않는다.
+  for(const {expected,sum} of groups.values())if(sum!==expected)fail();
 }
 
 // 게시 실패가 확실한 전송 전 상태만 오전 보완한다. 과거 버전 및 응답 유실은 재게시 근거가 아니다.
