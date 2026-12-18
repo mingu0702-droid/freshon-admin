@@ -744,7 +744,7 @@ test('signed gap receipt repairs recent then national then skipped postal once',
 });
 
 test('Dec 19 stale projection recovery needs signed active receipt and verified scope; no second replay',async()=>{
- for(const variant of ['ok','stale','expired','wrong day','still invalid']){
+ for(const variant of ['ok','stale','expired','wrong day','still invalid','checkpoint','repeat failure']){
   const date=variant==='wrong day'?'2026-12-20':'2026-12-19',start=Date.parse(date+'T06:49:01+09:00');
   const {store}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json');
   let clock=start;
@@ -755,6 +755,13 @@ test('Dec 19 stale projection recovery needs signed active receipt and verified 
       endDate:variant==='stale'?'2026-12-18':date};},
     async execute({kind,nationalRetry}){
       calls.push(kind);
+      if(kind==='national'&&nationalRetry&&['checkpoint','repeat failure'].includes(variant)){
+        if(calls.filter(x=>x==='national').length===2){
+          clock=1797631738043;
+          return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
+        }
+        if(variant==='repeat failure')return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
+      }
       if(kind==='national'&&(!nationalRetry||variant==='still invalid'))return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
       return {state:'PUBLISHED'};
     }});
@@ -764,7 +771,7 @@ test('Dec 19 stale projection recovery needs signed active receipt and verified 
   for(let i=0;i<8;i++)await open().drain();
   clock+=variant==='expired'?4*3600000:20*60000;
   for(let i=0;i<5;i++)await open().drain();
-  assert.deepEqual(calls,[...kinds.filter(k=>k!=='postal'),...(variant==='ok'?['national','postal']:variant==='still invalid'?['national']:[])]);
+  assert.deepEqual(calls,[...kinds.filter(k=>k!=='postal'),...(variant==='ok'?['national','postal']:variant==='still invalid'?['national']:variant==='checkpoint'?['national','national','postal']:variant==='repeat failure'?['national','national']:[])]);
  }
 });
 

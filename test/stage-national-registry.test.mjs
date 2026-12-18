@@ -950,6 +950,15 @@ test('non-member text excluded only after full page key, order, status and cente
  await assert.rejects(scan(false),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
  assert.deepEqual((await scan()).changes.map(x=>x.customerCode),['S1']);
  await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ data[1].estName='합성상점 비번 [비식별]';
+ const clean=await scan(true,['S1','S2']);
+ assert.equal(clean.changes[1].customerName,'합성상점');
+ assert.equal(JSON.stringify(clean).includes('[비식별]'),false);
+ for(const bad of ['비번 [비식별]','합성 출입코드 비번 [비식별]','합성상점 비번호','https://example.invalid 비번']){
+   data[1].estName=bad;
+   await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ }
+ data[1].estName='https://example.invalid';
  data[1].updateDate='2026-12-17';
  await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
  data[1].updateDate='2026-12-16';
