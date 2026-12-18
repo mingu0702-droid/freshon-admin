@@ -1295,6 +1295,8 @@ export function mountDispatchReference({workspace, sidebar, bridge, readDay, rea
   }
 
   function amountStatus(range) {
+    if(range?.reason==='NEWER_DISPATCH_WITHOUT_MATCHING_ROUND')
+      return '최신 배차 확인 · 같은 회차의 공식 배송금액과 착수 미확인';
     if(range?.state!=='INDEXED')return (range?.state==='EMPTY'?'공식 배송금액 미확보':'공식 배송금액 보관 기간 확인 불가')+
       (range?.ready===false?' · 금액 분석 준비 중':'');
     const gaps=range.missing;

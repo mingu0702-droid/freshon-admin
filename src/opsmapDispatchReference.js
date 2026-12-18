@@ -1,3 +1,4 @@
+import {FRESHON_JSON_WMS_SOURCE} from './stageFreshonWmsDispatch.js';
 import {officialDay,officialPeriod,verifiedAmountDay} from './opsmapWmsAmountWindow.js';
 import { archivedDatedDispatch } from './datedDeliveryContract.js';
 import { measureWms, projectOpsmapWmsDispatch, withVerifiedWmsAddresses } from './opsmapWmsDispatchExport.js';
@@ -310,7 +311,23 @@ export function mountOpsmapDispatchReference(app,{requireStaff, read, readOverla
       const timing=res.locals.staffTiming;
       const day = await (date===tomorrow?read.archiveOnly(date,timing):source==='dated'&&read.dated?read.dated(date,timing):
         read.day?read.day(date,timing):read(date));
-      const result=officialDay(day,await read.officialCalendar?.(),current);
+      const calendar=await read.officialCalendar?.();
+      let result=officialDay(day,calendar,current);
+      // 요청 도중 서명된 공식 회차가 도착했을 때만 한 차례 보관본 전체를 다시 검증한다.
+      // 이전 배차에 금액을 붙이지 않고 새 회차의 배차와 금액을 함께 교체한다.
+      const entry=calendar?.get(date);
+      if(!source&&day?.date===date&&day.center===CENTER&&day.route?.state==='VERIFIED'&&
+          day.route.source===FRESHON_JSON_WMS_SOURCE&&day.amounts?.state==='VERIFIED'&&
+          Date.parse(entry?.observedAt)>=Date.parse(day.route.observedAt)&&
+          !res.destroyed&&!res.writableEnded&&typeof read.archiveOnly==='function'){
+        try{
+          const next=await read.archiveOnly(date,timing);
+          const after=(await read.officialCalendar())?.get(date);
+          if(next?.date===date&&after?.sha256&&after.sha256===entry.sha256&&
+              after.observedAt===entry.observedAt&&verifiedAmountDay(next,after))
+            result=officialDay(next,calendar,current);
+        }catch{/* 배차는 유지하고 검증되지 않은 금액은 계속 보류한다. */}
+      }
       if (res.destroyed || res.writableEnded) return;
       return withDayStaff(req,res,()=>{
         onDay?.(result);
