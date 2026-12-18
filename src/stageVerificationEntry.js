@@ -4,6 +4,7 @@ import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
 import {mountOpsmapBoundaryStatic} from './opsmapBoundaryStatic.js';
 import {isSmallInteractiveSearchResponse} from './opsmap-abc/staffLatency.js';
 import {fileURLToPath} from 'node:url';
+import {versionPublicShell} from './opsmapStaticVersions.js';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
@@ -1099,13 +1100,14 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   router.use('/api',(_req,res)=>res.status(404).json({error:'OPSMAP_API_NOT_AVAILABLE'}));
   const archiveHtml=primary||stageCharter&&readNightOperating?readFileSync(path.join(publicDir,'map-phase2b-preview.html'),'utf8')
     .replace('<html',`<html data-opsmap-archive="${primary?'primary':'stage-validation'}" data-opsmap-dated-centers="${readDatedDelivery.liveCenters.join(',')}"`):null;
+  const shell=primary&&archiveHtml?versionPublicShell(archiveHtml,publicDir):null;
   router.get('/',(_req,res)=>archiveHtml&&(primary||stageCharter.active())?
-    res.set('Cache-Control','private, no-store').type('html').send(archiveHtml):res.sendFile('map-phase2b-preview.html',{root:publicDir}));
+    res.set('Cache-Control','private, no-store').type('html').send(shell?.page??archiveHtml):res.sendFile('map-phase2b-preview.html',{root:publicDir}));
   router.get('/vendor/xlsx.full.min.js',(_req,res)=>res.sendFile(excelBrowserScript,{maxAge:'1h'}));
   router.get('/vendor/xlsx-populate-no-encryption.min.js',
     (_req,res)=>res.sendFile(styledExcelBrowserScript,{maxAge:'1h'}));
   mountOpsmapBoundaryStatic(router,publicDir);
-  router.use(express.static(publicDir));
+  router.use(express.static(publicDir,shell?{setHeaders:shell.setHeaders}:{}));
   if (exactStageService) {
     void roadRouteService.readiness().then(({stage,enabled,keyConfigured,budgetVerified,budgetError,blockedReasons})=>{
       console.info(JSON.stringify({component:'stage-road-readiness',event:'startup',stage,enabled,keyConfigured,budgetVerified,budgetError,blockedReasons}));

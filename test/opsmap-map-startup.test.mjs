@@ -1,3 +1,4 @@
+import {brotliDecompressSync} from 'node:zlib';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash,webcrypto} from 'node:crypto';
@@ -49,6 +50,8 @@ test('a full-size startup response is compressed once, reuses source versions an
   const identity=await decoding;
   assert.ok(first.compressed.length<identity.length/3);
   assert.ok(gunzipSync(first.compressed).equals(identity));
+  assert.ok(first.br.length<first.compressed.length);
+  assert.ok(brotliDecompressSync(first.br).equals(identity));
   const result=JSON.parse(identity);
   assert.equal(result.data.registry.rows.length,17186);
   assert.equal(result.data.snapshot.rows.length,6043);
@@ -58,7 +61,7 @@ test('a full-size startup response is compressed once, reuses source versions an
   assert.equal(await read(),first);assert.equal(transfers,1);
   registry={...registry,ref:{...registry.ref,checkedAt:'2026-11-25T03:00:00Z'}};
   assert.notEqual((await read()).version,first.version);
-  t.diagnostic(JSON.stringify({firstMs,rawBytes:identity.length,gzipBytes:first.compressed.length,
+  t.diagnostic(JSON.stringify({firstMs,rawBytes:identity.length,gzipBytes:first.compressed.length,brotliBytes:first.br.length,
     maxRssMiB:Math.round(process.resourceUsage().maxRSS/1024)}));
 });
 

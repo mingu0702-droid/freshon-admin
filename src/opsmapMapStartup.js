@@ -1,8 +1,9 @@
 import {runStartupTiming,timeStartup,markStartup,startupTimingHeader} from './opsmapStartupTiming.js';
 import {promisify} from 'node:util';
-import {gzip,gunzip} from 'node:zlib';
+import {gzip,gunzip,brotliCompress,constants} from 'node:zlib';
 import {transferVersion} from './opsmapTransferVersion.js';
 
+const brotli = promisify(brotliCompress);
 const zip = promisify(gzip), unzip = promisify(gunzip);
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const code = value => typeof value === 'string' && /^[A-Z]\d{1,20}$/.test(value);
@@ -150,7 +151,11 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     if (body.length > maxClearBytes) return null;
     markStartup('json',serialized);
     const compressed = await timeStartup('gzip',()=>zip(body,{level:4}));
-    cache.saved = {snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,compressed,
+    // 판본 교체 시 한 번만 압축하고, 평문은 남기지 않는다.
+    const br = body.length < 1024 ? null : await timeStartup('brotli',()=>brotli(body,{
+      params:{[constants.BROTLI_PARAM_QUALITY]:4,[constants.BROTLI_PARAM_LGWIN]:22}
+    }).catch(()=>null));
+    cache.saved = {br:br && br.length<compressed.length ? br : null,snapshot,version:stamp,fixedTransfer:fixed.transferVersion,meta,compressed,
       identity:startupIdentity(compressed,body.length)};
     if (prepareAddresses && (preparedAddresses?.snapshot !== snapshot || preparedAddresses?.rows !== national.rows)) {
       const preparation = {snapshot,rows:national.rows};
@@ -224,6 +229,7 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
     const started=performance.now();
     const acceptsGzip=req.acceptsEncodings('gzip','identity')==='gzip';
+    const acceptsBr=Boolean(req.get('Accept-Encoding')) && req.acceptsEncodings('br','gzip','identity')==='br';
     const known=req.get('X-Opsmap-Known-Startup');
     let result, identity;
     const phases={auth:res.locals.mapAuthMs};
@@ -232,7 +238,7 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
         const operating=req.get('X-Opsmap-Operating-Startup')==='1';
         result=await runStartupTiming(phases,()=>read(operating));
       }
-      if (result && !acceptsGzip && known!==result.version) identity=await result.identity();
+      if (result && !(acceptsBr && result.br) && !acceptsGzip && known!==result.version) identity=await result.identity();
     } catch { result=null; }
     const prepareMs=performance.now()-started;
     const recheck=performance.now();
@@ -255,6 +261,7 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
       if (known===result.version)
         return res.json({ok:true,notModified:true,meta:result.meta});
       res.type('application/json');
+      if (acceptsBr && result.br) return res.set('Content-Encoding','br').send(result.br);
       if (acceptsGzip)
         return res.set('Content-Encoding','gzip').send(result.compressed);
       return res.send(identity);
