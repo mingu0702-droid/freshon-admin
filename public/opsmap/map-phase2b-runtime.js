@@ -5187,6 +5187,18 @@
     const code=/^[A-Z]\d{3,}$/i.test(text)?text.toUpperCase():null;
     const address=unifiedAddressQuery(text)||/^\d{19}$/.test(text);
     const active=()=>!signal.aborted&&owner===state.searchRequestId&&state.mode==='BASE_60D';
+    // 일자별 운행에서 돌아오면 검색 색인은 남아도 선택용 행은 아직 운행 자료다.
+    // 최초 진입의 빠른 검색은 유지하고, 복귀 중에만 기존 검증 요청을 기다린다.
+    if(primaryStartup&&typeof primaryMapFlight!=='undefined'&&primaryStartupVersion&&!dateReady){
+      const returning=primaryMapFlight;
+      const result=returning&&await returning.promise;
+      if(!active())return;
+      if(!result?.ok||!dateReady||returning.owner!==initialRequestId){
+        setSearchState('매장정보 확인 후 다시 검색해 주세요.');
+        trace?.finish('error');
+        return;
+      }
+    }
     const barePlace=!/\s/.test(text)&&/(?:대로|로|길|빌딩|타워|아파트|오피스텔|플라자|상가|시장|역|정류장|공원|체육관|경기장|구청|시청)$/.test(text);
     const possibleRegion=!code&&!address&&window.OpsmapAdministrativeRegions?.possible(text);
     // '동1호점', '로2점' and names ending in 리 + a number also trip

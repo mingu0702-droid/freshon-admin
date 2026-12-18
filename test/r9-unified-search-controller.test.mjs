@@ -775,3 +775,27 @@ test('행정구역에 없는 짧은 상호와 리로 끝나는 등록 상호는 
  assert.equal(f.queries.length,0);
  assert.equal(f.fallback.length,0);
 });
+
+test('일자별 운행 복귀 시 검증 전 선택 방지 및 취소·실패·세대 변경 차단',async()=>{
+ for(const scenario of ['ready','failed','superseded','changed','aborted']){
+  const f=fixture({remote:async()=>assert.fail('원격 재조회 금지')});
+  const c=f.context,ctrl=new AbortController();
+  let done;
+  Object.assign(c,{primaryStartup:true,dateReady:false,primaryStartupVersion:'old',initialRequestId:5,
+   primaryMapFlight:{owner:5,promise:new Promise(resolve=>{done=resolve;})}});
+  c.window.OpsmapAdministrativeRegions={possible:()=>false};
+  const row=store('S990958','복귀시험상점','서울');
+  c.generalRegistryRows.set(row.customerCode,row);
+  vm.runInContext(declaration('executePeriodSearch'),c);
+  const pending=c.executePeriodSearch('복귀시험상점',c.startSearchTrace(),0,ctrl);
+  assert.equal(f.node('#results').buttons?.length??0,0);
+  if(scenario==='superseded')c.state.searchRequestId++;
+  if(scenario==='changed')c.initialRequestId++;
+  if(scenario==='aborted')ctrl.abort();
+  c.dateReady=scenario!=='failed';
+  done({ok:c.dateReady});
+  await pending;
+  assert.equal(f.node('#results').buttons?.length??0,scenario==='ready'?1:0,scenario);
+  assert.equal(f.queries.length,0);
+ }
+});
