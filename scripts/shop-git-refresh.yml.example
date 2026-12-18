@@ -1,0 +1,53 @@
+# 미설치. 비공개 공급 저장소 전용. 기존 업무 예약과 무관하며 시간 트리거가 없다.
+name: 검토 완료된 지역 공공자료 교체
+on:
+  push:
+    branches: [opsmap-public-shop]
+    paths: [opsmap-public-shop/next-approved.json]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: opsmap-shop-reviewed
+  cancel-in-progress: false
+jobs:
+  supply:
+    if: github.repository == 'mingu0702-droid/freshon-cache' && github.event.repository.private && github.ref == 'refs/heads/opsmap-public-shop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: 전용 보호 브랜치의 공급 코드와 목록 읽기
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/prepare-shop-git-feed.mjs
+            /scripts/prepare-shop-publication.mjs
+            /scripts/refresh-shop-feed.mjs
+            /scripts/build-shop-parts.py
+            /scripts/shop-public-format.mjs
+            /opsmap-public-shop/current.json
+            /opsmap-public-shop/approved.json
+            /opsmap-public-shop/next-approved.json
+      - name: 고시 비교 및 승인 원본 검증
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'if(Number(process.versions.node.split(".")[0])<22)process.exit(1)'
+          python3 -I -B -c 'import sys; assert sys.version_info >= (3,10)'
+          src=opsmap-public-shop
+          node scripts/refresh-shop-feed.mjs --inspect "$src"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
+          git sparse-checkout add "/$src/parts/*.zip"
+          out="$RUNNER_TEMP/reviewed-supply"
+          node scripts/refresh-shop-feed.mjs --prepare "$src" "$src/next-approved.json" "$out"
+          if [[ ! -d "$out" ]]; then exit 0; fi
+          cp -r "$out/." "$src/"
+          node scripts/prepare-shop-git-feed.mjs --status "$src"
+          git add -- "$src/approved.json" "$src/current.json" "$src/parts/*.zip"
+          git diff --cached --quiet && exit 0
+          git -c user.name='Public feed' -c user.email='feed@localhost' commit --quiet -m '검증된 지역 묶음과 승인 목록 교체'
+          if ! git push --quiet origin HEAD:refs/heads/opsmap-public-shop; then
+            echo PUBLIC_FEED_PUSH_UNCONFIRMED
+          fi
+          [[ "$(git ls-remote origin refs/heads/opsmap-public-shop | cut -f1)" == "$(git rev-parse HEAD)" ]]

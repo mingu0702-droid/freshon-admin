@@ -50,7 +50,7 @@ export async function build(k,s,dir,fetcher){
   await pipeline(r.body,async function*(chunks){
     for await(const c of chunks){bytes+=c.length;verify(bytes<=512*1024**2);digest.update(c);yield c;}
   },createWriteStream(file,{flags:'wx',mode:0o600}));
-  verify(digest.digest('hex')===s.sha256);
+  verify(bytes>0&&(s.bytes===undefined||bytes===s.bytes)&&digest.digest('hex')===s.sha256);
   const worker=fileURLToPath(new URL('./build-shop-parts.py',import.meta.url));
   await new Promise((resolve,reject)=>{
     const p=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-X','utf8',worker],{stdio:['pipe','ignore','ignore'],timeout:900000,windowsHide:true,env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});

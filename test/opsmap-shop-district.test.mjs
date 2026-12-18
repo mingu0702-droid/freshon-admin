@@ -238,3 +238,49 @@ test('만료 임박 및 만료를 구분하고 원본 변경 없는 연장을 �
  assert.equal(stats.postalDate,m.postal.date);
  assert.equal(reads,0);
 });
+
+test('별도 공급 실행에서 변경 원본만 준비하고 운영 포인터를 보존한다',async t=>{
+ const {prepareGitFeed}=await import('../scripts/prepare-shop-git-feed.mjs');
+ const {refresh,reviewSources}=await import('../scripts/refresh-shop-feed.mjs');
+ const {mkdir,readFile,cp}=await import('node:fs/promises');
+ const d=await temp(t);await mkdir(join(d,'parts'));
+ const m=manifest(),calls=[];
+ for(const k of ['postal','market'])Object.assign(m[k],{districts:1,url:'https://www.data.go.kr/test.zip',bytes:k.length});
+ const prepare=async(k,s,dir)=>{
+   calls.push(k);const raw=s.sha256===hash('v2')?'v2':k;
+   await writeFile(join(dir,hash(raw)+'.zip'),raw);
+   return {...make(k),sha256:s.sha256,parts:{'서울-중구':{bytes:raw.length,rows:1,sha256:hash(raw)}}};
+ };
+ await prepareGitFeed(d,m,now,prepare);calls.length=0;
+ const original=await readFile(join(d,'current.json'));
+ const target=join(d,'delta');
+ assert.equal((await refresh(d,target,m,{now,prepare})).downloads,0);
+ m.automaticRead=true;m.previousManifestSha256=hash('other');
+ m.market.sha256=hash('v2');m.market.bytes=2;m.market.date='2026-12-10';
+ await assert.rejects(refresh(d,target,m,{now,prepare}),/STALE_BASE/);
+ assert.deepEqual(calls,[]);
+ m.previousManifestSha256=hash(original);
+ const delta=await refresh(d,target,m,{now,prepare});
+ assert.deepEqual(delta,{state:'PREPARED',downloads:1,files:1,bytes:2,changed:1});
+ assert.deepEqual(calls,['market']);
+ assert.deepEqual(await readFile(join(d,'current.json')),original);
+ const dest=await temp(t);
+ await cp(join(d,'parts'),join(dest,'parts'),{recursive:true});
+ await cp(target,dest,{recursive:true});
+ const state=await reviewSources(dest,now,async()=>{throw Error('offline')});
+ assert.equal(state.market,'UNAVAILABLE');
+ assert.equal(state.marketDate,'2026-12-10');
+ assert.equal((await refresh(dest,target,m,{now,prepare})).state,'UNCHANGED');
+ assert.deepEqual(calls,['market']);
+});
+test('공급 자료 지역 교체와 행수 급변은 정확한 행별 승인 전까지 격리한다',async()=>{
+ const {checkRegions}=await import('../scripts/refresh-shop-feed.mjs');
+ const a=manifest(),b=manifest(),s=manifest();
+ b.market.parts['서울-중구'].rows=2;
+ assert.throws(()=>checkRegions(a,b,s),/REGION_REVIEW/);
+ s.market.approvedRows={'서울-중구':3};
+ assert.throws(()=>checkRegions(a,b,s),/REGION_REVIEW/);
+ s.market.approvedRows={'서울-중구':2};checkRegions(a,b,s);
+ b.postal.parts={'서울-동구':{rows:1}};
+ assert.throws(()=>checkRegions(a,b,s),/REGION_REVIEW/);
+});
