@@ -40,9 +40,9 @@ function batch(assigned=2,groups=1){
   return {plans,details:[...rows,unassigned]};
 }
 
-function gas({allowed=true,audience=STAGE_ORIGIN,acknowledgement=JSON.stringify({state:'PUBLISHED',date}),nightly=false,night}={}){
+function gas({allowed=true,audience=STAGE_ORIGIN,acknowledgement=JSON.stringify({state:'PUBLISHED',date}),nightly=false,night,dayRecheck=false}={}){
   const requests=[],messages=[];
-  const props={OPSMAP_WMS_OFFICIAL_HANDOFF_V1:JSON.stringify({enabled:true,audience,nightly}),
+  const props={OPSMAP_WMS_OFFICIAL_HANDOFF_V1:JSON.stringify({enabled:true,audience,nightly,dayRecheck}),
     OPSMAP_WMS_OFFICIAL_CAPABILITY_B64:deriveOpsmapWmsHandoffKey(secret,STAGE_ORIGIN).toString('base64')};
   const byteArray=buffer=>Array.from(buffer,byte=>byte>127?byte-256:byte);
   const context={
@@ -199,7 +199,7 @@ const uid='1234567890';
 const receipt={ok:true,source:'30-minute-clock',requestId:'R'+uid+'_'+scheduledAt,scheduledAt};
 const nightStateKey='OPSMAP_WMS_OFFICIAL_NIGHT_V1';
 
-function nightGas({nightly=true,owner=true,reconciled=true,failure,acknowledgement,nightTime=nightStart}={}){
+function nightGas({dayRecheck=false,nightly=true,owner=true,reconciled=true,failure,acknowledgement,nightTime=nightStart}={}){
   const state=new Map([
     ['TRIGGERS',{clock:uid,bootstrap:'other'}],
     ['clock-request-'+receipt.requestId,{first:false,uid,scheduledAt,day:'2026-11-26'}]
@@ -230,7 +230,7 @@ function nightGas({nightly=true,owner=true,reconciled=true,failure,acknowledgeme
     },
     swfReport_:()=>({code:'011',fullyReconciled:reconciled})
   };
-  const instance=gas({nightly,acknowledgement,night:{now:()=>nightTime,context:provider}});
+  const instance=gas({dayRecheck,nightly,acknowledgement,night:{now:()=>nightTime,context:provider}});
   return {...instance,calls,state};
 }
 
@@ -321,4 +321,34 @@ test('an existing owner correction from this delivery morning posts once without
   assert.equal(published.observedAt,new Date(morningAt-1_000).toISOString());
   assert.equal(published.total,3025);
   assert.equal(published.vehicles.find(row=>row.vehicle==='100').waypointCount,3);
+});
+
+test('아침 공식 회차는 별도 허용, 동일 시계 및 완전 대조 후 한 번만 전달',()=>{
+ let started=Date.parse('2026-11-26T21:45:00Z');
+ const run=x=>{
+   const r={...receipt,scheduledAt:started,requestId:'R'+uid+'_'+started};
+   x.state.set('clock-request-'+r.requestId,{first:false,uid,scheduledAt:started,day:date});
+   x.api.night({triggerUid:uid},r,started);
+ };
+ const off=nightGas({nightTime:started});
+ run(off);assert.equal(off.calls.length,0);
+ const x=nightGas({dayRecheck:true,nightTime:started});
+ run(x);run(x);
+ assert.equal(x.requests.length,1);
+ const pair=JSON.parse(x.requests[0].payload);
+ assert.equal(pair.plan.observedAt,pair.dispatch.observedAt);
+ assert.equal(pair.plan.date,date);
+ assert.equal(x.calls.length,2);
+ assert.equal(x.state.has(nightStateKey),false);
+ const p=nightGas({dayRecheck:true,nightTime:started});
+ const send=p.context.swfSend_;
+ p.context.swfSend_=spec=>[[],send(spec)[1]];
+ p.context.swfReport_=plans=>({code:'011',fullyReconciled:!!plans.length});
+ run(p);run(p);assert.equal(p.requests.length,0);
+ assert.equal(p.calls.length,2);
+ p.context.swfSend_=send;
+ started+=30*60000;
+ p.context.Date.now=()=>started;
+ run(p);run(p);
+ assert.equal(p.calls.length,4);assert.equal(p.requests.length,1);
 });

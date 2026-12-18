@@ -15,3 +15,10 @@ This is a local integration candidate for the private WMS Apps Script with the c
 
 
 owner-project.patch applies to the protected project's reviewed HEAD archive. It adds capture and after-release hooks for the existing manual and clock paths. Do not apply or deploy it against a different Apps Script version without first revalidating those hooks.
+
+## 오전 공식 회차 보완 후보
+
+- 현행 야간 실행과 다른 상태로 분리한다. 소유자 프로젝트의 별도 검토와 dayRecheck 활성화가 필요하다. 기본 비활성이고 신규 예약을 설치하지 않는다.
+- 일요일을 제외하고 기존 30분 시계의 06시 40분 이상 08시 10분 미만 실행에 한해 오산 당일 계획과 상세 한 쌍을 함께 읽는다. 06시 일반 자료의 상태를 소유자 시계가 직접 읽지 못하므로 활성화 시 정상일에도 로그인 1회와 원천 요청 2회, 검증된 자료 전송 1회가 발생할 수 있다.
+- 상세가 있고 계획이 비어 있는 경우에만 다음 정상 시계에서 20분 이상 경과 후 추가 1회까지 재확인한다. 서명·권한 문제, 전송 여부 불명, 기타 검증 실패를 재시도하지 않는다. 기존 작업과 시트 결과를 변경하지 않는다. 신규 승인이 없으면 코드와 설정을 운영 소유자 프로젝트에 반영하지 않는다.
+- 서명 시점 기준 당일과 익일만 받는다. 과거 날짜를 복구하려면 해당 시점의 검증 가능한 계획·상세 원본과 별도 승인 경로가 필요하다. 기존 시점이나 회차 식별자를 변경하지 않는다.

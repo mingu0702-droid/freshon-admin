@@ -23,7 +23,7 @@ function opsmapWmsHandoffSettings_(){
   if(!/^[A-Za-z0-9+/]{43}=$/.test(encoded||''))return null;
   const key=Utilities.base64Decode(encoded);
   if(key.length!==32||Utilities.base64Encode(key)!==encoded)return null;
-  return {audience:settings.audience,key,nightly:settings.nightly===true};
+  return {audience:settings.audience,key,nightly:settings.nightly===true,dayRecheck:settings.dayRecheck===true};
 }
 
 function opsmapWmsMinimizeRows_(rows,fields){
@@ -135,19 +135,31 @@ function opsmapOwnNightWmsClock_(event,receipt,started){
 function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   // This hook runs after the existing clock releases its Sheet lease. Its
   // result cannot affect the MIS receipt or any other scheduled job.
-  const date=opsmapNightWmsDay_(started);
+  const kst=new Date(started+9*3600000);
+  const minute=kst.getUTCHours()*60+kst.getUTCMinutes();
+  const morning=kst.getUTCDay()!==0&&minute>=400&&minute<490;
+  const date=morning?kst.toISOString().slice(0,10):opsmapNightWmsDay_(started);
   if(!date)return;
+  const stateKey=morning?'OPSMAP_WMS_OFFICIAL_MORNING_V1':OPSMAP_WMS_NIGHT_STATE_;
+  const allowed=value=>morning?value?.dayRecheck:value?.nightly;
+  let attempt=1;
+  const marker=state=>({date,audience:settings.audience,at:Date.now(),state,attempt});
   let claimed,current,settings;
   try{
     sonOwnerEffective_();
     settings=opsmapWmsHandoffSettings_();
-    if(!settings?.nightly||!opsmapOwnNightWmsClock_(event,receipt,started)||
+    if(!allowed(settings)||!opsmapOwnNightWmsClock_(event,receipt,started)||
         Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_)return;
     current=soRead_('ACTIVE','wms');
     if(!current?.file)return;
     claimed=soLock_(()=>{
-      if(sonState_(OPSMAP_WMS_NIGHT_STATE_)?.date===date)return false;
-      sonSave_(OPSMAP_WMS_NIGHT_STATE_,{date,audience:settings.audience,at:Date.now(),state:'ATTEMPTED'});
+      const old=sonState_(stateKey);
+      if(old?.date===date){
+        if(!morning||old.state!=='SOURCE_PENDING'||old.attempt!==1||old.audience!==settings.audience||
+            !Number.isFinite(old.at)||started-old.at<20*60000)return false;
+        attempt=2;
+      }
+      sonSave_(stateKey,marker('ATTEMPTED'));
       return true;
     });
     if(!claimed)return;
@@ -171,15 +183,20 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
       dispatch=swfRows_(dispatchResponse,'011',ymd);
     }finally{SON_METER_=before;}
     const report=swfReport_(plans,dispatch,'011');
-    if(report?.code!=='011'||report.fullyReconciled!==true)throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
+    if(report?.code!=='011'||report.fullyReconciled!==true){
+      // A non-empty dispatch still awaiting its plan may be read once more by the existing owner clock.
+      if(morning&&report?.code==='011'&&Array.isArray(plans)&&!plans.length&&Array.isArray(dispatch)&&dispatch.length)
+        sonSave_(stateKey,marker('SOURCE_PENDING'));
+      throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
+    }
     guard();
     const fresh=opsmapWmsHandoffSettings_();
-    if(!fresh?.nightly||fresh.audience!==settings.audience)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
+    if(!allowed(fresh)||fresh.audience!==settings.audience)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
     const payload=opsmapWmsPairPayload_(date,Utilities.getUuid(),observedAt,
       opsmapWmsMinimizeRows_(plans,OPSMAP_WMS_PLAN_FIELDS_),opsmapWmsMinimizeRows_(dispatch,OPSMAP_WMS_DETAIL_FIELDS_));
     if(!payload)throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
     const state=opsmapPostWmsOfficialRound_({date,captured:observedAt,payload},fresh,Date.now());
-    sonSave_(OPSMAP_WMS_NIGHT_STATE_,{date,audience:settings.audience,at:Date.now(),state});
+    sonSave_(stateKey,marker(state));
   }catch(_){
     // Capture or acknowledgement failures are separate from the MIS result.
     // The pre-request marker prevents retries when a write outcome is unknown.
