@@ -950,6 +950,12 @@ test('non-member text excluded only after full page key, order, status and cente
  await assert.rejects(scan(false),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
  assert.deepEqual((await scan()).changes.map(x=>x.customerCode),['S1']);
  await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ data[1].updateDate='2026-12-17';
+ await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
+ data[1].updateDate='2026-12-16';
+ assert.deepEqual((await scan(true,['S1','S2'])).changes.map(x=>x.customerCode),['S1']);
+ data[1].estCd='S1';
+ await assert.rejects(scan(true,['S1','S2']),{code:'NATIONAL_REGISTRY_INCREMENTAL_ORDER_UNVERIFIED'});
  data[1].estCd='invalid';
  await assert.rejects(scan(),{code:'NATIONAL_REGISTRY_ROW_INVALID'});
  data[1].estCd='S2';data[1].logCd='012';

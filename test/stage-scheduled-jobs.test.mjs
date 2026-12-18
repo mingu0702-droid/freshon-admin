@@ -743,6 +743,31 @@ test('signed gap receipt repairs recent then national then skipped postal once',
   }
 });
 
+test('Dec 19 stale projection recovery needs signed active receipt and verified scope; no second replay',async()=>{
+ for(const variant of ['ok','stale','expired','wrong day','still invalid']){
+  const date=variant==='wrong day'?'2026-12-20':'2026-12-19',start=Date.parse(date+'T06:49:01+09:00');
+  const {store}=fixture('fixed-master-daily-v1/primary-jobs-'+date+'.json');
+  let clock=start;
+  const calls=[];
+  const open=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
+    requireCoherentPublication:true,now:()=>clock,measure:async()=>memory(180),log(){},
+    async verifyRecoveryScope(){return {complete:true,verifiedScopes:270,version:'e'.repeat(64),
+      endDate:variant==='stale'?'2026-12-18':date};},
+    async execute({kind,nationalRetry}){
+      calls.push(kind);
+      if(kind==='national'&&(!nationalRetry||variant==='still invalid'))return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
+      return {state:'PUBLISHED'};
+    }});
+  const kinds=['recent','fixed','national','wms','postal','recent-delivery','recent-orders','recent-repair'];
+  await open().accept({date,issuedAt:new Date(start).toISOString(),version:2,slot:Math.floor(start/3600000),
+    audience:PRIMARY_ORIGIN,runId:'a'.repeat(64),origin:'APPS_SCRIPT_TIME_TRIGGER'},kinds);
+  for(let i=0;i<8;i++)await open().drain();
+  clock+=variant==='expired'?4*3600000:20*60000;
+  for(let i=0;i<5;i++)await open().drain();
+  assert.deepEqual(calls,[...kinds.filter(k=>k!=='postal'),...(variant==='ok'?['national','postal']:variant==='still invalid'?['national']:[])]);
+ }
+});
+
 test('fixed scope mismatch resumes national then postal only for a valid morning receipt',async()=>{
   const date='2026-12-21',start=Date.parse(date+'T06:10:00+09:00');
   for(const variant of ['ok','expired','wrong audience','stale','wrong origin']){

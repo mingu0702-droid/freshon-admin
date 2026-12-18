@@ -44,6 +44,8 @@ const incrementalRegistryRetry=new Set(['NATIONAL_REGISTRY_INCREMENTAL_PAGE_CHAN
   'NATIONAL_REGISTRY_STORAGE_OBJECT','NATIONAL_REGISTRY_INCREMENTAL_SOURCE_CHANGED',
   'FIXED_STORE_NETWORK','FIXED_STORE_READ','FIXED_STORE_WRITE']);
 const dispatchGap='NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE';
+// Only the original signed morning queue may resume the failed first pass.
+const staleProjectionIncident=(date,reason)=>date==='2026-12-19'&&reason==='NATIONAL_REGISTRY_ROW_INVALID';
 const scopeMismatch='NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH';
 function primaryMorning(receipt,at){
   const issued=Date.parse(receipt.issuedAt);
@@ -52,7 +54,7 @@ function primaryMorning(receipt,at){
     receipt.date===kstDay(at)&&receipt.slot===slot&&Math.floor(issued/3600_000)===slot&&
     at>=issued&&at-issued<retentionMs;
 }
-export const nationalRegistryCanRetry=(date,code)=>code===dispatchGap||code===scopeMismatch||code===registryCountDrift||incrementalRegistryRetry.has(code)||
+export const nationalRegistryCanRetry=(date,code)=>staleProjectionIncident(date,code)||code===dispatchGap||code===scopeMismatch||code===registryCountDrift||incrementalRegistryRetry.has(code)||
   date===registryIncidentDate&&code==='NATIONAL_REGISTRY_CENTER_INCOMPLETE'||
   date===windowIncidentDate&&code===windowIncidentError||
   date===publicationStorageIncidentDate&&(code===fixedStorageDependency||code==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
@@ -413,7 +415,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         validPrerequisite('fixed')&&recent&&national&&record.jobs.every(job=>finished.has(job.state))&&
         (!postal||postal.state==='SKIPPED'&&postal.error===postalStorageDependency&&!postal.attempts)){
       if(national.state==='FAILED'&&national.attempts===1&&!national.retryAt&&
-          [dispatchGap,scopeMismatch].includes(national.error)){
+          ([dispatchGap,scopeMismatch].includes(national.error)||staleProjectionIncident(date,national.error))){
         const repairRecent=recent.state==='FAILED'&&recent.attempts===1&&
           recent.error==='RECENT_OPERATIONS_EVIDENCE_INVALID'&&national.error===dispatchGap;
         if((repairRecent||validPrerequisite('recent'))&&verifyRecoveryScope){
