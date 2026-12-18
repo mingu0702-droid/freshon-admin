@@ -122,7 +122,18 @@ export function createFreshonCurrentDetail({baseUrl,getSession,fetchImpl=fetch})
           cancel=()=>reject(budget.reason);
           budget.addEventListener('abort',cancel,{once:true});
         });
-        try{return await Promise.race([getSession(force,timing),stopped]);}
+        try{
+          let loggedIn=false;
+          const active=await Promise.race([getSession(force,(name,ms)=>{
+            if(name==='freshonLogin'||name==='freshonLoginWait')loggedIn=true;
+            timing(name,ms);
+          }),stopped]);
+          // Give Node fetch one turn to return the login connection to the pool.
+          // Already-authenticated calls continue without yielding an extra turn.
+          if(loggedIn)await new Promise(resolve=>setImmediate(resolve));
+          budget.throwIfAborted();
+          return active;
+        }
         catch(error){
           // Login can return a normal status but no valid session cookie.
           if([200,302,303,401].includes(error?.status))throw upstream(401);

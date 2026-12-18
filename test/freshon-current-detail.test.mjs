@@ -153,3 +153,33 @@ test('real staff gate, isolated flights, current/daily separation, no stale fall
   now+=24*3600000;delay.resolve();assert.equal((await expired).status,401);
   assert.equal(reads,7);
 });
+
+test('최초 로그인과 대기 후에만 연결 반환 기회를 주고 기존 인증 세션은 바로 조회한다',async()=>{
+  for(const sample of ['freshonLogin','freshonLoginWait',null]){
+    let released=false,atFetch=null,calls=0;
+    const read=createFreshonCurrentDetail({baseUrl,getSession:async(force,timing)=>{
+      assert.equal(force,false);
+      setImmediate(()=>{released=true;});
+      if(sample)timing(sample,1);
+      return 'fixture';
+    },fetchImpl:async()=>{
+      calls++;atFetch=released;
+      return Response.json({data:row(null)});
+    }});
+    assert.equal((await read(code)).customerCode,code);
+    assert.equal(calls,1);
+    assert.equal(atFetch,!!sample);
+  }
+});
+
+test('인증 직후 직원이 조회를 취소하면 고객 원천 요청을 시작하지 않는다',async()=>{
+  const controller=new AbortController();
+  let calls=0;
+  const read=createFreshonCurrentDetail({baseUrl,getSession:async(force,timing)=>{
+    timing('freshonLogin',1);
+    setImmediate(()=>controller.abort());
+    return 'fixture';
+  },fetchImpl:async()=>{calls++;return Response.json({data:row(null)});}});
+  await assert.rejects(read(code,{signal:controller.signal}),{name:'AbortError'});
+  assert.equal(calls,0);
+});
