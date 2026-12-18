@@ -184,7 +184,7 @@ test('status reads a single Stage CLOCK identity without exposing executor or cr
 
 test('승인된 상태점검에서 미접수 일일 요청만 한 슬롯에서 보완한다',()=>{
  const app=source+'\n'+['PrimaryHealthClock','OpsmapCollectorKeepalive'].map(n=>readFileSync(new URL(n+'.js',directory),'utf8')).join('\n');
- for(const mode of ['ok','accepted','ack','complete','busy','invalid','user','multiple','unready','past','early','later','missing','rate','lost']){
+ for(const mode of ['ok','accepted','ack','complete','busy','invalid','user','multiple','unready','past','early','later','missing','rate','lost','absent','future','first429','denied','delay','normal','outage']){
   const now=Date.parse((mode==='past'?'2026-12-18':'2026-12-19')+'T06:'+(mode==='early'?'38':mode==='later'?'58':'48')+':55+09:00');
   const id='5885',health='opsmapPrimaryHealthClockTick',sent=[];
   const values=new Map(Object.entries({
@@ -192,6 +192,7 @@ test('승인된 상태점검에서 미접수 일일 요청만 한 슬롯에서 �
     OPSMAP_PRIMARY_CLOCK_SECRET:primaryKey,OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1:'1',OPSMAP_PRIMARY_COLLECTOR_WAKE_V1:'1',
     OPSMAP_PRIMARY_HEALTH_TRIGGER_ID:id
   }));
+  if(!['absent','first429','denied','delay','normal','outage'].includes(mode))values.set('OPSMAP_DAILY_UNCONFIRMED_V1',String(now+(mode==='future'?50000:mode==='past'||mode==='early'||mode==='later'?86400000:-10000)));
   if(mode==='ack')values.set('OPSMAP_PRIMARY_CLOCK_ACK_DAILY',String(Math.floor(now/3600000)));
   const lock=()=>({tryLock:()=>mode!=='busy',releaseLock(){}});
   const ctx=vm.createContext({
@@ -206,13 +207,20 @@ test('승인된 상태점검에서 미접수 일일 요청만 한 슬롯에서 �
    UrlFetchApp:{fetch(u,o){
      if(o.method==='get')return {getResponseCode:()=>mode==='unready'?429:200,getContentText:()=>JSON.stringify({ok:true,scope:'collector',...(['accepted','complete'].includes(mode)?{dailyQueue:{pending:mode==='accepted'}}:{})})};
      sent.push({u,p:JSON.parse(o.payload)});
-     if(mode==='lost'&&sent.length===1)throw Error('lost');
+     if(mode==='lost'||mode==='outage'&&sent.length<3)throw Error('lost');
+     if(['first429','denied','delay'].includes(mode)&&sent.length===1)return {getResponseCode:()=>mode==='denied'?403:429,getAllHeaders:()=>mode==='delay'?{'Retry-After':'1800'}:{}};
      return {getResponseCode:()=>mode==='rate'?429:202,getContentText:()=>JSON.stringify({state:'ACCEPTED',runId:sent.at(-1).p.runId,expiresAt:now+3600000})};
    }},console:{log(){}}
   });
   vm.runInContext(app,ctx);
+  if(['first429','denied','delay','normal','outage'].includes(mode)){
+    const initial=now-180000;
+    ctx.Date=class extends Date{constructor(){super(initial);}static now(){return initial;}};
+    ctx[handler]({triggerUid:triggerId});
+    ctx.Date=class extends Date{constructor(){super(now);}static now(){return now;}};
+  }
   for(let i=0;i<2;i++)ctx[health]({triggerUid:mode==='invalid'?'1':id});
-  assert.equal(sent.length,mode==='lost'?2:['ok','rate'].includes(mode)?1:0,mode);
+  assert.equal(sent.length,mode==='first429'?2:mode==='outage'?3:['ok','rate','lost','denied','normal','delay'].includes(mode)?1:0,mode);
   for(const {u,p} of sent){
     assert.equal(u,url);
     const checked=verifyOpsmapScheduleReceipt(p,{secret:primaryKey,scheduleId:triggerId,executorHash,now:()=>now,audience:PRIMARY_ORIGIN});

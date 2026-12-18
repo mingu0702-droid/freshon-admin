@@ -25,11 +25,8 @@ function opsmapPrimaryHealthClockTick(event) {
       opsmapPrimaryHealthPing_(properties, slot, started);
     }
     const vacant = opsmapCollectorKeepalive_(started, properties);
-    // 12월 19일 06:13 일일 요청 429로 미접수. 기존 10분 점검의 한 구간만 사용한다.
-    if (vacant && started >= Date.parse('2026-12-19T06:40:00+09:00') &&
-        started < Date.parse('2026-12-19T06:50:00+09:00')) {
-      opsmapDispatchClock_(event, true);
-    }
+    if (vacant && (Math.floor(started/3600000)+9)%24===6 &&
+        opsmapRetryDue_(properties,started)) opsmapDispatchClock_(event,true);
   } finally {
     lock.releaseLock();
   }

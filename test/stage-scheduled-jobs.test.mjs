@@ -1010,3 +1010,17 @@ test('morning WMS retries an unstable snapshot once, never an unverified scope',
     assert.equal(inspect().jobs[0].retryAt,null);
   }
 });
+
+test('응답 유실 뒤 같은 일일 요청은 원래 작업만 실행하고 재기동 후에도 시작 근거를 남긴다',async()=>{
+ const {store}=fixture(),events=[];
+ let count=0;
+ const create=()=>createStageScheduledJobs({store,secret,now:()=>start,measure:async()=>memory(200),log(){},
+  async execute(){count++;return {state:'PUBLISHED'};}});
+ const jobs=create(),observeQueue=x=>events.push(x);
+ await jobs.accept(receipt,['fixed']);
+ await jobs.accept({...receipt,issuedAt:new Date(start+600000).toISOString()},['fixed']);
+ await jobs.drain(undefined,{observeQueue});
+ await create().drain(undefined,{observeQueue});
+ assert.equal(count,1);
+ assert.deepEqual(events.map(x=>[x.pending,x.started]),[[true,true],[false,true]]);
+});

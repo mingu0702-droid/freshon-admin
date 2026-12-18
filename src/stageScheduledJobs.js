@@ -297,7 +297,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
   async function reserve(date,night,observeExpiry) {
     let {record,sha}=await read(date,night);
     if(!record)return {done:true};
-    observeExpiry?.(record.expiresAt);
+    observeExpiry?.(record.expiresAt,record.jobs.some(job=>job.attempts>0));
     if(!night&&namespace==='primary-jobs'&&requireCoherentPublication){
       const tasks=record.jobs.map(j=>({kind:j.kind,state:j.state,
         ...(Number.isSafeInteger(j.retryAt)&&{retryAt:j.retryAt}),
@@ -545,10 +545,10 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
 
   async function drain(date=kstDay(now()),{night=false,observeQueue}={}) {
     if(date!==kstDay(now()))return {done:true};
-    let reservation,expiresAt;
-    try {reservation=await reserve(date,night,value=>{expiresAt=value;});}
+    let reservation,expiresAt,started;
+    try {reservation=await reserve(date,night,(value,active)=>{expiresAt=value;started=active;});}
     catch(problem) {if(problem.code==='FIXED_STORE_CONFLICT'&&!requireCoherentPublication)return {nextAt:now()+1000};throw problem;}
-    if(expiresAt)observeQueue?.({expiresAt,pending:!reservation.done});
+    if(expiresAt)observeQueue?.({expiresAt,pending:!reservation.done,started:started||Boolean(reservation.lease)});
     if(!reservation.lease)return reservation;
     const {receipt,lease,memory,nationalRetry,postalRebind,checkpointOnly,workerRecovery}=reservation;
     const controller=new AbortController();

@@ -3,6 +3,23 @@ const OPSMAP_STAGE_HOURLY_PROFILE = 'STAGE_HOURLY_WMS_V1';
 const OPSMAP_STAGE_CLOCK_ENDPOINT = 'https://freshon-admin-stage-preview-template.onrender.com/internal/opsmap/scheduled-sync';
 const OPSMAP_PRIMARY_PROFILE = 'PRIMARY_HOURLY_WMS_V1';
 const OPSMAP_PRIMARY_AUDIENCE = 'https://freshon-admin-1.onrender.com';
+// 원본 서명과 요청은 저장하지 않는다. 동일한 오전 회차 내에서만 복구한다.
+const OPSMAP_DAILY_UNCONFIRMED_='OPSMAP_DAILY_UNCONFIRMED_V1';
+function opsmapRetryDue_(properties,now){
+  const slot=Math.floor(now/3600000);
+  const value=properties.getProperty(OPSMAP_DAILY_UNCONFIRMED_);
+  if(!value||!/^\d{13}$/.test(value))return false;
+  const due=Number(value);
+  return (slot+9)%24===6 && Math.floor(due/3600000)===slot && due<=now &&
+    properties.getProperty('OPSMAP_PRIMARY_CLOCK_ACK_DAILY')!==String(slot);
+}
+function opsmapDailyRetryTime_(response,now){
+  const headers=response?.getAllHeaders?.()||{};
+  const key=Object.keys(headers).find(k=>k.toLowerCase()==='retry-after');
+  const raw=key?String(headers[key]).trim():'0';
+  const next=/^\d+$/.test(raw)?now+Number(raw)*1000:Date.parse(raw);
+  return Number.isSafeInteger(next)?Math.max(now+65000,next):Infinity;
+}
 function opsmapStageFixedMasterClockTick(event) {
   return opsmapDispatchClock_(event, false);
 }
@@ -53,8 +70,7 @@ function opsmapDispatchClock_(event, recovery) {
     // Match the receipt consumed by verifyOpsmapScheduleReceipt.
     const time = new Date();
     const issuedAt = time.toISOString();
-    if(recovery && !(time.getTime()>=Date.parse('2026-12-19T06:40:00+09:00') &&
-        time.getTime()<Date.parse('2026-12-19T06:50:00+09:00')))return;
+    if(recovery&&!opsmapRetryDue_(properties,time.getTime()))return;
     const slot = Math.floor(time.getTime() / 3600000);
     const hour = (slot + 9) % 24;
     if (hourly && hour !== 6 && hour !== 20 && hour !== 21) return;
@@ -78,6 +94,12 @@ function opsmapDispatchClock_(event, recovery) {
     const collector = primary && properties.getProperty('OPSMAP_PRIMARY_COLLECTOR_CLOCK_V1')==='1';
     const endpoint = primary && !collector ? OPSMAP_PRIMARY_AUDIENCE+'/internal/opsmap/scheduled-sync' : OPSMAP_STAGE_CLOCK_ENDPOINT;
     if (recovery && (!collector || night)) return;
+    if(recovery){
+      const now=Date.now();
+      if(Math.floor(now/3600000)!==slot || !opsmapRetryDue_(properties,now))return;
+      // 잠금 안에서 먼저 소진하여 다음 상태 점검이 재전송하지 않도록 한다.
+      properties.deleteProperty(OPSMAP_DAILY_UNCONFIRMED_);
+    }
     const target = endpoint + (night ? '/wms-night' : '');
     const options = {
       method: 'post',
@@ -92,12 +114,23 @@ function opsmapDispatchClock_(event, recovery) {
     catch (failure) { if (!collector) throw failure; }
     // A cold or restarting Free instance can briefly fail before admission.
     // Retry the same signed payload once so an uncertain 202 cannot duplicate work.
-    if (collector && (!response || [502,503,504].includes(response.getResponseCode()))) {
-      Utilities.sleep(65_000);
-      response = UrlFetchApp.fetch(target, options);
+    const daily=collector&&!night;
+    const transient=r=>!r||[502,503,504].includes(r.getResponseCode());
+    const now=new Date().getTime();
+    const immediate=collector&&!recovery&&transient(response)&&
+      (!daily||(now+65000<(slot+1)*3600000&&opsmapDailyRetryTime_(response,now)<=now+65000));
+    if(immediate){
+      Utilities.sleep(65000);
+      try{response=UrlFetchApp.fetch(target,options);}
+      catch(error){if(!daily)throw error;response=null;}
     }
-    const status = response.getResponseCode();
+    const status = response?.getResponseCode()??null;
+    if(daily&&!recovery&&(status===429||transient(response))){
+      const due=opsmapDailyRetryTime_(response,Date.now());
+      if(Math.floor(due/3600000)===slot)properties.setProperty(OPSMAP_DAILY_UNCONFIRMED_,String(due));
+    }
     if (hourly && status === 202) {
+      if(daily&&properties.getProperty(OPSMAP_DAILY_UNCONFIRMED_))properties.deleteProperty(OPSMAP_DAILY_UNCONFIRMED_);
       properties.setProperty(acknowledgment, String(slot));
       if (collector && !night) opsmapTrackCollectorDaily_(response, runId, time.getTime(), properties);
     }
