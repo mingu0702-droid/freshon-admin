@@ -174,6 +174,26 @@ function projectedDatedBuilding(row, entry, current, officialBuildings, isManual
 
 function observationDay(value){return Math.floor((Date.parse(value)+9*3600_000)/86400_000);}
 
+// 배정 전체가 검산된 공식 관측본만 더 늦게 관측한 일반 자료보다 우선한다.
+// 원천의 별도 마감 여부나 상차 후 운행 결과를 추정하지 않는다.
+export function isReconciledAssignment(data){
+  if(data?.source!==WMS_OFFICIAL_ROUND_SOURCE||!data.roundId||data.sourceComplete!==true||
+     !data.deliveryCount||!data.vehicles?.length)return false;
+  let count=0,total=0;
+  for(const group of data.vehicles){
+    if(group.vehicle==='미배정'||!group.deliveryCount||!group.waypointCount||
+        group.amount!==group.detailTotal||group.details.length===0)return false;
+    count+=group.deliveryCount;
+    total+=group.amount;
+  }
+  return count===data.deliveryCount&&total===data.total;
+}
+function overnightAddressScope(primary,evidence){
+  const day=observationDay(primary.date);
+  return observationDay(primary.observedAt)===day-1&&observationDay(evidence.observedAt)===day&&
+    isReconciledAssignment(primary);
+}
+
 export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map(),
   {currentRegistry,officialBuildings,isManualProtected,archivedCoordinates}={}) {
   const rows = [];
@@ -199,7 +219,7 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
       const addressCurrent=known&&!known.addressChanged&&known.coordinateStatus!=='CONFLICT'&&
         known.resolutionStatus!=='ADDRESS_CHANGED_REVIEW_REQUIRED';
       const matched=Boolean(addressCurrent&&known.center==='osan'&&row.addressHash&&row.addressHash===known.addressHash);
-      const recovered=row.multipleDestinations||vehicle==='미배정'||!recoveryRows.has(row.customerCode)||row.customerCode==='S191541'||
+      const recovered=row.registryOnly||row.multipleDestinations||vehicle==='미배정'||!recoveryRows.has(row.customerCode)||row.customerCode==='S191541'||
         isManualProtected?.(row.customerCode)?null:
         projectedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings);
       if (!matched&&!recovered) unmatched++;
@@ -210,9 +230,9 @@ export function projectOpsmapWmsDispatch(exported, registry, postcodes=new Map()
         const located=matched&&pointBound&&known.hasPoint===true&&known.coordinateStatus!=='MISSING'&&
           Number.isFinite(known.lat)&&Number.isFinite(known.lng)&&
           known.lat>=33&&known.lat<=39.5&&known.lng>=124&&known.lng<=132;
-        const dated = !row.multipleDestinations&&!located&&!recovered&&officialRound&&exported.sourceComplete===true&&registry instanceof Map
+        const dated = !row.registryOnly&&!row.multipleDestinations&&!located&&!recovered&&officialRound&&exported.sourceComplete===true&&registry instanceof Map
           ? projectedDatedBuilding(row,entry,recoveryRows.get(row.customerCode),officialBuildings,isManualProtected) : null;
-        const historical = !located&&!recovered&&!dated&&officialRound&&exported.sourceComplete===true&&
+        const historical = !row.registryOnly&&!located&&!recovered&&!dated&&officialRound&&exported.sourceComplete===true&&
           registry instanceof Map&&row[datedBuildingProof]&&row.customerCode!=='S191541'&&
           !isManualProtected?.(row.customerCode)&&entry?.coordinateSource!=='MANUAL_PIN'&&
           entry?.proof?.coordinateSource!=='MANUAL_PIN'&&(!entry||known)
@@ -253,7 +273,8 @@ export function withVerifiedWmsAddresses(primary, evidence) {
   if(primary?.source!==WMS_OFFICIAL_ROUND_SOURCE||primary.sourceComplete!==true||
       evidence?.source!==FRESHON_JSON_WMS_SOURCE||evidence.sourceComplete!==true||
       primary.date!==evidence.date||!isStageWmsDay(primary.date)||primary.center!=='osan'||evidence.center!==primary.center) return primary;
-  if(observationDay(primary.observedAt)!==observationDay(evidence.observedAt)) return primary;
+  const overnight=observationDay(primary.observedAt)!==observationDay(evidence.observedAt);
+  if(overnight&&!overnightAddressScope(primary,evidence))return primary;
   const officialCounts=new Map(), freshonStops=new Map(), freshonRoutes=new Set();
   for(const {details} of primary.vehicles)for(const {customerCode} of details)
     officialCounts.set(customerCode,(officialCounts.get(customerCode)||0)+1);
@@ -274,6 +295,13 @@ export function withVerifiedWmsAddresses(primary, evidence) {
       if(row.multipleDestinations||officialCounts.get(row.customerCode)!==1||match?.vehicle!==vehicle.vehicle||
           !addressDigest.test(match.stop.addressHash||'')||row.addressHash&&row.addressHash!==match.stop.addressHash)return row;
       const stop=match.stop;
+      // 날짜 경계를 넘는 주소 근거는 유일한 동일 고객·호차·동일 금액에 한정한다.
+      // 기존 검증 원장의 주소 해시가 일치할 때만 지도 점으로 연결한다.
+      if(overnight){
+        if(row.addressHash||row.amount!==stop.amount||row.amount==null)return row;
+        routeChanged=changed=true;
+        return {...row,addressHash:stop.addressHash,registryOnly:true};
+      }
       const amountReview=Number.isSafeInteger(stop.amount)&&stop.amount!==row.amount
         ?{state:'SOURCE_AMOUNT_MISMATCH',officialAmount:row.amount,freshonAmount:stop.amount}:null;
       const freshonOfficialAddressSha256=addressDigest.test(stop.officialAddressSha256||'')?stop.officialAddressSha256:null;
@@ -477,7 +505,7 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
   // on rejection or four-entry cache eviction. Never reuse across revisions.
   const overlaps=new WeakMap();
   let evidencePending=false;
-  const read=async (date,timing,prior,prefetchEvidence=false)=>{
+  const read=async (date,timing,prior,prefetchEvidence=false,officialView=false)=>{
     const failure=configurationFailure(date);
     if(!failure)return readEntry(date,undefined,undefined,timing);
     if(failure!=='WMS_EXPORT_DATE_NOT_APPROVED'||!indexes.length||!isStageWmsDay(date))return null;
@@ -491,6 +519,10 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     }:undefined;
     const [preferred,alternate]=await measureWms(timing,'wmsReleaseIndex',()=>seek(date,onReady));
     if(!preferred)return null;
+    if(officialView&&preferred.entry.format===FRESHON_JSON_WMS_FORMAT&&alternate?.entry.format===WMS_OFFICIAL_ROUND_FORMAT){
+      const official=await readEntry(date,alternate.entry,alternate.store,timing,prior).catch(()=>null);
+      if(isReconciledAssignment(official))return official;
+    }
     const cold=prefetchEvidence&&typeof prefetchEvidence==='object'&&!prior&&!jobs.has(releaseKeyFor(date,preferred.entry));
     const primary=readEntry(date,preferred.entry,preferred.store,timing,prior);
     // Only a signed official map day may overlap the existing assignment read.
@@ -519,14 +551,14 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
   read.verifyWorkbook=verifyWorkbook;
   read.addressEvidence=async (date,timing,prior,primary,overlap)=>{
     const candidate=(await measureWms(timing,'wmsReleaseIndex',()=>seek(date))).find(({entry})=>entry.format===FRESHON_JSON_WMS_FORMAT);
-    if(!candidate||primary&&observationDay(primary.observedAt)!==observationDay(candidate.entry.observedAt))return null;
+    if(!candidate||primary&&observationDay(primary.observedAt)!==observationDay(candidate.entry.observedAt)&&!overnightAddressScope(primary,candidate.entry))return null;
     const pending=overlaps.get(overlap);
     if(pending?.key===releaseKeyFor(date,candidate.entry))return pending.task;
     return readEntry(date,candidate.entry,candidate.store,timing,prior);
   };
   // The signed publication indexes are already cached and coalesced by readWmsIndex.
   // Never infer an official round from a legacy workbook or an MIS supplement.
-  read.officialCalendar=async()=>{
+  read.officialCalendar=async(officialView=false)=>{
     if(indexes.length!==2)return null;
     const list=await releases();
     if(list.some(result=>result.status!=='fulfilled'))return null;
@@ -534,7 +566,7 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     const calendar=new Map(),superseded=new Set();
     for(const entry of list[1].value.entries){
       if(entry.format!==WMS_OFFICIAL_ROUND_FORMAT||Object.hasOwn(manifest,entry.date))continue;
-      if(other.get(entry.date)>Date.parse(entry.observedAt))superseded.add(entry.date);
+      if(!officialView&&other.get(entry.date)>Date.parse(entry.observedAt))superseded.add(entry.date);
       else calendar.set(entry.date,entry);
     }
     // Keep superseded evidence out of every official total and calendar iterator.

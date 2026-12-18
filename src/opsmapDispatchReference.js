@@ -41,7 +41,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
     postalFlight=entry;
     return entry.task;
   }
-  const dayExport=(date,timing,prefetchEvidence=false)=>readWmsExport?.(date,timing,modelCache.get(date)?.export,prefetchEvidence);
+  const dayExport=(date,timing,prefetchEvidence=false,officialView=false)=>readWmsExport?.(date,timing,modelCache.get(date)?.export,prefetchEvidence,officialView);
   async function withPostcodes(rows,publication,overlap) {
     const codes=[...new Set(rows.filter(row=>row.addressMatches).map(row=>row.customerCode))];
     if(codes.length&&overlap?.postalReady&&!(await overlap.postalReady))return null;
@@ -209,7 +209,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       if(publication.generation&&Array.isArray(publication.dispatchDates)&&publication.dispatchDates.includes(date)&&
           publication.observedAt?.(date)&&readWmsExport)overlap.preparePostcodes();
     }
-    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap)).catch(error=>{
+    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap,mapDay||includeCompleted)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;
     });
@@ -246,7 +246,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       amounts:{...(amounts?.date===date ? amounts : unavailableAmounts(date)), ...(wmsFailure?{exportFailure:wmsFailure}:{})}};
   }
   read.dayExport=dayExport;
-  read.officialCalendar=()=>readWmsExport?.officialCalendar?.()??null;
+  read.officialCalendar=()=>readWmsExport?.officialCalendar?.(true)??null;
   let requestedDate,preparing,attemptedDate;
   // 공동 게시본만 준비한다. 실제 날짜 API는 기존 인증 및 서명·버전 검증을 거친다.
   read.prepareToday=async(today,capacity,report)=>{

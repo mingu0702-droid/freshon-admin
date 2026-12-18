@@ -888,6 +888,35 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.deepEqual(files,beforeZero);
   assert.equal(events.length,zeroWrites);
 
+  // 공식 계획과 배송행이 모두 맞는 경우에만 지도에서 더 늦은 MIS 대신 한 쌍을 읽는다.
+  const priorRound=officialRound(officialOnlyDay,'2026-11-30T12:10:00.000Z','1aaabbbc');
+  priorRound.dispatch.rows.pop();
+  priorRound.plan.rows[0].SELL_AMT=305;
+  for(const row of priorRound.dispatch.rows)delete row.addressHash;
+  await upPair({date:officialOnlyDay,round:priorRound,reconcileExisting:true});
+  await submit(officialOnlyDay,{env:pairedEnv,observedAt:'2026-11-30T21:10:00.000Z',amount:451});
+  const latestReader=reader(pairedEnv);
+  const mapAssignment=createOpsmapDispatchReferenceReader({getPublication:()=>null,readWmsExport:latestReader});
+  assert.equal((await latestReader(officialOnlyDay)).source,FRESHON_JSON_WMS_SOURCE);
+  const kept=await mapAssignment.day(officialOnlyDay);
+  const view=officialDay(kept,await mapAssignment.officialCalendar(),officialOnlyDay);
+  assert.equal(view.amountWindow.day,'VERIFIED');
+  assert.equal(view.amounts.sourceTotals.amount,305);
+  assert.equal(view.amounts.vehicles[0].waypointCount,1);
+  assert.equal(view.route.roundId,priorRound.plan.roundId);
+  assert.equal(view.route.observedAt,priorRound.plan.observedAt);
+  assert.equal(view.route.rows.length,1);
+  const officialDataOnly=await latestReader(officialOnlyDay,null,null,false,true);
+  const exactRow={customerCode:'S91001',amount:305,addressHash:coordinateAddressHash(address)};
+  const supplement={date:officialOnlyDay,observedAt:'2026-11-30T21:10:00.000Z',center:'osan',source:FRESHON_JSON_WMS_SOURCE,sourceComplete:true,
+    vehicles:[{vehicle:'101',details:[exactRow]}]};
+  const mergedDay=withVerifiedWmsAddresses(officialDataOnly,supplement);
+  assert.equal(mergedDay.vehicles[0].details[0].registryOnly,true);
+  assert.equal(mergedDay.total,305);
+  for(const wrong of [{...supplement,vehicles:[{vehicle:'101',details:[{...exactRow,amount:306}]}]},
+     {...supplement,vehicles:[{vehicle:'102',details:[exactRow]}]},{...supplement,observedAt:'2026-12-01T22:00:00.000Z'}]){
+    assert.equal(withVerifiedWmsAddresses(officialDataOnly,wrong).vehicles[0].details[0].addressHash,null);
+  }
   const jsonIndex=files.get('release-index-v1.json');
   const withoutType=jsonIndex.value.entries.map(({format,...entry})=>entry);
   files.set('release-index-v1.json',{...jsonIndex,value:{...jsonIndex.value,entries:withoutType}});
