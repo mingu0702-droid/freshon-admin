@@ -941,7 +941,24 @@ test('healthy signed morning does not acquire probes or write wait state',async(
   assert.deepEqual(r.published,['recent','fixed','national','postal','wms']);
 });
 
-test('signed Dec18 storage failure resumes only its three unfinished steps across restarts',async()=>{
+test('transient absent object resumes after restart and unblocks national then postal',async()=>{
+ const {store}=fixture(),calls=[];
+ let clock=start;
+ const open=()=>createStageScheduledJobs({store,secret,now:()=>clock,recoverInterruptedJobs:true,requireCoherentPublication:true,
+ measure:async()=>memory(180),log(){},async execute({kind,workerRecovery}){
+ calls.push(kind);
+ if(kind==='fixed'&&!workerRecovery)return {state:'FAILED',error:'FIXED_STORE_CREATE_TRANSIENT'};
+ return {state:'PUBLISHED'};
+ }});
+ await open().accept(receipt,['recent','fixed','national','postal','wms']);
+ for(let i=0;i<4;i++)await open().drain();
+ assert.deepEqual(calls,['recent','fixed','wms']);
+ clock+=60001;
+ for(let i=0;i<5;i++)await open().drain();
+ assert.deepEqual(calls,['recent','fixed','wms','fixed','national','postal']);
+});
+
+test('retired Dec18 emergency receipt cannot restart a closed morning queue',async()=>{
  const date='2026-12-18',t=h=>Date.parse(date+'T'+h+':00+09:00');
  for(const mode of ['ok','expired','nightPending','otherFailure','wrongSlot','filteredRetry','failedAgain']){
  const now=()=>t(mode==='expired'?'23:35':'22:15'),files=new Map(),calls=[];
@@ -961,15 +978,8 @@ test('signed Dec18 storage failure resumes only its three unfinished steps acros
  const store={async read(f){return structuredClone(files.get(f))},async write(f,v,s){assert.equal(s,files.get(f).sha);files.set(f,{value:structuredClone(v),sha:s+1})}};
  for(let i=0;i<5;i++)await createStageScheduledJobs({store,secret,namespace:'primary-jobs',recoverInterruptedJobs:true,
  requireCoherentPublication:true,now,measure:async()=>memory(200),log(){},
- async execute({receipt,kind,workerRecovery,nationalRetry,postalRebind,checkpointOnly,repair}){
- const task={receipt,scheduledKind:kind,workerRecovery,nationalRetry,postalRebind,checkpointOnly,repair,
- taskProof:signStageScheduledTask(receipt,kind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery,repair)};
- verifyStageScheduledTask(task,secret,now);
- assert.throws(()=>verifyStageScheduledTask({...task,repair:false},secret,now));
- calls.push(kind);
- if(mode==='filteredRetry'&&kind==='national'&&!nationalRetry)return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
- return mode==='failedAgain'?{state:'FAILED',error:'FIXED_STORE_WRITE'}:{state:'PUBLISHED'};
- }}).drain();
- assert.deepEqual(calls,mode==='ok'?['fixed','national','postal']:mode==='filteredRetry'?['fixed','national','national','postal']:mode==='failedAgain'?['fixed']:[],mode);
+ async execute({kind}){calls.push(kind);throw Error('unexpected replay')}
+ }).drain();
+ assert.deepEqual(calls,[],mode);
  }
 });

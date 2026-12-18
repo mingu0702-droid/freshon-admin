@@ -12,7 +12,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH,FRESHON_NIGHT_DISPATCH_LABEL,SYNC_CENTERS} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
-import {withinApprovedRepair,isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry,isRegistryWindowIncident,windowIncidentError} from './stageScheduledJobs.js';
+import {isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry,isRegistryWindowIncident,windowIncidentError} from './stageScheduledJobs.js';
 
 const repository = 'mingu0702-droid/freshon-cache';
 const branch = 'stage/opsmap-snapshots';
@@ -1008,7 +1008,7 @@ export function createStageNationalRegistryStorage({env=process.env, fetchImpl=f
     env.OPSMAP_STAGE_SYNC_READ_TOKEN || env.OPSMAP_SNAPSHOT_STORE_TOKEN || env.OPSMAP_SHADOW_GITHUB_READ_TOKEN;
   if (!token || !/^[A-Za-z0-9+/]{43}=$/.test(encoded||'')) return null;
   const root='https://api.github.com/repos/'+repository;
-  const store=createPrivateGithubJsonStore({now,
+  const store=createPrivateGithubJsonStore({now,recoverWrites:write&&opsmapArchiveSite(env)==='primary',
     env:{GITHUB_CACHE_REPO:repository,GITHUB_TOKEN:token,GITHUB_CACHE_BRANCH:branch,GITHUB_CACHE_DIR:'opsmap-stage'},
     fetchImpl(input,options={}) {
       const url=new URL(input), method=options.method||'GET';
@@ -1016,8 +1016,8 @@ export function createStageNationalRegistryStorage({env=process.env, fetchImpl=f
       const name=endpoint.startsWith(base)?endpoint.slice(base.length):'';
       const allowedName=name===headName || /^stage-national-registry-v1\/registry-[a-f0-9]{64}\.json$/.test(name);
       const ref=url.searchParams.get('ref');
-      const exactObject=write && name!==headName && /^[a-f0-9]{40}$/.test(ref||'');
-      const read=method==='GET'&&(allowedName&&url.searchParams.size===1&&(ref===branch||exactObject) || endpoint===root&&!url.search);
+      const exactObject=write && allowedName && /^[a-f0-9]{40}$/.test(ref||'');
+      const read=method==='GET'&&(write&&endpoint===root+'/git/ref/heads/'+branch&&!url.search||allowedName&&url.searchParams.size===1&&(ref===branch||exactObject) || endpoint===root&&!url.search);
       const update=write&&method==='PUT'&&allowedName&&!url.search&&JSON.parse(options.body||'{}').branch===branch;
       if ((!read&&!update) || url.username || url.password || url.hash) throw failure('NATIONAL_REGISTRY_STORAGE_SCOPE');
       return fetchImpl(input,{...options,redirect:'error'});
@@ -1289,7 +1289,7 @@ export async function readNewConfirmedDispatchRegistrations({
 }
 
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
-  prepareIncremental,operatingOverlay=false,approvedRepair=false,nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
+  prepareIncremental,operatingOverlay=false,nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
   const {head,etag}=await readHead(store);
   const previousRef=currentRegistryPublication(head);
@@ -1311,10 +1311,8 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     isNationalRegistryLateSourceRetry(receipt.date,now(),head.lastError);
   const checkpointReplay=nationalRetry&&sameRun&&head.attempt.nationalRetry===true&&hash(head.attempt.progress)&&
     isPublicationCheckpointRetry(receipt.date,now(),head.lastError)&&head.attempt.checkpointReplay!==true;
-  const retryFiltered=approvedRepair&&withinApprovedRepair(receipt,now())&&head.lastError==='NATIONAL_REGISTRY_ROW_INVALID'&&
-    !!prepareIncremental&&!!head.operating&&!head.attempt?.progress&&!head.attempt?.nationalRetry;
   if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry&&!checkpointReplay||
-      (!retryFiltered&&!nationalRegistryCanRetry(receipt.date,head.lastError))))return {state:'ALREADY_ATTEMPTED'};
+      !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
   if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
   const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{}),
     ...(checkpointReplay&&{checkpointReplay:true})};

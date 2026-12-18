@@ -4,7 +4,7 @@ import {createPrivateGithubJsonStore, fixedEnvelope, fixedTupleData, validateFix
 import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
 import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH} from './opsmapSyncPolicy.js';
-import {publicationStorageIncidentDate,withinApprovedRepair} from './stageScheduledJobs.js';
+import {publicationStorageIncidentDate} from './stageScheduledJobs.js';
 
 const MIS = 'https://mis.freshon.co.kr', fixedPath = '/bo/wm/standard/fixedAlctnList';
 const repo = 'mingu0702-droid/freshon-cache', branch = 'stage/opsmap-snapshots';
@@ -113,9 +113,9 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
       : /^fixed-master-daily-v1\/(?:dispatch|jobs(?:-wms-night)?)-\d{4}-\d{2}-\d{2}\.json$/.test(file);
     const dailyFile = file===headFile || checkpoint || /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file);
     const ref=url.searchParams.get('ref');
-    const exactProjection=write && /^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file) &&
+    const exactProjection=write && (file===headFile||/^fixed-master-daily-v1\/projection-[a-f0-9]{64}\.json$/.test(file)) &&
       /^[a-f0-9]{40}$/.test(ref||'');
-    const read = method==='GET' && ((dailyFile || file===baselineFile) && url.searchParams.size===1 &&
+    const read = method==='GET' && (write&&endpoint===root+'/git/ref/heads/'+branch&&!url.search||(dailyFile || file===baselineFile) && url.searchParams.size===1 &&
       (ref===branch || exactProjection) || !url.search && (endpoint===root ||
       endpoint.startsWith(root+'/git/blobs/') && /^[a-f0-9]{40}$/.test(endpoint.split('/').at(-1))));
     const put = method==='PUT' && write && dailyFile && !url.search && JSON.parse(options.body).branch===branch;
@@ -123,7 +123,7 @@ export function stageFixedMasterStorage({env=process.env, fetchImpl=fetch, write
     return fetchImpl(input,{...options,redirect:'error'});
   }
   const api=createPrivateGithubJsonStore({env:{GITHUB_CACHE_REPO:repo,GITHUB_CACHE_BRANCH:branch,
-    GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:token},fetchImpl:scopedFetch,diagnoseReads:retryReads});
+    GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:token},fetchImpl:scopedFetch,diagnoseReads:retryReads,recoverWrites:write&&opsmapArchiveSite(env)==='primary'});
   const read=retryReads ? async (name,options)=>{
     try{return await api.read(name,options);}
     catch(error){
@@ -165,7 +165,11 @@ async function readHead(store) {
 }
 
 async function verifiedObject(store, ref, {writeConflict,commit}={}) {
-  const {value,sha}=await store.read(objectFile(ref),{ref:commit});
+  let {value,sha}=await store.read(objectFile(ref),{ref:commit});
+  if(commit&&value===null&&sha===null){
+    await new Promise(resolve=>setTimeout(resolve,500));
+    ({value,sha}=await store.read(objectFile(ref),{ref:commit}));
+  }
   if (value===null && sha===null) {
     if(writeConflict)throw writeConflict;
     throw Object.assign(fail('FIXED_STORE_DAILY_OBJECT'),{fixedDiagnostic:{reason:commit?'COMMITTED_OBJECT_MISSING':'OBJECT_NOT_FOUND'}});
@@ -255,16 +259,19 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
   const fieldRecovery=failedScopedRun&&(customerRecovery||old.count===1&&head.lastFailure.code==='FIXED_MASTER_EXCEL_FIELD');
   const storageRecovery=failedScopedRun&&receipt.date===publicationStorageIncidentDate&&old.count===1&&
     head.lastFailure.code==='FIXED_STORE_INVALID';
-  const approvedWriteRecovery=failedScopedRun&&withinApprovedRepair(receipt,now())&&old.count===1&&
-    head.lastFailure.code==='FIXED_STORE_WRITE'&&head.lastSuccess?.date<receipt.date;
+  const storageRetries=old?.storageRetries??0;
+  const delayedCreate=failedScopedRun&&Number.isInteger(storageRetries)&&storageRetries>=0&&storageRetries<6&&
+    old.count===(storageRetries?2:1)&&head.lastFailure.code==='FIXED_STORE_CREATE_TRANSIENT'&&
+    hash.test(head.lastFailure.pendingVersion??'')&&head.lastFailure.generation===scope.generation;
   const takeover=workerRecovery&&sameDay&&old.runId===runId&&
-    (fieldRecovery||storageRecovery||approvedWriteRecovery||old.count===1&&old.state==='RUNNING');
+    (fieldRecovery||storageRecovery||delayedCreate||old.count===1&&old.state==='RUNNING');
   if (!takeover&&old?.state==='RUNNING' && !attemptExpired(old,now())) return {state:'BUSY',runId};
   if (old?.runId===runId&&!takeover || !takeover&&sameDay && (old.count>=2 || old.state==='FAILED'&&noRetry.has(head.lastFailure?.code))) {
     return {state:'RETRY_HELD',runId};
   }
-  // Keep the stored count readable by existing staff builds; the incident can be claimed only once.
-  const attempt={runId,date:receipt.date,count:customerRecovery?old.count:sameDay?old.count+1:1,
+  // Legacy readers allow only 1 or 2. Fence storage-only retries separately.
+  const attempt={runId,date:receipt.date,count:delayedCreate?2:customerRecovery?old.count:sameDay?old.count+1:1,
+    ...(delayedCreate&&{storageRetries:storageRetries+1}),
     startedAt:nowISO(now()),state:'RUNNING',...(customerRecovery&&{customerRecovery:true})};
   try {await store.write(headFile,{...head,attempt},sha);}
   catch (e) {if (e.code==='FIXED_STORE_CONFLICT') return {state:'BUSY',runId};throw e;}
@@ -282,8 +289,12 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
       }
     }
   }
-  let phase='BASELINE_READ';
+  let phase='BASELINE_READ',pendingVersion;
   try {
+    if(delayedCreate){
+      const late=await store.read(objectFile({version:head.lastFailure.pendingVersion}));
+      if(late.sha||late.value)throw fail('FIXED_STORE_LATE_OBJECT_REVIEW');
+    }
     const saved=head.current ? await verifiedObject(store,head.current) : null;
     const fallback=loadBaseline ? await Promise.resolve().then(loadBaseline).catch(error=>{if(!saved)throw error;return null;}) : null;
     const approved=fallback ? validateFixedEnvelope(fallback,{materialize:false}).envelope : null;
@@ -311,7 +322,7 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
         phase='CANDIDATE_READ';
         const present=await store.read(file);
         if (present.value!==null || present.sha!==null) break;
-        phase='CANDIDATE_WRITE';
+        phase='CANDIDATE_WRITE';pendingVersion=current.version;
         try {
           commit=await store.write(file,envelope,null,{confirmCommit:true});
           writeConflict=undefined;
@@ -343,13 +354,19 @@ export async function syncStageFixedMaster({store, receipt, scope: input, readMa
         observations,lastSuccess,...(latest.retainedByDate || retainedCodes.length?{retainedByDate}:{})};
     });
     phase='HEAD_READBACK';
-    const committed=(await readHead(store)).head;
+    let committed=(await readHead(store)).head;
+    if(committed.attempt?.runId===runId&&committed.attempt.startedAt===attempt.startedAt&&
+       committed.attempt.state==='RUNNING'){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      committed=(await readHead(store)).head;
+    }
     if (committed.observations?.[observedDay]?.runId!==runId ||
         committed.observations[observedDay].ref.version!==current.version) throw fail('FIXED_STORE_DAILY_READBACK');
     return {state:unchanged?'VERIFIED_NOOP':'PUBLISHED',runId,version:current.version,checkedAt:at,...(fieldRecovery&&{fieldRecovery:true}),...coverage};
   } catch (error) {
     const code=failureCode(error);
-    await finish(()=>({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code}})).catch(()=>{});
+    await finish(()=>({attempt:{...attempt,state:'FAILED'},lastFailure:{runId,at:nowISO(now()),code,
+      ...(phase==='CANDIDATE_WRITE'&&code==='FIXED_STORE_CREATE_TRANSIENT'&&{pendingVersion,generation:scope.generation})}})).catch(()=>{});
     throw Object.assign(fail(code),{fixedDiagnostic:{...error.fixedDiagnostic,phase}});
   }
 }

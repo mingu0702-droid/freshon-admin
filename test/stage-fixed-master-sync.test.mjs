@@ -993,7 +993,103 @@ test('dedicated Osan rows survive the daily projection without retention or indi
   }
 });
 
-test('Dec18 signed worker reclaims one failed projection write without replacing prior success on failure',async()=>{
+test('only a confirmed absent transient candidate can take over the same dispatch scope once',async()=>{
+ for(const late of [false,true]){
+ const store=memory(),write=store.write;
+ let tick=start,missing,calls=0;
+ const publish=(value,workerRecovery=false)=>syncStageFixedMaster({store,receipt:value,now:()=>tick,scope:{...scope,dispatchScoped:true},
+    readMaster:async()=>{calls++;return source(workerRecovery?'205':tick===start?'122':'206')},workerRecovery,loadBaseline:reader(base()).load});
+ const prior=await publish(receipt(tick));
+ tick+=24*hour;
+ const run=receipt(tick);
+ store.write=async(f,...args)=>{if(f.includes('/projection-')){missing=[f,...args];throw Object.assign(Error(),{code:'FIXED_STORE_CREATE_TRANSIENT'})}return write(f,...args)};
+ await assert.rejects(publish(run),{code:'FIXED_STORE_CREATE_TRANSIENT'});
+ assert.equal((await store.read(head)).value.current.version,prior.version);
+ store.write=write;
+ tick+=60000;
+ if(late){
+   await write(...missing);
+   await assert.rejects(publish(run,true),{code:'FIXED_STORE_LATE_OBJECT_REVIEW'});
+   assert.equal(calls,2);
+   assert.equal((await store.read(head)).value.current.version,prior.version);
+ }else{
+   assert.equal((await publish(run,true)).state,'PUBLISHED');
+   assert.equal((await publish(run,true)).state,'ALREADY_VERIFIED');
+ }
+ }
+});
+
+test('stale RUNNING readback reconciles once without replaying a successful source',async()=>{
+ const store=memory(),read=store.read,write=store.write;
+ let delayed,armed=false,reads=0,calls=0;
+ store.write=async(name,value,...rest)=>{
+   if(name===head&&value.attempt?.state==='VERIFIED'){delayed=await read(name);armed=true}
+   return write(name,value,...rest);
+ };
+ store.read=async name=>{
+   if(name===head&&armed){armed=false;reads++;return delayed}
+   return read(name);
+ };
+ const result=await syncStageFixedMaster({store,receipt:receipt(start),now:()=>start,scope,
+   readMaster:async()=>{calls++;return source('122')},loadBaseline:reader(base()).load});
+ assert.equal(result.state,'PUBLISHED');assert.equal(reads,1);assert.equal(calls,1);
+});
+
+import {createStageScheduledJobs} from '../src/stageScheduledJobs.js';
+import {createPrivateGithubJsonStore} from '../src/fixedVehicleStore.js';
+for(const [date,minutes] of [['2026-12-18',0],['2026-12-19',1],['2026-12-19',5],['2027-01-04',10],['2027-01-04',30],['2026-12-19',60],['2026-12-19',Infinity]]){
+ test('signed queue, fixed projection CREATE 500 and dependencies '+date+' '+minutes,async t=>{
+  let tick=Date.parse(date+'T06:16:20+09:00'),puts=0;
+  t.mock.method(Date,'now',()=>tick);
+  const begin=tick,run=receipt(tick),store=memory(),write=store.write,calls=[];
+  const prior=await syncStageFixedMaster({store,receipt:receipt(tick-24*hour),now:()=>tick-24*hour,scope,
+   readMaster:async()=>source('112'),loadBaseline:reader(base()).load});
+  const branch='stage/opsmap-snapshots',commit='a'.repeat(40);
+  const api=createPrivateGithubJsonStore({recoverWrites:true,now:()=>tick,pause:async ms=>{tick+=ms},
+   env:{GITHUB_CACHE_BRANCH:branch,GITHUB_CACHE_DIR:'opsmap-stage',GITHUB_TOKEN:'fixture',GITHUB_CACHE_REPO:'fixture/archive'},
+   fetchImpl:async(url,opt)=>{
+    if(opt.method==='PUT'){
+     if(++puts===1||tick-begin<minutes*60000)return Response.json({}, {status:500});
+     const bytes=Buffer.from(JSON.parse(opt.body).content,'base64');
+     return Response.json({content:{sha:createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex')},commit:{sha:commit}});
+    }
+    if(url.includes('/git/ref/'))return Response.json({ref:'refs/heads/'+branch,object:{type:'commit',sha:commit}});
+    if(!url.includes('/contents/'))return Response.json({private:true});
+    const path=new URL(url).pathname.split('/contents/')[1];
+    return path.endsWith('/head.json')?Response.json({type:'file',path,sha:(await store.read(head)).sha}):Response.json({},{status:404});
+   }});
+  store.write=async(name,...args)=>{
+   if(!name.includes('/projection-'))return write(name,...args);
+   const result=await api.write(name,...args);await write(name,...args);return result;
+  };
+  const open=()=>createStageScheduledJobs({store,secret:hmac,now:()=>tick,log(){},recoverInterruptedJobs:true,
+   requireCoherentPublication:true,measure:async()=>({bytes:180*1048576,limit:512*1048576,measured:'fixture'}),
+   async execute({kind,workerRecovery}){
+    calls.push(kind);
+    if(kind==='fixed')return syncStageFixedMaster({store,receipt:run,workerRecovery,scope:{...scope,dispatchScoped:true},
+     readMaster:async()=>source('205'),now:()=>tick,loadBaseline:reader(base()).load});
+    return {state:'PUBLISHED'};
+   }});
+  const plan=['recent','fixed','national','postal','wms','recent-orders','recent-delivery'];
+  await open().accept(run,plan);
+  let done=false;
+  for(let i=0;i<35;i++){
+   const step=await open().drain();
+   if(step.done){done=true;break}
+   if(step.nextAt>tick){await open().accept(run,plan);tick=step.nextAt}
+  }
+  assert.ok(done);
+  for(const k of ['recent','wms','recent-orders','recent-delivery'])assert.equal(calls.filter(v=>v===k).length,1);
+  assert.deepEqual(calls.filter(v=>['national','postal'].includes(v)),minutes===Infinity?[]:['national','postal']);
+  const current=(await store.read(head)).value;
+  assert.equal(current.current.version===prior.version,minutes===Infinity);
+  if(minutes===Infinity)assert.equal(puts,28);
+  else assert.equal(current.lastSuccess.runId,run.runId);
+  if(!minutes)assert.equal(puts,2);
+ });
+}
+
+test('expired Dec18 unclassified failure cannot reclaim a projection',async()=>{
  const store=memory(),write=store.write;
  let tick=Date.parse('2026-12-17T06:13:00+09:00');
  const publish=(value,workerRecovery=false)=>syncStageFixedMaster({store,receipt:value,now:()=>tick,scope:{...scope,dispatchScoped:true},
@@ -1006,6 +1102,6 @@ test('Dec18 signed worker reclaims one failed projection write without replacing
  assert.equal((await store.read(head)).value.current.version,prior.version);
  store.write=write;
  tick+=16*hour;
- assert.equal((await publish(run,true)).state,'PUBLISHED');
- assert.equal((await publish(run,true)).state,'ALREADY_VERIFIED');
+ assert.equal((await publish(run,true)).state,'RETRY_HELD');
+ assert.equal((await store.read(head)).value.current.version,prior.version);
 });

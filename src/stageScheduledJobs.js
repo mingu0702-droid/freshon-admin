@@ -62,6 +62,8 @@ const recentRetry=new Set([...checkpointRetry,'OPSMAP_JOBS_WORKER_LOST','OPSMAP_
 const checkpointOnlyFailures=new Set(['OPSMAP_JOBS_MEMORY_GUARD','OPSMAP_JOBS_WORKER_LOST',
   'OPSMAP_WORKER_CGROUP_OOM','OPSMAP_WORKER_HEAP_EXHAUSTED','OPSMAP_WORKER_UNEXPLAINED_SIGKILL']);
 const retryDelayMs=60_000;
+// Cumulative quiet time 1, 5, 15, 30, 60, 90 minutes. No lease during waits.
+const createBackoff=[1,4,10,15,30,30];
 const evidenceMinutes=[10,30,60,90];
 const recoverableWorkerLoss=new Set(['fixed','national','postal','wms','wms-night']);
 const signedWorkerRecovery=new Set(['fixed','national']);
@@ -103,52 +105,28 @@ export function stageWmsNightDate(receipt,at=Date.now()) {
   return slot.date;
 }
 
-// 승인된 12월 18일 저장 실패만 재개한다. 원래 서명, 기한, 성공 작업은 변경하지 않는다.
-const restoreEnd=Date.parse('2026-12-18T23:35:00+09:00');
-export function withinApprovedRepair(receipt,at){
-  return receipt?.date==='2026-12-18'&&primaryMorning(receipt,Date.parse(receipt.issuedAt))&&
-    at>=Date.parse('2026-12-18T22:00:00+09:00')&&at<restoreEnd;
-}
-function repairStep(record,at){
-  if(!withinApprovedRepair(record.receipt,at)||record.lease||record.jobs.length!==8||
-    !record.jobs.every(j=>finished.has(j.state)&&!j.retryAt))return null;
-  const by=k=>record.jobs.find(j=>j.kind===k);
-  const ok=j=>j&&!j.error&&verifiedPublication.has(j.state);
-  if(!['recent','recent-orders','recent-delivery','wms'].every(k=>ok(by(k)))||
-    by('recent-repair')?.state!=='RECOVERY_CHECKPOINTED')return null;
-  const f=by('fixed'),n=by('national'),p=by('postal');
-  if(!f||!n||!p||p.state!=='SKIPPED'||p.error!==postalStorageDependency||p.attempts)return null;
-  const skipped=n.state==='SKIPPED'&&n.error===fixedStorageDependency&&!n.attempts;
-  if(f.state==='FAILED'&&f.error==='FIXED_STORE_WRITE'&&f.attempts===1&&skipped)return f;
-  if(!ok(f)||!f.approvedRepairAt||f.attempts!==2)return null;
-  if(skipped)return n;
-  if(n.state==='FAILED'&&n.error==='NATIONAL_REGISTRY_ROW_INVALID'&&n.approvedRepairAt&&n.attempts===1)return n;
-  return ok(n)&&n.approvedRepairAt&&[1,2].includes(n.attempts)?p:null;
-}
-const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false,repair=false)=>createHmac('sha256',secret)
+const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false)=>createHmac('sha256',secret)
   .update('opsmap-stage-jobs-task-v1\0')
-  .update(JSON.stringify(repair?[receipt,kind,'approved-storage-repair',workerRecovery,retry]:checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
-export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false,repair=false) {
-  return taskStamp(receipt,kind,secret,retry,checkpointOnly,workerRecovery,repair).toString('hex');
+  .update(JSON.stringify(checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
+export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false) {
+  return taskStamp(receipt,kind,secret,retry,checkpointOnly,workerRecovery).toString('hex');
 }
 export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nationalRetry=false,postalRebind=false,
-  checkpointOnly=false,workerRecovery=false,repair=false}={},secret,now=Date.now) {
+  checkpointOnly=false,workerRecovery=false}={},secret,now=Date.now) {
   const issued=Date.parse(receipt?.issuedAt);
   const nowAt=now();
   const lateNationalRetry=nationalRetry===true&&scheduledKind==='national'&&inRegistryStorageRecoveryWindow(receipt?.date,nowAt);
   const publicationRecovery=publicationRecoveryWindow(receipt?.date,nowAt)&&
     (nationalRetry===true&&scheduledKind==='national'||workerRecovery===true&&scheduledKind==='fixed');
-  if(typeof repair!=='boolean'||repair&&(!withinApprovedRepair(receipt,nowAt)||
-      !['fixed','national','postal'].includes(scheduledKind)||workerRecovery!==(scheduledKind==='fixed')||
-      nationalRetry&&scheduledKind!=='national'||postalRebind||checkpointOnly)||typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
+  if(typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
       !hash.test(receipt?.runId||'')||receipt.date!==kstDay(nowAt)||
       !Number.isFinite(issued)||issued>nowAt+10*60_000||
-      nowAt-issued>(repair||checkpointOnly||lateNationalRetry||publicationRecovery?24*3600_000:retentionMs+10*60_000)||
+      nowAt-issued>(checkpointOnly||lateNationalRetry||publicationRecovery?24*3600_000:retentionMs+10*60_000)||
       typeof nationalRetry!=='boolean'||nationalRetry&&scheduledKind!=='national'||
       typeof postalRebind!=='boolean'||postalRebind&&(scheduledKind!=='postal'||receipt.date!==registryIncidentDate)||
       typeof checkpointOnly!=='boolean'||checkpointOnly&&scheduledKind!=='recent-delivery'||
       typeof workerRecovery!=='boolean'||workerRecovery&&(!signedWorkerRecovery.has(scheduledKind)||nationalRetry||postalRebind||checkpointOnly)||
-      !timingSafeEqual(Buffer.from(taskProof,'hex'),taskStamp(receipt,scheduledKind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery,repair))) {
+      !timingSafeEqual(Buffer.from(taskProof,'hex'),taskStamp(receipt,scheduledKind,secret,nationalRetry||postalRebind,checkpointOnly,workerRecovery))) {
     throw error('OPSMAP_JOBS_TASK_AUTH');
   }
   if(scheduledKind==='wms-night')stageWmsNightDate(receipt,now());
@@ -203,7 +181,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       !['jobs','primary-jobs'].includes(namespace))throw error('OPSMAP_JOBS_CONFIG');
   const stateFile=(date,night)=>'fixed-master-daily-v1/'+namespace+'-'+(night?'wms-night-':'')+date+'.json';
   const measureMemory=()=>readMemoryWithin(signal=>measure(undefined,{signal}),memoryTimeoutMs);
-  let uncommittedNational;
+  let uncommittedNational,lastDailyReport;
   const stamp=data=>createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(data)).digest();
   function verify(value,date,night) {
     if(!value)return null;
@@ -237,8 +215,8 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         if(saved?.receipt.runId===runId&&saved.lease?.id===lease.id&&saved.lease.kind===lease.kind&&
            saved.lease.until===lease.until&&
            Boolean(saved.lease.checkpointOnly)===Boolean(lease.checkpointOnly)&&
-           Boolean(saved.lease.repair)===Boolean(lease.repair)&&Boolean(saved.lease.publicationRecovery)===Boolean(lease.publicationRecovery)&&
-           (saved.expiresAt>now()||lease.checkpointOnly||lease.repair&&withinApprovedRepair(saved.receipt,now())||
+           Boolean(saved.lease.publicationRecovery)===Boolean(lease.publicationRecovery)&&
+           (saved.expiresAt>now()||lease.checkpointOnly||
              lease.publicationRecovery&&allowPublicationRecovery&&publicationRecoveryWindow(date,now())||lease.kind==='national'&&
              inRegistryStorageRecoveryWindow(date,now()))&&lease.until>now())return;
         if(saved?.lease&&saved.lease.id!==lease.id)throw error('FIXED_STORE_CONFLICT');
@@ -281,6 +259,12 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       state:misOnly?'MIS_'+state:state,...fields}));
   };
   function nextAttempt(job,reason,expiresAt) {
+    const createRetry=job.kind==='fixed'&&recoverInterruptedJobs&&requireCoherentPublication&&reason==='FIXED_STORE_CREATE_TRANSIENT';
+    if(createRetry){
+      const delay=createBackoff[(job.attempts??1)-1];
+      const at=now()+delay*60_000;
+      return delay&&at<expiresAt?at:null;
+    }
     const retryAt=now()+retryDelayMs;
     const eligible=recentKinds.includes(job.kind)&&recentRetry.has(reason)||
       job.kind==='national'&&(reason===registryCountDrift||incrementalRegistryRetry.has(reason))||
@@ -313,6 +297,16 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     let {record,sha}=await read(date,night);
     if(!record)return {done:true};
     observeExpiry?.(record.expiresAt);
+    if(!night&&namespace==='primary-jobs'&&requireCoherentPublication){
+      const tasks=record.jobs.map(j=>({kind:j.kind,state:j.state,
+        ...(Number.isSafeInteger(j.retryAt)&&{retryAt:j.retryAt}),
+        ...(/^[A-Z][A-Z0-9_]{1,95}$/.test(j.error??'')&&{error:j.error})}));
+      const verified=['recent','fixed','national','postal'].every(k=>
+        tasks.some(j=>j.kind===k&&verifiedPublication.has(j.state)));
+      const summary=JSON.stringify({component:'opsmap-daily-publication-status',date,
+        state:verified?'DEPENDENCIES_VERIFIED':'INCOMPLETE',tasks});
+      if(summary!==lastDailyReport){lastDailyReport=summary;log(summary);}
+    }
     const oldLease=record.lease;
     if(oldLease?.until>now())return {nextAt:oldLease.until+1000};
     const national=record.jobs.find(job=>job.kind==='national');
@@ -369,12 +363,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
         if(needsNationalRecovery||checkpointRetry)publicationRecovery=national;
       }
     }
-    let repair=coherent&&recoverInterruptedJobs&&!night&&namespace==='primary-jobs'&&repairStep(record,now());
-    if(repair){
-      const nightRun=(await read(date,true)).record;
-      if(!nightRun||nightRun.lease||nightRun.jobs[0].state!=='PUBLISHED'||nightRun.jobs[0].error)repair=null;
-    }
-    if(!repair&&record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery&&!publicationRecovery&&
+    if(record.expiresAt<=now()&&!checkpointRecovery&&!oldLease?.checkpointOnly&&!storageRecovery&&!publicationRecovery&&
         !(oldLease?.publicationRecovery&&canRecoverPublication)){
       const missed=night&&record.jobs[0].state==='PENDING';
       if(missed){
@@ -483,7 +472,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       const [upstream]=dependency(job);
       return !upstream||(coherent?verifiedPublication.has(upstream.state):upstream.state!=='PENDING');
     });
-    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery||gapRepair))||checkpointRecovery||storageRecovery||publicationRecovery||repair;
+    const next=(record.expiresAt>now()&&(readyPlan.find(job=>(job.retryAt??0)<=now())||recovery||postalRebind||fixedFieldRecovery||scopedRegistryFollowup||windowRecovery||gapRepair))||checkpointRecovery||storageRecovery||publicationRecovery;
     if(!next){
       if(readyPlan.length)return {nextAt:Math.min(...readyPlan.map(job=>job.retryAt??now()))};
       // Only finalize dependents after eligible upstream recovery and independent jobs have run.
@@ -502,7 +491,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       }
       return done();
     }
-    const dailyDeadline=next===repair?restoreEnd:next===storageRecovery?Date.parse(date+'T23:55:00+09:00'):
+    const dailyDeadline=next===storageRecovery?Date.parse(date+'T23:55:00+09:00'):
       next===publicationRecovery?Date.parse(date+'T20:00:00+09:00'):
       next===checkpointRecovery?Date.parse(date+'T00:00:00+09:00')+86_400_000:record.expiresAt;
     let memory;
@@ -522,7 +511,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const checkpointOnly=next===checkpointRecovery;
     const isPublicationRecovery=next===publicationRecovery;
     const lease={id:randomUUID(),kind:next.kind,until:now()+leaseMs,...(checkpointOnly&&{checkpointOnly:true}),
-      ...(next===repair&&{repair:true}),...(isPublicationRecovery&&{publicationRecovery:true})};
+      ...(isPublicationRecovery&&{publicationRecovery:true})};
     const isScopedRegistryFollowup=next===scopedRegistryFollowup;
     record.lease=lease;
     const resumeWindow=next===windowRecovery&&next.attempts===2;
@@ -530,10 +519,11 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       next.windowRepairAt=now();
       next.initialFailure={error:next.error,finishedAt:next.finishedAt};
     }
-    const workerRecovery=next===repair&&next.kind==='fixed'||resumeWindow||next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&next.attempts===1&&
-      next.error==='OPSMAP_JOBS_WORKER_LOST'&&signedWorkerRecovery.has(next.kind);
+    const workerRecovery=resumeWindow||next===fixedFieldRecovery||isPublicationRecovery&&next.kind==='fixed'||recoverInterruptedJobs&&signedWorkerRecovery.has(next.kind)&&(
+        next.attempts===1&&next.error==='OPSMAP_JOBS_WORKER_LOST'||
+        requireCoherentPublication&&next.kind==='fixed'&&next.error==='FIXED_STORE_CREATE_TRANSIENT'&&
+        next.attempts>=1&&next.attempts<=createBackoff.length);
     const nationalRetry=isScopedRegistryFollowup||next===storageRecovery||next.kind==='national'&&(isPublicationRecovery||next.attempts===1&&!workerRecovery);
-    if(next===repair)next.approvedRepairAt=now();
     next.state='RUNNING';
     if(isPublicationRecovery)next.publicationRecoveryAt=now();
     if(isScopedRegistryFollowup)next.scopedFollowupAt=now();
@@ -644,7 +634,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     },memorySampleMs);
     memoryWatch.unref?.();
     let result;
-    try {result=await execute({receipt,kind:lease.kind,signal:controller.signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery,...(lease.repair&&{repair:true})});}
+    try {result=await execute({receipt,kind:lease.kind,signal:controller.signal,nationalRetry,postalRebind,checkpointOnly,workerRecovery});}
     catch(problem){result={state:'FAILED',error:problem.code||problem.message};}
     finally {
       alive=false;
@@ -684,7 +674,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     }
     await confirmResult(date,night,receipt.runId,lease.kind,completion);
     output(receipt.runId,lease.kind,completion.retryAt?'RETRY_QUEUED':state,{error:failure,memory:memorySummary,
-      ...(checkpointOnly&&{checkpointOnly:true})});
+      ...(completion.retryAt&&{retryAt:completion.retryAt}),...(checkpointOnly&&{checkpointOnly:true})});
     return {nextAt:now()};
   }
 
