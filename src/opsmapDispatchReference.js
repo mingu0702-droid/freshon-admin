@@ -209,7 +209,7 @@ export function createOpsmapDispatchReferenceReader({getPublication, readAmounts
       if(publication.generation&&Array.isArray(publication.dispatchDates)&&publication.dispatchDates.includes(date)&&
           publication.observedAt?.(date)&&readWmsExport)overlap.preparePostcodes();
     }
-    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap,mapDay||includeCompleted)).catch(error=>{
+    const wms = await measureWms(timing,'wmsExport',()=>dayExport(date,timing,overlap,mapDay||includeCompleted||archiveOnly)).catch(error=>{
       wmsFailure = safeExportFailure(error?.code);
       return null;
     });

@@ -783,6 +783,10 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal(storedCorrection.source,'WMS_CONFIRMED_DISPATCH_FRESHON_JSON');
   assert.equal(storedCorrection.total,552);
   const afterLegacyAdvance=projectOpsmapWmsDispatch(storedCorrection);
+  const incompleteView=createOpsmapDispatchReferenceReader({getPublication:()=>null,readWmsExport:reader(pairedEnv)});
+  const incompleteDay=await incompleteView.day(pairDate);
+  assert.equal(incompleteDay.route.source,FRESHON_JSON_WMS_SOURCE);
+  assert.equal(officialDay(incompleteDay,await incompleteView.officialCalendar(),pairDate).amounts.state,'UNAVAILABLE');
   const staleCalendar=await reader(pairedEnv).officialCalendar();
   assert.equal(staleCalendar.has(pairDate),false);
   const guarded=officialDay({...afterLegacyAdvance,date:pairDate,center:'osan'},staleCalendar,pairDate);
@@ -901,6 +905,7 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   const kept=await mapAssignment.day(officialOnlyDay);
   const view=officialDay(kept,await mapAssignment.officialCalendar(),officialOnlyDay);
   assert.equal(view.amountWindow.day,'VERIFIED');
+  assert.equal((await mapAssignment.archiveOnly(officialOnlyDay)).route.roundId,priorRound.plan.roundId);
   assert.equal(view.amounts.sourceTotals.amount,305);
   assert.equal(view.amounts.vehicles[0].waypointCount,1);
   assert.equal(view.route.roundId,priorRound.plan.roundId);
