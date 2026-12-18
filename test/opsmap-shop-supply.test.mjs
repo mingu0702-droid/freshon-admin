@@ -283,3 +283,24 @@ test('동일 필지의 다른 건물에도 별도 밀집군이 있으면 자동 
   const rows=Array.from({length:10},(_,i)=>({...i<8?a:other,observation:syncDigest(i),lat:i<8?37.1:37.101+i/1000000,lng:127.1}));
   assert.equal(publishedParcel({parcelLinks:()=>[a,other],shopEvidence:{...b.shopEvidence,rows}},row,at),null);
 });
+
+test('도로명 대표 위치는 관련 지번과 건물관리번호를 독립적으로 검증한다',()=>{
+  const b=fixture(1),a={...b.links[0],pnu:'1234567890100010000',buildingId:'1234567890100010000000001'};
+  const p={...a,lot:'경기도 오산시 원동 2',pnu:'1234567890100020000',lat:37.1,lng:127.1};
+  const second={...p,buildingId:p.pnu+'000002'};
+  const row={customerCode:'T2',basicAddress:a.road,postalCode:a.postal};
+  const run=(rows,links=[a],confirm=undefined,target=row)=>publishedParcel({parcelLinks:()=>links,
+    confirmedParcelRelation:confirm,shopEvidence:{...b.shopEvidence,rows}},target,at);
+  assert.equal(run([p]),null);
+  const official=run([p],[a,second]);
+  assert.equal(official.representative.identifier,'BUILDING:'+a.buildingId);
+  assert.equal(official.representative.policy,'address-representative-v3');
+  const confirm=()=> 'USER_VERIFIED_LINK';
+  assert.ok(run([p],[a],confirm));
+  for(const bad of [{postal:'12345'},{lot:a.lot},{lot:'경기도 오산시 다른동 2'},
+    {pnu:'1234567891100020000'},{buildingId:second.buildingId},{road:a.road+'-1'},{road:'경기도 오산시 다른로 1'}])
+    assert.equal(run([{...p,...bad}],[a],confirm),null);
+  assert.equal(run([p,{...p,lat:37.11}],[a],confirm),null);
+  assert.equal(run([p],[a,{...second,road:a.road+'-1'}]),null);
+  assert.equal(run([p],[a],confirm,{...row,basicAddress:a.lot}),null);
+});

@@ -62,6 +62,11 @@ export function publishedParcel(catalog,row,at){
   if(a.postalConflict||a.requiresBuildingProof||a.queries.length!==1)return null;
   const query=a.queries[0],links=catalog.parcelLinks(query)??[],link=links[0];
   if(!link||links.length>1500||!/^\d{10}[12](?!0000)\d{8}$/.test(link.pnu)||a.postcode&&a.postcode!==link.postal)return null;
+  if(isSame(query,link.road)){
+    const expected=new Map(links.map(l=>[l.buildingId,l.pnu]));
+    if(data.rows.some(p=>expected.has(p.buildingId)&&p.pnu!==expected.get(p.buildingId)))
+      return relatedRoadPoint(catalog,row,at,data,observedAt,query,links,a.postcode);
+  }
   const number=link.lot.match(/(?:^|\s)(산)?\s*(\d{1,4})(?:-(\d{1,4}))?$/);
   if(!number||link.pnu.slice(10)!==(number[1]?'2':'1')+number[2].padStart(4,'0')+(number[3]??'0').padStart(4,'0'))return null;
   const sameParcel=r=>r.pnu===link.pnu&&r.postal===link.postal&&jusoComparisonKey(r.lot)===jusoComparisonKey(link.lot);
@@ -88,6 +93,40 @@ export function publishedParcel(catalog,row,at){
     typeof r.lat==='number'&&typeof r.lng==='number'&&hasFixedCoordinatePoint(r)))return null;
   const p=observedMedoid(rows)??dominantObservation(rows,buildings,query,link);
   return p?addressPoint(data,link,query,row.customerCode,coordinateAddressHash(row.basicAddress),at,observedAt,p,'PNU:'+link.pnu):null;
+}
+
+
+// 등록 도로명의 대표 위치 전용. 관련 지번은 도로명 검색과 별도의 근거로 확인한다.
+function relatedRoadPoint(catalog,row,at,data,observedAt,query,links,postal){
+  if(!postal||!links.length||links.length>1500||!links.every(l=>l.postal===postal&&
+    isSame(query,l.road)&&postalLinkIndex([l])(query,postal)&&validLot(l)&&l.buildingId.startsWith(l.pnu)))return null;
+  const buildings=new Map(links.map(l=>[l.buildingId,l]));
+  if(buildings.size!==links.length)return null;
+  const hits=data.rows.filter(p=>buildings.has(p.buildingId));
+  if(!hits.length)return null;
+  const proofs=[];
+  for(const p of hits){
+    const base=buildings.get(p.buildingId);
+    if(!hasFixedCoordinatePoint(p)||typeof p.lat!=='number'||typeof p.lng!=='number'||
+      !isSame(base.road,p.road)||p.postal!==postal||!validLot(p)||
+      p.pnu.slice(0,10)!==base.pnu.slice(0,10)||!isSame(p.lot.replace(/\d+(?:-\d+)?$/,'1'),base.lot.replace(/\d+(?:-\d+)?$/,'1')))return null;
+    if(p.pnu===base.pnu){if(!isSame(p.lot,base.lot))return null;continue;}
+    const related=links.some(l=>l.pnu===p.pnu&&isSame(l.lot,p.lot));
+    const proof=related?'POSTAL':catalog.confirmedParcelRelation?.(base,p);
+    if(!related&&!['OFFICIAL_RELATED_LOT','USER_VERIFIED_LINK'].includes(proof))return null;
+    proofs.push([p.buildingId,p.pnu,p.lot,proof]);
+  }
+  if(!proofs.length)return null;
+  const point=observedMedoid(hits);
+  if(!point)return null;
+  const base=buildings.get(point.buildingId);
+  return addressPoint(data,{...base,related:proofs},query,row.customerCode,coordinateAddressHash(row.basicAddress),
+    at,observedAt,point,'BUILDING:'+point.buildingId);
+}
+function validLot(r){
+  const n=r.lot?.match(/(?:^|\s)(산)?\s*(\d{1,4})(?:-(\d{1,4}))?$/);
+  return !!n&&/^\d{10}[12](?!0000)\d{8}$/.test(r.pnu)&&
+    r.pnu.slice(10)===(n[1]?'2':'1')+n[2].padStart(4,'0')+(n[3]??'0').padStart(4,'0');
 }
 
 // 공식 주소 대조를 마친 행만 사용한다. 한 상권 식별자가 여러 행에 있어도 한 표다.
@@ -181,7 +220,7 @@ export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJu
   };
   function refresh(next){
     catalog=next;localIndex=null;
-    source.version=syncDigest(['registered-postal-v4',catalog.shopVersion??null]);
+    source.version=syncDigest(['registered-postal-v5',catalog.shopVersion??null]);
     source.validThrough=Math.min(deadline,catalog.shopValidThrough??deadline);
   }
   refresh(catalog);
