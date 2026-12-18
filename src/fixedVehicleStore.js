@@ -182,6 +182,16 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
         const probe=async url=>{
           try{
             const response=await request(url);
+            if(!response.ok&&transientReadStatus.has(response.status)){
+              const hint=response.headers.get('retry-after');
+              const limited=response.status===429||response.headers.get('x-ratelimit-remaining')==='0';
+              if(hint||limited){
+                const at=/^\d+$/.test(hint)?now()+Number(hint)*1000:Date.parse(hint);
+                const reset=response.headers.get('x-ratelimit-remaining')==='0'?Number(response.headers.get('x-ratelimit-reset'))*1000:0;
+                failure.retryAt=Math.max(failure.retryAt||0,at>now()?at:now()+60000,Number.isFinite(reset)?reset:0);
+                return null;
+              }
+            }
             return retryableRead(response)?null:response;
           }catch(problem){
             if(problem?.code==='FIXED_STORE_NETWORK')return null;
@@ -205,7 +215,13 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
         };
         const current=await inspect(name,commit);
         if(current===undefined)continue;
-        if(current===expected)return options.confirmCommit?commit:options.confirmBlob?expected:undefined;
+        if(current===expected){
+          // A pinned commit proves the object existed, not that a mutable pointer is still current.
+          const latest=await inspect(name,branch);
+          if(latest===undefined||latest===(sha??null))continue;
+          if(latest!==expected)fail('FIXED_STORE_CONFLICT');
+          return options.confirmCommit?commit:options.confirmBlob?expected:undefined;
+        }
         if(current!==(sha??null))fail('FIXED_STORE_CONFLICT');
         if(wait===1000){
           if(name.startsWith('fixed-master-daily-v1/projection-')&&!sha&&failure.code!=='FIXED_STORE_VERIFY'&&

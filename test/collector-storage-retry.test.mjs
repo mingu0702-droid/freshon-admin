@@ -15,12 +15,14 @@ function fixture(errors=[],mode='',name=file,body={version:'fixture'},archive={}
  if(opts.method==='PUT'){
   const code=errors[put++],bytes=Buffer.from(JSON.parse(opts.body).content,'base64');
   const sha=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
-  if(!code||mode==='lost'||mode==='stale'||mode==='delayed')stored=sha;
+  if(!code||['lost','lateConflict','limited','longDelay'].includes(mode)||mode==='stale'||mode==='delayed')stored=sha;
   if(code==='timeout'||code==='disconnect')throw Error();
   return code?json({},code,code===429?{'retry-after':'6'}:{}):json({content:{sha},commit:{sha:commit}});
  }
  if(!url.includes('/contents/')&&!url.includes('/git/ref/'))return json({private:true});
  reads++;
+ if(reads===2&&['limited','longDelay'].includes(mode))return json({},429,{'retry-after':mode==='limited'?'8':'100'});
+ if(reads===3&&mode==='lateConflict')stored='e'.repeat(40);
  if(mode==='delayed'&&reads===2||mode==='down')return json({},503);
  if(mode==='stale'&&reads===2)return json({},404);
  if(url.includes('/git/ref/'))return json({ref:'refs/heads/'+target,object:{type:'commit',sha:commit}});
@@ -37,7 +39,7 @@ for(const code of [408,429,500,502,503,504,'timeout','disconnect',409])test('rec
 test('normal day no additional reads',async()=>{const f=fixture();await f.run();assert.deepEqual(f.stats(),{put:1,reads:0,waits:[]})});
 test('lost response uses pinned commit without duplicate creation',async()=>{const f=fixture([500],'lost');assert.equal(await f.run(),commit);assert.equal(f.stats().put,1)});
 test('응답 유실 후 첫 재확인 장애는 재조회만 한다',async()=>{
- const f=fixture([500],'delayed');await f.run();assert.deepEqual(f.stats(),{put:1,reads:4,waits:[2000,5000]});
+ const f=fixture([500],'delayed');await f.run();assert.deepEqual(f.stats(),{put:1,reads:5,waits:[2000,5000]});
 });
 test('재확인 장기 장애 시 중복 저장 없이 중단한다',async()=>{
  const f=fixture([500],'down');await assert.rejects(f.run());
@@ -74,3 +76,15 @@ test('만료 직전·실행 잠금·권한 밖 자료는 재쓰기 금지',async
  }
 });
 test('permanent failure stops',async()=>{const f=fixture([500,500,500,500]);await assert.rejects(f.run());assert.equal(f.stats().put,4)});
+
+test('정상 고정 커밋 이후 현재 포인터가 달라지면 성공으로 판정하지 않는다',async()=>{
+ const f=fixture([500],'lateConflict','recent-operations-v1/current.json');
+ await assert.rejects(f.run(),{code:'FIXED_STORE_CONFLICT'});
+ assert.deepEqual(f.stats(),{put:1,reads:3,waits:[2000]});
+});
+test('저장 결과 확인 중 재시도 대기시간을 준수하고 제한시간 초과 시 중단한다',async()=>{
+ const f=fixture([500],'limited');assert.equal(await f.run(),commit);
+ assert.deepEqual(f.stats(),{put:1,reads:5,waits:[2000,8000]});
+ const g=fixture([500],'longDelay');await assert.rejects(g.run());
+ assert.deepEqual(g.stats(),{put:1,reads:2,waits:[2000]});
+});
