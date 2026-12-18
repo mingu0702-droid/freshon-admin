@@ -628,7 +628,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     const scope=await readNightOperating.latestCustomerScope({...query,includeVersion:true}).catch(()=>null);
     budget.check();
     timing?.('historyScope',performance.now()-start);
-    return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal,timing});
+    return readDatedDelivery.readStaffHistory({...query,scope},{signal:budget.signal,timing,customerFirst:true});
   });
   const dispatchDate=readDatedDelivery.configured?()=>opsmapDispatchDate(now()):undefined;
   app.disable('x-powered-by');

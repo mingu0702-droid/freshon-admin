@@ -170,7 +170,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   const scope = Object.entries(syncCenters || {});
   if (!scope.length || scope.some(([center,id]) => !Object.hasOwn(SYNC_DELIVERY_SOURCES,center) ||
       id!==SYNC_DELIVERY_SOURCES[center])) throw error('DELIVERY_SOURCE_CENTER_CONFIG', 503);
-  const readerFor = id => createOperationalPhotoTaskReader({strictDated:true,async rawRequest(path, {method, signal, timing}) {
+  const readerFor = (id, customerScoped=false) => createOperationalPhotoTaskReader({strictDated:true,customerScoped,async rawRequest(path, {method, signal, timing}) {
     const url = new URL(path, deliveryOrigin);
     if (method !== 'GET' || url.origin !== deliveryOrigin || url.pathname !== '/api/bali/task' || url.hash || url.username || url.password) {
       throw error('DELIVERY_SOURCE_REQUEST_REJECTED', 403);
@@ -178,7 +178,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
     url.searchParams.set('logisticsCenterId',id);
     return request(url,signal,timing);
   }});
-  const read = readerFor('1');
+  const read = readerFor('1'), customerReader=readerFor('1',true);
   const readers = new Map(scope.map(([center,id]) => [center,{center,id,reader:id==='1'?read:readerFor(id)}]));
   if (!readers.has('osan')) readers.set('osan',{center:'osan',id:'1',reader:read});
 
@@ -188,7 +188,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   let extraPage;
   const historyPages=timing=>({
     timing,
-    canOverlap:()=>inflight.size===1&&!extraPage,
+    canOverlap:()=>inflight.size===1&&!targetFlights.size&&!extraPage,
     trackExtra:read=>extraPage=read.finally(()=>{extraPage=null;})
   });
   // Share only pending exact-task reads; never attach contacts to a cached roster.
@@ -354,7 +354,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
       cached.set(key,retained);
       return retained;
     };
-    if (inflight.size >= 2) return fallback(error('DELIVERY_SOURCE_BUSY',429));
+    if (inflight.size+targetFlights.size >= 2) return fallback(error('DELIVERY_SOURCE_BUSY',429));
     const flight={controller:new AbortController(),waiters:0,settled:false};
     const budget=AbortSignal.timeout(staffRosterBudgetMs);
     const combined=AbortSignal.any([flight.controller.signal,budget]);
@@ -372,6 +372,7 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
           if (entry.reusable && deliveryDigest(previous)===deliveryDigest(value.candidates.get(vehicle)||[])) value.eventReads.set(vehicle,entry);
         }
       }
+      if(center==='osan')for(const target of targeted.keys())if(JSON.parse(target)[0]===date)targeted.delete(target);
       cached.delete(key);
       while(cached.size>=6) cached.delete(cached.keys().next().value);
       const active={value,freshUntil:now()+cacheTtl,retainUntil:now()+staleLimit,error:null};
@@ -395,29 +396,94 @@ export function createStageDatedDeliveryReader({env = process.env, fetchImpl = f
   };
   readDate.retainedDates=()=>[...cached.keys()].map(key=>JSON.parse(key)).filter(
     ([date,center])=>center==='osan'&&readDate.readRetained(date)).map(([date])=>date);
-  readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal,timing}={})=>{
+  const targeted=new Map(),targetFlights=new Map();
+  // 고객별 작업은 센터 원장, 게시 증빙, 배차·연락처 캐시로 승격하지 않는다.
+  async function readCustomerRoster(date,customerCode,signal,timing){
+    const key=JSON.stringify([date,customerCode]);
+    const previous=targeted.get(key);
+    if(previous?.freshUntil>now())return true;
+    const joining=targetFlights.get(key);
+    if(joining)return waitForRoster(joining,signal);
+    if(targetFlights.size+inflight.size>=2||extraPage)throw error('DELIVERY_SOURCE_BUSY',429);
+    const flight={controller:new AbortController(),waiters:0,settled:false};
+    const combined=AbortSignal.any([flight.controller.signal,AbortSignal.timeout(staffRosterBudgetMs)]);
+    const started=performance.now();
+    flight.pending=(async()=>{
+      const lookup=(day,options)=>customerReader(day,{...options,customerCode});
+      let result;
+      try{result=await readTasks(date,lookup,'1',combined,true,{timing});}
+      catch(failure){
+        // 검색어 길이·페이지 범위 때문에 단건 계약으로 완전성을 확인하지 못하는 경우만 센터 조회로 복귀한다.
+        if(failure.code==='DELIVERY_SOURCE_INCOMPLETE'||failure.diagnostic?.status===400)return false;
+        throw failure;
+      }
+      if(combined.aborted)throw rosterAbort(combined);
+      const {tasks,vehicles}=result;
+      const exact=tasks.filter(task=>(task.customer?.erpCode??task.customerErpCode)===customerCode);
+      if(!exact.length||exact.some(task=>!taskCenterIds(task).length))return false;
+      const rows=exact.map(task=>{
+        const vehicle=vehicles.get(task),state=deliveryTaskState(task);
+        const driver=vehicle&&state!=='CANCELLED'?rosterDriver(task,date,'osan','1',env.MAP_STAFF_SESSION_SECRET):null;
+        return {taskId:String(task.id),customerCode,state,vehicle,
+          driver:driver?{driverName:driver.driverName,driverIdentity:driver.driverIdentity}:null};
+      });
+      if(previous?.retainUntil>now()&&previous.value.rows.some(old=>!rows.some(row=>row.taskId===old.taskId)))return false;
+      if(cached.has(JSON.stringify([date,'osan'])))return false;
+      targeted.delete(key);
+      while(targeted.size>=64)targeted.delete(targeted.keys().next().value);
+      targeted.set(key,{value:{rows,revision:randomUUID()},freshUntil:now()+cacheTtl,retainUntil:now()+staleLimit});
+      return true;
+    })().finally(()=>{flight.settled=true;targetFlights.delete(key);timing?.('historyCustomerRoster',performance.now()-started);});
+    targetFlights.set(key,flight);
+    return waitForRoster(flight,signal);
+  }
+  readDate.readStaffHistory=async({customerCode,startDate,endDate,scope},{signal,timing,customerFirst=false}={})=>{
     const checked=new Set(), rows=new Map(), rosters=[];
     let versionsVerified=Boolean(scope?.version);
     let sourceReadState='NOT_REQUESTED';
     const key=scope?.center==='osan'&&JSON.stringify([scope.date,scope.center]);
     const saved=key&&cached.get(key);
     const today=new Date(now()+9*3600000).toISOString().slice(0,10);
-    if(key&&(!saved||saved.retainUntil<=now()||scope.date===today&&saved.freshUntil<=now())&&!(historyRetryAfter.get(key)>now())){
+    // 같은 날짜의 서로 다른 고객이 연이어 조회되면 원래의 센터 자료를 한 번 준비한다.
+    const customerKey=JSON.stringify([scope?.date,customerCode]);
+    const frequent=key&&!targeted.has(customerKey)&&
+      [...targeted.keys()].filter(k=>JSON.parse(k)[0]===scope.date).length>=3;
+    const targetedRead=!frequent&&customerFirst&&key&&!saved&&!inflight.has(key)&&scope.version&&
+      /^[A-Z]\d{3,20}$/.test(customerCode)&&scope.date>=startDate&&scope.date<=endDate;
+    const retryKey=targetedRead?customerKey:key;
+    if(key&&(!saved||saved.retainUntil<=now()||scope.date===today&&saved.freshUntil<=now())&&!(historyRetryAfter.get(key)>now())&&!(historyRetryAfter.get(retryKey)>now())){
       try {
         const joined=inflight.has(key), at=performance.now();
-        await loadCenter(scope.date,scope.center,signal,historyPages(timing));
+        const scoped=targetedRead&&await readCustomerRoster(scope.date,customerCode,signal,timing);
+        if(!scoped){
+          const rosterAt=performance.now();
+          await loadCenter(scope.date,scope.center,signal,historyPages(timing));
+          if(targetedRead)timing?.('historyCenterFallback',performance.now()-rosterAt);
+        }
         timing?.(joined?'historySharedWait':'historyRoster',performance.now()-at);
-        historyRetryAfter.delete(key);
+        historyRetryAfter.delete(retryKey);
       } catch (failure) {
         if(signal?.aborted)throw signal.reason;
         while(historyRetryAfter.size>=16)historyRetryAfter.delete(historyRetryAfter.keys().next().value);
-        historyRetryAfter.set(key,now()+30_000);
+        if(failure.code!=='DELIVERY_SOURCE_BUSY'){
+          const shared=['DELIVERY_SOURCE_RATE_LIMITED','DELIVERY_SOURCE_AUTH_REQUIRED','DELIVERY_SOURCE_FORBIDDEN'].includes(failure.code);
+          historyRetryAfter.set(shared?key:retryKey,now()+30_000);
+        }
         sourceReadState=failure.code||'DELIVERY_SOURCE_READ_UNAVAILABLE';
       }
     }
     if(signal?.aborted)throw signal.reason;
     const filterAt=performance.now();
-    for(const [scopeKey,slot] of cached){
+    const sources=new Map(cached);
+    if(customerFirst)for(const [target,slot] of targeted){
+      if(slot.retainUntil<=now()){targeted.delete(target);continue;}
+      const [day,code]=JSON.parse(target);
+      const targetKey=JSON.stringify([day,'osan']);
+      if(code!==customerCode||sources.has(targetKey))continue;
+      if(day===today&&slot.freshUntil<=now())continue;
+      sources.set(targetKey,slot);
+    }
+    for(const [scopeKey,slot] of sources){
       const [date,center]=JSON.parse(scopeKey);
       if(center!=='osan'||date<startDate||date>endDate||slot.retainUntil<=now())continue;
       checked.add(date);
