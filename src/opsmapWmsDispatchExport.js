@@ -387,13 +387,32 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     return null;
   };
   const indexConfigured=archive?.configuration.refValid&&archive.configuration.keyValid&&archive.configuration.tokenPresent;
+  // 두 색인은 이 읽기 인스턴스의 동일 저장소와 권한을 쓴다. 진행 중인 비공개 여부
+  // 확인만 합치고 각 색인의 서명, 본문과 시간 제한은 별도로 검증한다.
+  let verifyingRepo;
+  const indexFetch=async(input,options)=>{
+    if(String(input)!=='https://api.github.com/repos/'+WMS_ARCHIVE_REPO||(options.method??'GET')!=='GET')
+      return fetchImpl(input,options);
+    verifyingRepo??=Promise.resolve().then(async()=>{
+      const response=await fetchImpl(input,options);
+      if(!response.ok){await response.body?.cancel().catch(()=>{});return false;}
+      return (await response.json()).private===true;
+    }).finally(()=>{verifyingRepo=null;});
+    const verified=await verifyingRepo;
+    options.signal?.throwIfAborted();
+    return Response.json({private:verified});
+  };
   const indexes=indexConfigured
-    ? [false,...(includeOfficial?[true]:[])].map(official=>createStageWmsReleaseStore({env,fetchImpl,official})).filter(Boolean).map(readWmsIndex)
+    ? [false,...(includeOfficial?[true]:[])].map(official=>createStageWmsReleaseStore({env,fetchImpl:indexFetch,official})).filter(Boolean).map(readWmsIndex)
     : [];
   const releaseKey=indexes.length?stageWmsArchiveKey(env):null;
-  const releases=()=>Promise.allSettled(indexes.map(async index=>({index,entries:await index.ready()})));
-  async function seek(date){
-    const results=await releases();
+  const releases=onReady=>Promise.allSettled(indexes.map(async index=>{
+    const entries=await index.ready();
+    onReady?.(entries);
+    return {index,entries};
+  }));
+  async function seek(date,onReady){
+    const results=await releases(onReady);
     const candidates=results.flatMap(result=>{
       if(result.status!=='fulfilled')return [];
       const {index,entries}=result.value;
@@ -462,12 +481,20 @@ export function createStageWmsDispatchExportReader({env=process.env,readSecret=r
     const failure=configurationFailure(date);
     if(!failure)return readEntry(date,undefined,undefined,timing);
     if(failure!=='WMS_EXPORT_DATE_NOT_APPROVED'||!indexes.length||!isStageWmsDay(date))return null;
-    const [preferred,alternate]=await measureWms(timing,'wmsReleaseIndex',()=>seek(date));
+    // 선택한 날짜가 서명된 색인 중 하나에 확인되는 즉시 우편 준비만 시작한다.
+    // 배차와 금액은 양쪽 판본 대조를 마친 뒤에만 선택한다.
+    let preparing=false;
+    const onReady=!prior&&prefetchEvidence?.preparePostcodes?entries=>{
+      if(preparing||!entries.some(entry=>entry.date===date))return;
+      preparing=true;
+      prefetchEvidence.preparePostcodes();
+    }:undefined;
+    const [preferred,alternate]=await measureWms(timing,'wmsReleaseIndex',()=>seek(date,onReady));
     if(!preferred)return null;
     const cold=prefetchEvidence&&typeof prefetchEvidence==='object'&&!prior&&!jobs.has(releaseKeyFor(date,preferred.entry));
     const primary=readEntry(date,preferred.entry,preferred.store,timing,prior);
     // Only a signed official map day may overlap the existing assignment read.
-    if(cold&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT)prefetchEvidence.preparePostcodes?.();
+    if(cold&&!preparing&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT)prefetchEvidence.preparePostcodes?.();
     // Only overlap a cold map day with its signed address supplement. The
     // projection still checks need and reselects the current signed revision.
     if(cold&&!evidencePending&&preferred.entry.format===WMS_OFFICIAL_ROUND_FORMAT&&

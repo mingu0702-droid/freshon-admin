@@ -110,13 +110,13 @@ function readArea(buffer, offset) {
     box: Array.from({ length: 4 }, (_, i) => buffer.readInt32LE(offset + 20 + i * 4) / 1e6),
   };
 }
-function findArea(areas, id) {
+function findArea(areas, id, existenceOnly=false) {
   let lo = 0, hi = areas.length / POSTAL_AREA_BYTES;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     const offset = mid * POSTAL_AREA_BYTES;
     const candidate = areas.readUInt32LE(offset);
-    if (candidate === id) return readArea(areas, offset);
+    if (candidate === id) return existenceOnly || readArea(areas, offset);
     if (candidate < id) lo = mid + 1;
     else hi = mid;
   }
@@ -149,7 +149,7 @@ function checkRelease(release, boundary, areas) {
   const codes = new Map();
   for (const [code, area, registered, center] of release.stores) {
     requireValid(codePattern.test(code) && !codes.has(code) && typeof registered === 'boolean' &&
-      Number.isInteger(center) && center >= 0 && center <= 3 && (area === null || findArea(areas, area)));
+      Number.isInteger(center) && center >= 0 && center <= 3 && (area === null || findArea(areas, area,true)));
     codes.set(code, { area, registered, center });
   }
   const validDateList = (value, expected) => Array.isArray(value) && new Set(value).size === value.length &&

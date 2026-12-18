@@ -661,6 +661,38 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.deepEqual(files.get('release-index-v1.json'),legacyIndexBeforePair);
   assert.equal((await reader()(pairDate)).total,1501);
   assert.equal((await reader()(pairDate)).vehicles[0].waypointCount,undefined);
+  const waitIndex=Promise.withResolvers(), firstReady=Promise.withResolvers();
+  let proofs=0,reads=0,prepared=0,archives=0;
+  const guardedReader=createStageWmsDispatchExportReader({env:pairedEnv,fetchImpl:async(u,opts)=>{
+    const p=new URL(u);
+    if(p.origin+p.pathname===root)proofs++;
+    else if(p.pathname.endsWith('index-v1.json')){
+      reads++;
+      if(p.pathname.endsWith('official-round-index-v1.json'))await waitIndex.promise;
+    }else archives++;
+    return fetchImpl(u,opts);
+  }});
+  const delayed=guardedReader(pairDate,null,null,{preparePostcodes(){prepared++;firstReady.resolve();}});
+  await firstReady.promise;
+  assert.equal(archives,0);
+  assert.equal(proofs,1);
+  assert.equal(reads,2);
+  waitIndex.resolve();
+  assert.equal((await delayed).source,WMS_OFFICIAL_ROUND_SOURCE);
+  assert.equal(prepared,1);
+  assert.equal((await guardedReader(pairDate)).source,WMS_OFFICIAL_ROUND_SOURCE);
+  assert.equal(reads,2);
+  let allow=false,repoChecks=0;
+  const isolated=createStageWmsDispatchExportReader({env:pairedEnv,fetchImpl:async(u,opts)=>{
+    if(String(u)===root){repoChecks++;return Response.json({private:allow});}
+    assert.equal(allow,true);
+    return fetchImpl(u,opts);
+  }});
+  await assert.rejects(isolated(pairDate),{code:'WMS_EXPORT_RELEASE_INDEX_UNAVAILABLE'});
+  assert.equal(repoChecks,1);
+  allow=true;
+  assert.equal((await isolated(pairDate)).source,WMS_OFFICIAL_ROUND_SOURCE);
+  assert.equal(repoChecks,2);
   const archivePair=await reader(pairedEnv)(pairDate);
   assert.equal(archivePair.source,WMS_OFFICIAL_ROUND_SOURCE);
   assert.equal(archivePair.vehicles[0].waypointCount,1);
