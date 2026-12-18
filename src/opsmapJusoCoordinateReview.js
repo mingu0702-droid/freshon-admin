@@ -24,7 +24,14 @@ async function responseRows(response) {
     if (bytes>64*1024) return {status:'INVALID_RESPONSE',rows:[]};
     chunks.push(chunk);
   }
-  const {results}=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  let results;
+  try{
+    const content=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
+    if(content.includes('\uFFFD'))return {status:'INVALID_RESPONSE',reason:'INVALID_UTF8'};
+    ({results}=JSON.parse(content));
+  }catch{return {status:'INVALID_RESPONSE',reason:'INVALID_UTF8_OR_JSON'};}
+  if(Array.isArray(results?.juso)&&results.juso.some(r=>[r?.roadAddrPart1,r?.jibunAddr].some(
+    a=>typeof a==='string'&&/[\uFFFD?\u0000-\u001F]/u.test(a))))return {status:'INVALID_RESPONSE',reason:'ADDRESS_ENCODING'};
   if (String(results?.common?.errorCode)!=='0') return {status:'PROVIDER_REJECTED',rows:[]};
   const raw=results.common.totalCount;
   const count=typeof raw==='number'||typeof raw==='string'&&/^\d+$/.test(raw)?Number(raw):NaN;

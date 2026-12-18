@@ -1,3 +1,4 @@
+import {compactReviews,hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
 import {prepareFreshonLogisticsAddress} from './freshonLogisticsAddress.js';
@@ -138,7 +139,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
 // together. The production adapter must use the collector's guarded queue and
 // authenticated private generation publisher before enabling this runner.
 export async function runCoordinateRecoveryBatch({store, readInputs, catalog, now = Date.now, batchSize = 50,
-  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1, afterProviderGroup}) {
+  bootstrapBatchSize = batchSize, onPendingAddress, reviewBacklog = false, providerBatchSize = 5, providerConcurrency = 1, expandedRecovery = reviewBacklog, afterProviderGroup, shopReview}) {
   if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 100 ||
       !Number.isInteger(bootstrapBatchSize) || bootstrapBatchSize < batchSize || bootstrapBatchSize > 750 ||
       bootstrapBatchSize > batchSize && typeof catalog?.canResolve!=='function' ||
@@ -168,7 +169,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       originalAddressHash:hash, coordinateAddressHash:hash, addressHash:hash};
     return {...resolver.join([retired])[0], recoveryBound:true};
   });
-  const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings,allowCurrentAddressRecovery:providerConcurrency>1});
+  const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings,allowCurrentAddressRecovery:expandedRecovery===true});
   const manualCodes = new Set((input.manualRows ?? []).map(row => row.customerCode));
   const jobs = {}, ready = [];
   let newlyMissing = 0;
@@ -251,7 +252,8 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       }
     }
   }
-  if(onPendingAddress && old.archive?.allBindings){
+  // 최초 체크포인트에도 승인된 로컬 필지 증빙은 검토한다. 외부 호출 조건은 아래에서 별도로 유지한다.
+  if((onPendingAddress&&old.archive?.allBindings)||(shopReview&&catalog.parcelLinks&&(old.archive?.allBindings||reviewBacklog))){
     for(const [code,target] of plan.targets){
       const job=jobs[code];
       const previousJob=old.jobs?.[code];
@@ -265,7 +267,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
           'AWAITING_STAFF_MAP_VERIFICATION':'MANUAL_EVIDENCE_REQUIRED';
       }else delete job.reviewHold;
       if(!transientCustomerReview(review))delete job.sourceRetryUsed;
-      const newOrChanged=old.archive.allBindings[code]!==target.addressHash ||
+      const newOrChanged=Boolean(old.archive?.allBindings&&old.archive.allBindings[code]!==target.addressHash) ||
         previousJob?.key===job?.key&&previousJob?.providerNewOrChanged===true;
       if(target.row&&job?.status==='PENDING_OFFICIAL_COVERAGE'&&!manualCodes.has(code)&&
          ['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(target.reason)&&
@@ -282,11 +284,12 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     missing:plan.eligibleStores - plan.locatedStores - recovered, unresolved:Object.keys(jobs).length + plan.unkeyed,
     todayNew:(old.date === date ? old.metrics?.todayNew ?? 0 : 0) + newlyMissing,
     todayRecovered, ...(promoted&&{promoted}), lastRecoveryAt:recovered ? new Date(at).toISOString() : lastRecoveryAt, reasons};
-  const checkpoint = {date, todayRecovered, lastRecoveryAt:metrics.lastRecoveryAt, bindings:plan.bindings, jobs, metrics,
+  const checkpoint = compactReviews({date, todayRecovered, lastRecoveryAt:metrics.lastRecoveryAt, bindings:plan.bindings, jobs, metrics,
     registryVersion:input.registryVersion, dispatchVersion:input.dispatchVersion, evidenceVersion:input.evidenceVersion,
     ...(Object.keys(promotionChecks).length&&{promotionChecks}),
     ...(input.archiveCheckpoint&&{archive:input.archiveCheckpoint}),...(old.geoapify&&{geoapify:old.geoapify}),...(old.juso&&{juso:old.juso}),
-    ...(old.providerReviews&&{providerReviews:old.providerReviews})};
+    ...(old.shopReviews&&{shopReviews:old.shopReviews}),
+    ...(old.providerReviews&&{providerReviews:old.providerReviews}),...(old.reviewArchive&&{reviewArchive:old.reviewArchive})},ledger,at);
   async function commitCheckpoint(){
     if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
       await store.commit({version:snapshot.version, ledger, checkpoint});
@@ -294,7 +297,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   if (onPendingAddress && old.archive?.allBindings) {
     const priorGeoFollowup=([code,target])=>{
       const review=old.providerReviews?.candidates?.[code];
-      if(providerConcurrency===1||review?.addressHash!==target.addressHash||review.candidate)return null;
+      if(expandedRecovery!==true||review?.addressHash!==target.addressHash||review.candidate)return null;
       const rows=review.checked??[];
       if(rows.some(entry=>entry.provider==='geoapify'&&!['NOT_ELIGIBLE','NOT_CONFIGURED'].includes(entry.status)))return null;
       return rows.find(entry=>entry.provider==='juso'&&definitiveJusoReview(entry.status))??null;
@@ -305,9 +308,18 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(!target.row||manualCodes.has(code)||job?.geoapifyPending!==true||
           job.status!=='PENDING_OFFICIAL_COVERAGE')return false;
       const previous=old.providerReviews?.candidates?.[code];
+      const priorShop=checkpoint.shopReviews?.[code];
+      if(shopReview?.publishJuso===true&&shopReview.source?.permanentEvidenceApproved===true&&
+          shopReview.source.approvedForAddressUse===true&&now()<shopReview.deadline&&
+          shopReview.source.validThrough>=now()&&priorShop?.addressHash!==target.addressHash&&
+          (!target.deliveryReview||target.deliveryReview==='DELIVERY_ADDRESS_UNVERIFIED')&&
+          hasReviewRoom(checkpoint.shopReviews,code)&&shopReview.canResolveLocally){
+        // 색인 장애는 기존 공급자 경로를 막지 않는다.
+        try{if(shopReview.canResolveLocally(target.row)===true)return false;}catch{}
+      }
       if(previous?.addressHash!==target.addressHash)return true;
       const age=at-previous.attemptedAt;
-      if(providerConcurrency>1&&reviewBacklog&&catalog.addressLink&&age>=0&&
+      if(expandedRecovery===true&&reviewBacklog&&catalog.addressLink&&age>=0&&
           age<(previous.candidate?7*retryMs:geoapifyAddressRetryMs)&&!(old.juso?.blockedUntil>at)){
         const parsed=prepareFreshonLogisticsAddress(addressOf(target.row),target.row.postalCode);
         if(!parsed.requiresBuildingProof&&!parsed.postalConflict&&parsed.postcode&&parsed.queries.length===1){
@@ -323,7 +335,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       }
       if(previous.candidate){
         // 게시할 수 없는 후보는 보존한다. 장기 보류가 된 경우에만 정부 근거를 한 번 더 확인한다.
-        if(providerConcurrency>1&&reviewBacklog&&previous.status==='REVIEW_SAVED'&&
+        if(expandedRecovery===true&&reviewBacklog&&previous.status==='REVIEW_SAVED'&&
            previous.candidate.source==='openaddresses'&&candidateReviewDue(previous,at)&&
            Number.isSafeInteger(previous.attemptedAt)&&at-previous.attemptedAt>=7*retryMs&&
            !(previous.retryNotBefore>at))held.push([code,{...target,candidateRecheck:true}]);
@@ -337,7 +349,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
       // A quota rejection did not return address evidence. Expanded mode may
       // resume it; recorded lookups still respect the same-address interval.
-      if(quotaBlocked&&providerConcurrency>1&&!previous.jusoAttempts?.length){
+      if(quotaBlocked&&expandedRecovery===true&&!previous.jusoAttempts?.length){
         // 예전 체크포인트도 두 공급자 모두 동일 검색어로 잠긴 경우에만 선조회를 생략한다.
         if(previous.checked.some(x=>x.provider==='geoapify'&&x.status==='QUOTA_UNAVAILABLE')){
           const address=prepareFreshonLogisticsAddress(addressOf(target.row));
@@ -362,15 +374,21 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     });
     const previousReview=([code,target])=>old.providerReviews?.candidates?.[code]?.addressHash===target.addressHash;
     open.sort((a,b)=>Number(previousReview(a))-Number(previousReview(b))||
-      Number(jobs[b[0]].providerNewOrChanged===true)-Number(jobs[a[0]].providerNewOrChanged===true));
-    const batch=open.slice(0,providerBatchSize);
-    for(const item of expedited.slice(0, Math.min(5,providerBatchSize-batch.length))){
-      jobs[item[0]].sourceRetryUsed=true;
+      (jobs[a[0]].firstSeen||'').localeCompare(jobs[b[0]].firstSeen||'')||
+      Number(jobs[b[0]].providerNewOrChanged===true)-Number(jobs[a[0]].providerNewOrChanged===true)||
+      (open.length>providerBatchSize?(old.providerReviews?.candidates?.[a[0]]?.attemptedAt??0)-(old.providerReviews?.candidates?.[b[0]]?.attemptedAt??0):0));
+    const records=checkpoint.providerReviews?.candidates;
+    let reserved=0;
+    const candidates=open.concat(expedited.slice(0,5),held.slice(0,1),[...official.values()].slice(0,5));
+    const budget=reviewWriteBudget({ledger,checkpoint},Math.min(providerBatchSize,candidates.length));
+    const batch=[];
+    for(const item of candidates){
+      if(batch.length>=budget)break;
+      if(!hasReviewRoom(records,item[0],reserved))continue;
+      if(!Object.hasOwn(records??{},item[0]))reserved++;
       batch.push(item);
     }
-    if(batch.length<providerBatchSize&&held.length)batch.push(held[0]);
-    // 정규 대상 이후 남은 슬롯만 사용하고 회차당 추가 증빙은 최대 다섯 주소로 제한한다.
-    for(const item of [...official.values()].slice(0,Math.min(5,providerBatchSize-batch.length)))batch.push(item);
+    for(const item of expedited)if(batch.includes(item))jobs[item[0]].sourceRetryUsed=true;
     // Consume the one-shot allowance before I/O, using the existing CAS.
     await commitCheckpoint();
     for(let start=0; start<batch.length; start+=providerConcurrency){
@@ -384,5 +402,12 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(stopped)break;
     }
   } else await commitCheckpoint();
+  if(shopReview&&metrics.missing>0&&plan.targets.size&&now()<shopReview.deadline){
+    const {recoverUnlocatedShops}=await import('./opsmapShopReviewBatch.js');
+    const shops=await recoverUnlocatedShops({targets:plan.targets,manualCodes,store,catalog,now,reviewBacklog,shopReview,
+      registryVersion:input.registryVersion,dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion});
+    const {metrics:updated,...summary}=shops;
+    return {...(updated??metrics),shopReview:summary};
+  }
   return metrics;
 }
