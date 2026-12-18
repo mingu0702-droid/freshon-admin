@@ -54,9 +54,11 @@ for(const [code,mode] of [[500,'other'],[503,'next'],[401,''],[403,''],[422,'']]
  const f=fixture([code],mode);await assert.rejects(f.run());assert.equal(f.stats().put,1);
 });
 const postal={branch:'stage/opsmap-postal-v1',prefix:'opsmap-stage/postal-v1'};
+const wms={branch:'stage/opsmap-wms-exports',prefix:'opsmap-stage/wms-dispatch-v1'};
 const queue='fixed-master-daily-v1/primary-jobs-2026-12-18.json';
 const job={lease:null,expiresAt:Date.parse('2026-12-18T08:00:00+09:00')};
 for(const [name,body,archive] of [
+ ...['release','official-round'].flatMap(s=>[[s+'-index-v1.json',{},wms],[s+'-2026-12-18-'+'c'.repeat(64)+'.json',{},wms]]),
  [queue,job], [queue.replace('jobs-','jobs-wms-night-'),job],
  ['current-registration-head-v1.json',{},postal],['current-registration-object-'+'d'.repeat(64)+'.json',{},postal],
  ...['day-2026-12-17','night-dispatch-checkpoint','night-dispatch-2026-12-18','current',

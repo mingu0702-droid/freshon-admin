@@ -168,7 +168,11 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       /^fixed-master-daily-v1\/primary-jobs(?:-wms-night)?-\d{4}-\d{2}-\d{2}\.json$/.test(name);
     const master=snapshot&&
       /^(?:fixed-master-daily-v1\/(?:head|projection-[a-f0-9]{64})|stage-national-registry-v1\/(?:head|registry-[a-f0-9]{64}))\.json$/.test(name);
-    if(!recoverWrites||!(master||postal||recent||checkpoint))return writeOnce(name,value,sha,options);
+    // Only immutable release bytes and signed indices. The caller still verifies
+    // the archive and the current signed index. Its conflict policy owns 409s.
+    const wms=branch==='stage/opsmap-wms-exports'&&prefix==='opsmap-stage/wms-dispatch-v1'&&
+      /^(?:release|official-round)-(?:index-v1|\d{4}-\d{2}-\d{2}-[a-f0-9]{64})\.json$/.test(name);
+    if(!recoverWrites||!(master||postal||recent||checkpoint||wms))return writeOnce(name,value,sha,options);
     const day=t=>Math.floor((t+32400000)/86400000),start=now();
     const until=Math.min(options.notAfter??Infinity,checkpoint?value.expiresAt:Infinity,start+85000,(day(start)+1)*86400000-32400000);
     let failure,expected;
@@ -246,6 +250,7 @@ export function createPrivateGithubJsonStore({env=process.env,fetchImpl=fetch,no
       }
       try{return await writeOnce(name,value,sha,failure?{...options,notAfter:until}:options);}
       catch(e){
+        if(wms&&e.code==='FIXED_STORE_CONFLICT')throw e;
         if(!['FIXED_STORE_NETWORK','FIXED_STORE_VERIFY'].includes(e.code)&&
            !((e.code==='FIXED_STORE_WRITE'||e.code==='FIXED_STORE_CONFLICT')&&
            (transientReadStatus.has(e.fixedDiagnostic?.status)||e.fixedDiagnostic?.status===409||

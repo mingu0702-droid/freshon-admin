@@ -77,14 +77,18 @@ export function createStageWmsReleaseStore({env=process.env,fetchImpl=fetch,writ
   const index=official?officialIndex:legacyIndex;
   const root='https://api.github.com/repos/'+WMS_ARCHIVE_REPO;
   const prefix=root+'/contents/'+WMS_ARCHIVE_DIR+'/';
+  const recoverWrites=write&&opsmapArchiveSite(env)==='primary';
   const api=createPrivateGithubJsonStore({
+    recoverWrites,
     env:{GITHUB_CACHE_REPO:WMS_ARCHIVE_REPO,GITHUB_CACHE_DIR:WMS_ARCHIVE_DIR,GITHUB_CACHE_BRANCH:branch,GITHUB_TOKEN:token},
     fetchImpl(input,options){
       const url=new URL(input),address=url.origin+url.pathname,method=options.method||'GET';
       const name=address.startsWith(prefix)?address.slice(prefix.length):'';
       const scoped=name===index.file||name.startsWith(index.prefix)&&entrySuffix.test(name.slice(index.prefix.length));
       const allowedRead=method==='GET'&&(address===root&&!url.search||
-        scoped&&url.searchParams.size===1&&url.searchParams.get('ref')===branch);
+        recoverWrites&&address===root+'/git/ref/heads/'+branch&&!url.search||
+        scoped&&url.searchParams.size===1&&(url.searchParams.get('ref')===branch||
+          recoverWrites&&sha40.test(url.searchParams.get('ref')||'')));
       const allowedWrite=write&&method==='PUT'&&scoped&&!url.search&&JSON.parse(options.body).branch===branch;
       if((!allowedRead&&!allowedWrite)||url.username||url.password||url.hash)throw stageWmsError('WMS_EXPORT_RELEASE_SCOPE');
       const signal=!write&&name===index.file?AbortSignal.any([options.signal,AbortSignal.timeout(3000)]):options.signal;
