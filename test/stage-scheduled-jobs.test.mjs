@@ -943,7 +943,7 @@ test('healthy signed morning does not acquire probes or write wait state',async(
 
 test('signed Dec18 storage failure resumes only its three unfinished steps across restarts',async()=>{
  const date='2026-12-18',t=h=>Date.parse(date+'T'+h+':00+09:00');
- for(const mode of ['ok','expired','nightPending','otherFailure','wrongSlot','failedAgain']){
+ for(const mode of ['ok','expired','nightPending','otherFailure','wrongSlot','filteredRetry','failedAgain']){
  const now=()=>t(mode==='expired'?'23:35':'22:15'),files=new Map(),calls=[];
  for(const night of [false,true]){
  const issued=t(night?'21:10':'06:13');
@@ -967,8 +967,9 @@ test('signed Dec18 storage failure resumes only its three unfinished steps acros
  verifyStageScheduledTask(task,secret,now);
  assert.throws(()=>verifyStageScheduledTask({...task,repair:false},secret,now));
  calls.push(kind);
+ if(mode==='filteredRetry'&&kind==='national'&&!nationalRetry)return {state:'FAILED',error:'NATIONAL_REGISTRY_ROW_INVALID'};
  return mode==='failedAgain'?{state:'FAILED',error:'FIXED_STORE_WRITE'}:{state:'PUBLISHED'};
  }}).drain();
- assert.deepEqual(calls,mode==='ok'?['fixed','national','postal']:mode==='failedAgain'?['fixed']:[],mode);
+ assert.deepEqual(calls,mode==='ok'?['fixed','national','postal']:mode==='filteredRetry'?['fixed','national','national','postal']:mode==='failedAgain'?['fixed']:[],mode);
  }
 });

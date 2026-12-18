@@ -12,7 +12,7 @@ import {opsmapArchiveSite,opsmapArchiveWriteApproved} from './stageScope.js';
 import {FRESHON_NIGHT_DISPATCH,FRESHON_NIGHT_DISPATCH_LABEL,SYNC_CENTERS} from './opsmapSyncPolicy.js';
 import {addressRegionParts} from '../public/opsmap/vehicle-picker-regions.js';
 import {nationalRegistryEnvelope} from './nationalRegistryJsonStream.js';
-import {isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry,isRegistryWindowIncident,windowIncidentError} from './stageScheduledJobs.js';
+import {withinApprovedRepair,isPublicationCheckpointRetry,isNationalRegistryLateSourceRetry,nationalRegistryCanRetry,isRegistryWindowIncident,windowIncidentError} from './stageScheduledJobs.js';
 
 const repository = 'mingu0702-droid/freshon-cache';
 const branch = 'stage/opsmap-snapshots';
@@ -181,7 +181,7 @@ export function verifiedNationalRegistryMembership(approved,previous,{orderCusto
   return {membership,excludedCustomers,orderCustomersByCenter,skipRefresh};
 }
 
-export function createStageNationalRegistrationSource({env=process.env,fetchImpl=fetch,login,membership,allowFullScopeScan=true,
+export function createStageNationalRegistrationSource({env=process.env,fetchImpl=fetch,login,membership,allowFullScopeScan=true,scopeFirst=false,
   excludedCustomers,orderCustomersByCenter,skipRefresh,onScan}={}) {
   if (!stageNationalRegistryEnabled(env) || (env.FRESHON_BASE_URL && new URL(env.FRESHON_BASE_URL).origin!==freshonOrigin))
     throw failure('NATIONAL_REGISTRY_SOURCE_APPROVAL');
@@ -376,7 +376,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
       ...(verifiedChanges?{activeCustomers:rows.map(row=>row.customerCode)}:{})};
   }
 
-  function selectedRecord(row) {
+  function selectedRecord(row,scopeOnly=false) {
     const status=readField(row,contract.activeField);
     const centers=contract.centerField==='logCdName'?centerNames:centerCodes;
     const centerGroup=SYNC_CENTERS.find(center=>centers[center]===readField(row,contract.centerField));
@@ -384,6 +384,10 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
     const updated=readField(row,contract.updatedAtField??'updateDate')??'';
     const sourceUpdatedAt=/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(updated)
       ? updated.replace(' ','T')+'+09:00' : updated;
+    if(scopeOnly){
+      if(!customerCode(row.estCd))throw failure('NATIONAL_REGISTRY_ROW_INVALID');
+      return {customerCode:row.estCd,centerGroup,sourceUpdatedAt};
+    }
     const zip=String(row.zipCode??'').trim().replace(/(?<=^\d{3})-(?=\d{2}$)/,'');
     return {...rowOf({customerCode:row.estCd,customerName:row.estName??'',basicAddress:readField(row,contract.addressField)??'',
       centerGroup,lifecycle:status==='Y'?'ACTIVE':'DELETED',sourceUpdatedAt}),postalCode:/^\d{5}$/.test(zip)?zip:null};
@@ -575,7 +579,10 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
         const changes=[], seen=new Set();
         let previous=Infinity,passedCutoff=false,dateOnly=false;
         for(const [index,raw] of rows.entries()){
-          const row=selectedRecord(raw);
+          // Keep page-wide identity, ordering and scope checks. Never project a
+          // non-operating customer's display fields into an operating delta.
+          const metadataOnly=scopeFirst&&operatingCodes instanceof Set&&!operatingCodes.has(raw.estCd);
+          const row=selectedRecord(raw,metadataOnly);
           const calendarOnly=/^\d{4}-\d{2}-\d{2}$/.test(row.sourceUpdatedAt);
           const timestamp=Date.parse(calendarOnly?row.sourceUpdatedAt+'T00:00:00+09:00':row.sourceUpdatedAt);
           const reason=row.centerGroup!==center?'CENTER_MISMATCH':
@@ -589,6 +596,7 @@ export function createStageNationalRegistrationSource({env=process.env,fetchImpl
           previous=timestamp;
           if(calendarOnly?row.sourceUpdatedAt<lowerDay:timestamp<cutoff)passedCutoff=true;
           else {
+            if(metadataOnly)continue;
             dateOnly||=calendarOnly;
             changes.push(row);
           }
@@ -1281,7 +1289,7 @@ export async function readNewConfirmedDispatchRegistrations({
 }
 
 export async function syncStageNationalRegistry({store,receipt,readCenter,readOfficial,prepareSource,confirmCenterMoves,
-  prepareIncremental,operatingOverlay=false,nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
+  prepareIncremental,operatingOverlay=false,approvedRepair=false,nationalRetry=false,workerRecovery=false,includeCodes=true,release=()=>{},onPhase=()=>{},now=Date.now}) {
   if (!store?.writeHead || !hash(receipt?.runId) || receipt.date!==kstDay(now())) throw failure('NATIONAL_REGISTRY_RECEIPT');
   const {head,etag}=await readHead(store);
   const previousRef=currentRegistryPublication(head);
@@ -1303,8 +1311,10 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
     isNationalRegistryLateSourceRetry(receipt.date,now(),head.lastError);
   const checkpointReplay=nationalRetry&&sameRun&&head.attempt.nationalRetry===true&&hash(head.attempt.progress)&&
     isPublicationCheckpointRetry(receipt.date,now(),head.lastError)&&head.attempt.checkpointReplay!==true;
+  const retryFiltered=approvedRepair&&withinApprovedRepair(receipt,now())&&head.lastError==='NATIONAL_REGISTRY_ROW_INVALID'&&
+    !!prepareIncremental&&!!head.operating&&!head.attempt?.progress&&!head.attempt?.nationalRetry;
   if(nationalRetry&&(!sameRun||head.attempt.state!=='FAILED'||head.attempt.nationalRetry&&!lateSourceRetry&&!checkpointReplay||
-      !nationalRegistryCanRetry(receipt.date,head.lastError)))return {state:'ALREADY_ATTEMPTED'};
+      (!retryFiltered&&!nationalRegistryCanRetry(receipt.date,head.lastError))))return {state:'ALREADY_ATTEMPTED'};
   if(sameRun&&!nationalRetry&&!takeover)return {state:'ALREADY_ATTEMPTED'};
   const attempt={id:receipt.runId,at:new Date(now()).toISOString(),state:'RUNNING',...((nationalRetry||takeover)?{nationalRetry:true}:{}),
     ...(checkpointReplay&&{checkpointReplay:true})};

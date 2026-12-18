@@ -122,11 +122,12 @@ function repairStep(record,at){
   if(f.state==='FAILED'&&f.error==='FIXED_STORE_WRITE'&&f.attempts===1&&skipped)return f;
   if(!ok(f)||!f.approvedRepairAt||f.attempts!==2)return null;
   if(skipped)return n;
-  return ok(n)&&n.approvedRepairAt&&n.attempts===1?p:null;
+  if(n.state==='FAILED'&&n.error==='NATIONAL_REGISTRY_ROW_INVALID'&&n.approvedRepairAt&&n.attempts===1)return n;
+  return ok(n)&&n.approvedRepairAt&&[1,2].includes(n.attempts)?p:null;
 }
 const taskStamp=(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false,repair=false)=>createHmac('sha256',secret)
   .update('opsmap-stage-jobs-task-v1\0')
-  .update(JSON.stringify(repair?[receipt,kind,'approved-storage-repair',workerRecovery]:checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
+  .update(JSON.stringify(repair?[receipt,kind,'approved-storage-repair',workerRecovery,retry]:checkpointOnly?[receipt,kind,'checkpoint-only']:workerRecovery?[receipt,kind,'worker-recovery']:retry?[receipt,kind,2]:[receipt,kind])).digest();
 export function signStageScheduledTask(receipt,kind,secret,retry=false,checkpointOnly=false,workerRecovery=false,repair=false) {
   return taskStamp(receipt,kind,secret,retry,checkpointOnly,workerRecovery,repair).toString('hex');
 }
@@ -139,7 +140,7 @@ export function verifyStageScheduledTask({receipt,scheduledKind,taskProof,nation
     (nationalRetry===true&&scheduledKind==='national'||workerRecovery===true&&scheduledKind==='fixed');
   if(typeof repair!=='boolean'||repair&&(!withinApprovedRepair(receipt,nowAt)||
       !['fixed','national','postal'].includes(scheduledKind)||workerRecovery!==(scheduledKind==='fixed')||
-      nationalRetry||postalRebind||checkpointOnly)||typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
+      nationalRetry&&scheduledKind!=='national'||postalRebind||checkpointOnly)||typeof secret!=='string'||secret.length<32||!kinds.includes(scheduledKind)||!hash.test(taskProof||'')||
       !hash.test(receipt?.runId||'')||receipt.date!==kstDay(nowAt)||
       !Number.isFinite(issued)||issued>nowAt+10*60_000||
       nowAt-issued>(repair||checkpointOnly||lateNationalRetry||publicationRecovery?24*3600_000:retentionMs+10*60_000)||
