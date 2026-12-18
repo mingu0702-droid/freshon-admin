@@ -541,6 +541,26 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.deepEqual(files.get(oldPath),oldContent);
   assert.equal((await reader()(date4)).total,552);
   assert.equal((await reader()(date)).total,1501);
+  // Morning uses its signed delivery date, while legacy/manual callers stay archive-only.
+  const morningStart=countersForMorning();
+  function countersForMorning(){return [logins,sourceReads,events.length];}
+  const morning={sameDayRefresh:true,observedAt:'2026-11-28T10:16:00+09:00'};
+  await assert.rejects(submit(date4,morning),{code:'WMS_EXPORT_FRESHON_SCOPE'});
+  assert.deepEqual(countersForMorning(),morningStart);
+  assert.equal((await submit(date5,morning)).state,'VERIFIED_NOOP');
+  assert.deepEqual(countersForMorning(),[morningStart[0]+1,morningStart[1]+1,morningStart[2]]);
+  let observed=0;
+  const instability={...morning,fetchImpl:async()=>{
+    observed++;const amount=451+observed;
+    return Response.json({data:[
+      {stockDate:date5,isSum:false,totalCnt:1,logCd:'011',estCd:'S91001',confirmCarSeq:'204',
+        carSeq:'105',maechul:amount,baesongCnt:1,estName:'합성 매장',address},
+      {stockDate:'',isSum:false,totalCnt:0,maechul:amount,baesongCnt:1}
+    ]});
+  }};
+  await assert.rejects(submit(date5,instability),{code:'WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED'});
+  assert.equal(observed,2);assert.equal(events.length,morningStart[2]);
+  assert.equal((await reader()(date5)).total,551);
   const date6='2026-11-29';
   const simultaneous=await Promise.all([
     submit(date6,{observedAt:'2026-11-29T08:01:00Z'}),
@@ -548,6 +568,13 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   ]);
   assert.deepEqual(simultaneous.map(row=>row.state).sort(),['PUBLISHED','VERIFIED_NOOP']);
   assert.equal([...files.keys()].filter(name=>name.startsWith('release-'+date6+'-')).length,1);
+  const priorMorning=await reader()(date6);
+  const [loginBaseline,readBaseline]=countersForMorning();
+  const revised=await submit(date6,{sameDayRefresh:true,amount:457,observedAt:'2026-11-29T18:00:00+09:00'});
+  assert.equal(revised.state,'PUBLISHED');
+  assert.equal(revised.supersedes,simultaneous[0].sha256);
+  assert.equal((await reader()(date6)).total,priorMorning.total+7);
+  assert.deepEqual([logins,sourceReads],[loginBaseline+1,readBaseline+2]);
   const restored=await submit(date4,{replaceSha256:change.sha256,amount:450,observedAt:'2026-11-29T08:01:00Z'});
   const restoredExisting=await submit(date4,{replaceSha256:restored.sha256,amount:451,observedAt:'2026-11-30T08:01:00Z'});
   assert.equal(restoredExisting.sha256,change.sha256);
@@ -555,7 +582,7 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   assert.equal([...files.keys()].filter(name=>name.startsWith('release-'+date4+'-')).length,3);
   assert.deepEqual(files.get(oldPath),oldContent);
   // The signed nightly run can reconcile a prepublished date once; the
-  // morning fallback checks the saved release without a second source fetch.
+  // non-scheduled fallback checks the saved release without a second source fetch.
   const counters=()=>[logins,sourceReads,events.length];
   const nightlyEnv={...jsonEnv,OPSMAP_STAGE_WMS_NIGHT_SLOT_APPROVED:'1'};
   const nightly=(target,options={})=>submit(target,{reconcileExisting:true,env:nightlyEnv,

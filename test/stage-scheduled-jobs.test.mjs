@@ -983,3 +983,30 @@ test('retired Dec18 emergency receipt cannot restart a closed morning queue',asy
  assert.deepEqual(calls,[],mode);
  }
 });
+
+test('morning WMS retries an unstable snapshot once, never an unverified scope',async()=>{
+  for(const mode of ['recovered','unstable','invalid']){
+    const {store,inspect}=fixture();
+    let time=start,calls=0;
+    const jobs=createStageScheduledJobs({store,secret,now:()=>time,measure:async()=>memory(180),log(){},
+      async execute(){
+        calls++;
+        if(calls===2&&mode==='recovered')return {state:'PUBLISHED'};
+        return {state:'FAILED',error:mode==='invalid'?'WMS_EXPORT_FRESHON_SCOPE':'WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED'};
+      }});
+    await jobs.accept(receipt,['wms']);
+    await jobs.drain();
+    const first=inspect().jobs[0];
+    if(mode!=='invalid'){
+      assert.equal(first.state,'PENDING');
+      assert.ok(first.retryAt>time);
+      await jobs.drain();
+      assert.equal(calls,1);
+      time=first.retryAt;
+      await jobs.drain();
+    }
+    assert.equal(calls,mode==='invalid'?1:2);
+    assert.equal(inspect().jobs[0].state,mode==='recovered'?'PUBLISHED':'FAILED');
+    assert.equal(inspect().jobs[0].retryAt,null);
+  }
+});

@@ -115,7 +115,7 @@ async function freshonWmsTransport({login,fetchImpl}) {
 }
 
 export async function syncStageFreshonWmsDispatch({
-  date,observedAt,login,replaceSha256,reconcileExisting=false,env=process.env,fetchImpl=fetch,archiveFetchImpl=fetch
+  date,observedAt,login,replaceSha256,reconcileExisting=false,sameDayRefresh=false,env=process.env,fetchImpl=fetch,archiveFetchImpl=fetch
 }={}) {
   requestScope(date,env);
   if(env.OPSMAP_STAGE_WMS_FRESHON_JSON_PUBLISH_APPROVED!=='1'||
@@ -123,6 +123,8 @@ export async function syncStageFreshonWmsDispatch({
   if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt))||
     replaceSha256!==undefined&&!sha.test(replaceSha256)||
     reconcileExisting&&(replaceSha256!==undefined||env.OPSMAP_STAGE_WMS_NIGHT_SLOT_APPROVED!=='1'))fail('SCOPE');
+  if(sameDayRefresh&&(reconcileExisting||replaceSha256!==undefined||
+    new Date(Date.parse(observedAt)+9*3600000).toISOString().slice(0,10)!==date))fail('SCOPE');
   let manifest;
   try{manifest=JSON.parse(env.OPSMAP_STAGE_WMS_DISPATCH_EXPORTS_JSON);}catch{fail('SCOPE');}
   if(!manifest||typeof manifest!=='object'||Array.isArray(manifest))fail('SCOPE');
@@ -133,7 +135,9 @@ export async function syncStageFreshonWmsDispatch({
   const entry=legacy|| (await releases.readIndex()).entries.find(item=>item.date===date);
   // Nightly reconciliation may advance a signed release, including a manual
   // XLSX release, via the same compare-and-swap used by manual corrections.
-  const replacement=reconcileExisting&&!legacy&&entry&&Date.parse(observedAt)>Date.parse(entry.observedAt)
+  // Only the signed morning job rechecks its own KST delivery day. Never rewrite a pinned release.
+  if(sameDayRefresh&&(legacy||entry&&!(Date.parse(entry.observedAt)<Date.parse(observedAt))))fail('REPLACEMENT');
+  const replacement=(reconcileExisting||sameDayRefresh)&&!legacy&&entry&&Date.parse(observedAt)>Date.parse(entry.observedAt)
     ? entry.sha256 : replaceSha256;
   if(entry){
     if(replacement!==undefined&&(legacy||replacement!==entry.sha256||
@@ -144,7 +148,8 @@ export async function syncStageFreshonWmsDispatch({
   }else if(replacement!==undefined)fail('REPLACEMENT');
   const pinnedDate=Object.keys(manifest).filter(isStageWmsDay).sort().at(-1);
   if(!pinnedDate||!await reader(pinnedDate))fail('ARCHIVE_READBACK');
-  const payload=await readFreshonWmsPayload({date,env,readJson:await freshonWmsTransport({login,fetchImpl})});
+  const readJson=await freshonWmsTransport({login,fetchImpl});
+  const payload=await readFreshonWmsPayload({date,env,readJson});
   if((payload?.status===200||payload?.status==='200')&&Array.isArray(payload.data)&&payload.data.length===0){
     const official=await readVerifiedEmptyWmsOfficialRound({date,observedAt,previousObservedAt:entry?.observedAt,
       env,fetchImpl:archiveFetchImpl});
@@ -152,6 +157,12 @@ export async function syncStageFreshonWmsDispatch({
   }
   const bytes=encodeFreshonWmsDispatch(date,collect(payload,date));
   const sha256=createHash('sha256').update(bytes).digest('hex');
+  // MIS supplies the full dispatch in one response, without an official round ID.
+  // Only a new projection needs a second observation. Never splice pages or assume official stops.
+  if(sameDayRefresh&&sha256!==entry?.sha256){
+    const check=await readFreshonWmsPayload({date,env,readJson});
+    if(!bytes.equals(encodeFreshonWmsDispatch(date,collect(check,date))))fail('SNAPSHOT_CHANGED');
+  }
   return publishStageWmsDispatchExport({bytes,date,observedAt,sha256,replaceSha256:replacement,env,
     format:FRESHON_JSON_WMS_FORMAT,fetchImpl:archiveFetchImpl});
 }

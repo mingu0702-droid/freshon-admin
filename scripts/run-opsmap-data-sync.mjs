@@ -521,7 +521,7 @@ async function runScheduled(job,settingsFile){
       const {syncStageFreshonWmsDispatch}=await import('../src/stageFreshonWmsWorkbookGate.js');
       const date=night?stageWmsNightDate(receipt):receipt.date;
       const verifyWindow=()=>{if(night)stageWmsNightDate(receipt);};
-      return syncStageFreshonWmsDispatch({env,date,observedAt:new Date().toISOString(),reconcileExisting:night,
+      return syncStageFreshonWmsDispatch({env,date,observedAt:new Date().toISOString(),reconcileExisting:night,sameDayRefresh:!night,
         fetchImpl:(...args)=>{verifyWindow();return fetch(...args);},
         login:async()=>{
           const {config}=await import('../src/config.js');
@@ -529,7 +529,11 @@ async function runScheduled(job,settingsFile){
           const {loginFreshonSession}=await import('../src/scraper/freshonDailyRoute.js');
           verifyWindow();
           return loginFreshonSession();
-        }});
+        }}).catch(error=>{
+          if(!night&&error?.code==='WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED')
+            return {state:'FAILED',error:error.code};
+          throw error;
+        });
     }
     async function runPostal(){
       const [{createStageCurrentPostalRefreshStore},{createStageCurrentPostalProjectInputs},
