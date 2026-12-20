@@ -75,7 +75,7 @@ export async function runStageFreshonWmsWorkbookOnce({
   return verifyStageFreshonWmsDispatchWorkbook({evidence,bytes,date,observedAt,sha256,env});
 }
 
-async function freshonWmsTransport({login,fetchImpl}) {
+async function freshonWmsTransport({login,fetchImpl,diagnose=false}) {
   if(typeof login!=='function')fail('TRANSPORT');
   const {cookie}=await login();
   if(typeof cookie!=='string'||!cookie||/[\r\n]/.test(cookie))fail('SESSION');
@@ -87,6 +87,8 @@ async function freshonWmsTransport({login,fetchImpl}) {
     if(response.status!==200||!response.body||
       !/^application\/(?:json|[a-z0-9.+-]+\+json)(?:\s*;|$)/i.test(response.headers.get('content-type')||'')){
       await response.body?.cancel();
+      if(diagnose&&[401,403].includes(response.status))fail('AUTH_REJECTED');
+      if(diagnose&&[500,502,503,504].includes(response.status)&&!response.headers.has('retry-after'))fail('TEMPORARY');
       fail('RESPONSE');
     }
     const limit=8*1024*1024;
@@ -114,9 +116,17 @@ async function freshonWmsTransport({login,fetchImpl}) {
   };
 }
 
+export function sealedSundayZero(date,scopes){
+  return isStageWmsDay(date)&&new Date(date).getUTCDay()===0&&Array.isArray(scopes)&&scopes.length===3&&
+    ['osan','yeongnam','honam'].every(key=>scopes.some(s=>s.date===date&&s.centerKey===key&&
+      Array.isArray(s.rows)&&(s.state==='ZERO_VERIFIED'&&s.detail===0&&!s.rows.length||
+        key!=='osan'&&s.state==='VERIFIED'&&s.detail>0&&s.rows.some(([,v])=>v.some(x=>x!=='미배정')))));
+}
+
 export async function syncStageFreshonWmsDispatch({
-  date,observedAt,login,replaceSha256,reconcileExisting=false,sameDayRefresh=false,env=process.env,fetchImpl=fetch,archiveFetchImpl=fetch
+  date,observedAt,login,replaceSha256,reconcileExisting=false,sameDayRefresh=false,phase=()=>{},env=process.env,fetchImpl=fetch,archiveFetchImpl=fetch
 }={}) {
+  phase('ARCHIVE_READ');
   requestScope(date,env);
   if(env.OPSMAP_STAGE_WMS_FRESHON_JSON_PUBLISH_APPROVED!=='1'||
     !createStageWmsReleaseStore({env,fetchImpl:archiveFetchImpl,write:true}))fail('SCOPE');
@@ -148,21 +158,36 @@ export async function syncStageFreshonWmsDispatch({
   }else if(replacement!==undefined)fail('REPLACEMENT');
   const pinnedDate=Object.keys(manifest).filter(isStageWmsDay).sort().at(-1);
   if(!pinnedDate||!await reader(pinnedDate))fail('ARCHIVE_READBACK');
-  const readJson=await freshonWmsTransport({login,fetchImpl});
+  phase('LOGIN');
+  const readJson=await freshonWmsTransport({login,fetchImpl,diagnose:true});
+  phase('SOURCE');
   const payload=await readFreshonWmsPayload({date,env,readJson});
   if((payload?.status===200||payload?.status==='200')&&Array.isArray(payload.data)&&payload.data.length===0){
+    phase('EMPTY_PROOF');
+    if(payload.statusCode!=null&&String(payload.statusCode)!=='200'||
+      ['totalCnt','totalCount','totalElements','recordsTotal'].some(k=>payload[k]!=null&&!/^(0|0\.0+)$/.test(String(payload[k]))))fail('PAGE');
     const official=await readVerifiedEmptyWmsOfficialRound({date,observedAt,previousObservedAt:entry?.observedAt,
       env,fetchImpl:archiveFetchImpl});
     if(official)return {state:'VERIFIED_NOOP',date,sha256:official.sha256};
+    if(sameDayRefresh&&!entry&&new Date(date).getUTCDay()===0){
+      const store=createStageWmsReleaseStore({env,fetchImpl:archiveFetchImpl,official:true});
+      const {createStageNightDispatchArchive}=await import('./stageNightDispatchArchive.js');
+      const archive=createStageNightDispatchArchive({env,fetchImpl:archiveFetchImpl});
+      if(store&&archive&&sealedSundayZero(date,await archive.readDay(date))&&
+          !(await store.readIndex()).entries.some(e=>e.date===date))return {state:'VERIFIED_NOOP',date};
+    }
   }
+  if(payload?.data?.length)phase('CONVERSION');
   const bytes=encodeFreshonWmsDispatch(date,collect(payload,date));
   const sha256=createHash('sha256').update(bytes).digest('hex');
   // MIS supplies the full dispatch in one response, without an official round ID.
   // Only a new projection needs a second observation. Never splice pages or assume official stops.
   if(sameDayRefresh&&sha256!==entry?.sha256){
+    phase('RECHECK');
     const check=await readFreshonWmsPayload({date,env,readJson});
     if(!bytes.equals(encodeFreshonWmsDispatch(date,collect(check,date))))fail('SNAPSHOT_CHANGED');
   }
+  phase('PUBLICATION');
   return publishStageWmsDispatchExport({bytes,date,observedAt,sha256,replaceSha256:replacement,env,
     format:FRESHON_JSON_WMS_FORMAT,fetchImpl:archiveFetchImpl});
 }

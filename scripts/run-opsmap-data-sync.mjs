@@ -521,7 +521,8 @@ async function runScheduled(job,settingsFile){
       const {syncStageFreshonWmsDispatch}=await import('../src/stageFreshonWmsWorkbookGate.js');
       const date=night?stageWmsNightDate(receipt):receipt.date;
       const verifyWindow=()=>{if(night)stageWmsNightDate(receipt);};
-      return syncStageFreshonWmsDispatch({env,date,observedAt:new Date().toISOString(),reconcileExisting:night,sameDayRefresh:!night,
+      let step='INIT';
+      return syncStageFreshonWmsDispatch({phase:value=>{step=value;},env,date,observedAt:new Date().toISOString(),reconcileExisting:night,sameDayRefresh:!night,
         fetchImpl:(...args)=>{verifyWindow();return fetch(...args);},
         login:async()=>{
           const {config}=await import('../src/config.js');
@@ -530,9 +531,12 @@ async function runScheduled(job,settingsFile){
           verifyWindow();
           return loginFreshonSession();
         }}).catch(error=>{
-          if(!night&&error?.code==='WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED')
-            return {state:'FAILED',error:error.code};
-          throw error;
+          const known=['SNAPSHOT_CHANGED','AUTH_REJECTED','SESSION','TEMPORARY','REPLACEMENT','ARCHIVE_READBACK'];
+          const safe=known.find(k=>error?.code==='WMS_EXPORT_FRESHON_'+k);
+          const transient=step==='SOURCE'&&(error?.name==='TimeoutError'||
+            ['ECONNRESET','EAI_AGAIN','ETIMEDOUT'].includes(error?.cause?.code));
+          return {state:'FAILED',error:safe?'WMS_EXPORT_FRESHON_'+safe:
+            transient?'WMS_EXPORT_FRESHON_TEMPORARY':'WMS_EXPORT_FRESHON_'+step+'_FAILED'};
         });
     }
     async function runPostal(){

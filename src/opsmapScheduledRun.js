@@ -508,7 +508,7 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
                 centerKey:['osan','yeongnam','honam',...fixedCenters].includes(value.centerKey)?value.centerKey:null,
                 ...(['EMPTY_PENDING','UNASSIGNED','CONFIRMED_ON_RECHECK'].includes(value.reason)?{reason:value.reason}:{}),
                 ...(value.state==='CLOSED_DAY_PROOF'?{anchorRows:boundedCount(value.anchorRows),adjacent:boundedCount(value.adjacent),
-                  target:boundedCount(value.target),rangeRows:boundedCount(value.rangeRows),officialZero:value.officialZero===true,
+                  target:boundedCount(value.target),rangeRows:boundedCount(value.rangeRows),comparisonRows:boundedCount(value.comparisonRows),matched:value.matched===true,officialZero:value.officialZero===true,
                   archiveType:['OFFICIAL','MIS'].includes(value.archiveType)?value.archiveType:'OTHER',vehicles:boundedCount(value.vehicles)}:{}),
                 customers:boundedCount(value.customers),pendingScopes:boundedCount(value.pendingScopes),
                 error:/^(?:NIGHT_DISPATCH|FRESHON_NIGHT_DISPATCH|FIXED_STORE)_[A-Z_]+$/.test(value.error||'')?value.error:null}));

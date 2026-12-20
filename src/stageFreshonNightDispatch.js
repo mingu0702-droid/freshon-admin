@@ -72,7 +72,7 @@ function readPage(payload,{dates,center}) {
   const declaredTotals=[payload.totalCnt,payload.totalCount,payload.totalElements,payload.recordsTotal];
   if (group||detail+routes.size!==payload.data.length||(detail>0&&declared!==detail)||
       declaredTotals.some(total=>total!=null&&integer(total)!==detail)) fail('COUNT');
-  return {customers,counts,detail};
+  return {customers,counts,detail,success:[payload.status,payload.statusCode].some(v=>text(v)==='200')};
 }
 
 async function responseBody(response) {
@@ -134,12 +134,12 @@ function result(state,date,centerKey,observedAt,sourceSha256,detail,rows) {
 export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now=Date.now,readWms,onProof=()=>{},deadlineMs=65_000}={}) {
   if (typeof login!=='function'||typeof fetchImpl!=='function'||typeof now!=='function'||
       !Number.isSafeInteger(deadlineMs)||deadlineMs<1||deadlineMs>90_000) fail('CONFIG');
-  let batchSignal, session, queue=Promise.resolve(), requestCount=0;
+  let batchSignal, session, queue=Promise.resolve(), requestCount=0, compared=false;
 
-  async function request(start,end,center,signal) {
-    if (requestCount>=centers.size*2) fail('REQUEST_BUDGET');
+  async function request(start,end,center,signal,comparison=false) {
+    if (comparison?compared:requestCount>=centers.size*2) fail('REQUEST_BUDGET');
     signal.throwIfAborted();
-    requestCount++;
+    if(comparison)compared=true;else requestCount++;
     batchSignal.throwIfAborted();
     session??=abortable(()=>login({signal:batchSignal}),batchSignal).then(value=>{
       const cookie=value?.cookie;
@@ -157,7 +157,12 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
       Origin:origin,Referer:origin+'/bo/main#/bo/wm/dispatch/LOTMTR005_list',Cookie:cookie
     }};
     const {payload,digest}=await abortable(async()=>responseBody(await fetchImpl(sourceUrl,options)),signal);
-    return {...readPage(payload,{dates:[start,end],center}),digest};
+    const page=readPage(payload,{dates:[start,end],center});
+    // 소계 검증 후 순서와 소계 위치만 제외한다. 같은 행의 반복도 보존한다.
+    const identity=()=>sha256(JSON.stringify(payload.data.filter(r=>r.stockDate).map(r=>
+      JSON.stringify([text(r.stockDate).replace(/[-.]/g,''),text(r.estCd),vehicle(r.confirmCarSeq),
+        integer(r.maechul),integer(r.baesongCnt)])).sort()));
+    return {...page,digest,identity};
   }
 
   async function read(date,centerKey,{signal,neighbor}={}) {
@@ -201,7 +206,20 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
         if(valid)return result('ZERO_VERIFIED',date,centerKey,new Date(now()).toISOString(),
           sha256(JSON.stringify([date,center,exact.digest,range?.digest,stamp.version])),0,[]);
       }
-      if(!matched)return null;
+      if(!matched){
+        // 전날 수량이 바뀐 경우에만 같은 원천의 전날 단독 조회로 범위 응답을 검산한다.
+        const eligible=anchor&&!target&&adjacent>0&&adjacent===range.detail&&adjacent!==neighbor.detail&&
+          new Date(date).getUTCDay()===0&&Date.parse(date)-Date.parse(neighbor.date)===86400000&&
+          exact.success&&range.success&&!compared;
+        let proof;
+        if(eligible)proof=await request(neighbor.date,neighbor.date,center,active,true);
+        const verified=proof?.success===true&&proof.detail===adjacent&&proof.identity()===range.identity();
+        onProof({date,centerKey,state:'CLOSED_DAY_PROOF',anchorRows:anchor?neighbor.detail:null,
+          adjacent,target,rangeRows:range?.detail??null,comparisonRows:proof?.detail??null,matched:verified});
+        if(!verified)return null;
+        return result('ZERO_VERIFIED',date,centerKey,new Date(now()).toISOString(),
+          sha256(JSON.stringify([date,center,exact.digest,range.digest,neighbor.date,neighbor.detail,proof.digest])),0,[]);
+      }
       const digest=sha256(JSON.stringify([date,center,exact.digest,range.digest,neighbor.date,neighbor.detail]));
       return result('ZERO_VERIFIED',date,centerKey,new Date(now()).toISOString(),digest,0,[]);
     } catch (error) {

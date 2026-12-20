@@ -734,6 +734,12 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
   const zero = await upPair({round:{plan:zeroCapture,dispatch:zeroCapture},date:zeroDay});
   const zeroSync=(target,payload={status:200,data:[]},overrides={})=>submit(target,{env:pairedEnv,
     observedAt:'2026-12-01T21:21:00.000Z',fetchImpl:async()=>Response.json(payload),...overrides});
+  for(const [status,reason] of [[401,'AUTH_REJECTED'],[403,'AUTH_REJECTED'],[503,'TEMPORARY']]){
+    const phases=[];
+    await assert.rejects(zeroSync(zeroDay,undefined,{phase:p=>phases.push(p),fetchImpl:async()=>new Response(null,{status})}),
+      {code:'WMS_EXPORT_FRESHON_'+reason});
+    assert.deepEqual(phases,['ARCHIVE_READ','LOGIN','SOURCE']);
+  }
   const beforeZero=structuredClone(files);
   const zeroWrites=events.length;
   assert.deepEqual(await zeroSync(zeroDay),{state:'VERIFIED_NOOP',date:zeroDay,sha256:zero.sha256});
@@ -742,6 +748,7 @@ test('published Stage WMS releases verify key, ciphertext, date and CAS without 
     ['2026-12-03',undefined,{}], // No official round for this date.
     [officialOnlyDay,undefined,{}], // Official round has actual dispatches.
     [zeroDay,{status:500,data:[]},{}],
+    [zeroDay,{status:200,data:[],totalCount:1},{}],
     [zeroDay,{data:[]},{}],
     [zeroDay,undefined,{observedAt:'2026-12-01T12:27:00.000Z'}],
     [zeroDay,undefined,{env:nightlyEnv}],

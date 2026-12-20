@@ -248,3 +248,37 @@ test('Osan closed Sunday requires a clean exact query and consistent verified WM
     else assert.equal((await call())?.state,mode==='ok'?'ZERO_VERIFIED':undefined,mode);
   }
 });
+test('일요일 전날 변경은 같은 센터의 독립 응답이 일치할 때만 인정한다',async()=>{
+  const day='2027-01-03',before='2027-01-02',neighbor={date:before,centerKey:'osan',detail:1};
+  for(const mode of ['ok','changed','current','auth','blank','missingStatus']){
+    const proof=[],calls=[];
+    const a=row({day:before,total:2}),b={...a,estCd:'S2'};
+    const read=createStageFreshonNightDispatchReader({login:async()=>({cookie:'fixture=1'}),onProof:o=>proof.push(o),
+      fetchImpl:async()=>{
+        calls.push(1);
+        if(calls.length===1)return mode==='missingStatus'?Response.json({data:[]}):response([]);
+        if(calls.length===2)return response([a,mode==='current'?{...b,stockDate:day}:b,subtotal(22,2)]);
+        if(mode==='auth')return new Response(null,{status:401});
+        if(mode==='blank')return response([]);
+        return response([mode==='changed'?{...b,estCd:'S3'}:b,a,subtotal(22,2)]);
+      }});
+    if(mode==='auth')await assert.rejects(read(day,'osan',{neighbor}),{code:'FRESHON_NIGHT_DISPATCH_AUTH'});
+    else assert.equal((await read(day,'osan',{neighbor}))?.state,mode==='ok'?'ZERO_VERIFIED':undefined,mode);
+    assert.equal(calls.length,['current','missingStatus'].includes(mode)?2:3);
+    assert.ok(!JSON.stringify(proof).includes('S2'));
+  }
+});
+
+test('오산 공식 일요일 무배차는 전체 센터 증빙과 오산 0건이 모두 필요하다',async()=>{
+ const {sealedSundayZero}=await import('../src/stageFreshonWmsWorkbookGate.js');
+ const day='2027-01-03';
+ const scopes=['osan','yeongnam','honam'].map(centerKey=>({date:day,centerKey,state:'ZERO_VERIFIED',detail:0,rows:[]}));
+ assert.equal(sealedSundayZero(day,scopes),true);
+ assert.equal(sealedSundayZero(day,scopes.slice(1)),false);
+ assert.equal(sealedSundayZero('2027-01-04',scopes),false);
+ const assigned={state:'VERIFIED',detail:1,rows:[['S1',['101']]]};
+ Object.assign(scopes[1],assigned);
+ assert.equal(sealedSundayZero(day,scopes),true);
+ Object.assign(scopes[0],assigned);
+ assert.equal(sealedSundayZero(day,scopes),false);
+});

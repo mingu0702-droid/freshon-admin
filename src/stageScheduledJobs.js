@@ -267,7 +267,7 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
       return delay&&at<expiresAt?at:null;
     }
     const retryAt=now()+retryDelayMs;
-    const eligible=job.kind==='wms'&&reason==='WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED'||
+    const eligible=job.kind==='wms'&&['WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED','WMS_EXPORT_FRESHON_TEMPORARY'].includes(reason)||
       recentKinds.includes(job.kind)&&recentRetry.has(reason)||
       job.kind==='national'&&(reason===registryCountDrift||incrementalRegistryRetry.has(reason))||
       recoverInterruptedJobs&&reason==='OPSMAP_JOBS_WORKER_LOST'&&recoverableWorkerLoss.has(job.kind);

@@ -1011,14 +1011,14 @@ test('retired Dec18 emergency receipt cannot restart a closed morning queue',asy
 });
 
 test('morning WMS retries an unstable snapshot once, never an unverified scope',async()=>{
-  for(const mode of ['recovered','unstable','invalid']){
+  for(const mode of ['recovered','unstable','invalid','temporary']){
     const {store,inspect}=fixture();
     let time=start,calls=0;
     const jobs=createStageScheduledJobs({store,secret,now:()=>time,measure:async()=>memory(180),log(){},
       async execute(){
         calls++;
         if(calls===2&&mode==='recovered')return {state:'PUBLISHED'};
-        return {state:'FAILED',error:mode==='invalid'?'WMS_EXPORT_FRESHON_SCOPE':'WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED'};
+        return {state:'FAILED',error:mode==='temporary'?'WMS_EXPORT_FRESHON_TEMPORARY':mode==='invalid'?'WMS_EXPORT_FRESHON_SCOPE':'WMS_EXPORT_FRESHON_SNAPSHOT_CHANGED'};
       }});
     await jobs.accept(receipt,['wms']);
     await jobs.drain();
