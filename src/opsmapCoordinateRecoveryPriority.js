@@ -110,6 +110,14 @@ export function createCoordinateRecoveryPriority({
             /^[A-Z_]{2,64}$/.test(status)&&count(n)!==null))}),
         ...(result.providerHolds&&{providerHolds:Object.fromEntries(Object.entries(result.providerHolds)
           .filter(([k,n])=>/^(juso|geoapify)_(SAME_ADDRESS_COOLDOWN|INTERNAL_DAILY_LIMIT|RESERVED_ADDRESS_LIMIT|RESERVATION_CONFLICT|RESERVATION_FAILED|PROVIDER_BACKOFF|EXECUTION_BUSY|RESERVATION_INVALID|HTTP_429|ROAD_EVIDENCE_REQUIRED)$/.test(k)&&count(n)!==null))}),
+        ...(result.result?.verification&&{finalVerification:{
+          initialMissing:count(result.result.verification.initialMissing),
+          providerSaved:{juso:count(result.providerSaved?.juso),geoapify:count(result.providerSaved?.geoapify)},
+          publicSaved:count(result.result.verification.publicSaved),
+          finalLedgerConnected:count(result.result.verification.finalLedgerConnected),
+          finalMissing:count(result.result.verification.finalMissing),
+          sourceDeadlineReached:result.result.verification.sourceDeadlineReached===true,
+          finalCheckFailed:result.result.verification.finalCheckFailed===true}}),
         metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
         ...(result.archives?.shopSupply&&{shopSupply:{
           status:['IDLE','READY','UNAVAILABLE','STALE','DEFERRED'].includes(result.archives.shopSupply.status)?result.archives.shopSupply.status:'UNKNOWN',

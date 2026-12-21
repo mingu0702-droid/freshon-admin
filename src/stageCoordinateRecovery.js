@@ -108,7 +108,8 @@ export async function runPublishedCoordinateRecovery({
   const through=dayAt(kstNow), oldest=dayAt(kstNow-90*oneDay);
   const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
   const bootstrapBatchSize=typeof catalog.canResolve==='function'?750:batchSize;
-  const providerReview={};
+  const providerReview={},providerSaved={juso:0,geoapify:0};
+  const countSave=result=>{if(Object.hasOwn(providerSaved,result?.savedProvider))providerSaved[result.savedProvider]++;};
   // 정기 공급자 저장이 끝난 뒤 실제 미확보 대상의 시군구만 읽는다.
   const deferred=catalog.deferDistrict&&shopReview&&reviewMissingAddress;
   if(deferred){
@@ -124,6 +125,7 @@ export async function runPublishedCoordinateRecovery({
     try {
       const reviewed=await reviewMissingAddress(target);
       if(reviewed===false)return false;
+      countSave(reviewed);
       const status=reviewed?.status ?? 'PROVIDER_UNAVAILABLE';
       if(status!=='PENDING_BATCH_WRITE')providerReview[status]=(providerReview[status]??0)+1;
     } catch {
@@ -133,6 +135,7 @@ export async function runPublishedCoordinateRecovery({
   const afterProviderGroup=flushProviderResults&&async function(progress){
     const results=await flushProviderResults(progress);
     for(const result of results){
+      countSave(result);
       const status=result?.status??'PROVIDER_UNAVAILABLE';
       providerReview[status]=(providerReview[status]??0)+1;
     }
@@ -260,5 +263,5 @@ export async function runPublishedCoordinateRecovery({
       archiveCheckpoint:{historyVersion,scopes:[...scopes].sort(),activity:Object.fromEntries(active),
         allBindings,wms:Object.fromEntries(observed),...(baseline&&{baseline}),...(operating&&{operating})}};
   }});
-  return {result,archives,elapsedMs:Math.max(0,now()-started),peakRss:process.resourceUsage().maxRSS*1024,...(reviewMissingAddress?{providerReview}:{providerCalls:0})};
+  return {result,archives,elapsedMs:Math.max(0,now()-started),peakRss:process.resourceUsage().maxRSS*1024,...(reviewMissingAddress?{providerReview,providerSaved}:{providerCalls:0})};
 }

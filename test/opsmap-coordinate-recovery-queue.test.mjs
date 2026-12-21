@@ -336,3 +336,30 @@ test('a failed atomic commit leaves the old ledger and a restarted run applies t
   assert.equal((await run(disk)).todayRecovered,2);
   assert.equal((await disk.read()).ledger.revision,2);
 });
+
+import {reviseFixedCoordinateLedger} from '../src/fixedStoreCoordinates.js';
+test('final ledger coverage is verified after the public deadline without public lookups or extra commits',async()=>{
+  const f=providerFixture([{...fresh('SOURCE_TIMEOUT')}]);
+  let clock=now+25*hour,calls=0,publicCalls=0;
+  const result=await f.run(25,{now:()=>clock, shopReview:{deadline:clock+1,prepareDistrict:async()=>{publicCalls++;throw Error('unexpected');}},
+    onPendingAddress:async target=>{
+      calls++;
+      const state=await f.disk.read(),stamp=new Date(clock).toISOString();
+      const point={customerCode:target.code,addressHash:target.addressHash,lat:37.2,lng:127,
+       coordinateSource:'BUILDING_VERIFIED',coordinateAccuracy:'BUILDING',evidenceSource:'OFFICIAL_ADDRESS_DATA',
+       evidenceSha256:hex,observedAt:stamp,verifiedAt:stamp,measurementKind:'BUILDING_LOCATION'};
+      await f.disk.commit({...state,ledger:reviseFixedCoordinateLedger(state.ledger,{rows:[point],expectedRevision:0,updatedAt:stamp})});
+      clock+=2;
+    }});
+  assert.equal(calls,1); assert.equal(publicCalls,0);
+  assert.equal(result.missing,1);
+  assert.deepEqual(result.verification,{initialMissing:1,publicSaved:0,sourceDeadlineReached:true,finalLedgerConnected:1,finalMissing:0,finalCheckFailed:false});
+  assert.equal(f.state().version,2);
+});
+test('final readback failure never reports zero residual',async()=>{
+ const f=providerFixture([{...fresh('SOURCE_TIMEOUT')}]);let fail=false;
+ const result=await f.run(25,{shopReview:{deadline:now},store:{...f.disk,read:async()=>{if(fail)throw Error('readback');return f.disk.read();}},
+ onPendingAddress:async()=>{fail=true;}});
+ assert.equal(result.verification.finalMissing,null);
+ assert.equal(result.verification.finalCheckFailed,true);
+});
