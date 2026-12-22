@@ -214,3 +214,31 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
   collect.hasCapacity=()=>requestCount<centers.size*2&&!batchSignal?.aborted;
   return collect;
 }
+
+// Isolated review only. Reuses the exact validated delivery page, never initiates a request.
+export function reviewDailyAmounts(payload,{date,centerKey,alias,lookup=()=>[]}){
+  const center=centers.get(centerKey)
+  if(!center||!isStageWmsDay(date))fail('SCOPE')
+  const {detail}=readPage(payload,{dates:[date],center})
+  if(!detail)fail('EMPTY')
+  const codes=new Map(),rows=[],seen=new Set(),byCode=new Map()
+  for(const x of payload.data){
+    if(!text(x.stockDate))continue
+    const id=text(x.estCd).toUpperCase(),code=alias(id),route=vehicle(x.confirmCarSeq)
+    if(!/^점포 [0-9]{4,8}$/.test(code)||codes.has(code)&&codes.get(code)!==id||byCode.has(id)&&byCode.get(id)!==code)fail('ALIAS')
+    codes.set(code,id);byCode.set(id,code)
+    const key=JSON.stringify([route,code])
+    if(seen.has(key))fail('REPEATED_CUSTOMER_ROUTE')
+    seen.add(key)
+    const record={date,center:centerKey,vehicle:route,code,amount:integer(x.maechul),deliveries:integer(x.baesongCnt)}
+    if(record.amount<0)fail('AMOUNT')
+    const matches=lookup(id,centerKey,date).filter(m=>m.verified===true&&m.from<=date&&date<=m.until)
+    for(const dim of ['brand','type','channel']){
+      const labels=new Set(matches.map(m=>m[dim]).filter(Boolean))
+      const [label]=labels
+      if(labels.size===1&&typeof label==='string'&&/^[가-힣A-Za-z0-9 +·-]{1,30}$/.test(label)&&!/[0-9]{5}/.test(label))record[dim]=label
+    }
+    rows.push(record)
+  }
+  return rows
+}

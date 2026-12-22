@@ -137,7 +137,9 @@ function reset(){focused=null;$('sort').value='amount';$('paint').value='amount'
 $('clear').onclick=reset
 reset()
 
-function renderSaved(){
+async function renderSaved(){
+ const nonce=renderSaved.current=Symbol()
+ delete fleetSheets['뚜비 분석']
  const h=$('history'),body=$('reportBody')
  body.replaceChildren()
  h.replaceChildren(new Option('저장 보고서 선택',''))
@@ -150,10 +152,22 @@ function renderSaved(){
   focused=null;change(kind)
  }
  if(Object.keys(filters).length||$('range').value)return put('reportState','선택 조건 실적 · 전체 분석 제외')
- const report=list.find(x=>['start','end','prevStart','prevEnd'].every(k=>x.window[k]===R[k]))
+ let report=list.find(x=>['start','end','prevStart','prevEnd'].every(k=>x.window[k]===R[k]))
+ if(report&&payload.dynamic){
+  put('reportState','승인본 확인 중')
+  const {version,window:{end}}=report
+  try{
+   const res=await fetch('/approved?'+new URLSearchParams({kind,end,version}),{cache:'no-store'})
+   const value=await res.json()
+   if(renderSaved.current!==nonce)return
+   if(!res.ok||value.state!=='검증 완료')return put('reportState',value.state||'분석 실패')
+   if(value.version!==version||value.kind!==kind||JSON.stringify(value.window)!==JSON.stringify(report.window))return put('reportState','재분석 필요')
+   report=value
+  }catch{if(renderSaved.current===nonce)put('reportState','읽기 실패');return}
+ }
  if(!report||report.state!=='검증 완료')return put('reportState',report?.state||'생성 전')
  h.value=report.window.end
- put('reportState','검증 완료 · 격리 작성 예시 · 예약 미연결')
+ put('reportState',report.previous?'읽기 지연 · 이전 승인본':'검증 완료 · 격리 작성 예시 · 예약 미연결')
  const out=[['기준일',R.end,'작성시각',report.writtenAt],['분야','분석','근거 지표']]
  for(const group of report.sections){
   const p=document.createElement('p'),title=document.createElement('strong')

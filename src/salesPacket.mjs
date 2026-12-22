@@ -40,12 +40,24 @@ export function packet({data,totals},kind,date,{catalog={},smallLimit=null}={}){
     for(const i of [10,50,90])add(prefix+name+'_p'+i,amounts[Math.ceil(i*amounts.length/100)-1])
    }
   }
+  check(a.amount+a.excluded===a.total)
+  const accepted=items.filter(x=>!x.nonFleet&&!['택배','직송','자체배송'].includes(x.mode)&&/^(?:용|척)?[0-9]+$/.test(String(x.vehicle||'').trim()))
+  const amounts=new Map()
+  for(const x of accepted){
+   const id=JSON.stringify([x.date,x.center,String(x.vehicle).trim(),x.trip??null,x.code])
+   amounts.set(id,(amounts.get(id)||0)+x.amount)
+  }
+  check(amounts.size===a.stops)
+  const dist=[...amounts.values()].sort((x,y)=>x-y)
+  if(dist.length)for(const q of [10,50,90])add(prefix+'stopP'+q,dist[Math.ceil(q*dist.length/100)-1],'착지당 배송금액 백분위 '+q)
+  for(const [i,[key,label]] of Object.entries(catalog.province||{}).entries()){
+   const sub=accepted.filter(x=>x.province===key)
+   if(!sub.length)continue
+   const profile=productivity(dailyDelivery(sub).flatMap(x=>x.routes))
+   for(const k of ['vehicles','amount','stops','amountPerVehicle','stopsPerVehicle'])add(prefix+'region'+i+'_'+k,profile[k],label+' 권역 내 '+k)
+  }
   if(Number.isSafeInteger(smallLimit)&&smallLimit>0){
-   const stops=new Map()
-   for(const x of items)if(routes.some(y=>y.date===x.date&&y.center===x.center&&y.vehicle===x.vehicle&&y.trip===(x.trip??null))){
-    const k=JSON.stringify([x.date,x.center,x.vehicle,x.trip,x.code]);stops.set(k,(stops.get(k)||0)+x.amount)
-   }
-   add(prefix+'smallStops',[...stops.values()].filter(x=>x<smallLimit).length)
+   add(prefix+'smallStops',dist.filter(x=>x<smallLimit).length)
   }
   return a
  }
@@ -77,6 +89,18 @@ export function packet({data,totals},kind,date,{catalog={},smallLimit=null}={}){
   for(const [key,bag] of sums){
    const label=catalog.province[key]
    const negatives=[...bag.values()].filter(x=>x<0).sort((a,b)=>a-b).slice(0,3)
+   const net=[...bag.values()].reduce((x,y)=>x+y,0)
+   if(net<0){
+    const idx=Object.keys(declines).length
+    add('loss'+idx+'_share',100*negatives.reduce((x,y)=>x+y,0)/net,label+' 상위 감소 점포 순감 대비')
+    const districts=new Map()
+    for(const x of rows)if(x.province===key&&Object.hasOwn(catalog.district||{},x.district)){
+     const sign=x.date>=window.start?1:x.date>=window.prevStart&&x.date<=window.prevEnd?-1:0
+     districts.set(x.district,(districts.get(x.district)||0)+sign*x.amount)
+    }
+    const worst=[...districts].sort((a,b)=>a[1]-b[1])[0]
+    if(worst?.[1]<0)add('districtLoss'+idx+'_share',100*worst[1]/net,label+' '+catalog.district[worst[0]]+' 순감 대비')
+   }
    declines[label]=negatives.map((n,i)=>{
     const id='decrease_'+Object.keys(declines).length+'_'+i
     add(id,n,label+' 하락 '+(i+1));return id
