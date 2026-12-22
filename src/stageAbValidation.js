@@ -401,7 +401,10 @@ export function decisionBuildingFallback(existing,includeCustomers,decisionBuild
   if(existing||includeCustomers||!decisionBuildings)return existing;
   // Supplemental read only. Never replace conflicting, held or existing evidence.
   if(!/^(?:[가-힣0-9·.]+ )+[가-힣0-9·.]+(?:대로|로|길) \d+(?:-\d+)?$/.test(query))return null;
+  // Reject a second address even if the key normalizer would stop after the first number.
+  if(/(?:대로|로|길)\s*\d+(?:-\d+)?\s+/.test(query))return null;
   const point=decisionBuildings.resolve(query);
+  if(!Number.isFinite(point?.lat)||!Number.isFinite(point?.lng)||point.lat<33||point.lat>39.5||point.lng<124||point.lng>132)return null;
   return point?{lat:point.lat,lng:point.lng,coordinateKind:'BUILDING'}:null;
 }
 
@@ -510,12 +513,15 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           return res.status(409).json({error:failureCode});
         }
         const bundled=prepared?.bundledAddress, independent=readOfficialIndex?.();
-        const official=bundled||independent||decisionBuildings?{lookup(query){
+        // Keep the unavailable-index status when no actual fallback evidence exists.
+        const buildings=useCurrentAddressRegistry&&!includeCustomers?decisionBuildings:null;
+        const hasIndex=bundled||independent||buildings&&rows.some(group=>group.some(q=>decisionBuildingFallback(null,false,buildings,q)));
+        const official=hasIndex?{lookup(query){
           const primary=bundled?.lookup(query);
           const scoped=value=>scopeAddressSnapshot&&value?.coordinateKind==='STORED'?null:value;
           if(scoped(primary)&&(!primary.kind||primary.kind==='EXACT'||primary.kind==='CHOOSE'))return primary;
           const existing=scoped(independent?.lookup(query))??scoped(primary);
-          return decisionBuildingFallback(existing,includeCustomers,decisionBuildings,query);
+          return decisionBuildingFallback(existing,includeCustomers,buildings,query);
         }}:null;
         const retained=scopeAddressSnapshot?scopeAddressSnapshot(saved,master):saved;
         const snapshotReady=Array.isArray(retained?.rows);

@@ -36,3 +36,9 @@ test('복사와 Excel은 동일한 네 열, 공란, 중복, 숫자 단가 및 �
  assert.deepEqual(sheet.range('B5:E8').value().map(a=>a.map(x=>x??'')),out.map(r=>r.slice(1,5)))
  await assert.rejects(buildOpsmapResultsXlsx({...args,logisticsRows:out.slice(1)},XP))
 })
+
+test('복수 주소와 잘못된 점을 보완 자료로 채택하지 않는다',()=>{
+ const query='서울 강남구 합성길 10'
+ assert.equal(decisionBuildingFallback(null,false,{resolve:()=>({lat:37,lng:127})},query+' 다른길 20'),null)
+ for(const lat of [NaN,0,40,'37'])assert.equal(decisionBuildingFallback(null,false,{resolve:()=>({lat,lng:127})},query),null)
+})
