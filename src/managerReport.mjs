@@ -1,3 +1,4 @@
+import {historyWindow} from './managerHistory.mjs'
 import {period} from '../public/opsmap/sales/engine.mjs'
 import {dailyDelivery,productivity} from '../public/opsmap/sales/productivity.mjs'
 import {scope} from './salesAccess.mjs'
@@ -30,10 +31,10 @@ export function buildReport({data,totals},q){
  const {kind,end,path=[],filters={},action='summary',page=0}=q
  check(Array.isArray(path)&&path.length<=3&&path.every(x=>typeof x==='string')&&Number.isSafeInteger(page)&&page>=0)
  check(Object.keys(filters).every(k=>attrs.includes(k)&&typeof filters[k]==='string'))
- const win=period(kind,end)
+ const win=historyWindow(q,period)
  const days=new Map(totals.map(t=>[t.date,t]))
  check(days.size===totals.length&&days.has(end))
- if(kind==='day'&&q.previousBusiness){
+ if(kind==='day'&&q.previousBusiness&&!q.start){
   let d=next(end,-1)
   while(days.get(d)?.closed===true)d=next(d,-1)
   win.prevStart=win.prevEnd=d
@@ -50,7 +51,7 @@ export function buildReport({data,totals},q){
  }
  for(const t of totals)check(checks.has(t.date)||(!t.sum&&!t.rows&&!t.n&&(t.closed===true||t.sum===0)))
  const current=cover(win.start,end),before=cover(win.prevStart,win.prevEnd)
- const ok=!current.missing.length&&!before.missing.length
+ const ok=!win.noComparison&&!current.missing.length&&!before.missing.length
  const rows=data.filter(r=>r.date<=end&&!r.cancelled&&(!filters.center||r.center===filters.center))
  const fields=Object.fromEntries(attrs.map(k=>[k,[...new Set(rows.map(r=>name(r,k)))].sort()]))
  const filtered=rows.filter(r=>Object.keys(filters).every(k=>name(r,k)===filters[k]))
@@ -92,7 +93,7 @@ export function buildReport({data,totals},q){
  const area=path.length===3?[]:group(dims[path.length])
  const head={win,current,before,kind,end,fields,path,filters,a,b:ok?b:null,delta,ok,total,share:total?a.amount*100/total:null,
   avg:current.open.length?a.amount/current.open.length:null,prevAvg:ok&&before.open.length?b.amount/before.open.length:null,
-  mix:changes(now,old),area,done:kind==='day'||(kind==='month'?next(end).endsWith('-01'):new Date(end).getUTCDay()===0),
+  mix:changes(now,old),area,done:kind==='year'?end.endsWith('-12-31'):kind==='cumulative'?false:kind==='day'||(kind==='month'?next(end).endsWith('-01'):new Date(end).getUTCDay()===0),
   series:[...buckets(now,'date')].map(([d,rs])=>[d,sum(rs.map(x=>x.amount))]).sort()}
  if(detail){
   const list=group('code')

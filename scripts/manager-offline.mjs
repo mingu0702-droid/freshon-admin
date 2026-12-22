@@ -22,14 +22,21 @@ const pack={data,totals:d.totals}
 const geo='../public/opsmap/assets/franchise-boundaries-v1/'
 const shapes={all:JSON.parse(read(geo+'national.json'))}
 shapes.all.forEach(([name],i)=>{if(data.some(r=>r.province===name))shapes[name]=JSON.parse(read(geo+'province-'+(i+1)+'.json'))})
-const blob=gzipSync(JSON.stringify({pack,shapes,latest,prior,stamp:digest(d),marks:JSON.parse(fs.readFileSync(join(dir,'location-scope.json')))})).toString('base64')
+const asOf=source[2][0]
+const plus=source.slice(2,5).map(r=>[r[1],r[18],r[19],r[5]])
+if(!source.slice(2,5).every(r=>r[0]===asOf&&r[5]===r[6]&&!r[7]&&!r[11]))throw Error('SOURCE')
+const points=join(dir,'location-scope.json')
+const sample=fs.existsSync(points)?JSON.parse(fs.readFileSync(points)).filter(r=>r[3]).map(([id,y,x,,district])=>[id,y,x,district]):[]
+if(!sample.every(([id,y,x,district])=>Number.isInteger(id)&&Number.isFinite(y)&&Number.isFinite(x)&&typeof district==='string'))throw Error('SAMPLE')
+const sampleFile=join(dir,'samples.json')
+const samples=fs.existsSync(sampleFile)?JSON.parse(fs.readFileSync(sampleFile)):[]
+const blob=gzipSync(JSON.stringify({pack,shapes,samples,sample,latest,prior,stamp:digest(d),asOf,plus,centerVersion:digest({latest,prior,asOf,plus})})).toString('base64')
 const engine=read('../public/opsmap/sales/engine.mjs').split('const fmt=')[0]
 const model=read('../src/managerReport.mjs')
-const lib=[engine,read('../public/opsmap/sales/productivity.mjs'),model.slice(model.indexOf('const dims='),model.indexOf('export function managerService')),model.slice(model.indexOf('export function proximity'),model.indexOf('export async function approveManager'))].join('\n').replaceAll('export ','')
-const ui=read('manager24.js').replace(/async function get[\s\S]*?const input=/,'const input=')
-const inline=read('manager-standalone.js').replace('BLOB_DATA',blob).replace('/*MODEL*/',()=>lib).replace('/*UI*/',()=>ui)
+const hist=read('../src/managerHistory.mjs')
+const lib=[hist.slice(hist.indexOf('const valid='),hist.indexOf('// Only unsaved')),engine,read('../public/opsmap/sales/productivity.mjs'),model.slice(model.indexOf('const dims='),model.indexOf('export function managerService')),model.slice(model.indexOf('export function proximity'),model.indexOf('export async function approveManager'))].join('\n').replaceAll('export ','')
+const inline=read('manager26.js').replace('BLOB_DATA',blob).replace('/*MODEL*/',()=>lib)
 const xlsx=fs.readFileSync(createRequire(import.meta.url).resolve('xlsx/dist/xlsx.full.min.js'),'utf8')
-const html=read('manager24.html').replace('<title>',`<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:;connect-src 'none';base-uri 'none';form-action 'none'"><title>`)
- .replace('<main>',`<nav style="padding:10px 3%;background:white"><button class="on" id="archive">오산 보관판</button><button id="current">3센터 현행판</button><button id="points">점포 위치 연결 검토</button><small class="push">내부 검토 전용 · 외부 전송 금지</small></nav><section id="additional" hidden style="margin:18px 3%"></section><main>`)
+const html=read('manager26.html').replace('<title>',`<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:;connect-src 'none';base-uri 'none';form-action 'none'"><title>`)
  .replace('<script type="module" src="/view.js"></script>',()=>'<script>'+xlsx.replace(/<\/script/gi,'<\\/script')+'</script><script type="module">'+inline+'</script>')
 fs.writeFileSync(join(dir,'관리자_통합시안.html'),html)

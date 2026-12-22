@@ -77,6 +77,7 @@ export function issuance({verify,query,root}){
   }
   const who=await actor()
   const key=[q.kind,q.end,q.filters||{},q.path||[],!!q.previousBusiness]
+  if(q.comparison||q.start)key.push(q.comparison||'custom',q.start||null,q.prevStart||null,q.prevEnd||null)
   if(readOnly){
    const stored=readRevision(root,key,revision)
    check(await actor()===who)

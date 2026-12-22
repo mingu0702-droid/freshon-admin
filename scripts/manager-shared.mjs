@@ -37,7 +37,7 @@ if(mode!=='map')query=managerService({verify:async n=>({staffId:'test'+n,session
 const runs=[]
 for(let i=0;i<4;i++){
  const t=now()
- const jobs=Array.from({length:mode==='multi'?10:1},(_,n)=>query?.(n,{kind:'month',end:process.argv[4],action:mode==='export'?(i%2?'pdf':'excel'):'summary'}))
+ const jobs=Array.from({length:mode==='multi'?10:1},(_,n)=>query?.(n,{kind:process.argv[5]||'month',end:process.argv[4],action:mode==='export'?(i%2?'pdf':'excel'):'summary'}))
  const [ms,...raw]=await Promise.all([map(),...jobs])
  runs.push([ms,Math.round(now()-t),raw[0]?gzipSync(raw[0]).length:0])
 }
