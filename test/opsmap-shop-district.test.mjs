@@ -279,6 +279,11 @@ test('별도 공급 실행에서 변경 원본만 준비하고 운영 포인터�
  await cp(target,dest,{recursive:true});
  const state=await reviewSources(dest,now,async()=>{throw Error('offline')});
  assert.equal(state.market,'UNAVAILABLE');
+ assert.ok(state.alerts.includes('market_UNAVAILABLE'));
+ const first=await reviewSources(dest,now,async()=>new Response('notice'));
+ assert.ok(first.alerts.includes('postal_BASELINE_REQUIRED'));
+ const last=await reviewSources(dest,m.validThrough,async()=>new Response('notice'));
+ assert.ok(last.alerts.includes('EXPIRING'));
  assert.equal(state.marketDate,'2026-12-10');
  assert.equal((await refresh(dest,target,m,{now,prepare})).state,'UNCHANGED');
  assert.deepEqual(calls,['market']);
@@ -442,4 +447,14 @@ test('시군구 37개까지 분산한 합성 시나리오의 공급자 전후 �
    assert.equal(after[0],n>1?2:0);
    t.diagnostic(JSON.stringify({n,before,after,peakKiB:process.resourceUsage().maxRSS}));
  }
+});
+
+test('승인한 고시와 다르거나 조회 실패 시 분할본 교체를 진행하지 않는다',async()=>{
+ const {verifyNotices}=await import('../scripts/refresh-shop-feed.mjs');
+ const notices={postal:{hash:hash('notice')},market:{hash:hash('notice')}};
+ const approved={notices};
+ await verifyNotices(approved,async()=>new Response('notice'));
+ await assert.rejects(verifyNotices(approved,async()=>new Response('modified')),/NOTICE_REVIEW/);
+ await assert.rejects(verifyNotices(approved,async()=>{throw Error('mock')}),/NOTICE_READ/);
+ await assert.rejects(verifyNotices({},async()=>new Response('notice')),/NOTICE_REVIEW/);
 });

@@ -1,0 +1,37 @@
+# 비공개 저장소 기본 브랜치에 별도 승인 후 설치하는 읽기 전용 예시
+# 유료 사용 차단, 보호 브랜치 및 실행 시간 한도 확인 전 설치 금지
+name: 지역 공공자료 만료와 고시 확인
+on:
+  schedule:
+    - cron: '23 1 * * 2'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: opsmap-public-review
+  cancel-in-progress: false
+jobs:
+  monitor:
+    if: github.repository == 'mingu0702-droid/freshon-cache' && github.event.repository.private && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/prepare-shop-git-feed.mjs
+            /scripts/prepare-shop-publication.mjs
+            /scripts/refresh-shop-feed.mjs
+            /scripts/shop-public-format.mjs
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: opsmap-public-shop
+          path: supply
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /opsmap-public-shop/current.json
+            /opsmap-public-shop/approved.json
+      - run: node scripts/refresh-shop-feed.mjs --monitor supply/opsmap-public-shop

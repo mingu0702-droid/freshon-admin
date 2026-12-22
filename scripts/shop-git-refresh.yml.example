@@ -41,8 +41,10 @@ jobs:
           node -e 'if(Number(process.versions.node.split(".")[0])<22)process.exit(1)'
           python3 -I -B -c 'import sys; assert sys.version_info >= (3,10)'
           src=opsmap-public-shop
-          node scripts/refresh-shop-feed.mjs --inspect "$src"
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            node scripts/refresh-shop-feed.mjs --monitor "$src"
+            exit 0
+          fi
           plan="$RUNNER_TEMP/current-parts.txt"
           node scripts/refresh-shop-feed.mjs --plan "$src" "$src/next-approved.json" > "$plan"
           [[ -s "$plan" ]] || exit 0

@@ -11,14 +11,31 @@ const kinds=['postal','market'], names=['approved.json','current.json'];
 const digest=b=>createHash('sha256').update(b).digest('hex');
 const parse=b=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(b));
 const guard=(ok,code)=>{if(!ok)throw Error(code)};
-const clean=s=>['SOURCE_APPROVAL','SOURCE_READ','SOURCE_SIZE','SOURCE_VERIFY','REGION_REVIEW','STALE_BASE','STAGING','FREE_LIMIT','INPUT_LIMIT'].includes(s)?s:'BLOCKED';
+const clean=s=>['SOURCE_APPROVAL','SOURCE_READ','SOURCE_SIZE','SOURCE_VERIFY','REGION_REVIEW','STALE_BASE','STAGING','FREE_LIMIT','INPUT_LIMIT','NOTICE_READ','NOTICE_REVIEW'].includes(s)?s:'BLOCKED';
 const regular=async path=>{guard((await lstat(path)).isFile(),'STAGING');return readFile(path)};
 
 export async function reviewSources(folder,now=Date.now(),fetcher=fetch){
  const current=await inspectGitFeed(folder,now);
  const approved=parse(await regular(join(folder,names[0])));
  const diff=await inspectNotices(approved.notices,fetcher);
- return {...current,postal:diff.postal.state,market:diff.market.state};
+ const alerts=[];
+ if(current.expiry!=='VALID')alerts.push(current.expiry);
+ for(const kind of kinds){
+   if(diff[kind].state==='UNAVAILABLE')alerts.push(kind+'_UNAVAILABLE');
+   else if(!approved.notices?.[kind]?.hash)alerts.push(kind+'_BASELINE_REQUIRED');
+   else if(diff[kind].state==='REVIEW')alerts.push(kind+'_REVIEW');
+ }
+ return {...current,postal:diff.postal.state,market:diff.market.state,alerts};
+}
+
+// Notice changes alone are not trusted publications. Check again at release time.
+export async function verifyNotices(spec,fetcher=fetch){
+ for(const kind of kinds)guard(/^[a-f0-9]{64}$/.test(spec?.notices?.[kind]?.hash??''),'NOTICE_REVIEW');
+ const actual=await inspectNotices({},fetcher);
+ for(const kind of kinds){
+   guard(actual[kind].state!=='UNAVAILABLE','NOTICE_READ');
+   guard(actual[kind].hash===spec.notices[kind].hash,'NOTICE_REVIEW');
+ }
 }
 
 // 비공개 공급 실행기의 검토자가 확인한 한도와 판본을 연결한다.
@@ -133,11 +150,16 @@ export async function refresh(folder,out,spec,{now=Date.now(),prepare=build,fetc
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  try{
   const [mode,folder,input,out]=process.argv.slice(2);
-  if(mode==='--inspect')console.log(JSON.stringify(await reviewSources(folder)));
+  if(mode==='--inspect'||mode==='--monitor'){
+    const report=await reviewSources(folder);
+    console.log(JSON.stringify(report));
+    if(mode==='--monitor'&&report.alerts.length)process.exitCode=1;
+  }
   else{
    guard(['--plan','--prepare','--runner'].includes(mode),'SOURCE_APPROVAL');
    const spec=parse(await regular(input));
    const plan=mode==='--prepare'?{}:await planRefresh(folder,spec);
+   if(plan.parts?.length)await verifyNotices(spec);
    if(mode==='--plan'){
      for(const part of plan.parts)console.log(part);
    }else console.log(JSON.stringify(await refresh(folder,out,spec,{maxDeltaBytes:plan.maxDeltaBytes})));
