@@ -21,7 +21,7 @@ const data=d.data.map(r=>Object.fromEntries(fields.filter(k=>r[k]!=null).map(k=>
 const pack={data,totals:d.totals}
 const geo='../public/opsmap/assets/franchise-boundaries-v1/'
 const shapes={all:JSON.parse(read(geo+'national.json'))}
-shapes.all.forEach(([name],i)=>{if(data.some(r=>r.province===name))shapes[name]=JSON.parse(read(geo+'province-'+(i+1)+'.json'))})
+shapes.all.forEach(([name],i)=>{if(fs.existsSync(join(dir,'history.json'))||data.some(r=>r.province===name))shapes[name]=JSON.parse(read(geo+'province-'+(i+1)+'.json'))})
 const asOf=source[2][0]
 const plus=source.slice(2,5).map(r=>[r[1],r[18],r[19],r[5]])
 if(!source.slice(2,5).every(r=>r[0]===asOf&&r[5]===r[6]&&!r[7]&&!r[11]))throw Error('SOURCE')
@@ -30,12 +30,15 @@ const sample=fs.existsSync(points)?JSON.parse(fs.readFileSync(points)).filter(r=
 if(!sample.every(([id,y,x,district])=>Number.isInteger(id)&&Number.isFinite(y)&&Number.isFinite(x)&&typeof district==='string'))throw Error('SAMPLE')
 const sampleFile=join(dir,'samples.json')
 const samples=fs.existsSync(sampleFile)?JSON.parse(fs.readFileSync(sampleFile)):[]
-const blob=gzipSync(JSON.stringify({pack,shapes,samples,sample,latest,prior,stamp:digest(d),asOf,plus,centerVersion:digest({latest,prior,asOf,plus})})).toString('base64')
+const historyFile=join(dir,'history.json')
+const history=fs.existsSync(historyFile)?JSON.parse(fs.readFileSync(historyFile)):null
+if(history){delete history.pending;delete history.summary}
+const blob=gzipSync(JSON.stringify({pack,history,shapes,samples,sample,latest,prior,stamp:digest(d),asOf,plus,centerVersion:digest({latest,prior,asOf,plus})})).toString('base64')
 const engine=read('../public/opsmap/sales/engine.mjs').split('const fmt=')[0]
 const model=read('../src/managerReport.mjs')
 const hist=read('../src/managerHistory.mjs')
-const lib=[hist.slice(hist.indexOf('const valid='),hist.indexOf('// Only unsaved')),engine,read('../public/opsmap/sales/productivity.mjs'),model.slice(model.indexOf('const dims='),model.indexOf('export function managerService')),model.slice(model.indexOf('export function proximity'),model.indexOf('export async function approveManager'))].join('\n').replaceAll('export ','')
-const inline=read('manager26.js').replace('BLOB_DATA',blob).replace('/*MODEL*/',()=>lib)
+const lib=[read('../src/managerProjection.mjs'),hist.slice(hist.indexOf('const valid='),hist.indexOf('// Only unsaved')),engine,read('../public/opsmap/sales/productivity.mjs'),model.slice(model.indexOf('const dims='),model.indexOf('export function managerService')),model.slice(model.indexOf('export function proximity'),model.indexOf('export async function approveManager'))].join('\n').replaceAll('export ','')
+const inline=read('manager26.js').replace('/*LONG*/',()=>read('manager-long.js')).replace('BLOB_DATA',blob).replace('/*MODEL*/',()=>lib)
 const xlsx=fs.readFileSync(createRequire(import.meta.url).resolve('xlsx/dist/xlsx.full.min.js'),'utf8')
 const html=read('manager26.html').replace('<title>',`<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:;connect-src 'none';base-uri 'none';form-action 'none'"><title>`)
  .replace('<script type="module" src="/view.js"></script>',()=>'<script>'+xlsx.replace(/<\/script/gi,'<\\/script')+'</script><script type="module">'+inline+'</script>')

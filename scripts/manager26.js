@@ -1,8 +1,8 @@
 const bytes=Uint8Array.from(atob('BLOB_DATA'),c=>c.charCodeAt(0))
 const db=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
-const {calc,days,rollup}=(()=>{
+const {calc,days,rollup,projectedRange,rangeReport,historyWindow,period}=(()=>{
  /*MODEL*/
- return {calc:buildReport,days:dailyDelivery,rollup}
+ return {calc:buildReport,days:dailyDelivery,rollup,projectedRange,rangeReport,historyWindow,period}
 })()
 const $=id=>document.getElementById(id),html=(id,s)=>$(id).innerHTML=s
 const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -30,7 +30,8 @@ const formula='착지 생산성 = 착지수 ÷ 투입 호차. 배송금액 생�
 const modes={day:'일간',week:'주간',month:'월간',year:'연간',cumulative:'누계'}
 let kind='week',path=[],filters={},r,area,rows,prior,stamp,notes,summary,links=[],page=0,opened=false,scroll=0,zoomY=0,restore,chosen,detailGrid,detailKind
 const day=()=>$('end').value
-const recent=()=>$('center').value!==''
+/*LONG*/
+const recent=()=>!historical()&&$('center').value!==''
 const get=(action='summary',extra={})=>calc(db.pack,{action,end:day(),kind,path,filters,comparison:$('basisCompare').value,...($('basisCompare').value==='custom'?{start:$('start').value,prevStart:$('priorFrom').value,prevEnd:$('priorTo').value}:{}),previousBusiness:!!$('compare').selectedIndex,...extra})
 function centerStats(date,center){
  const items=(date===latest?db.latest:db.prior).filter(x=>center==='전체'||x[0]===center)
@@ -69,7 +70,7 @@ function cards(){
  $('evidence').onclick=()=>openFacts()
  const t=db.pack.totals.find(x=>x.date===day())
  const facts=[basis,formula,'생산성 배정 '+fmt(a.assigned)+'원 + 미배정 '+fmt(a.pending)+'원 + 기타 제외 '+fmt(a.excluded)+'원 = '+fmt(a.amount)+'원 · 차이 '+fmt(a.amount-a.assigned-a.pending-a.excluded)+'원',
- 'FreshOn MIS · 판본 '+(recent()?db.centerVersion:db.stamp).slice(0,12)+' · '+(recent()?'센터별 관측, 동일 시각 마감 미확정':'기준일 관측 '+(t?.observedAt?new Date(t.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST':'시각 미제공')+' · 지역 미분류 '+fmt(r.area.find(x=>x.key==='미분류')?.amount||0)+'원'),
+ historical()?'FreshOn MIS · '+db.history.version.slice(0,12)+' · 분류 근거 미확보분은 미분류 · '+stamp:'FreshOn MIS · 판본 '+(recent()?db.centerVersion:db.stamp).slice(0,12)+' · '+(recent()?'센터별 관측, 동일 시각 마감 미확정':'기준일 관측 '+(t?.observedAt?new Date(t.observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST':'시각 미제공')+' · 지역 미분류 '+fmt(r.area.find(x=>x.key==='미분류')?.amount||0)+'원'),
  path.length||Object.keys(filters).length?'선택 범위의 취급 호차 기준입니다. 여러 권역의 호차 수는 합산할 수 없습니다.':'총 배송금액은 POS 또는 회계 매출과 구분합니다.']
  html('facts','<h2>집계 근거</h2>'+facts.map(x=>'<p>'+esc(x)+'</p>').join('')+table(summary))
 }
@@ -90,6 +91,7 @@ function explain(){
  const lines=[],sections=[]
  links=[]
  const link=(label,target)=>{links.push(target);return '<button class="link" data-proof="'+(links.length-1)+'">'+esc(label)+' ↗</button>'}
+ if(historical())return historyNotes(link)
  const part=(name,title,text,action='')=>sections.push([name,title,text,action])
  const diff=b?a.amount-b.amount:null
  const change=x=>x==null?'비교 보류':money(Math.abs(x))+(x>0?' 증가':x<0?' 감소':' 변동 없음')
@@ -165,7 +167,7 @@ function proof(target){
  $('proofBack').hidden=false
  if(Array.isArray(target)){
   path=target;render();$('geo').scrollIntoView()
-  if(path.length>=2)show(r.delta<0?'decline':'shops',false)
+  if(!historical()&&path.length>=2)show(r.delta<0?'decline':'shops',false)
  }else if(target==='facts')openFacts()
  else if(['sources','centers'].includes(target)){if(target==='sources')$('sources').querySelector('details').open=true;$(target).scrollIntoView()}
  else show(target)
@@ -187,9 +189,9 @@ function draw(){
  $('path').textContent=['전국',...path.map((x,i)=>i?x.replace(path[i-1]+' ',''):x)].join(' › ')
  area=r.area.filter(x=>x.key!=='미분류').sort((x,y)=>sort==='amount'?y.amount-x.amount:sort==='low'?x.delta-y.delta:y.delta-x.delta)
  document.querySelectorAll('[data-sort]').forEach(x=>x.classList.toggle('active',x.dataset.sort===sort))
- const enter=x=>{if(x&&path.length<3){path=path.concat(x.key);render();$('geo').scrollIntoView()}}
+ const enter=x=>{if(x&&path.length<(historical()?2:3)){path=path.concat(x.key);render();$('geo').scrollIntoView()}}
  if(!shapes.length){
-  html('town',recent()?'해당 센터의 일간 합계만 확보되어 권역 지도를 표시할 수 없습니다.':path.length===3?'사업장별 실적은 아래 상세자료에서 확인하세요.':area.map(x=>'<button>'+esc(x.key)+'　'+money(x.amount)+'</button>').join('')||'지역 자료 없음')
+  html('town',recent()?'해당 센터의 일간 합계만 확보되어 권역 지도를 표시할 수 없습니다.':(path.length===3||historical()&&path.length===2)?'사업장별 실적은 아래 상세자료에서 확인하세요.':area.map(x=>'<button>'+esc(x.key)+'　'+money(x.amount)+'</button>').join('')||'지역 자료 없음')
   $('town').querySelectorAll('button').forEach((el,i)=>el.onclick=()=>enter(area[i]))
  }else{
  const coords=shapes.flatMap(x=>x[2].flat(2))
@@ -249,7 +251,8 @@ function paint(){
  html('detail',table([detailGrid[0],...detailGrid.slice(page*50+1,page*50+51)]))
  $('prev').disabled=!page;$('next').disabled=detailGrid.length-1<=(page+1)*50;$('detail').scrollTop=0
 }
-function render(){
+async function render(){
+ const id=++ticket
  $('error').textContent='';$('result').hidden=true;$('print').replaceChildren();$('excel').disabled=$('pdf').disabled=true
  try{
  const c=$('center').value
@@ -257,6 +260,10 @@ function render(){
  $('basisCompare').options[1].hidden=!['week','month'].includes(kind)
  $('basisCompare').options[2].hidden=kind!=='year'
  $('ranges').hidden=recent()||$('basisCompare').value!=='custom'
+ $('shops').disabled=$('routes').disabled=false
+ $('centers').hidden=false
+ for(const opt of $('metric').options)if(['first','storeDelta'].includes(opt.value))opt.disabled=historical()
+ if(historical()){await historyRender(id);return}
  if(recent()){
  const a=centerStats(day(),c),b=day()===latest&&db.prior?centerStats(previous,c):null
  r={a,b,area:[],avg:a.amount};rows=prior=[]
@@ -301,7 +308,7 @@ function render(){
  $('detailTitle').textContent='상세 실적';html('detail','');detailGrid=null
  if(path.length===3)show('shops',false)
  $('result').hidden=false
- }catch(e){$('error').textContent='선택 기간의 검증 자료가 없습니다. 기준일을 변경하세요.'}
+ }catch(e){if(id!==ticket)return;$('error').textContent='선택 기간의 검증 자료가 없습니다. 기준일을 변경하세요.'}
 }
 function output(type){
  if($('result').hidden||$('pdf').disabled)return
@@ -311,7 +318,7 @@ function output(type){
  const extra=[['센터','N+ 표기 고객','표기 금액','전체 금액'],...db.plus]
  if(type==='excel'){
  const wb=XLSX.utils.book_new()
- for(const [name,data] of Object.entries({종합:[[stamp],...summary,[basis],[formula],...facts.map(s=>[s])],권역:grid,...(recent()?{}:{점포:storeGrid(),호차:routeGrid()}),센터:[[...[$('centerDay').value+' · 별도 일간 조회']],...compareGrid()],분석:[['검산자료 예시 · AI 승인 전'],...analysisRows],분류근거:[[db.asOf+' · 공식 귀속 미확정'],...extra]})){
+ for(const [name,data] of Object.entries({종합:[[stamp],...summary,[basis],[formula],...facts.map(s=>[s])],권역:grid,...(historical()?{...(path.length===2?{점포:storeGrid()}:{}),장기검산:historyGrid()}:recent()?{}:{점포:storeGrid(),호차:routeGrid()}),센터:[[...[$('centerDay').value+' · 별도 일간 조회']],...compareGrid()],분석:[['검산자료 예시 · AI 승인 전'],...analysisRows],분류근거:[[db.asOf+' · 공식 귀속 미확정'],...extra]})){
  const sh=XLSX.utils.aoa_to_sheet(data)
  sh['!cols']=Array.from({length:Math.max(...data.map(a=>a.length))},(_,i)=>({wch:name==='분석'?65:i?21:34}))
  for(const [address,cell] of Object.entries(sh))if(cell.t==='n')cell.z=Number.isInteger(cell.v)?'#,##0':'#,##0.00'
@@ -329,7 +336,7 @@ function output(type){
  body+=table(summary.slice(0,5))+note+(map?'<div class="split">'+map+'<div><h2>주요 권역 증감 · 원</h2>'+table([grid[0],...[...new Set([...top.slice(0,4),...top.slice(-3)])].map(x=>[x.key,x.amount,x.delta,x.rate])])+'</div></div>':table(grid.slice(0,6)))+center
  }else{
  body+=note+analysisRows.map(([n,t,s])=>'<div class="block"><h2>'+esc(n)+'</h2><b>'+esc(t)+'</b><p>'+esc(s)+'</p></div>').join('')+'<div class="page"><h2>생산성 상세</h2>'+table(summary)+center+'<h2>판매유형 근거 · '+db.asOf+' · 네이버 공식 귀속 보류</h2>'+table(extra)+'</div><div class="page"><h2>집계 근거</h2>'+facts.map(x=>'<p>'+esc(x)+'</p>').join('')+'<h2>권역별 실적</h2>'+table(grid)+'</div>'
- if(!recent()){
+ if(!recent()&&!historical()){
  const st=storeGrid(),rt=routeGrid()
  body+='<div class="page"><h2>사업장별 변동 · 상하위</h2>'+table([st[0],...[...new Set([...st.slice(1,7),...st.slice(-6).filter(x=>x!==st[0])])]])+'<h2>배정금액 상위 호차 · 현재</h2>'+table([rt[0],...rt.slice(1).filter(x=>x[0]==='현재').sort((a,b)=>b[5]-a[5]).slice(0,5)])+'</div>'
  }
@@ -347,7 +354,7 @@ function switchSource(){
  if(recent()){kind='day';if(!db.prior||![previous,latest].includes(day()))$('end').value=latest;$('centerDay').value=day()}
  render()
 }
-$('center').replaceChildren(new Option('오산센터 · 기간 조회',''),...['전체',...db.latest.map(x=>x[0])].map(x=>new Option(x+' · 일간 비교',x)))
+$('center').replaceChildren(new Option('오산센터 · 기간 조회',''),...(db.history?['전체','오산','영남','호남'].map(k=>new Option(k+' · 장기 검산','@'+k)):[]),...['전체',...db.latest.map(x=>x[0])].map(x=>new Option(x+' · 일간 비교',x)))
 $('centerDay').replaceChildren(...(db.prior?[latest,previous]:[latest]).map(x=>new Option(x,x)))
 $('end').value=base
 $('centerDay').onchange=centers
@@ -392,8 +399,21 @@ function bucket(d){
  if(mode!=='week')return d.slice(0,mode==='year'?4:7)
  return new Date(Date.parse(d)-((new Date(d).getUTCDay()+6)%7)*86400000).toISOString().slice(0,10)
 }
+function historyGrid(){
+ const c=$('historyCenter').value,groups=new Map()
+ for(const d of index.summary){
+ if(d.date<r.win.start||d.date>r.win.end)continue
+ if(c!=='전체'&&d.center!==c)continue
+ const k=bucket(d.date)+' '+d.center
+ if(!groups.has(k))groups.set(k,[k,0,0,0,0,0,0,0])
+ const z=groups.get(k)
+ z[1]++;z[2]+=d.amount;z[3]+=d.assigned;z[4]+=d.pending;z[5]+=d.excluded;z[6]+=d.vehicles;z[7]+=d.stops
+ }
+ return [['기간 · 센터','검산일','배송금액','배정','미배정','분류 보류','호차','착지','착지 생산성','배송금액 생산성'],...[...groups.values()].sort().map(x=>[...x,x[6]?x[7]/x[6]:null,x[6]?x[3]/x[6]:null])]
+}
 function trend(){
  const centers=$('historyCenter').value==='전체'?['오산','영남','호남']:[$('historyCenter').value]
+ if(historical()){if(!index||!r?.history)return;html('trend','');html('historic','<p>선택 기간 · 센터 전체 권역 · 검산 완료일만 포함 · 생산성은 잠정치</p>'+table(historyGrid()));return}
  const sample=db.samples.filter(x=>centers.includes(x.center))
  const trendGrid=[['기간','관측일','배송금액','배정금액','투입 호차','착지수','착지 생산성','배송금액 생산성']]
  for(const date of [...new Set(sample.map(x=>bucket(x.date)))]){

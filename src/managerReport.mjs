@@ -125,7 +125,8 @@ export function managerService({verify,source,approved}){
   let item=cache.get(key)
   if(!item||Date.now()-item.time>30000){
    if(!pending.has(key))pending.set(key,Promise.resolve().then(async()=>{
-    const report=buildReport(await src.load(),q)
+    const report=src.history
+     ?await src.history(q):buildReport(await src.load(),q)
     const value={time:Date.now(),body:JSON.stringify({...report,version:src.version})}
     if(value.body.length<120000&&action==='summary'){
      cache.set(key,value)
