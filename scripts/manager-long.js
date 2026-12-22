@@ -50,7 +50,7 @@ async function historyRender(id){
  const asRows=t=>t.shops.map(([id,amount])=>({code:'점포 '+id,amount}))
  rows=asRows(now);prior=valid?asRows(prev):[]
  const open=now.observations>0
- stamp=c+' · '+win.start+' ~ '+win.end+'　검산 '+fmt(now.observations)+'센터·일　미확정 '+fmt(now.missing)+'센터·일'+(valid?'　비교 '+win.prevStart+' ~ '+win.prevEnd:win.noComparison?'　누계':'　증감 보류')
+ stamp=(remote?.stale?'이전 검증본 · 최신 자료 확인 대기 · ':'')+c+' · '+win.start+' ~ '+win.end+'　검산 '+fmt(now.observations)+'센터·일　미확정 '+fmt(now.missing)+'센터·일'+(valid?'　비교 '+win.prevStart+' ~ '+win.prevEnd:win.noComparison?'　누계':'　증감 보류')
  $('period').textContent=stamp
  $('compare').hidden=true
  for(const k of ['channel','brand','type','mode'])$(k).hidden=true

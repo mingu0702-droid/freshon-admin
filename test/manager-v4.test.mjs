@@ -15,7 +15,7 @@ for(const kind of kinds)test('v4 '+kind,()=>{
 test('gateway rejects missing grants, stale versions and revocation',async()=>{
  let n=0
  const ok={active:true,staffId:'a',sessionId:'b',expiresAt:Date.now()+5000,grants:['sales.summary','sales.all','sales.pdf']}
- const app=managerGateway({source:()=>({version:'v'}),verify:()=>++n<=3?ok:null})
+ const app=managerGateway({source:()=>({version:'v'}),verify:()=>++n<=5?ok:null})
  await assert.rejects(app('',{version:'v',query:{action:'excel'}}),/DENIED/)
  await assert.rejects(app('',{version:'x',query:{action:'pdf'}}),/REVISION/)
  await assert.rejects(app('',{version:'v',query:{action:'pdf'}}),/DENIED/)

@@ -316,7 +316,13 @@ async function render(){
  $('result').hidden=false
  }catch(e){if(id!==ticket)return;$('error').textContent='선택 기간의 검증 자료가 없습니다. 기준일을 변경하세요.'}
 }
+let printing=false
 async function output(type){
+ if(printing)return
+ printing=true
+ try{await generateOutput(type)}finally{printing=false}
+}
+async function generateOutput(type){
  if(connected){const id=ticket;try{await authorizeOutput(type);if(id!==ticket)return}catch{return}}
  if($('result').hidden||$('pdf').disabled)return
  const grid=[['배송지','배송금액','증감액','증감률(%)'],...r.area.map(x=>[x.key,x.amount,x.delta,x.rate])]

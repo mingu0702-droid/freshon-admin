@@ -31,6 +31,10 @@ export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[]})
 }
 function daily(day){
  const {date,center,version,rows,amount}=day
+ if(!rows.length){
+  check(amount===0&&day.state==='ZERO_VERIFIED'&&/^[a-f0-9]{64}$/.test(day.evidence))
+  return {date,center,version,amount,assigned:0,pending:0,excluded:0,vehicles:0,stops:0,excludedStops:0,dims:{province:[],district:[],channel:[],brand:[],type:[]}}
+ }
  const {items}=projectDay(date,center,rows,amount,classify)
  const {b:assigned,u:pending,x:excluded,v:vehicles,s:stops,h:excludedStops}=items[0]
  const dims={}
@@ -116,15 +120,18 @@ export function salesTail({store,ready,signal}){
     }
     for(const [k,d] of Object.entries(totals)){
      if(d.date<w.start||d.date.slice(0,7)+'-01'>=w.start)continue
-     append(k===key?summary.dims:unpack(await store.read(days[k].aggregate)).dims)
+     append(k===key?summary.dims:head.recent?.[k]??unpack(await store.read(days[k].aggregate)).dims)
     }
     w.dimensions=Object.fromEntries(Object.entries(result).map(([k,m])=>[k,[...m]]))
     if(w.available)for(const entries of Object.values(w.dimensions))check(entries.reduce((s,x)=>s+x[1],0)===w.available.amount)
    }
-   const packet={source:'FreshOn MIS',end,windows,version:digest(days)}
-   const review=await put('analysis-input',packet)
+   const recent=Object.fromEntries(Object.entries(head.recent||{}).filter(([k])=>k.slice(0,10)>=firstMonday(end)))
+   const packet={source:'FreshOn MIS',end,windows,version:digest(days),ready:Object.values(windows).every(w=>w.complete)}
+   const staged=await put('analysis-input',packet)
+   const review=packet.ready?staged:head.review
+   const published=packet.ready?packet.version:head.published
    if(!await canRun())return 'DEFERRED'
-   return await store.swap(head.version,{days,totals,months,review,version:packet.version})?'PUBLISHED':'CONFLICT'
+   return await store.swap(head.version,{days,totals,months,recent,baseVersion:head.baseVersion,review,staged,published,version:packet.version})?'PUBLISHED':'CONFLICT'
   }catch{return 'RETRY_PRIVATE'}
   finally{running=false}
  }
