@@ -71,9 +71,9 @@ function makeSignedHeaders(payload,{audience=STAGE_ORIGIN,issuedAt=new Date(now)
       .update(JSON.stringify(['opsmap-wms-owner-handoff-v1',audience,OPSMAP_WMS_HANDOFF_ROUTE,'011',shipDate,issuedAt,digest])).digest('hex')};
 }
 
-async function start(t,{settings=env,publish,now:clockNow=now}={}){
+async function start(t,{settings=env,publish,fetchImpl=async()=>{throw Error("unexpected_network")},now:clockNow=now}={}){
   const app=express();
-  const registered=mountOpsmapWmsOfficialRoundHandoff(app,{env:settings,clock:{secret},now:()=>clockNow,publish});
+  const registered=mountOpsmapWmsOfficialRoundHandoff(app,{env:settings,clock:{secret},now:()=>clockNow,publish,fetchImpl});
   const server=app.listen(0,'127.0.0.1');
   t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
   await once(server,'listening');
@@ -607,4 +607,82 @@ test('확인된 야간 전송 전 원천 미완성만 오전 보완하며 야간
   assert.equal(x.requests.length,1);assert.equal(x.state.get(nightStateKey),prior);
   assert.equal(x.state.get('OPSMAP_WMS_OFFICIAL_MORNING_V1').state,'ACKNOWLEDGED');
  }
+});
+
+
+import {sealStageWmsExportIndex} from '../src/stageWmsExportIndex.js';
+function armedClock(){
+  const x=existingClock(nightGas());
+  const started=nightStart-25*60000;
+  const r={...receipt,scheduledAt:started,requestId:'R'+uid+'_'+started};
+  x.context.Date.now=()=>started;
+  x.state.set('clock-request-'+r.requestId,{first:false,uid,scheduledAt:started,day:'2026-11-26'});
+  x.api.night({triggerUid:uid},r,started);
+  assert.equal(x.state.get(nightStateKey).state,'ARMED');
+  assert.equal(x.calls.length+x.requests.length,0);
+  return x;
+}
+test('사전 표식 이후 실제 야간 실행은 한 번만 게시하고 오전 요청도 생략',()=>{
+  const x=armedClock();
+  x.context.Date.now=()=>nightStart;
+  x.api.night({triggerUid:uid},receipt,nightStart);
+  x.api.night({triggerUid:uid},receipt,nightStart);
+  morningWave(x);
+  assert.equal(x.requests.length,1);
+  assert.equal(waveSummary(x).state,'NIGHT_PUBLISHED');
+});
+test('시계 공백 시 동일 대상 서명 색인 부재에만 두 번 대조 후 교체 금지 게시',async t=>{
+  for(const mode of ['present','absent','broken','missing']){
+    const x=armedClock(), requests=[];
+    x.context.UrlFetchApp.fetch=(_,r)=>{
+      requests.push(r);
+      const probe=JSON.parse(r.payload).probe;
+      const state=!probe?'PUBLISHED':mode==='present'?'INDEX_PRESENT':'INDEX_ABSENT';
+      return {getResponseCode:()=>probe&&['broken','missing'].includes(mode)?503:200,getContentText:()=>JSON.stringify({state,date})};
+    };
+    morningWave(x);morningWave(x,dayStart+60000);
+    assert.equal(x.calls.length,mode==='absent'?3:0);
+    assert.equal(requests.length,mode==='absent'?2:1);
+    const index=sealStageWmsExportIndex([{date:mode==='present'?date:'2026-11-26',warehouse:'011',
+      observedAt:scope.observedAt,sha256:'a'.repeat(64),format:'WMS_GAS_PAIRED_V1'}],Buffer.alloc(32,13),{official:true});
+    if(mode==='broken')index.tag='0'.repeat(64);
+    let writes=0,save;
+    const {post}=await start(t,{now:dayStart,fetchImpl:async(url,opts)=>{
+      if(opts.method==='PUT')writes++;
+      if(!String(url).includes('/contents/'))return Response.json({private:true});
+      if(mode==='missing')return new Response(null,{status:404});
+      return Response.json({sha:'a'.repeat(40),encoding:'base64',content:Buffer.from(JSON.stringify(index)).toString('base64')});
+    },publish:async v=>{save=v;return {state:'PUBLISHED'};}});
+    const send=r=>post(r.payload,{'Content-Type':r.contentType,...r.headers});
+    const response=await send(requests[0]);
+    assert.equal(save,undefined);
+    assert.equal(writes,0);
+    if(mode==='missing'||mode==='broken'){assert.equal(response.status,503);continue;}
+    assert.deepEqual(await response.json(),{date,state:mode==='present'?'INDEX_PRESENT':'INDEX_ABSENT'});
+    if(mode==='absent'){
+      assert.equal((await send(requests[1])).status,200);
+      assert.equal(save.reconcileExisting,false);
+      assert.equal(save.round.dispatch.rows.length,3);
+    }
+  }
+});
+
+test('사전 증빙 훼손·대상 변경·시도 이후 불명 상태에서는 색인·WMS 추가 호출 차단',()=>{
+  for(const bad of [{attempt:1},{sent:true},{started:nightStart},{state:'ATTEMPTED'},{audience:PRIMARY_ORIGIN}]){
+    const x=armedClock();
+    x.state.set(nightStateKey,{...x.state.get(nightStateKey),...bad});
+    morningWave(x);
+    assert.equal(x.requests.length+x.calls.length,0);
+    assert.equal(waveSummary(x).state,'NIGHT_UNKNOWN');
+  }
+});
+test('색인 응답 유실은 다음 시계 한 번만 재검증하고 자료 조회 금지',()=>{
+  const x=armedClock();
+  let reads=0;
+  x.context.UrlFetchApp.fetch=()=>{reads++;throw Error('PRIVATE');};
+  for(const delta of [0,1,30,60])morningWave(x,dayStart+delta*60000);
+  assert.equal(reads,2);
+  assert.equal(x.calls.length,0);
+  assert.equal(waveSummary(x).state,'SOURCE_UNRESOLVED');
+  assert.doesNotMatch(x.messages.join(' '),/PRIVATE/);
 });

@@ -104,6 +104,13 @@ function opsmapPostWmsOfficialRound_(pair,settings,now){
       'X-Opsmap-Wms-Body-Sha256':bodySha,'X-Opsmap-Wms-Signature':signature}
   });
   const status=response.getResponseCode();
+  if(pair.probe){
+    if(status===200){
+      const body=JSON.parse(response.getContentText());
+      if(body?.date===pair.date&&['INDEX_PRESENT','INDEX_ABSENT'].includes(body.state))return body.state;
+    }
+    throw Error('OPSMAP_WMS_INDEX_UNKNOWN');
+  }
   let acknowledged=false;
   if(status===200){
     try{
@@ -254,7 +261,22 @@ function opsmapWmsCheckWave_(plans,dispatch,ymd){
 }
 
 // 게시 실패가 확실한 전송 전 상태만 오전 보완한다. 과거 버전 및 응답 유실은 재게시 근거가 아니다.
+function opsmapWmsPreflight_(started){
+  const kst=new Date(started+9*3600000);
+  const minute=kst.getUTCHours()*60+kst.getUTCMinutes();
+  return minute>=20*60+30&&minute<OPSMAP_WMS_NIGHT_START_?
+    new Date(kst.getTime()+86400000).toISOString().slice(0,10):null;
+}
+
+function opsmapWmsArmed_(night,date,audience,started){
+  return night?.state==='ARMED'&&night.schema===2&&night.date===date&&night.audience===audience&&
+    night.sent===false&&night.attempt===0&&Number.isSafeInteger(night.started)&&Number.isSafeInteger(night.at)&&
+    night.started<=night.at&&night.at<started&&night.at-night.started<=OPSMAP_WMS_NIGHT_RUN_MS_&&
+    opsmapWmsPreflight_(night.started)===date;
+}
+
 function opsmapMorningDecision_(night,date,audience,started){
+  if(opsmapWmsArmed_(night,date,audience,started))return 'PROBE';
   if(night?.date!==date||night.audience!==audience||night.schema!==2||
       night.attempt!==1||!Number.isSafeInteger(night.started)||!Number.isSafeInteger(night.at)||
       night.started>night.at||night.at>=started||opsmapNightWmsDay_(night.started)!==date)
@@ -272,17 +294,18 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
   const kst=new Date(started+9*3600000);
   const minute=kst.getUTCHours()*60+kst.getUTCMinutes();
   const morning=kst.getUTCDay()!==0&&minute>=400&&minute<490;
-  const date=morning?kst.toISOString().slice(0,10):opsmapNightWmsDay_(started);
+  const preflight=opsmapWmsPreflight_(started);
+  const date=morning?kst.toISOString().slice(0,10):preflight||opsmapNightWmsDay_(started);
   if(!date)return;
   const stateKey=morning?'OPSMAP_WMS_OFFICIAL_MORNING_V1':OPSMAP_WMS_NIGHT_STATE_;
   const allowed=value=>morning?value?.dayRecheck:value?.nightly;
   let attempt=1;
   const marker=state=>({schema:2,date,audience:settings.audience,started,at:Date.now(),state,attempt});
   let claimed,current,settings,transmitting=false;
-  let stage='SCOPE',samples=0,renewed=false;
+  let stage='SCOPE',samples=0,renewed=false,reason,planRows,detailRows;
   const trace=(state,summary={})=>console.log(JSON.stringify({
     component:'opsmap-wms-official-observation',date,period:morning?'MORNING':'NIGHT',
-    attempt,stage,samples,renewed,state,...summary
+    attempt,stage,samples,renewed,state,reason,planRows,detailRows,...summary
   }));
   try{
     sonOwnerEffective_();
@@ -290,16 +313,24 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     if(!allowed(settings)||!opsmapOwnNightWmsClock_(event,receipt,started)||
         Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_)return;
     const disposition=()=>opsmapMorningDecision_(sonState_(OPSMAP_WMS_NIGHT_STATE_),date,settings.audience,started);
-    if(morning){
-      const decision=disposition();
-      if(decision!=='RECOVER'){trace(decision);return;}
+    if(preflight){
+      // 같은 키를 야간 요청이 선점한다. 다시 예약하거나 기존 시도의 상태를 지우지 않는다.
+      soLock_(()=>{
+        if(Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_||sonState_(stateKey)?.date===date)return;
+        sonSave_(stateKey,{...marker('ARMED'),sent:false,attempt:0});
+        trace('ARMED');
+      });
+      return;
     }
+    const decision=morning?disposition():null;
+    if(morning&&decision!=='RECOVER'&&decision!=='PROBE'){trace(decision);return;}
+    const probe=decision==='PROBE';
     current=soRead_('ACTIVE','wms');
     if(!current?.file)return;
     claimed=soLock_(()=>{
-      if(morning&&disposition()!=='RECOVER')return false;
+      if(morning&&disposition()!==decision)return false;
       const old=sonState_(stateKey);
-      if(old?.date===date){
+      if(old?.date===date&&(morning||!opsmapWmsArmed_(old,date,settings.audience,started))){
         if(!morning||old.schema!==2||old.sent!==false||old.state!=='SOURCE_PENDING'||old.attempt!==1||old.audience!==settings.audience||
             !Number.isFinite(old.at)||started-old.at<20*60000)return false;
         attempt=2;
@@ -310,9 +341,19 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     if(!claimed)return;
 
     const guard=()=>{
-      if((morning&&disposition()!=='RECOVER')||Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_||!opsmapOwnNightWmsClock_(event,receipt,started)||
+      if((morning&&disposition()!==decision)||Date.now()-started>OPSMAP_WMS_NIGHT_RUN_MS_||!opsmapOwnNightWmsClock_(event,receipt,started)||
           soRead_('ACTIVE','wms')?.file!==current.file)throw Error('OPSMAP_WMS_NIGHT_SCOPE');
     };
+    if(probe){
+      stage='INDEX';
+      guard();
+      const payload=JSON.stringify({probe:'OFFICIAL_INDEX',date,warehouse:'011'});
+      const result=opsmapPostWmsOfficialRound_({date,payload,probe:true},settings,Date.now());
+      if(result!=='INDEX_ABSENT'){
+        sonSave_(stateKey,marker(result));trace(result);return;
+      }
+      trace(result);
+    }
     const before=SON_METER_;
     let plans,dispatch,observedAt;
     try{
@@ -358,10 +399,15 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
         stage='VERIFY';
         if(!Array.isArray(plans)||!Array.isArray(dispatch)||plans.length>=10000||dispatch.length>=10000)
           throw Error('OPSMAP_WMS_NIGHT_SCOPE');
+        planRows=plans.length;detailRows=dispatch.length;
+        if(!planRows||!detailRows){
+          reason=!planRows&&!detailRows?'EMPTY_PAIR':!planRows?'PLAN_MISSING':'DETAIL_MISSING';
+          throw Error('OPSMAP_WMS_SOURCE_PENDING');
+        }
         const report=swfReport_(plans,dispatch,'011');
         if(report?.code!=='011'||(report.fullyReconciled!==true&&!opsmapWmsStopProof_(report,plans,dispatch))||!plans.length||!dispatch.length){
-          if(morning&&report?.code==='011'&&!plans.length&&dispatch.length)
-            throw Error('OPSMAP_WMS_SOURCE_PENDING');
+          reason=report?.amountMismatches?'AMOUNT_MISMATCH':report?.stopMismatches?'STOP_MISMATCH':
+            report?.duplicateRows?'DUPLICATE_ID':'PLAN_DETAIL_MISMATCH';
           throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
         }
         opsmapWmsCheckWave_(plans,dispatch,ymd);
@@ -380,7 +426,11 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     const payload=opsmapWmsPairPayload_(date,Utilities.getUuid(),observedAt,
       opsmapWmsMinimizeRows_(plans,OPSMAP_WMS_PLAN_FIELDS_),opsmapWmsMinimizeRows_(dispatch,
         OPSMAP_WMS_DETAIL_FIELDS_.concat('addressHash')));
-    if(!payload)throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
+    if(!payload){reason='PAYLOAD_LIMIT';throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');}
+    const wire=probe?JSON.stringify({...JSON.parse(payload),onlyIfAbsent:true}):payload;
+    if(probe&&Utilities.newBlob(wire).getBytes().length>OPSMAP_WMS_HANDOFF_LIMIT_){
+      reason='PAYLOAD_LIMIT';throw Error('OPSMAP_WMS_NIGHT_UNVERIFIED');
+    }
     const totals={assignedRows:0,unassignedRows:0,assignedAmount:0,unassignedAmount:0,stops:0};
     const numeric=value=>Number(String(value).replace(/,/g,''));
     for(const row of plans)if(row.DISPATCH_NO){
@@ -395,13 +445,17 @@ function opsmapRunNightWmsOfficialRound_(event,receipt,started){
     }
     stage='HANDOFF';
     transmitting=true;
-    const state=opsmapPostWmsOfficialRound_({date,captured:observedAt,payload},fresh,Date.now());
+    const state=opsmapPostWmsOfficialRound_({date,captured:observedAt,payload:wire},fresh,Date.now());
     sonSave_(stateKey,{...marker(state),observedAt});
     trace(state,{observedAt,...totals});
   }catch(error){
     if(!claimed)return;
     // 재확인은 전송 전 일시 장애에만 허용한다. 전송 결과가 불명확하면 절대 재전송하지 않는다.
-    const pending=!transmitting&&(
+    if(!reason)reason=stage==='INDEX'?'INDEX_UNKNOWN':
+      error?.message==='OPSMAP_WMS_COUNT_MISMATCH'?'ROW_COUNT':
+      error?.message==='OPSMAP_WMS_INCOMPLETE_PAIR'?'PAIR_VALIDATION':
+      error?.message==='OPSMAP_WMS_NIGHT_SCOPE'?'SCOPE_OR_TIMEOUT':undefined;
+    const pending=!transmitting&&(stage==='INDEX'||
       stage==='VERIFY'&&error?.message==='OPSMAP_WMS_SOURCE_PENDING'||
       stage==='READ'&&(error?.message==='OPSMAP_WMS_SOURCE_TRANSIENT'||
         /^WMS_HTTP_(408|429|500|502|503|504)$/.test(error?.message)));

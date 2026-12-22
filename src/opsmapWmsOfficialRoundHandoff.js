@@ -35,7 +35,9 @@ function sameCaptureBody(bytes,receipt) {
       createHash('sha256').update(bytes).digest('hex')!==receipt.bodySha)return null;
   let round;
   try{round=JSON.parse(bytes.toString('utf8'));}catch{return null;}
-  if(!round||Object.keys(round).length!==2||!round.plan||!round.dispatch)return null;
+  if(round?.probe==='OFFICIAL_INDEX'&&round.date===receipt.date&&round.warehouse==='011'&&
+    Object.keys(round).length===3)return {probe:true};
+  if(!round||Object.keys(round).length!==(round.onlyIfAbsent===true?3:2)||!round.plan||!round.dispatch)return null;
   for(const part of [round.plan,round.dispatch]){
     const capturedAt=Date.parse(part.observedAt);
     if(part.date!==receipt.date||part.warehouse!=='011'||!Number.isFinite(capturedAt)||
@@ -87,14 +89,30 @@ export function mountOpsmapWmsOfficialRoundHandoff(app,{
         if(!round)return res.status(400).json({error:'WMS_HANDOFF_BODY_REJECTED'});
         request.publishing=true;
         pauseBackground?.();
-        const result=await publish({round,date:receipt.date,reconcileExisting:true,env,fetchImpl});
+        if(round.probe){
+          // 기존 승인된 게시자와 동일하게 서명 색인만 읽는다. 파일 자체가 없으면 미게시로 판정하지 않는다.
+          const store=createStageWmsReleaseStore({env,fetchImpl,official:true,write:true});
+          const index=await store.readIndex();
+          if(!index.sha||!index.entries.length)throw Error('INDEX_UNKNOWN');
+          const state=index.entries.some(entry=>entry.date===receipt.date)?'INDEX_PRESENT':'INDEX_ABSENT';
+          log?.(JSON.stringify({component:'opsmap-collector-wms-official-round',state,date:receipt.date}));
+          return res.json({state,date:receipt.date});
+        }
+        const reconcileExisting=round.onlyIfAbsent!==true;
+        delete round.onlyIfAbsent;
+        const result=await publish({round,date:receipt.date,reconcileExisting,env,fetchImpl});
         if(['PUBLISHED','UNCHANGED','VERIFIED_NOOP'].includes(result.state))
           log?.(JSON.stringify({component:'opsmap-collector-wms-official-round',state:result.state,date:receipt.date}));
         if(!res.destroyed)return res.json({state:result.state,date:receipt.date});
       }catch(error){
-        if(res.destroyed)return;
         const conflict=/^WMS_EXPORT_(?:RELEASE_(?:BASE_CHANGED|STALE|DATE_CONFLICT)|OFFICIAL_ROUND_CONFLICT)$/.test(error?.code||'');
         const invalid=!conflict&&/^WMS_EXPORT_OFFICIAL_[A-Z_]+$/.test(error?.code||'');
+        const reason=conflict?'CONFLICT':invalid?'ROUND_VALIDATION':
+          error?.code==='WMS_EXPORT_RELEASE_READBACK'?'INDEX_READBACK':
+          error?.code==='WMS_EXPORT_RELEASE_INDEX_BUSY'?'INDEX_BUSY':
+          /^FIXED_STORE_/.test(error?.code||'')?'ARCHIVE_STORAGE':'PUBLISH_FAILED';
+        log?.(JSON.stringify({component:'opsmap-collector-wms-official-round',state:'FAILED',date:receipt.date,reason}));
+        if(res.destroyed)return;
         return res.status(conflict?409:invalid?422:503).json({
           error:conflict?'WMS_HANDOFF_CONFLICT':invalid?'WMS_HANDOFF_UNVERIFIED':'WMS_HANDOFF_UNAVAILABLE'
         });
