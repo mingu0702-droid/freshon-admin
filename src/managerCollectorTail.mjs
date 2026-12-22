@@ -89,13 +89,42 @@ export function salesTail({store,ready,signal}){
    if(!await canRun())return 'DEFERRED'
    const aggregate=await put('summary',summary)
    const days={...head.days,[key]:{id,detail,aggregate,version:day.version}}
-   const totals={...head.totals,[key]:{...summary,dims:undefined}}
+   const totals={...head.totals,[key]:{...summary,dims:undefined,empty:day.rows.length===0}}
+   // Compact additive buckets. Do not read historical details on daily rollover.
+   const months={...head.months}
+   const month=date.slice(0,7)+'/'+center
+   const bucket=structuredClone(months[month]||{})
+   for(const [name,entries] of Object.entries(summary.dims)){
+    const m=new Map(bucket[name])
+    for(const [label,value] of entries)m.set(label,(m.get(label)||0)+value)
+    bucket[name]=[...m]
+   }
+   months[month]=bucket
    const end=Object.keys(totals).sort().at(-1).slice(0,10)
    const windows=salesPeriods(Object.values(totals),end,centers)
+   for(const w of Object.values(windows)){
+    const result={}
+    const append=dims=>{
+     for(const [name,list] of Object.entries(dims)){
+      const m=result[name]??=new Map()
+      for(const [label,value] of list)m.set(label,(m.get(label)||0)+value)
+     }
+    }
+    for(const [month,dims] of Object.entries(months)){
+     const ym=month.slice(0,7)
+     if(ym+'-01'>=w.start&&ym<=end.slice(0,7))append(dims)
+    }
+    for(const [k,d] of Object.entries(totals)){
+     if(d.date<w.start||d.date.slice(0,7)+'-01'>=w.start)continue
+     append(k===key?summary.dims:unpack(await store.read(days[k].aggregate)).dims)
+    }
+    w.dimensions=Object.fromEntries(Object.entries(result).map(([k,m])=>[k,[...m]]))
+    if(w.available)for(const entries of Object.values(w.dimensions))check(entries.reduce((s,x)=>s+x[1],0)===w.available.amount)
+   }
    const packet={source:'FreshOn MIS',end,windows,version:digest(days)}
    const review=await put('analysis-input',packet)
    if(!await canRun())return 'DEFERRED'
-   return await store.swap(head.version,{days,totals,review,version:packet.version})?'PUBLISHED':'CONFLICT'
+   return await store.swap(head.version,{days,totals,months,review,version:packet.version})?'PUBLISHED':'CONFLICT'
   }catch{return 'RETRY_PRIVATE'}
   finally{running=false}
  }

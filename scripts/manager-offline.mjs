@@ -46,12 +46,6 @@ if(history){
  plus.length=0;sample.length=0;samples.length=0
 }
 const blob=gzipSync(JSON.stringify({pack,history,shapes,samples,sample,latest,prior,stamp:digest(d),asOf,plus,centerVersion:digest({latest,prior,asOf,plus})})).toString('base64')
-const engine=read('../public/opsmap/sales/engine.mjs').split('const fmt=')[0]
-const model=read('../src/managerReport.mjs')
-const hist=read('../src/managerHistory.mjs')
-const lib=[read('../src/managerProjection.mjs'),hist.slice(hist.indexOf('const valid='),hist.indexOf('// Only unsaved')),engine,read('../public/opsmap/sales/productivity.mjs'),model.slice(model.indexOf('const dims='),model.indexOf('export function managerService')),model.slice(model.indexOf('export function proximity'),model.indexOf('export async function approveManager'))].join('\n').replaceAll('export ','')
-const inline=read('manager26.js').replace('/*LONG*/',()=>read('manager-long.js')).replace('BLOB_DATA',blob).replace('/*MODEL*/',()=>lib)
-const xlsx=fs.readFileSync(createRequire(import.meta.url).resolve('xlsx/dist/xlsx.full.min.js'),'utf8')
-const html=read('manager26.html').replace('<title>',`<meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'unsafe-inline';style-src 'unsafe-inline';img-src data:;connect-src 'none';base-uri 'none';form-action 'none'"><title>`)
- .replace('<script type="module" src="/view.js"></script>',()=>'<script>'+xlsx.replace(/<\/script/gi,'<\\/script')+'</script><script type="module">'+inline+'</script>')
+import {managerTemplate} from './manager-template.mjs'
+const html=managerTemplate(blob)
 fs.writeFileSync(join(dir,'관리자_통합시안.html'),html)

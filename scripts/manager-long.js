@@ -1,4 +1,5 @@
 const historical=()=>$('center').value.startsWith('@')
+const connected=false
 let selectedFile,index
 async function readBlock([offset,length,hash]){
  if(!Number.isSafeInteger(offset)||offset<0||length<1||length>4194304||offset+length>selectedFile.size)throw Error('RANGE')
@@ -31,9 +32,12 @@ async function historyRender(id){
  const comparison=$('basisCompare').value
  const win=historyWindow({kind,end:day(),comparison,...(comparison==='custom'?{start:$('start').value,prevStart:$('priorFrom').value,prevEnd:$('priorTo').value}:{})},period)
  const scope=[...path]
- const now=await projectedRange(index,readBlock,win.start,win.end,selectedCenters,scope,scope.length===2)
+ const remote=connected?await requestWindow({kind,end:day(),comparison,path:scope,filters:c==='전체'?{}:{center:c},...(comparison==='custom'?win:{})}):null
  if(id!==ticket)return
- const prev=win.noComparison||now.missing?null:await projectedRange(index,readBlock,win.prevStart,win.prevEnd,selectedCenters,scope,scope.length===2)
+ if(remote)index.summary=remote.summary
+ const now=remote?remote.current:await projectedRange(index,readBlock,win.start,win.end,selectedCenters,scope,scope.length===2)
+ if(id!==ticket)return
+ const prev=remote?remote.before:win.noComparison||now.missing?null:await projectedRange(index,readBlock,win.prevStart,win.prevEnd,selectedCenters,scope,scope.length===2)
  if(id!==ticket)return
  const valid=prev&&!prev.missing&&prev.observations
  const old=valid?prev.area:[]
@@ -42,7 +46,7 @@ async function historyRender(id){
   const amount=current?.amount??0,v=valid?before?.amount??0:null
   return {key,amount,prev:v,stores:now.mixed?null:current?.stores??0,delta:valid?amount-v:null,rate:pc(amount,v),storeDelta:null}
  })
- r={a:now.a,b:valid?prev.a:null,win,area:values,avg:null,history:now}
+ r={opinion:remote?.opinion,a:now.a,b:valid?prev.a:null,win,area:values,avg:null,history:now}
  const asRows=t=>t.shops.map(([id,amount])=>({code:'점포 '+id,amount}))
  rows=asRows(now);prior=valid?asRows(prev):[]
  const open=now.observations>0

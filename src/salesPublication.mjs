@@ -9,13 +9,28 @@ export function verify(p,doc){
  exact(doc,'kind window version writtenAt sections')
  check(doc.kind===p.kind&&doc.version===p.version&&digest(doc.window)===digest(p.window))
  check(typeof doc.writtenAt==='string'&&new Date(doc.writtenAt).toISOString()===doc.writtenAt&&Date.parse(doc.writtenAt)<=Date.now()+60000)
- check(['day','week','month'].includes(doc.kind))
+ check(['day','week','month','year','cumulative'].includes(doc.kind))
  check(Array.isArray(doc.sections)&&doc.sections.length===headings.length)
  return doc.sections.map((items,i)=>{
   check(Array.isArray(items)&&items.length&&items.length<=5)
   const lines=items.map(x=>{
    exact(x,'text refs')
    check(typeof x.text==='string'&&x.text.length<=360&&x.text.trim()&&Array.isArray(x.refs)&&x.refs.length&&x.refs.length<=12)
+   if(p.schema===4){
+    const unique=new Set(x.refs)
+    check(unique.size===x.refs.length&&x.refs.every(k=>typeof k==='string'&&/^[a-zA-Z0-9_]+$/.test(k)&&Object.hasOwn(p.metrics,k)&&Number.isFinite(p.metrics[k])&&p.dictionary[k]?.unit))
+    const tags=[...x.text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)]
+    check(tags.length===unique.size&&tags.every(t=>unique.delete(t[1]))&&!unique.size)
+    const prose=x.text.normalize('NFKC').replace(/\{[a-zA-Z0-9_]+\}/g,' ')
+    check(!/[\p{N}<>@{}=\x00-\x1f\u202a-\u202e\u2066-\u2069%]|https?:|javascript:|예측|전망|억\s*원|만\s*원|호차당\s*수익/u.test(prose))
+    check(!/\}\s*(?:원|만원|회|건|개|곳|착|대|일|%|호차|명)/.test(x.text))
+    const rendered=x.text.replace(/\{(\w+)\}/g,(_,id)=>{
+     const d=p.dictionary[id]
+     check(['원','만원','%','착','개','곳','일','건','회'].includes(d.unit))
+     return d.label+' '+p.metrics[id].toLocaleString('ko-KR',{maximumFractionDigits:2})+d.unit
+    })
+    return {text:rendered,refs:x.refs}
+   }
    const rest=x.text.normalize('NFKC').replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g,(_,k)=>{check(x.refs.includes(k));return ''})
    check(!/[\p{N}<>{}\x00-\x1f\u202a-\u202e\u2066-\u2069]|https?:|javascript:|[가-힣]억\s*원|[가-힣]만\s*원|예측|전망/u.test(rest))
    check(!/[=]|[일이삼사오육칠팔구십백천만억조]+(?:원|퍼센트|호차|개소)|[a-zA-Z]+:|@/.test(rest))
@@ -31,8 +46,8 @@ export function verify(p,doc){
  })
 }
 function folder(root,p){
- check(['day','week','month'].includes(p.kind)&&/^\d{4}-\d\d-\d\d$/.test(p.window.end)&&/^[a-f0-9]{64}$/.test(p.version))
- return join(root,(p.kind==='day'?'daily':p.kind+'ly'),p.window.end)
+ check(['day','week','month','year','cumulative'].includes(p.kind)&&/^\d{4}-\d\d-\d\d$/.test(p.window.end)&&/^[a-f0-9]{64}$/.test(p.version))
+ return join(root,(p.kind==='day'?'daily':p.kind==='cumulative'?'cumulative':p.kind+'ly'),p.window.end)
 }
 const read=f=>JSON.parse(readFileSync(f,'utf8'))
 function change(root,p,fn){
