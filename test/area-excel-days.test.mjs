@@ -11,18 +11,18 @@ const cases = [
   ['월~토','월 화 수 목 금 토','일치'],
   [['금','수','월','월'],'월,수,금','일치'],
   ['화/목/토','토 목 화','일치'],
-  ['월 수 금','화 목 토',''],
-  ['월 수 금','월 수 금 토',''],
-  ['미확인','미확인',''],
-  ['월수금',null,''],
-  ['',[],''],
-  ['월~금','월~토',''],
+  ['월 수 금','화 목 토','불일치'],
+  ['월 수 금','월 수 금 토','불일치'],
+  ['미확인','미확인','미확인'],
+  ['월수금',null,'미확인'],
+  ['',[],'미확인'],
+  ['월~금','월~토','불일치'],
   ['월요일, 수요일, 금요일','금 · 수  월','일치'],
   ['월~금','월 화 수 목 금','일치'],
   ['월수금','월수금','일치','PARTIAL'],
   ['월수금','월~토','일치','PARTIAL','화목토'],
   ['월수금','월수금','일치','PARTIAL',null],
-  ['미확인','월수금','']
+  ['미확인','월수금','미확인']
 ];
 const example = ([days,near,,state,extra],i) => ({
   originalAddress:'검증 주소 '+i,originalCustomer:'표본',decision:'O',areaCenter:'osan',
@@ -51,8 +51,8 @@ test('신규권역 XLSX 전용 요일 비교, 상태와 결재 열 보존, 일�
     const r=table[i+4], old=detailRows[i], c=cases[i%cases.length];
     assert.deepEqual(r.slice(0,11),old.slice(0,11));
     assert.deepEqual(r.slice(16),[...old.slice(14),'01234']);
-    assert.equal(r[11],old[6]); assert.equal(r[14],c[2]);
-    assert.ok(r[15].includes(old[12].replace(/^배차표 기준일 [0-9.-]+ · 배정 자료 확인$/, '확인')));
+    assert.equal(r[11],old[6]); assert.equal(r[14],c[2]);assert.equal(r[14],ui.areaDayComparison(areaResults[i]).comparison);
+    assert.ok(r[15].includes(old[12]));
     if(c[3])assert.match(r[15],/500m 내 일부 자료 미확인/);
     if(c[4]!==undefined)assert.ok(r[15].includes(old[11]));
     for(const s of r.slice(12,14)) assert.match(s,/^(?:[월화수목금토일](?: [월화수목금토일])*)?$/);

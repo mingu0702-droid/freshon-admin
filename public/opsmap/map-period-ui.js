@@ -158,6 +158,27 @@
   const areaRadius = value=>[30,40,50].includes(Number(value))?Number(value):30;
   const areaDispatchVehicles = (row,radius)=>root.Phase2bUi.vehiclesAtRadius(row.dispatchVehicles||[],areaRadius(radius));
   const areaDispatchDays = item=>formatDeliveryWeekdays(item.weekdays)||'미확인';
+  const dayOrder = [...'월화수목금토일'];
+  function areaDays(raw) {
+    const parts = Array.isArray(raw) ? raw : [raw];
+    const days = new Set();
+    for (const part of parts) {
+      const text = String(part ?? '').normalize('NFKC').replace(/[;|、ㆍ·/]+/g, ' ')
+        .replace(/([월화수목금토일])\s*[-–—]\s*(?=[월화수목금토일])/g, '$1~');
+      const expanded = formatDeliveryWeekdays(text);
+      if (/^[월화수목금토일 ]+$/.test(expanded)) {
+        for (const day of expanded) if (day !== ' ') days.add(day);
+      }
+    }
+    return dayOrder.filter(day => days.has(day)).join(' ');
+  }
+
+  function areaDayComparison(row) {
+    const nearest=areaDays((row.nearestDispatch||[]).map(item=>areaDays(item.weekdays)));
+    const nearby=areaDays(row.fixedNearbyWeekdays);
+    const comparison=!nearest||!nearby?'미확인':nearest===nearby?'일치':'불일치';
+    return {nearest,nearby,comparison};
+  }
   function areaFixedWeekdayLabel(row) {
     const days=formatDeliveryWeekdays(row.fixedNearbyWeekdays);
     if(days)return days+(row.fixedNearbyWeekdaysStale?' (이전 배차표)':row.fixedNearbyWeekdayState==='PARTIAL'?' (일부 자료 미확인)':'');
@@ -490,7 +511,7 @@
     return /^\d+$/.test(route||'')?route+'호':route==='보류'?'오산보류':route||'확인 필요';
   }
   root.MapPeriodUi = Object.freeze({ select, cluster, recentRange, spatialIndex, reconcile, parseAreaInput,
-    approvalRegion, areaPostcode, regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaPasteRows, areaTsv,
+    approvalRegion, areaPostcode, regionForAddress, formatDeliveryWeekdays, areaRadius, areaDispatchVehicles, areaDispatchDays, areaDayComparison, areaDispatchReference, areaFixedWeekdayLabel, areaDistance, areaVehicleLabel, areaExportHeadings, areaExportRows, areaPasteRows, areaTsv,
     areaMissingLocationEnvelope, areaLocationCoverage, prepareAreaLocalityEvidence, isJejuDeliveryAddress, logisticsDecisionBasis,
     acceptsBaseVersion, mergeBaseVehicles, fixedVehicleEvidence, baseVehicleLabel });
 })(typeof window === 'undefined' ? globalThis : window);

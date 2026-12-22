@@ -18,36 +18,18 @@ const workbookTypes = {
   }
 };
 
-// Only the area workbook receives the structured result. Keep the clipboard and CSV layouts intact.
-const dayOrder = [...'월화수목금토일'];
-function exportDays(raw) {
-  const parts = Array.isArray(raw) ? raw : [raw];
-  const days = new Set();
-  for (const part of parts) {
-    const text = String(part ?? '').normalize('NFKC').replace(/[;|、ㆍ·/]+/g, ' ')
-      .replace(/([월화수목금토일])\s*[-–—]\s*(?=[월화수목금토일])/g, '$1~');
-    const expanded = globalThis.MapPeriodUi.formatDeliveryWeekdays(text);
-    if (/^[월화수목금토일 ]+$/.test(expanded)) {
-      for (const day of expanded) if (day !== ' ') days.add(day);
-    }
-  }
-  return dayOrder.filter(day => days.has(day)).join(' ');
-}
-
 function areaWorkbookRow(row, result) {
   if (row.every(value => value === '')) return Array(row.length + 2).fill('');
   const routes = result.nearestDispatch || [];
-  const assigned = routes.map(item => exportDays(item.weekdays));
-  const nearest = exportDays(assigned);
-  const nearby = exportDays(result.fixedNearbyWeekdays);
-  const notes = [String(row[12]||'').replace(/^배차표 기준일 [0-9.-]+ · 배정 자료 확인$/, '확인')];
+  const {nearest,nearby,comparison}=globalThis.MapPeriodUi.areaDayComparison(result);
+  const notes = [row[12]];
   if (routes.length > 1) notes.push('최근접 호차별 ' + row[11]);
   else if (!nearest && row[11]) notes.push('최근접 ' + row[11]);
   if (!nearby) notes.push('500m 내 ' + String(row[13] || '미확인').replace(/^500m 내 /, ''));
   if (result.fixedNearbyWeekdaysStale && nearby) notes.push('500m 내 이전 배차표');
   if (result.fixedNearbyWeekdayState === 'PARTIAL') notes.push('500m 내 일부 자료 미확인');
   return [...row.slice(0, 11), row[6], nearest, nearby,
-    nearest && nearest === nearby ? '일치' : '', notes.filter(Boolean).join('\n'), ...row.slice(14)];
+    comparison, notes.filter(Boolean).join('\n'), ...row.slice(14)];
 }
 
 const baseStyle = { fontFamily: '맑은 고딕', fontSize: 10, verticalAlignment: 'center' };

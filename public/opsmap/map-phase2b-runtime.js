@@ -7475,7 +7475,7 @@
   let newAreaSelectedPoints = new Map();
   const newAreaWorkflows = new Map();
   const areaBatchHeadings={
-    area:['순번','주소','배송판정','최근접 운영 매장','기준호차','직선거리','배송 가능 요일 / 사유','판정 사유'],
+    area:['순번','주소','배송판정','최근접 운영 매장','최근접 호차','직선거리','배송 가능 요일 / 사유','판정 사유'],
     logistics:['주소','물류센터','배송가능횟수','배송주기','비고','배송예정 호차','회당 용차단가','부족요일']
   };
   const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
@@ -7946,16 +7946,17 @@
     const fixedDays=`<div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 종합 배송요일 ${esc(daysLabel)}</div>`;
     const label=row.decision==='O'?'배송 가능 (O)':row.decision==='X'?'배송 불가 (X)':'미확인';
     const kind=row.decision==='O'?'ok':row.decision==='X'?'no':'review';
-    const vehicle=row.nearestBaseVehicle?vehicleLabel(row.nearestBaseVehicle):row.nearestDispatchLabel||'미확인';
-    const weekdays=(row.nearestDispatch||[]).map(item=>vehicleLabel(item.vehicle)+' '+MapPeriodUi.areaDispatchDays(item)).join(' ')||'미확인';
+    const vehicle=approval[6]||'미확인';
+    const {nearest,comparison}=MapPeriodUi.areaDayComparison(row);
     const distance=Number.isFinite(row.nearestDistanceMeters)?row.nearestDistanceMeters.toLocaleString('ko-KR')+'m':'—';
     return {
       values:`<td><span class="judgeBadge ${kind}">${label}</span></td><td data-area-nearest>${areaBatchStoreName(row.nearestStore,located&&row.nearestStoreCode)}</td>
         <td data-area-nearest-vehicles>${esc(vehicle)}</td><td>${distance}</td><td data-area-bw>${esc(fullWeek?'월~토 · 주 6회':approval[3])}</td>`,
-      notes:`${row.decision==='O'?fixedDays:''}<div>${esc(label==='미확인'?approval[3]:row.reason||row.evidence||'—')}</div>
+      notes:`<div data-area-day-comparison>배송요일 ${esc(comparison)}</div>${row.decision==='O'?fixedDays:''}<div>${esc(label==='미확인'?approval[3]:row.reason||row.evidence||'—')}</div>
         <details><summary>조회 근거</summary>
           <div>담당 권역 ${esc(MapPeriodUi.approvalRegion(row))}</div>
-          <div>최근접 호차 배송요일 <span data-area-nearest-weekdays>${esc(weekdays)}</span></div>
+          ${row.nearestBaseVehicle?'<div>기준호차 '+esc(vehicleLabel(row.nearestBaseVehicle))+'</div>':''}
+          <div>최근접 매장 배정 요일 <span data-area-nearest-weekdays>${esc(nearest||'미확인')}</span></div>
           ${row.decision==='O'?'':fixedDays}
           <div data-area-dispatch-reference>${esc(MapPeriodUi.areaDispatchReference(row))}</div>
           ${[row.weekdayEvidence,row.boundaryEvidence].filter(Boolean).map(text=>'<div>'+esc(text)+'</div>').join('')}
@@ -8795,7 +8796,7 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261222-cost2');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261223-compare');
         if(!current())return;
         if(workflow==='area'){
           const {verifiedPostcodes}=await import('./area-postcodes.mjs?v=20261215-w');

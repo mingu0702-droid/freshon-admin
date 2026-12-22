@@ -63,7 +63,8 @@ try{
     assert.equal(await page.locator('#newAreaBatchResults [data-area-bw]').first().count(),1);
     assert.equal(await page.getByRole('button',{name:'합성 배송처 지도에서 보기'}).count(),1);
     await page.getByText('조회 근거',{exact:true}).first().click();
-    assert.match(await page.locator('#newAreaBatchResults [data-area-nearest-weekdays]').first().innerText(),/101호 월 122호 수/);
+    assert.equal(await page.locator('#newAreaBatchResults [data-area-nearest-weekdays]').first().innerText(),'월 수');
+    assert.match(await page.locator('#newAreaBatchResults [data-area-nearest-vehicles]').first().innerText(),/101호.*122호/);
     assert.match(await page.locator('#newAreaBatchResults [data-area-fixed-weekdays]').first().innerText(),/월 수/);
     assert.equal(await page.locator('#newAreaBatchRadius').count(),0);
     assert.equal(await page.locator('#newAreaBatchResults [data-area-dispatch-reference]').first().innerText(),
@@ -72,19 +73,20 @@ try{
     assert.equal((await page.evaluate(()=>navigator.clipboard.readText())).split('\r\n').length,3);
     await page.locator('#copyAreaMatching').click();assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/합성 배송처/);
     const csvPending=page.waitForEvent('download');await page.locator('#exportNewAreaCsv').click();const csv=await csvPending;await csv.saveAs(path.join(artifacts,'result-'+width+'.csv'));
-    const csvText=fs.readFileSync(path.join(artifacts,'result-'+width+'.csv'),'utf8');assert.match(csvText,/검토필요/);assert.match(csvText,/S990001/);assert.match(csvText,/합성 고객\n상세주소/);
+    const csvText=fs.readFileSync(path.join(artifacts,'result-'+width+'.csv'),'utf8');assert.match(csvText,/"미확인","주소 확인"/);assert.doesNotMatch(csvText,/검토필요/);assert.match(csvText,/S990001/);assert.match(csvText,/합성 고객\n상세주소/);
     assert.match(csvText,/2026-09-24 · 최신 배정 미확인/);
     assert.doesNotMatch(csvText,/(?:30|40|50)km/);
     const excelPending=page.waitForEvent('download');await page.locator('#exportNewAreaExcel').click();const excel=await excelPending;await excel.saveAs(path.join(artifacts,'result-'+width+'.xlsx'));
     const book=XLSX.readFile(path.join(artifacts,'result-'+width+'.xlsx'));
-    assert.deepEqual(book.SheetNames,['결과','상세 근거']);
-    const summary=XLSX.utils.sheet_to_json(book.Sheets['결과'],{header:1,range:3});
-    assert.deepEqual(summary[0],['순번','주소','판정','최근접 매장','기준호차','직선거리','배송요일','사유']);
-    assert.equal(summary[1][1],'S990001');
+    assert.deepEqual(book.SheetNames,['상세 근거']);
+    const same=await page.locator('#newAreaBatchResults [data-area-day-comparison]').first().innerText();
+    assert.equal(same,'배송요일 일치');
     const cells=XLSX.utils.sheet_to_json(book.Sheets['상세 근거'],{header:1,range:3});
     assert.equal(cells.length,4);assert.equal(cells[1][0],'S990001');assert.equal(cells[1][2],'O');
     assert.match(cells[1][cells[0].indexOf('판정 근거')],/500m 이내/);
-    assert.equal(cells[1][cells[0].indexOf('배차표 기준일·확인 상태')],'배차표 기준일 2026-09-24 · 최신 배정 미확인');
+    assert.equal(cells[1][cells[0].indexOf('배차표 기준일·확인 상태')],'배차표 기준일 2026-09-24 · 최신 배정 미확인\n최근접 호차별 101호 월 122호 수\n500m 내 이전 배차표\n500m 내 일부 자료 미확인');
+    assert.deepEqual(cells[1].slice(11,15),['101호 · 122호','월 수','월 수','일치']);
+    assert.equal(cells[2][14],'미확인');
     assert(cells[0].every(heading=>!/(?:30|40|50)km/.test(heading)));
     await page.locator('[data-judged="1"]').click();assert.equal(await page.locator('#manualLabel').inputValue(),'대구광역시 동구 합성로 2');assert.equal(await page.locator('#manualLat').inputValue(),'');
     await page.locator('#manualLat').fill('35.9');await page.locator('#manualLng').fill('128.65');await page.locator('#manualAdd').click();
@@ -174,7 +176,7 @@ try{
     await first.click();
     await page.locator('#map').click({position:{x:135,y:230}});
     await page.waitForFunction(()=>MapUiLocalBridge.state.newAreaResults[0]?.coordinateSource==='MAP_CLICK_TEMPORARY');
-    assert.match(await page.locator('[data-area-index="0"]').innerText(),/임시 위치 선택 · 배송판정 검토/);
+    assert.match(await page.locator('[data-area-index="0"]').innerText(),/사용자가 지정한 임시 위치.*미확인.*위치 확인/s);
     await second.click();
     await control.getByRole('button',{name:'합성 후보 둘'}).click();
     assert.equal(await page.evaluate(()=>MapUiLocalBridge.state.newAreaResults[1]?.resolvedAddress),'합성 후보 둘');
@@ -210,7 +212,7 @@ try{
   await page.locator('.newAreaPositionControl').getByRole('button',{name:'합성 공식 후보 둘'}).click();
   const visibleChoice=page.locator('#newAreaBatchResults [data-area-index="0"][data-location-state="USER_SELECTED_LOCATION"]');
   await visibleChoice.waitFor();
-  assert.match(await visibleChoice.innerText(),/사용자가 지정한 임시 위치.*검토 필요/s);
+  assert.match(await visibleChoice.innerText(),/사용자가 지정한 임시 위치.*미확인.*위치 확인/s);
   assert.equal(await page.locator('#newAreaBatchResults [data-area-index="1"][data-location-state="CANDIDATE_REVIEW"]').count(),1);
   await page.evaluate(()=>newAreaBrowser.changeFixedVersion());
   assert.equal(await page.locator('#newAreaRecheck').isVisible(),true);
