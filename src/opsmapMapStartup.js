@@ -12,6 +12,13 @@ const maxClearBytes = 18 * 1024 * 1024;
 const source = 'STAGE_FRESHON_NATIONAL_REGISTRY';
 const basis = 'FIXED_DISPATCH_PRIMARY';
 
+function prefersBrotli(req) {
+    // Chrome lists gzip first even for equal priorities. Prefer the smaller representation on a tie.
+    const encodings=req.get('Accept-Encoding')||'';
+    return Boolean(encodings) && (req.acceptsEncodings('br','gzip','identity')==='br' ||
+      (!encodings.includes(';') && encodings.toLowerCase().split(',').some(name=>name.trim()==='br')));
+}
+
 function startupIdentity(compressed, byteLength) {
   let decoding;
   return () => decoding ??= unzip(compressed,{maxOutputLength:byteLength}).finally(()=>{decoding=null;});
@@ -24,7 +31,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
     operatingInputs ??= Promise.all([timeStartup('registry',readRegistry),timeStartup('dispatch',readOperating)]).finally(()=>{operatingInputs=null;});
     return operatingInputs;
   }
-  function readSearchIndex() {
+  function readSearchIndex(preferBr=false) {
     if (!readOperating) return null;
     indexPending ??= (async()=>{
       const [national,report]=await readOperatingInputs();
@@ -34,7 +41,7 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
           !digest(report.version)||!Array.isArray(report.rows)||!report.rows.length||report.rows.length>maxRows) return null;
       if(national.dispatchVersion&&national.dispatchVersion!==report.version)return null;
       const version=transferVersion([national.ref.version,national.ref.checkedAt,report.version]);
-      if(indexSaved?.version===version&&indexSaved.rows===national.rows)return indexSaved;
+      if(indexSaved?.version===version&&indexSaved.rows.deref()===national.rows)return indexSaved;
       const allowed=new Set(report.rows.map(row=>row[0]));
       if (allowed.size!==report.rows.length||[...allowed].some(value=>!code(value)))return null;
       const rows=[];
@@ -49,8 +56,11 @@ export function createMapStartupReader({readSnapshot, readRegistry, readFixed, s
       if(!rows.length)return null;
       const body=Buffer.from(JSON.stringify({ok:true,version,checkedAt:national.ref.checkedAt,rows}));
       if(body.length>maxClearBytes)return null;
-      const compressed=await zip(body,{level:4});
-      indexSaved={version,rows:national.rows,compressed,identity:startupIdentity(compressed,body.length)};
+      // The compact index must not keep the entire previous registry alive after a refresh.
+      const [compressed,br]=await Promise.all([zip(body,{level:4}),
+        preferBr&&body.length>=1024?brotli(body,{params:{[constants.BROTLI_PARAM_QUALITY]:4}}).catch(()=>null):null]);
+      indexSaved={version,rows:new WeakRef(national.rows),compressed,
+        br:br&&br.length<compressed.length?br:null,identity:startupIdentity(compressed,body.length)};
       return indexSaved;
     })().catch(()=>null).finally(()=>{indexPending=null;});
     return indexPending;
@@ -210,15 +220,17 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding');
     if(Object.keys(req.query).length)return res.status(400).end();
     const started=performance.now();
-    const result=await read.searchIndex();
+    const preferBr=prefersBrotli(req);
+    const result=await read.searchIndex(preferBr);
     const gzipAccepted=req.acceptsEncodings('gzip','identity')==='gzip';
-    const payload=result&&(gzipAccepted?result.compressed:await result.identity().catch(()=>null));
+    const payload=result&&(preferBr&&result.br?result.br:gzipAccepted?result.compressed:await result.identity().catch(()=>null));
     const ms=(performance.now()-started).toFixed(2);
     return requireStaff(req,res,()=>{
       res.set('Server-Timing','opsmap-name-index;dur='+ms);
       if(!payload)return res.status(503).json({error:'OPSMAP_STORE_INDEX_NOT_READY'});
       res.type('application/json');
-      if(gzipAccepted)res.set('Content-Encoding','gzip');
+      if(preferBr&&result.br)res.set('Content-Encoding','br');
+      else if(gzipAccepted)res.set('Content-Encoding','gzip');
       return res.send(payload);
     });
   });
@@ -229,10 +241,7 @@ export function mountMapStartup(app,{requireStaff,read,recovery,restoreMs,search
     res.set('Cache-Control','private, no-store').vary('Cookie').vary('Accept-Encoding').vary('X-Opsmap-Operating-Startup');
     const started=performance.now();
     const acceptsGzip=req.acceptsEncodings('gzip','identity')==='gzip';
-    // Chrome lists gzip first even for equal priorities. Prefer the smaller representation on a tie.
-    const encodings=req.get('Accept-Encoding')||'';
-    const acceptsBr=Boolean(encodings) && (req.acceptsEncodings('br','gzip','identity')==='br' ||
-      (!encodings.includes(';') && encodings.toLowerCase().split(',').some(name=>name.trim()==='br')));
+    const acceptsBr=prefersBrotli(req);
     const known=req.get('X-Opsmap-Known-Startup');
     let result, identity;
     const phases={auth:res.locals.mapAuthMs};

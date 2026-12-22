@@ -365,3 +365,37 @@ test('Chrome 압축 우선순위 동률과 Brotli 거절, 두 차례 인증 유�
   assert.deepEqual(await br.json(),await gz.json());
   assert.equal(checks,4);
 });
+
+test('early name index negotiates Brotli once and retains only a weak registry reference',async t=>{
+  const app=express();
+  let rows=Array.from({length:8492},(_,i)=>registryRow(i));
+  const operating={ok:true,complete:true,verifiedScopes:270,version:sha('ops'),rows:rows.map(row=>[row.customerCode])};
+  const read=reader({snapshot:()=>base,registry:()=>({ref:{version,count:rows.length,checkedAt},rows}),
+    readOperating:()=>operating,fixed:()=>null});
+  let checks=0;
+  mountMapStartup(app,{read,searchIndex:true,requireStaff:(req,res,next)=>{checks++;return req.get('X-Test-Staff')==='1'?next():res.sendStatus(401);}});
+  const server=app.listen(0,'127.0.0.1');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  await new Promise(resolve=>server.once('listening',resolve));
+  const url='http://127.0.0.1:'+server.address().port+'/api/map-phase2b/private/store-name-index';
+  const query=encoding=>fetch(url,{headers:{'X-Test-Staff':'1','Accept-Encoding':encoding}});
+  const [a,b]=await Promise.all([query('gzip, deflate, br'),query('gzip, deflate, br')]);
+  assert.equal(checks,4);
+  assert.equal(a.headers.get('Content-Encoding'),'br');
+  assert.equal(a.headers.get('Cache-Control'),'private, no-store');
+  const raw=await a.text();
+  assert.equal(raw,await b.text());
+  const index=await read.searchIndex();
+  assert.equal(index.rows.deref(),rows);
+  assert.equal(raw.includes('fixture private value'),false);
+  const c=await query('gzip, br;q=0');
+  assert.equal(c.headers.get('Content-Encoding'),'gzip');
+  assert.equal(raw,await c.text());
+  assert.equal((await fetch(url)).status,401);
+  assert.equal(index,await read.searchIndex(true));
+  rows=rows.slice(1);
+  const refreshed=await read.searchIndex(true);
+  assert.notEqual(index,refreshed);
+  assert.equal(JSON.parse(await refreshed.identity()).rows.length,8491);
+  t.diagnostic(JSON.stringify({indexRaw:Buffer.byteLength(raw),gzip:index.compressed.length,br:index.br.length}));
+});
