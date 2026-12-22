@@ -23,15 +23,26 @@ function shell({index,version}){
  return managerTemplate(gzipSync(JSON.stringify(data)).toString('base64'),true)
 }
 // Isolated transport boundary. A trusted route supplies the authenticated staff session.
-export function managerGateway({verify,source,approved,rss=()=>process.memoryUsage().rss/1048576}){
+export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=>process.memoryUsage().rss/1048576}){
  let inFlight=0,bytes=0
  const cache=new Map(),pending=new Map(),queue=[],active=new Map()
- let timer
+ let timer,limited=false,since=null
+ const warm=new Map()
+ function pressure(){
+  const n=rss()
+  if(!Number.isFinite(n)||n>=432){clear();limited=true;since=null;throw Error('BUSY')}
+  if(n>=384){limited=true;since=null}
+  if(limited&&n<368){
+   since??=now()
+   if(now()-since>=30000){limited=false;since=null}
+  }else since=null
+  return limited
+ }
  function clear(){
-  cache.clear();bytes=0
+  cache.clear();warm.clear();bytes=0
  }
  function checkPressure(){
-  if(rss()>=384){clear();throw Error('BUSY')}
+  if(pressure())throw Error('BUSY')
  }
  async function enter(id){
   checkPressure()
@@ -63,7 +74,7 @@ export function managerGateway({verify,source,approved,rss=()=>process.memoryUsa
    if(size<=4194304){
     while(bytes+size>4194304||cache.size>=12){
      const k=cache.keys().next().value
-     bytes-=(Buffer.isBuffer(cache.get(k))?1:2)*cache.get(k).length;cache.delete(k)
+     for(const [id,x] of warm)if(x.slot===k)warm.delete(id);bytes-=(Buffer.isBuffer(cache.get(k))?1:2)*cache.get(k).length;cache.delete(k)
     }
     cache.set(key,text);bytes+=size
    }
@@ -75,6 +86,7 @@ export function managerGateway({verify,source,approved,rss=()=>process.memoryUsa
   const q=body?.query||{}
   const action=q.action||((q.path?.length===2)?'detail':'summary')
   if(!['summary','detail','excel','pdf'].includes(action)||q.action&&!['excel','pdf'].includes(action))throw Error('REQUEST')
+  if(body&&(!q.action&&(!['day','week','month','year','cumulative'].includes(q.kind)||typeof q.end!=='string')&&q.path!==undefined||q.filters!==undefined&&(!q.filters||Array.isArray(q.filters)||typeof q.filters!=='object')))throw Error('REQUEST')
   let person
   const guard=async()=>{
    const id=await verify(session)
@@ -82,6 +94,21 @@ export function managerGateway({verify,source,approved,rss=()=>process.memoryUsa
    return scope(id,{action,dimension:action==='excel'?'code':'province'})
   }
   const actor=await guard()
+  if(pressure()){
+   // Under pressure never call the vault, recompute, or look up a new opinion.
+   if(!body||!head||q.prevStart||q.prevEnd||wire!=='gzip'||q.action||q.path?.length||q.start||q.comparison||q.filters&&Object.keys(q.filters).length||inFlight>=2)throw Error('BUSY')
+   const key=JSON.stringify([body.version,q.kind,q.end])
+   const hit=warm.get(key)
+   if(!hit||!cache.has(hit.slot)||hit.bytes.length>196608)throw Error('BUSY')
+   inFlight++
+   try{
+    const current=await head({kind:q.kind,end:q.end})
+    if(current?.version!==body.version||current.stale||current.approval!==hit.approval||actor!==await guard())throw Error('REVOKED')
+    pressure()
+    return hit.bytes
+   }finally{releaseLight()}
+  }
+  function releaseLight(){if(queue.length)queue.shift()();else inFlight--}
   await enter(person)
   try{
    checkPressure()
@@ -105,10 +132,10 @@ export function managerGateway({verify,source,approved,rss=()=>process.memoryUsa
     const make=async()=>{
     const current=await range(win.start,win.end)
     const before=win.noComparison||current.missing?null:await range(win.prevStart,win.prevEnd)
-    const summary=path.length?[]:index.summary.filter(d=>keys.includes(d.center)&&d.date>=win.start&&d.date<=win.end)
+    const summary=path.length?[]:index.summary.filter(d=>keys.includes(d.center)&&d.date>=win.start&&d.date<=win.end).map(({contribution,...safe})=>safe)
     return JSON.stringify({current,before,summary,version,stale,...(!path.length?{reuse:key}:{})})
     }
-    const key=JSON.stringify([version,win,keys,stale])
+    const key=JSON.stringify([version,q.kind,win,keys,stale])
     let opinion
     if(!stale&&approved&&!path.length&&!filters.center&&!q.start&&(!q.comparison||q.comparison==="default")){
      const report=await Promise.resolve().then(()=>approved({version,kind:q.kind,win})).catch(()=>null)
@@ -120,8 +147,11 @@ export function managerGateway({verify,source,approved,rss=()=>process.memoryUsa
     if(!path.length&&q.reuse===key&&cache.has(storageKey))out=await encode(JSON.stringify({reuse:key,version,opinion}))
     else if(opinion)out=await single(storageKey,async()=>encode((await make()).slice(0,-1)+',"opinion":'+JSON.stringify(opinion)+'}'))
     else out=path.length?await encode(await make()):await single(storageKey,async()=>encode(await make()))
+    if(encoded&&!stale&&!q.reuse&&!path.length&&!filters.center&&!q.start&&!q.comparison&&cache.has(storageKey)&&out.length<=196608){
+     warm.set(JSON.stringify([version,q.kind,q.end]),{slot:storageKey,bytes:out,approval:opinion?digest(opinion):null})
+    }
    }
-   if(actor!==await guard()||version!==(await source()).version)throw Error('REVOKED')
+   if(version!==(await source()).version||actor!==await guard())throw Error('REVOKED')
    return body&&!q.action&&!wire?JSON.parse(out):out
   }finally{release(person)}
  }

@@ -15,13 +15,14 @@ export function enrichInputs(inputs,index,brand,key){
    plus(trend.get(k),d)
   }
  }
- function feed(date,center,rows){
+ function feed(date,center,rows,counts){
   for(const x of state){
    const w=x.p.window
    const i=date>=w.start&&date<=w.end?0:!w.noComparison&&date>=w.prevStart&&date<=w.prevEnd?1:-1
    if(i<0){if(date<w.start)for(const [id] of rows)x.prior.add(id);continue}
+   if(counts){x.counts[i].pending+=counts.pending;x.counts[i].excluded+=counts.excluded}
    for(const [id,route,v,,province,district] of rows){
-    const state=classify(route,center)[1]
+    const state=counts?'assigned':classify(route,center)[1]
     if(state!=='assigned')x.counts[i][state==='pending'?'pending':'excluded']++
     add(i?x.old:x.now,id,v)
     const k=district==='미분류'?province+' 미분류':district

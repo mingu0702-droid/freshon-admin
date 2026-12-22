@@ -151,7 +151,13 @@ function analysis(){
  notes=explain()
  if(r.opinion?.length){
   const lines=r.opinion[0].lines.map(x=>x.text)
-  notes={title:lines[0],lines:lines.slice(1),sections:r.opinion.map(x=>[x.title,x.lines[0].text,x.lines.slice(1).map(y=>y.text).join(' '),''])}
+  const refs=x=>{
+   const evidence=x.lines.flatMap(l=>l.proof||[])
+   const region=r.area.find(t=>evidence.some(v=>/^(region|district)/.test(v.id)&&v.label.startsWith(t.key+' ')))
+   const source=evidence.map(v=>esc(v.label+' '+fmt(v.value,2)+v.unit+' ['+v.id+']')).join(' · ')
+   return '<small>'+source+'</small> '+(region?link(region.key+' 지도',[region.key]):link('산정 기준','facts'))
+  }
+  notes={title:lines[0],lines:lines.slice(1),sections:r.opinion.map(x=>[x.title,x.lines[0].text,x.lines.slice(1).map(y=>y.text).join(' '),refs(x)])}
  }
  const {title,lines,sections}=notes
  const factsLink=links.push('facts')-1

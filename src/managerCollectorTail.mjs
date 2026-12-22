@@ -67,10 +67,12 @@ export function salesPeriods(summaries,end,centers){
 // The private store supplies immutable objects and a single compare-and-swap head.
 // Any failure leaves the previous head available. Requeue from staging, never from MIS.
 export function salesTail({store,ready,signal}){
- let running=false
+ let running=false,blocked=false
  const canRun=async()=>{
   const g=await ready()
-  return !signal?.aborted&&g.requiredPublished===true&&g.coordinateIdle===true&&!g.officialBusy&&g.rssMiB>0&&g.rssMiB<320
+  if(g.rssMiB>=320)blocked=true
+  if(g.rssMiB<304)blocked=false
+  return !blocked&&!signal?.aborted&&g.requiredPublished===true&&g.coordinateIdle===true&&!g.officialBusy&&g.rssMiB>0&&g.rssMiB<320
  }
  return async function run(day){
   if(running)return 'BUSY'

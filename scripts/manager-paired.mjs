@@ -6,7 +6,7 @@ import {gzipSync,gunzipSync} from 'node:zlib'
 const mode=process.argv[2],mb=n=>Math.round(n/1048576*10)/10
 const sample=()=>[mb(process.memoryUsage().rss),mb(process.memoryUsage().heapUsed)]
 const start=sample()
-let read,query,key
+let read,query,key,viewKey
 const now=()=>performance.now()
 async function map(){
  if(!read)return null
@@ -16,7 +16,7 @@ async function map(){
  return now()-t
 }
 if(mode!=='report'){
- const [k,...inputs]=readFileSync(0,'utf8').trim().split(/\s+/);key=Buffer.from(k,'base64');const [scope,more]=inputs.map(x=>JSON.parse(Buffer.from(x,'base64')))
+ const [k,...inputs]=readFileSync(0,'utf8').trim().split(/\s+/);if(mode==="release")viewKey=Buffer.from(inputs.pop(),"base64");key=Buffer.from(k,'base64');const [scope,more]=inputs.map(x=>JSON.parse(Buffer.from(x,'base64')))
  const v=digest(scope),rows=scope.rows
  const snap={sourceGeneration:v,rows:more.pts}
  const national={ref:{count:rows.length,version:v,checkedAt:more.checked},rows}
@@ -40,7 +40,21 @@ const v=await read(true)
 const cold={first,size:v.compressed.length,hash:digest(v.compressed).slice(0,16),rss:sample()}
 import {managerGateway} from '../src/managerGateway.mjs'
 import {vault,openVault} from '../src/managerVault.mjs'
-const src=mode==='map'?null:openVault(vault(dir,key))
+let src=mode==='map'?null:openVault(vault(dir,key))
+if(mode==='release'){
+ const {localGit}=await import('../src/managerLocalGit.mjs')
+ const {releaseStore}=await import('../src/managerRelease.mjs')
+ const git=localGit(join(process.argv[4],'journal.git'))
+ const t=now()
+ src=await releaseStore(git,viewKey).retrieve(src,git.inspect().sha)
+ lag.reset()
+ const coldRead=src.read(Object.values(src.index.prepared)[0])
+ const concurrent=await map()
+ await coldRead
+ console.log('concurrent during cold read',concurrent,lag.max/1e6)
+ lag.reset()
+ console.log('report-only warmup',Math.round(now()-t),git.stats.readBytes,cold)
+}
 const gateway=managerGateway({verify:async n=>({staffId:'test'+n,sessionId:'trial'+n,active:true,expiresAt:Date.now()+30000,grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']}),source:()=>src})
 
 const jobs=['ops17-search-currency','opsmap-session-renewal','opsmap-stage-staff-store-cache','opsmap-new-area-spatial-lookup','opsmap-logistics-review','opsmap-wms-amount-window']
@@ -52,10 +66,15 @@ if(process.argv[4]==='regression'){
  for(const j of jobs)await import('../test/'+j+'.test.mjs')
  process.on('exit',()=>console.log('JOINT',runs,process.resourceUsage().maxRSS/1024))
 }else{
- const result={}
+ if(mode==='release'){
+ const t=now()
+ const b=await gateway(0,{version:src.version,query:{end:src.index.end,kind:'year'}},'gzip')
+ console.log('first year',now()-t,b.length)
+}
+const result={}
  for(const count of [1,3,5,10,20]){
   const base=[],joint=[],finish=[],wait=[]
-  for(let i=0;i<100;i++){
+  for(let i=0;i<(mode==="release"?20:100);i++){
    const baseline=async()=>base.push(await map())
    if(i%2===0)await baseline()
    const t=now()

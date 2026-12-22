@@ -1,0 +1,41 @@
+import {afterCollection} from './managerContinuity.mjs'
+import {salesTail} from './managerCollectorTail.mjs'
+import {stageView} from './managerIncrement.mjs'
+import {stageReview} from './managerReviewFeed.mjs'
+
+// Invoke after the mandatory collection lock is released. No timer, no MIS request.
+export function followup({queue,openJournal,ready,base,files,cut,brand,key,release,feed,commit,privacy,previous,now=Date.now}){
+ let busy=false,paused=false
+ async function permitted(){
+  const g=await ready()
+  if(g.rssMiB>=320)paused=true
+  if(g.rssMiB<304)paused=false
+  return !paused&&g.requiredPublished===true&&g.coordinateIdle===true&&g.lockHeld===false&&!g.officialBusy&&g.until>now()+15000&&g.rssMiB>0&&g.rssMiB<320
+ }
+ const drain=afterCollection({queue,openJournal,ready,processDay:salesTail,now})
+ return async()=>{
+  if(busy)return 'BUSY'
+  busy=true
+  try{
+   if(!await permitted())return 'DEFERRED'
+   const state=await drain()
+   if(!['BATCH_DONE','IDLE'].includes(state))return state
+   if(await queue.peek()||!await permitted())return 'DEFERRED'
+   const journal=await openJournal(),h=await journal.head()
+   if(!h.published||h.version!==h.published||h.review!==h.staged)return 'WAIT_CENTERS'
+   const id='ready-'+h.version
+   const v=files.has(id)?files.read(id):await stageView(journal,base,files,cut,brand,key)
+   if(v.version!==h.version)throw Error('SOURCE')
+   if(!files.has(id))files.put(id,v)
+   if(!await permitted())return 'DEFERRED'
+   const rev=await release.publish(base,v,files,cut,journal.revision)
+   try{
+    if(!await permitted())return 'REVIEW_DEFERRED'
+    const view=await release.retrieve(base,rev)
+    if(view.version!==h.version)throw Error('SOURCE')
+    await stageReview(feed,view,commit,{ready:permitted,privacy,previous})
+    return 'REVIEW_READY'
+   }catch{return 'REVIEW_RETRY'}
+  }catch{return 'RETRY_PRIVATE'}finally{busy=false}
+ }
+}

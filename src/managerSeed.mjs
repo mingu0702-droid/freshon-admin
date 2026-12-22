@@ -4,7 +4,7 @@ import {rollup} from './managerHistory.mjs'
 const check=x=>{if(!x)throw Error('BASELINE')}
 const centers=['011','012','013']
 // One offline import only. The encrypted journal head inherits a pinned, read-only base.
-export function seedHistory(store,baseVersion,until,labels=()=>[]){
+export function seedHistory(store,baseVersion,until,labels=()=>[],record=()=>{}){
  check(/^[0-9a-f]{40}$/.test(baseVersion))
  const {index,files}=store.get('index')
  const end=until||index.end
@@ -23,6 +23,7 @@ export function seedHistory(store,baseVersion,until,labels=()=>[]){
    check(s&&!days[key]&&d.total===s.amount&&name==='source/'+date.slice(0,7)+'/'+center)
    const rows=JSON.parse(gunzipSync(Buffer.from(d.blob,'base64'),{maxOutputLength:8388608}))
    check(rows.length===d.n&&(rows.length||s.empty&&proof.has(date+center)))
+   record(date,center,rows)
    const dims={province:new Map(),district:new Map(),channel:new Map(),brand:new Map(),type:new Map()}
    let sum=0
    for(const [id,,v,,province,district] of rows){

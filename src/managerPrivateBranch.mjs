@@ -45,7 +45,7 @@ export async function privateBranch({git,key,seed,branch='review/manager-history
   }else head=current
  }
  return {
-  head:()=>head,
+  revision:base.sha,head:()=>head,
   async putImmutable(path,plain){
    check(path)
    const old=queued.get(path)??await git.read(repo,base.sha,path)

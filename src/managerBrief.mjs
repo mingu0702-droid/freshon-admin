@@ -43,7 +43,13 @@ export function approvedBrief(root,readPacket){
   const item=await readPacket(kind,win.end)
   if(!item||item.source!==version||item.check!==digest([version,item.packet])||digest(win)!==digest(item.packet.window)||item.packet.kind!==kind)return null
   const result=display(root,item.packet)
-  if(result.state==='검증 완료')return {validated:true,kind,version,win,text:result.sections}
+  if(result.state==='검증 완료'){
+   const {dictionary,metrics}=item.packet
+   const text=result.sections.map(section=>({...section,lines:section.lines.map(line=>({...line,
+    proof:line.refs.map(id=>({id,label:dictionary[id].label,value:metrics[id],unit:dictionary[id].unit}))
+   }))}))
+   return {validated:true,kind,version,win,text}
+  }
   return null
  }
 }

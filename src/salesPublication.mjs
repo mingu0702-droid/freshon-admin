@@ -24,6 +24,14 @@ export function verify(p,doc){
     const prose=x.text.normalize('NFKC').replace(/\{[a-zA-Z0-9_]+\}/g,' ')
     check(!/[\p{N}<>@{}=\x00-\x1f\u202a-\u202e\u2066-\u2069%]|https?:|javascript:|예측|전망|억\s*원|만\s*원|호차당\s*수익/u.test(prose))
     check(!/\}\s*(?:원|만원|회|건|개|곳|착|대|일|%|호차|명)/.test(x.text))
+    check(!/비밀번호|전화번호|연락처|휴대폰|출입코드|상세주소|인증정보|개인키|토큰|쿠키|Bearer|[가-힣]+(?:로|길)\s*[가-힣]*번지/i.test(prose))
+    for(const clause of x.text.split(/[,。.!?]|그리고|반면/)){
+     const up=/증가|늘었|상승|상향|확대/.test(clause),down=/감소|줄었|하락|하향|축소/.test(clause)
+     if(up===down)continue
+     const ids=[...clause.matchAll(/\{(\w+)\}/g)].map(m=>m[1])
+     const changes=ids.filter(id=>/^(diff_|pct_)|_delta$|^commonDelta$/.test(id)).map(id=>p.metrics[id])
+     if(changes.length===1)check(up?changes[0]>0:changes[0]<0)
+    }
     const rendered=x.text.replace(/\{(\w+)\}/g,(_,id)=>{
      const d=p.dictionary[id]
      check(['원','만원','%','착','개','곳','일','건','회'].includes(d.unit))
