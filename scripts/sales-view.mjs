@@ -51,6 +51,7 @@ function run(){
  }
  $('facts').innerHTML=facts.map((f,i)=>'<button data-i="'+i+'">'+esc(f.text)+'　›</button>').join('')
  renderFleet()
+ renderSaved()
  $('facts').onclick=e=>{const f=facts[e.target.dataset.i];if(f)focusGroup(f.evidence,f.key?[f.key]:null,f.text)}
  if(!c) {
  const weeks=new Map()
@@ -135,3 +136,34 @@ $('asof').min=dates[0];$('asof').max=latest
 function reset(){focused=null;$('sort').value='amount';$('paint').value='amount';$('asof').value=latest;$('from').value=dates[0];for(const k of ['center','brand','channel'])$(k).value='';change('week')}
 $('clear').onclick=reset
 reset()
+
+function renderSaved(){
+ const h=$('history'),body=$('reportBody')
+ body.replaceChildren()
+ h.replaceChildren(new Option('저장 보고서 선택',''))
+ const list=payload.reports.filter(x=>x.kind===kind)
+ for(const item of list)h.add(new Option(item.window.end,item.window.end))
+ h.onchange=()=>{
+  if(!h.value)return
+  $('asof').value=h.value
+  for(const id of ['center','brand','channel','range'])$(id).value=''
+  focused=null;change(kind)
+ }
+ if(Object.keys(filters).length||$('range').value)return put('reportState','선택 조건 실적 · 전체 분석 제외')
+ const report=list.find(x=>['start','end','prevStart','prevEnd'].every(k=>x.window[k]===R[k]))
+ if(!report||report.state!=='검증 완료')return put('reportState',report?.state||'생성 전')
+ h.value=report.window.end
+ put('reportState','검증 완료 · 격리 작성 예시 · 예약 미연결')
+ const out=[['기준일',R.end,'작성시각',report.writtenAt],['분야','분석','근거 지표']]
+ for(const group of report.sections){
+  const p=document.createElement('p'),title=document.createElement('strong')
+  title.textContent=group.title
+  p.append(title)
+  for(const line of group.lines){
+   p.append(document.createTextNode(line.text+' '))
+   out.push([group.title,line.text,line.refs.join(', ')])
+  }
+  body.append(p)
+ }
+ fleetSheets['뚜비 분석']=out
+}

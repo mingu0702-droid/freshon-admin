@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "뚜비 배송금액 분석 결과",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "window",
+    "version",
+    "writtenAt",
+    "sections"
+  ],
+  "properties": {
+    "kind": {
+      "enum": [
+        "week",
+        "month"
+      ]
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end",
+        "prevStart",
+        "prevEnd"
+      ],
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date"
+        },
+        "end": {
+          "type": "string",
+          "format": "date"
+        },
+        "prevStart": {
+          "type": "string",
+          "format": "date"
+        },
+        "prevEnd": {
+          "type": "string",
+          "format": "date"
+        }
+      }
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "writtenAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "sections": {
+      "type": "array",
+      "minItems": 10,
+      "maxItems": 10,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 5,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "refs"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 360,
+              "pattern": "^[^<>]+$"
+            },
+            "refs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 12,
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z][a-zA-Z0-9_]*$"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

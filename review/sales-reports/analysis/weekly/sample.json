@@ -1,0 +1,93 @@
+{
+  "kind": "week",
+  "window": {
+    "start": "2025-02-24",
+    "end": "2025-02-28",
+    "prevStart": "2025-02-17",
+    "prevEnd": "2025-02-21"
+  },
+  "version": "2f56fbf5b1f6eabdb7620538b40977f4a9cfeaaff1c9b0dba0175196fdc62cab",
+  "writtenAt": "2025-03-01T00:00:00.000Z",
+  "sections": [
+    [
+      {
+        "text": "합성 배송금액은 {now_total}원입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "배송금액 증감 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "차량 생산성 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "센터·권역 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "브랜드·판매유형 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "거래 점포 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "특이사항 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "관리자 우선 확인 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "종합 의견 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ],
+    [
+      {
+        "text": "분석 한계 합성 시험 문장입니다.",
+        "refs": [
+          "now_total"
+        ]
+      }
+    ]
+  ]
+}

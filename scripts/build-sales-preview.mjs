@@ -6,7 +6,7 @@ import {resolve,relative,isAbsolute} from 'node:path'
 import {analyze,period} from '../public/opsmap/sales/engine.mjs'
 const read=p=>fs.readFileSync(new URL(p,import.meta.url),'utf8')
 const root=fileURLToPath(new URL('../',import.meta.url))
-const [input,output]=process.argv.slice(2)
+const [input,output,review]=process.argv.slice(2)
 const check=ok=>{if(!ok)throw Error('PREVIEW_VALIDATION')}
 check(input&&output&&[input,output].every(p=>relative(root,resolve(p)).startsWith('..')||isAbsolute(relative(root,resolve(p)))))
 const {data,totals}=JSON.parse(fs.readFileSync(input,'utf8'))
@@ -26,9 +26,20 @@ for(const t of totals){
  check(list.length===t.rows&&list.reduce((s,x)=>s+x.amount,0)===t.sum&&list.reduce((s,x)=>s+x.deliveries,0)===t.n)
 }
 const shapes=JSON.parse(read('../public/opsmap/assets/franchise-boundaries-v1/national.json')).map(([name,,polygons])=>[name,polygons.map(poly=>poly.map(ring=>'M'+ring.map(([x,y])=>[(x-124.45)*53+5,(38.8-y)*72+10].map(z=>z.toFixed(1)).join(',')).join(' ')+'Z').join('')).join('')])
+const reports=[]
+if(review){
+ const {packet}=await import('../src/salesPacket.mjs')
+ const {display}=await import('../src/salesPublication.mjs')
+ const {catalog,history}=JSON.parse(fs.readFileSync(resolve(review,'approved.json'),'utf8'))
+ for(const [kind,date] of history){
+  const p=packet({data,totals},kind,date,{catalog})
+  const report=display(resolve(review,"analysis"),p)
+  reports.push({...report,kind,window:p.window,version:p.version})
+ }
+}
 const html=read('sales-preview.html')
 const xlsx=fs.readFileSync(createRequire(import.meta.url).resolve('xlsx/dist/xlsx.full.min.js'),'utf8')
-const scripts={PRODUCTIVITY:read('../public/opsmap/sales/productivity.mjs'),FLEET:read('sales-fleet.mjs'),ENGINE:read('../public/opsmap/sales/engine.mjs'),UI:read('sales-view.mjs'),SHAPES:JSON.stringify(shapes),PAYLOAD:JSON.stringify({data,totals}).replaceAll('<','\\u003c'),XLSX:xlsx}
+const scripts={PRODUCTIVITY:read('../public/opsmap/sales/productivity.mjs'),FLEET:read('sales-fleet.mjs'),ENGINE:read('../public/opsmap/sales/engine.mjs'),UI:read('sales-view.mjs'),SHAPES:JSON.stringify(shapes),PAYLOAD:JSON.stringify({data,totals,reports}).replaceAll('<','\\u003c'),XLSX:xlsx}
 fs.writeFileSync(output,html.replace(/\/\*([A-Z]+)\*\//g,(_,name)=>scripts[name]),{flag:'wx'})
 for(const kind of ['week','month']){
  const r=analyze(data,{...period(kind,dates.at(-1)),coveredDates:dates})
