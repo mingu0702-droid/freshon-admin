@@ -11,15 +11,44 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px;borde
 @media(max-width:920px){#body,#cards{grid-template-columns:1fr}}
 @page{size:A4 landscape;margin:10mm}
 @media print{body{background:white;font-size:11pt}body> :not(#print){display:none!important}#print{display:block}#print h1{border-bottom:3px solid #163d65;padding-bottom:8px;margin-bottom:10px}#print h2{margin-top:14px}#print td,#print th{padding:5px;font-size:10pt}#print p{margin:6px 0}}
+@media screen{
+body{font-family:"Malgun Gothic",sans-serif;font-size:15px;background:#eff3f9;color:#172d46}
+header{padding-block:15px;font-size:19px}header small{font-size:16px;color:#fff}h1{font-size:25px}h2{font-size:19px}
+button{font-weight:600}button:disabled{opacity:.55;cursor:default}button:focus-visible,path:focus-visible{outline:3px solid #7457b4}
+#period{font-size:14px;color:#3d536c;margin:8px 0}
+#headline{font-weight:700;font-size:18px}#headline span{margin-left:14px}
+.tile strong{font-size:clamp(24px,2.1vw,34px)}.tile small{font-size:14px}.tile:first-child{background:#fff;color:#172d46;border-left:5px solid #6046ac}.tile:first-child small{color:#445973}
+#aux{padding:12px 16px;background:white;border-radius:8px;margin-top:10px;font-size:14px}
+#ai{padding-block:10px}#body{grid-template-columns:minmax(0,58fr) minmax(0,42fr)}
+#mapbar{margin:12px 0 6px}#mapbar button{padding:5px 10px}#mapbar b{font-size:16px}
+.atlas{display:grid;grid-template-columns:minmax(0,1fr) 215px;align-items:center;gap:10px}
+#map{height:438px}#filters select:disabled{display:none}#focusArea{word-break:keep-all}#focusArea p{font-size:15px}#path:has(button:only-child){display:none}#legend{justify-content:center}#mapbar{margin-top:6px}#aux{gap:10px}#filters{font-size:14px}#body article{padding:16px}#pool{padding-bottom:16px}.atlas[hidden]{display:none}#pool h1{font-size:30px}svg text{font-size:14px;fill:#112c46}
+#focusArea{background:#f3f5fa;border-radius:10px;padding:16px;overflow-wrap:anywhere}
+#focusArea strong{font-size:21px;display:block;letter-spacing:-.6px}#focusArea p{margin:9px 0;color:#425571;font-size:14px}
+#focusArea button{width:100%;background:#253f62;color:white;margin-top:12px}
+.up,.tile small.up{color:#be2338!important}.down,.tile small.down{color:#145aba!important}
+#regions{max-height:350px}table{font-size:14px}th,td{padding:8px 6px;white-space:nowrap}
+#regions th{position:sticky;top:0;background:#e8edf6;z-index:1}#regions tr.selected{background:#f1edff}
+#regions td:nth-child(2),.up,.down{font-weight:700}
+#legend{flex-wrap:wrap;font-size:14px;font-weight:bold;margin-top:8px;gap:12px}#legend i{width:13px;height:13px;border-radius:3px}
+#detail,#days,#pool{overflow:auto}#pool h2{margin:16px 0}#pool tr:last-child{font-weight:bold;background:#eef1fb}#pool p{margin-top:10px}
+#pointInfo{padding:18px;background:#eff4fa;font-weight:bold;font-size:18px;align-self:start}#plot circle{cursor:pointer}
+#path button:last-child{background:#efe9ff;color:#503195}
+#path button+button:before{content:'›  '}
+#excel,#xout{background:#176449;color:white}
+#filters select:disabled{color:#50617a;opacity:1;background:#edf1f7}
+}
+@media screen and (max-width:1200px){#body{grid-template-columns:1fr}#map{height:410px}}
+@media screen and (max-width:680px){.atlas{grid-template-columns:1fr}#map{height:320px}#headline span{display:block;margin:0}#metric{margin:0}#focusArea{padding:12px}}
 </style>
 <header>운영지도 <small> /　매출 리포트</small><span class="push" id="label"></span></header>
 <main><nav><h1>배송금액과 투입 호차 생산성</h1><span class="push"></span><button data-k="day">일간</button><button data-k="week">주간</button><button data-k="month">월간</button><input type=date id="end"><button id="excel">Excel 다운로드</button><button id="pdf">PDF 인쇄</button></nav>
 <div class="line" style="margin-top:12px" id="filters"><select id="center"></select><select id="channel"></select><select id="brand"></select><select id="type"></select><select id="mode"></select><select id="compare"><option>전주 같은 요일</option><option>직전 영업일</option></select><button id="all">전국 초기화</button></div>
 <p id="error"></p><div id="result" hidden>
-<div id="path" class="line"></div><div id="period" class="muted"></div><div id="cards"></div><div id="aux"></div>
+<div id="path" class="line"></div><div id="period" class="muted"></div><div id="headline"></div><div id="cards"></div><div id="aux"></div>
 <article id="ai"></article>
-<div id="body"><article><div class="line"><h2>권역별 배송 실적</h2><select class="push" id="metric"><option value="amount">배송금액 · 원</option><option value="delta">증감액 · 원</option><option value="rate">증감률 · %</option><option value="storeDelta">거래 점포 증감 · 곳</option><option value="first">처음 관측한 점포 · 곳</option><option value="common">공통 거래처 증감 · 원</option></select></div>
-<svg id="map" viewBox="0 0 640 400"></svg><div id="town" hidden></div><div id="legend"></div></article>
+<div id="body"><article><div class="line"><h2>권역별 배송 실적</h2><button id="backArea">← 뒤로가기</button><button id="homeArea">전국</button><select class="push" id="metric"><option value="amount">배송금액 · 원</option><option value="delta" selected>증감액 · 원</option><option value="rate">증감률 · %</option><option value="storeDelta">거래 점포 증감 · 곳</option><option value="first">처음 관측한 점포 · 곳</option><option value="common">공통 거래처 증감 · 원</option></select></div>
+<div class="line" id="mapbar"><b id="where"></b><button class="push" data-view="amount">금액</button><button data-view="delta">증감액</button><button data-view="rate">증감률</button></div><div class="atlas"><div><svg id="map" viewBox="0 0 640 400"></svg></div><aside id="focusArea"></aside></div><div id="town" hidden></div><div id="legend"></div></article>
 <article><h2 id="areaTitle"></h2><p id="mix"></p><p id="share"></p><div id="regions"></div><p id="audit" class="muted"></p></article></div>
 <article><div class="line"><h2>사업장별 배송금액</h2><button id="shops">상세 내역 보기</button><button id="routes">호차별 근거</button><button class="push" id="prev">이전</button><button id="next">다음</button></div><div id="detail" class="muted"></div></article>
 <article><details><summary>일별 배송금액 및 자료 확보 상태</summary><div id="days"></div></details></article>

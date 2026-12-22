@@ -117,7 +117,10 @@ export function managerService({verify,source,approved}){
   const actor=await guard()
   const src=await source()
   check(typeof src.version==='string'&&src.version.length>0)
-  const key=digest([actor,src.version,q])
+  // Only the non-personal summary of the identical authorised dataset may be reused.
+  // Per-request authorisation and approved narrative are always outside the cache.
+  const share=action==='summary'&&src.sharedSummary===true
+  const key=digest([share?'summary':actor,src.version,q])
   let item=cache.get(key)
   if(!item||Date.now()-item.time>30000){
    if(!pending.has(key))pending.set(key,Promise.resolve().then(async()=>{

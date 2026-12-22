@@ -17,6 +17,8 @@ const totalKeys=[['amount','배송금액'],['stopsPerVehicle','호차당 추정 
 const scope=()=>[info.name,labels[kind],...Object.values(filters),...path].join(' · ')
 const regionTable=a=>[['지역','배송금액','증감액','증감률','점포'],...a.map(x=>[x.key,x.amount,x.delta,x.rate==null?x.delta>0?'비교 불가':'—':sign(x.rate,1)+'%',x.stores])]
 const rate=(x,b)=>x!=null&&b?100*(x-b)/b:null
+const tone=x=>x>0?'up':x<0?'down':''
+const arrow=x=>x>0?'▲ ':x<0?'▼ ':''
 function render(){
  const {a,b,win:w,current:c,before:h,area,mix:m}=r
  const narrow=!!path.length||Object.keys(filters).some(k=>k!=='center')
@@ -30,8 +32,9 @@ function render(){
   const x=a[k],y=b?.[k],z=rate(x,y)
   return [title(k),x??'—',y??'—',x==null||y==null?'—':x-y,z==null?'—':sign(z,2)+'%']
  })]
+ $('headline').innerHTML=esc(labels[kind]+' 실적  ·  '+(path.at(-1)||filters.center||'전국')+'  ·  '+fmt(a.stores)+'곳')+(b?'<span class="'+tone(a.amount-b.amount)+'">'+arrow(a.amount-b.amount)+esc(summary[1][3]===0?'변동 없음':fmt(Math.abs(a.amount-b.amount))+'원 '+(a.amount>b.amount?'증가':'감소'))+'</span>':'')
  $('cards').innerHTML=summary.slice(1,4).map(([key,x,y,d,z],i)=>{const n=i===1?2:0
- return '<div class="tile">'+esc(key)+' · '+(r.done?'기간 종료':'진행 중')+'<strong>'+fmt(x,n)+(i===1?'착':'원')+'</strong><small>'+(b?'이전 '+fmt(y,n)+'　변화 '+sign(d,n)+' ('+z+')':'비교 보류 · 미수집일 있음')+'</small></div>'}).join('')
+ return '<div class="tile">'+esc(key)+' · '+(r.done?'기간 종료':'진행 중')+'<strong>'+fmt(x,n)+(i===1?'착':'원')+'</strong><small class="'+tone(d)+'">'+(b?arrow(d)+sign(d,n)+' ('+z+')  ·  이전 '+fmt(y,n):'비교 보류 · 미수집일 있음')+'</small></div>'}).join('')
  $('aux').innerHTML=[...summary.slice(4,10).map(x=>x[0]+' <b>'+fmt(x[1])+'</b>'),'영업일 평균 <b>'+fmt(r.avg)+'원</b>'].map(x=>'<span>'+x+'</span>').join('')
  const top=area.filter(x=>x.delta>0).sort((x,y)=>y.delta-x.delta)[0],bottom=area.filter(x=>x.delta<0).sort((x,y)=>x.delta-y.delta)[0]
  const descChange=x=>x.key+' '+sign(x.delta)+'원'
@@ -52,17 +55,41 @@ function render(){
 function draw(){
  const metric=$('metric').value,area=r.area
  const max=Math.max(1,...area.map(x=>Math.abs(x[metric]||0)))
+ const absolute=metric==='amount'||metric==='first'
  const color=x=>{
-  if(x?.[metric]==null)return '#e0e6ee'
-  const v=x[metric]
-  if(!v)return '#c0cbd6'
-  const h=metric==='first'||(x.prev===0&&x.amount>0&&metric!=='amount')?153:v<0?12:211
-  return 'hsl('+h+' 64% '+(88-44*Math.sqrt(Math.abs(v)/max))+'%)'
+  const v=x?.[metric]
+  if(v==null)return '#e2e7ee'
+  if(!v)return '#bfcad4'
+  const h=absolute?259:v<0?215:354
+  return 'hsl('+h+' 72% '+(85-39*Math.sqrt(Math.abs(v)/max))+'%)'
  }
- $('legend').innerHTML=[['#276dc2','규모·증가'],['#d76a4c','감소'],['#38ad83','신규 관측'],['#c0cbd6','변동 없음'],['#e0e6ee','자료 부족']].map(([c,t])=>'<span><i style="background:'+c+'"></i>'+t+'</span>').join('')
+ const key=absolute?[['#ded4fa','낮음'],['#a280e3','중간'],['#6133bd','높음']]:[['#d52238','▲ 증가'],['#2264cf','▼ 감소']]
+ $('legend').innerHTML=[...key,['#bfcad4',absolute?'0':'변동 없음'],['#e2e7ee','자료 부족']].map(([c,t])=>'<span><i style="background:'+c+'"></i>'+t+'</span>').join('')
+ txt('where',['전국',...path].join(' › '))
+ $('backArea').disabled=$('homeArea').disabled=!path.length
+ document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('on',el.dataset.view===metric))
+ $('focusArea').hidden=!shapes.length
+ $('map').parentElement.parentElement.hidden=!shapes.length
  const click=x=>{if(x&&path.length<3){path=[...path,x.key];run()}}
  $('regions').innerHTML=table(regionTable(area),true)
- for(const tr of $('regions').querySelectorAll('[data-i]'))tr.onclick=()=>click(area[tr.dataset.i])
+ const trs=[...$('regions').querySelectorAll('[data-i]')]
+ function focus(x){
+  trs.forEach(tr=>tr.classList.toggle('selected',area[tr.dataset.i]===x))
+  if(!x){txt('focusArea','지역 자료 없음');return}
+  const change=x.delta==null?'비교 보류':arrow(x.delta)+sign(x.delta)+'원'+(x.rate==null?'':'  ('+sign(x.rate,1)+'%)')
+  $('focusArea').innerHTML='<h2>'+esc(x.key)+'</h2><small>배송금액</small><strong>'+fmt(x.amount)+'원</strong><div class="'+tone(x.delta)+'">'+change+'</div><p>이전 '+fmt(x.prev)+'원</p><hr><p>거래 '+fmt(x.stores)+'곳　'+sign(x.storeDelta)+'곳</p><p>첫 관측 '+fmt(x.first)+'곳<br>재거래 '+fmt(x.resumed)+'곳</p><p>공통 거래처 증감<br><b class="'+tone(x.common)+'">'+sign(x.common)+'원</b></p><p>순증 기여 '+fmt(x.share,2)+'%</p><button id="enterArea">지역 상세 보기 →</button>'
+  $('enterArea').onclick=()=>click(x)
+ }
+ for(const tr of trs){
+  const x=area[tr.dataset.i]
+  tr.onclick=()=>click(x);tr.onmouseenter=()=>focus(x)
+  for(const [index,value] of [[2,x.delta],[3,x.rate]]){
+   const cell=tr.cells[index]
+   cell.className=tone(value)
+   if(value)cell.textContent=arrow(value)+fmt(Math.abs(value),index===3?1:0)+(index===3?'%':'')
+  }
+ }
+ focus([...area].sort((a,b)=>Math.abs(b[metric]||0)-Math.abs(a[metric]||0))[0])
  $('map').style.display=shapes.length?'':'none';$('town').hidden=!!shapes.length
  $('town').replaceChildren()
  if(!shapes.length){
@@ -74,19 +101,30 @@ function draw(){
  for(const [,,rings] of shapes)for(const polygon of rings)for(const ring of polygon)for(const [x,y] of ring){min=Math.min(min,x);maxX=Math.max(maxX,x);minY=Math.min(minY,y);maxY=Math.max(maxY,y)}
  const scale=Math.min(540/((maxX-min)*.8),360/(maxY-minY))
  const point=([x,y])=>[320+(x-(min+maxX)/2)*.8*scale,200-(y-(minY+maxY)/2)*scale].map(v=>v.toFixed(1))
+ const width=Math.min(640,Math.max(path.length?290:345,(maxX-min)*.8*scale+90))
+ $('map').setAttribute('viewBox', [320-width/2,0,width,400].join(' '))
+ const callouts={'서울특별시':[-121,39],'인천광역시':[-121,85],'경기도':[0,16],'강원특별자치도':[126,42],'충청북도':[121,108],'충청남도':[-125,136],'세종특별자치시':[-117,181],'대전광역시':[113,169]}
  const placed=[]
  const values=shapes.map(([k])=>area.find(x=>x.key===k))
  $('map').innerHTML=shapes.map(([k,c,rings],i)=>'<path fill-rule="evenodd" fill="'+color(values[i])+'" d="'+rings.map(p=>p.map(t=>'M'+t.map(point).join('L')+'Z').join('')).join('')+'"/>').join('')+
- shapes.map(([k,c],i)=>{const x=values[i];if(!x||[...area].sort((a,b)=>b.amount-a.amount).indexOf(x)>5)return ''
+ shapes.map(([k,c],i)=>{const x=values[i];if(!x)return ''
+ if(!path.length&&callouts[k]){
+  const [dx,y]=callouts[k],px=320+dx,[a,b]=point(c)
+  const val=x[metric],unit=metric==='rate'?'%':metric==='first'||metric==='storeDelta'?'곳':'만'
+  const num=val==null?'비교 보류':(absolute?'':arrow(val))+fmt(Math.abs(val)/(unit==='만'?10000:1),unit==='%'?1:0)+unit
+  const ink=absolute?'#523197':val>0?'#bc1730':val<0?'#0958bd':'#57637a'
+  return '<g pointer-events="none"><line x1="'+a+'" y1="'+b+'" x2="'+px+'" y2="'+y+'" stroke="#62748a" stroke-width=".9"/><circle cx="'+a+'" cy="'+b+'" r="2.5" stroke="white" fill="'+ink+'"/><text x="'+px+'" y="'+y+'" text-anchor="middle">'+esc(k.replace(/특별자치시|특별시|광역시|특별자치도/g,''))+'</text><text x="'+px+'" y="'+(y+15)+'" text-anchor="middle" style="fill:'+ink+';font-size:13px">'+num+'</text></g>'
+ }
+ if([...area].sort((a,b)=>b.amount-a.amount).indexOf(x)>5)return ''
  const [a,b]=point(c)
  if(placed.some(([u,v])=>Math.abs(a-u)<58&&Math.abs(b-v)<15))return ''
  placed.push([a,b]);return '<text x="'+a+'" y="'+b+'">'+esc(k.split(' ').at(-1).replace(/특별시|광역시|특별자치도/g,''))+'</text>'}).join('')
  $('map').querySelectorAll('path').forEach((g,i)=>{
   const x=values[i];if(!x)return
   g.onclick=()=>click(x)
-  g.onmousemove=e=>{const t=$('tip');t.hidden=false;t.style.left=Math.min(innerWidth-355,e.clientX+12)+'px';t.style.top=Math.max(0,e.clientY-150)+'px'
-   t.textContent=[x.key+'　'+$('metric').selectedOptions[0].text+' '+fmt(x[metric],2),'현재 '+fmt(x.amount)+'원 · 이전 '+fmt(x.prev),'증감 '+sign(x.delta)+'원 / '+sign(x.rate,2)+'%','거래 '+x.stores+'곳 · 증감 '+sign(x.storeDelta)+'곳','첫 관측 '+fmt(x.first)+'곳 · 재거래 '+fmt(x.resumed)+'곳','공통 거래처 증감 '+sign(x.common)+'원','순증 기여 '+fmt(x.share,2)+'%'].join('\n')}
-  g.onmouseleave=()=>$('tip').hidden=true
+  g.onmouseenter=()=>focus(x)
+  g.setAttribute('tabindex','0');g.setAttribute('aria-label',x.key)
+  g.onfocus=()=>focus(x);g.onkeydown=e=>{if(e.key==='Enter')click(x)}
  })
 }
 async function run(){
@@ -127,6 +165,9 @@ $('prev').onclick=()=>{page--;detail()};$('next').onclick=()=>{page++;detail()}
 $('metric').onchange=draw
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{kind=b.dataset.k;run()})
 $('end').onchange=$('compare').onchange=run
+$('backArea').onclick=()=>{path=path.slice(0,-1);run()}
+$('homeArea').onclick=()=>{path=[];run()}
+document.querySelectorAll('[data-view]').forEach(btn=>btn.onclick=()=>{$('metric').value=btn.dataset.view;draw()})
 $('all').onclick=()=>{filters={};path=[];run()}
 async function printReport(excel){
  const s=seq
