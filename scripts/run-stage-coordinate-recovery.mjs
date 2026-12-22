@@ -188,7 +188,7 @@ async function main(){
   const reviewGeoapify=geoapify&&((input,{checked})=>geoapify({...input,reviewedBacklog:fullRecovery&&
     env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1'&&checked.some(entry=>entry.provider==='juso'&&
       definitiveJusoReview(entry.status))}));
-  const providerHolds={};
+  const providerHolds={},geoapifyResults={};
   const providers=[['juso',reviewJuso],['geoapify',reviewGeoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env,fetchImpl:recoveryCustomerFetch(fetch)})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
@@ -241,6 +241,7 @@ async function main(){
       priorJuso:target.priorJuso,
       newOrChanged:target.newOrChanged===true},target.candidateRecheck||officialSearch?officialProviders:providers);
     for(const {provider,status,reason} of result.checked){
+      if(provider==='geoapify')geoapifyResults[status]=(geoapifyResults[status]??0)+1;
       if(provider==='geoapify'&&status==='ROAD_EVIDENCE_REQUIRED'){
         providerHolds.geoapify_ROAD_EVIDENCE_REQUIRED=(providerHolds.geoapify_ROAD_EVIDENCE_REQUIRED??0)+1;
       }else if(reason&&['QUOTA_UNAVAILABLE','QUOTA_BLOCKED','REQUEST_BLOCKED'].includes(status)){
@@ -267,7 +268,7 @@ async function main(){
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(baseSource),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
   console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
-    jusoEnabled:!!juso,jusoCalls,jusoResults,providerHolds,providerReviewed,setupMs,deadlineReached,timing}));
+    jusoEnabled:!!juso,jusoCalls,jusoResults,geoapifyResults,providerHolds,providerReviewed,setupMs,deadlineReached,timing}));
 }
 main().catch(error=>{
   const code=error?.code||error?.message;

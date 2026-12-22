@@ -183,13 +183,22 @@ test('수집기 출력은 허용한 사유의 숫자만 전달하고 원문과 �
       const p=new EventEmitter();
       p.stdout=new PassThrough();
       queueMicrotask(()=>{
-        p.stdout.write(JSON.stringify({state:'VERIFIED',providerHolds:{
+        p.stdout.write(JSON.stringify({state:'VERIFIED',result:{registered:8492,located:8389,missing:103,todayRecovered:0,todayNew:103,
+          verification:{initialRegistered:8492,initialLocated:8389,initialMissing:103,finalLedgerConnected:8492,
+            finalVerified:8451,finalRepresentative:41,finalMissing:0,sourceDeadlineReached:true,finalCheckFailed:false}},
+          providerHolds:{
           juso_SAME_ADDRESS_COOLDOWN:1,geoapify_HTTP_429:2,arbitrary:7,juso_EXECUTION_BUSY:'unsafe'}}));
         p.emit('close',0);
       });
       return p;
     },log:value=>events.emit('report',JSON.parse(value))}).request();
-  assert.deepEqual((await done)[0].providerHolds,{juso_SAME_ADDRESS_COOLDOWN:1,geoapify_HTTP_429:2});
+  const [report]=await done;
+  assert.equal(report.metrics.located,8492);
+  assert.equal(report.metrics.missing,0);
+  assert.equal(report.metrics.todayRecovered,103);
+  assert.equal(report.finalVerification.initialMissing,103);
+  assert.equal(report.finalVerification.finalRepresentative,41);
+  assert.deepEqual(report.providerHolds,{juso_SAME_ADDRESS_COOLDOWN:1,geoapify_HTTP_429:2});
 });
 test('coordinate worker is preempted for official work and guarded by measured cgroup headroom',async()=>{
   const make=used=>({bytes:used*1024*1024,limit:512*1024*1024,measured:'cgroup'});

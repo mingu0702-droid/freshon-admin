@@ -353,7 +353,7 @@ test('final ledger coverage is verified after the public deadline without public
     }});
   assert.equal(calls,1); assert.equal(publicCalls,0);
   assert.equal(result.missing,1);
-  assert.deepEqual(result.verification,{initialMissing:1,publicSaved:0,sourceDeadlineReached:true,finalLedgerConnected:1,finalMissing:0,finalCheckFailed:false});
+  assert.deepEqual(result.verification,{initialRegistered:1,initialLocated:0,entered:0,changed:0,finalVerified:1,finalRepresentative:0,initialMissing:1,publicSaved:0,sourceDeadlineReached:true,finalLedgerConnected:1,finalMissing:0,finalCheckFailed:false});
   assert.equal(f.state().version,2);
 });
 test('final readback failure never reports zero residual',async()=>{

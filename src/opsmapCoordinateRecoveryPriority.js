@@ -96,6 +96,13 @@ export function createCoordinateRecoveryPriority({
         continued=true;
         requested=true;
       }
+      const final=result.result?.verification;
+      const metrics=Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])]));
+      if(final){
+        metrics.located=count(final.finalLedgerConnected);
+        metrics.missing=count(final.finalMissing);
+        metrics.todayRecovered=metrics.missing===null?null:count((result.result?.todayRecovered??0)+result.result.missing-metrics.missing);
+      }
       report({state:'VERIFIED',...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
         ...(result.providerReviewed&&{providerReviewed:{first:count(result.providerReviewed.first),retry:count(result.providerReviewed.retry)}}),
         ...(result.timing&&{setupMs:count(result.setupMs),deadlineReached:result.deadlineReached===true,
@@ -103,6 +110,8 @@ export function createCoordinateRecoveryPriority({
             .filter(key=>result.timing[key]).map(key=>[key,{count:count(result.timing[key].count),ms:count(result.timing[key].ms)}]))}),
         ...(typeof result.geoapifyEnabled==='boolean'&&{geoapifyEnabled:result.geoapifyEnabled,
           geoapifyCalls:count(result.geoapifyCalls),
+          geoapifyResults:Object.fromEntries(Object.entries(result.geoapifyResults??{})
+            .filter(([k,n])=>/^[A-Z_]{2,48}$/.test(k)&&count(n)!==null)),
           providerCoordinatesSaved:count(result.providerReview?.AWAITING_STAFF_MAP_VERIFICATION??0)}),
         ...(typeof result.jusoEnabled==='boolean'&&{jusoEnabled:result.jusoEnabled,
           jusoCalls:{search:count(result.jusoCalls?.search),coordinates:count(result.jusoCalls?.coordinates)},
@@ -111,6 +120,9 @@ export function createCoordinateRecoveryPriority({
         ...(result.providerHolds&&{providerHolds:Object.fromEntries(Object.entries(result.providerHolds)
           .filter(([k,n])=>/^(juso|geoapify)_(SAME_ADDRESS_COOLDOWN|INTERNAL_DAILY_LIMIT|RESERVED_ADDRESS_LIMIT|RESERVATION_CONFLICT|RESERVATION_FAILED|PROVIDER_BACKOFF|EXECUTION_BUSY|RESERVATION_INVALID|HTTP_429|ROAD_EVIDENCE_REQUIRED)$/.test(k)&&count(n)!==null))}),
         ...(result.result?.verification&&{finalVerification:{
+          initialRegistered:count(final.initialRegistered),initialLocated:count(final.initialLocated),
+          entered:count(final.entered),changed:count(final.changed),
+          finalVerified:count(final.finalVerified),finalRepresentative:count(final.finalRepresentative),
           initialMissing:count(result.result.verification.initialMissing),
           providerSaved:{juso:count(result.providerSaved?.juso),geoapify:count(result.providerSaved?.geoapify)},
           publicSaved:count(result.result.verification.publicSaved),
@@ -118,7 +130,9 @@ export function createCoordinateRecoveryPriority({
           finalMissing:count(result.result.verification.finalMissing),
           sourceDeadlineReached:result.result.verification.sourceDeadlineReached===true,
           finalCheckFailed:result.result.verification.finalCheckFailed===true}}),
-        metrics:Object.fromEntries(safeMetrics.map(key=>[key,count(result.result?.[key])])),
+        metrics,
+        ...(final&&{publicReasons:Object.fromEntries(Object.entries(result.result.shopReview?.reasons??{})
+          .filter(([k,n])=>/^[A-Z_]{2,48}$/.test(k)&&count(n)!==null))}),
         ...(result.archives?.shopSupply&&{shopSupply:{
           status:['IDLE','READY','UNAVAILABLE','STALE','DEFERRED'].includes(result.archives.shopSupply.status)?result.archives.shopSupply.status:'UNKNOWN',
           reason:/^[A-Z_0-9]{2,35}$/.test(result.archives.shopSupply.reason??'')?result.archives.shopSupply.reason:null,

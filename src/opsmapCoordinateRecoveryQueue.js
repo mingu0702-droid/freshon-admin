@@ -49,7 +49,11 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
   const add = (code, reason, dates = [], row = null, addressHash = null) => {
     targets.set(code, {code, reason, dates, row, addressHash});
   };
-  let eligibleStores = 0, locatedStores = 0;
+  let eligibleStores = 0, locatedStores = 0, representativeStores=0;
+  function located(row){
+    locatedStores++;
+    if(isRepresentativePoint(row))representativeStores++;
+  }
   for (const row of stores) {
     const code = recoveryCustomerCode(row.customerCode || row.code);
     if (!code || row.registered === false || row.lifecycle && row.lifecycle !== 'ACTIVE') continue;
@@ -72,14 +76,14 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
       continue;
     }
     if (row.coordinateSource === 'MANUAL_PIN' || row.manualProtected === true || code === 'S191541') {
-      if (hasFixedCoordinatePoint(row) && !row.addressChanged && !row.reviewAddressChanged) locatedStores++;
+      if (hasFixedCoordinatePoint(row) && !row.addressChanged && !row.reviewAddressChanged) located(row);
       continue;
     }
     const changed = row.historicalAddressMismatch === true || row.addressChanged === true || row.reviewAddressChanged === true ||
       row.coordinateStatus === 'CONFLICT' || row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' ||
       priorBindings[code] && priorBindings[code] !== hash;
     if (hasFixedCoordinatePoint(row) && (!changed || row.recoveryBound === true)) {
-      locatedStores++;
+      located(row);
       continue;
     }
     if (!hash || row.currentAddressHash && row.currentAddressHash !== hash) {
@@ -132,7 +136,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
     else add(code, 'REVIEW_EXISTING_BINDING', dates, null, bindings[code] || null);
   }
   for (const target of targets.values()) counts[target.reason] = (counts[target.reason] ?? 0) + 1;
-  return {bindings, targets, counts, eligibleStores, locatedStores, unkeyed};
+  return {bindings, targets, counts, eligibleStores, locatedStores, representativeStores, unkeyed};
 }
 
 // Isolated runner. The store must compare-and-swap the ledger and checkpoint
@@ -163,7 +167,8 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
         point.coordinateSource!=='MANUAL_PIN'&&(row.manualProtected||row.coordinateSource==='MANUAL_PIN'))return row;
     const changed = row.addressChanged || row.reviewAddressChanged || row.coordinateStatus === 'CONFLICT' ||
       row.resolutionStatus === 'ADDRESS_CHANGED_REVIEW_REQUIRED' || old.bindings?.[code] && old.bindings[code] !== hash;
-    if (!changed && hasFixedCoordinatePoint(row)) return row;
+    if (!changed && hasFixedCoordinatePoint(row) &&
+        !(isRepresentativePoint(row)&&point.coordinateSource==='BUILDING_VERIFIED')) return row;
     if (changed && point.coordinateSource === 'MANUAL_PIN') return row;
     const retired = {...row, customerCode:code, lat:null, lng:null, latitude:null, longitude:null,
       addressChanged:false, reviewAddressChanged:false, coordinateStatus:'MISSING', resolutionStatus:'COORDINATE_CONFIRMED',
@@ -302,25 +307,30 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const initialMissing=plan.eligibleStores-plan.locatedStores;
     const publicSaved=result.shopReview?.saved??0;
     const sourceDeadlineReached=Number.isFinite(shopReview?.deadline)&&now()>=shopReview.deadline;
-    const verification={initialMissing,publicSaved,sourceDeadlineReached,finalLedgerConnected:null,finalMissing:null,finalCheckFailed:false};
+    const previous=old.archive?.allBindings??old.bindings;
+    const changed=previous?Object.entries(plan.bindings).filter(([k,h])=>previous[k]&&previous[k]!==h).length:null;
+    const entered=previous?Object.keys(plan.bindings).filter(k=>!Object.hasOwn(previous,k)).length:null;
+    const verification={initialRegistered:plan.eligibleStores,initialLocated:plan.locatedStores,
+      initialMissing,entered,changed,publicSaved,sourceDeadlineReached,finalLedgerConnected:null,
+      finalVerified:null,finalRepresentative:null,finalMissing:null,finalCheckFailed:false};
+    // Re-join the accepted ledger without invoking providers or writing another checkpoint.
     try {
       if(result.shopReview?.stale) throw Error("COORDINATE_FINAL_GENERATION");
-      if(!providerAttempted&&!publicSaved){
-        verification.finalLedgerConnected=result.located;
-        verification.finalMissing=result.missing;
-      }else{
+      let verifiedLedger=ledger;
+      if(providerAttempted||publicSaved||ledger.sha256!==snapshot.ledger.sha256){
         const final=await store.read();
-        if(["registryVersion","dispatchVersion","evidenceVersion"].some(key=>final.checkpoint?.[key]!==input[key]))
-          throw Error("COORDINATE_FINAL_GENERATION");
-        if(final.ledger.sha256===ledger.sha256){
-          verification.finalLedgerConnected=result.located; verification.finalMissing=result.missing;
-          return {...result,verification};
-        }
-        const finalized=planCoordinateRecovery({...input,stores:bindStores(final.ledger),priorBindings:old.bindings,allowCurrentAddressRecovery:expandedRecovery===true});
-        if(finalized.eligibleStores!==plan.eligibleStores)throw Error("COORDINATE_FINAL_SCOPE");
-        verification.finalLedgerConnected=finalized.locatedStores;
-        verification.finalMissing=finalized.eligibleStores-finalized.locatedStores;
+        if(["registryVersion","dispatchVersion","evidenceVersion"].some(key=>final.checkpoint?.[key]!==input[key])||
+           final.ledger.revision<ledger.revision)throw Error("COORDINATE_FINAL_GENERATION");
+        verifiedLedger=final.ledger;
       }
+      const finalized=verifiedLedger.sha256===snapshot.ledger.sha256?plan:
+        planCoordinateRecovery({...input,deliveries:[],stores:bindStores(verifiedLedger),
+          priorBindings:old.bindings,allowCurrentAddressRecovery:expandedRecovery===true});
+      if(finalized.eligibleStores!==plan.eligibleStores)throw Error("COORDINATE_FINAL_SCOPE");
+      verification.finalLedgerConnected=finalized.locatedStores;
+      verification.finalRepresentative=finalized.representativeStores;
+      verification.finalVerified=finalized.locatedStores-finalized.representativeStores;
+      verification.finalMissing=finalized.eligibleStores-finalized.locatedStores;
     } catch { verification.finalCheckFailed=true; }
     return {...result,verification};
   }
