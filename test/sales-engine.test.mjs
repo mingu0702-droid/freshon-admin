@@ -55,3 +55,25 @@ test('개인 식별 필드 전송 방지와 생성 문장 수치 위변조 차�
   assert.throws(()=>validateSelection(report,{schema:1,ids:[1],text:'임의 금액'}))
   assert.throws(()=>aiFacts(analyze([row(null,'A',0)],base)))
 })
+test('영업일 증빙이 있을 때만 비교하고 주말 거래는 총액에 유지',()=>{
+  const calendar={[date]:'open',[prior]:'open','2026-12-23':'closed'}
+  const rows=[...data,row(11,'A',50,'2026-12-23')]
+  const options={...base,end:'2026-12-23'}
+  assert.equal(analyze(rows,options).business,null)
+  const r=analyze(rows,{...options,calendar})
+  assert.equal(r.current.amount,225)
+  assert.equal(r.business.amount,175)
+  assert.equal(r.business.delta,-225)
+})
+test('완료 주 연속 증감과 거래 주기 이탈은 미수집 구간을 건너지 않는다',()=>{
+  const dates=Array.from({length:21},(_,i)=>new Date(Date.UTC(2026,10,30+i)).toISOString().slice(0,10))
+  const rows=[0,1,2,3,7,14].map(i=>row(i,'A',40-i,dates[i],{brand:'B'}))
+  const opts={start:dates[14],end:dates[20],coveredDates:dates}
+  const r=analyze(rows,opts)
+  assert.equal(r.trend.code[0].key,'A')
+  assert.equal(r.trend.brand[0].key,'B')
+  assert.equal(r.trend.overdue[0].key,'A')
+  const partial=analyze(rows,{...opts,coveredDates:dates.filter((_,i)=>i!==18)})
+  assert.equal(partial.trend.code,null)
+  assert.deepEqual(partial.trend.overdue,[])
+})

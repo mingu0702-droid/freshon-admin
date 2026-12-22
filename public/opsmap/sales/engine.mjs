@@ -96,6 +96,62 @@ function compositionOf(rows,history) {
 
 // One row ID identifies a source line, not a shop or an order with multiple lines.
 // Records lacking IDs stay visible, but must be independently reconciled before publication.
+function businessComparison(dates,prior,daily,calendar,covered,current,previous) {
+  // Only an explicit open/closed calendar is admissible. Sales activity does not prove open status.
+  if(!calendar || ![...dates,...prior].every(d=>['open','closed'].includes(calendar[d])&&covered.has(d)))return null
+  const open=ds=>ds.filter(d=>calendar[d]==='open')
+  const a=open(dates), b=open(prior), count=Math.min(a.length,b.length)
+  const amount=ds=>sum(ds.map(d=>daily.get(d)??0))
+  current.businessDays=a.length
+  previous.businessDays=b.length
+  current.avgBusinessDay=divide(amount(a),a.length)
+  previous.avgBusinessDay=divide(amount(b),b.length)
+  if(!count)return null
+  const now=amount(a.slice(0,count)), old=amount(b.slice(0,count))
+  return {count,amount:now,previous:old,...changes(now,old,true)}
+}
+function trends(rows,end,covered,thresholds) {
+  const lastSunday=offset(end,-new Date(end).getUTCDay())
+  const first=offset(lastSunday,-20), finished=range(first,lastSunday).every(d=>covered.has(d))
+  const weeks={code:new Map(),brand:new Map()}
+  const visits=new Map(), floor=offset(end,-179)
+  for(const r of rows) {
+    const code=text(r.code)
+    if(code && r.date>=floor){
+      if(!visits.has(code))visits.set(code,new Set())
+      visits.get(code).add(r.date)
+    }
+    if(!finished||r.date<first||r.date>lastSunday)continue
+    const i=Math.floor((time(r.date)-time(first))/DAY/7)
+    for(const dimension of ['code','brand']){
+      const key=keyOf(r,dimension)
+      if(key===unknown)continue
+      const map=weeks[dimension]
+      if(!map.has(key))map.set(key,[0,0,0])
+      const totals=map.get(key)
+      totals[i]=integer(totals[i]+r.amount)
+    }
+  }
+  let cutoff=end
+  while(cutoff>=floor&&covered.has(cutoff))cutoff=offset(cutoff,-1)
+  const overdue=[]
+  const multiple=thresholds.cycleMultiple??2
+  requireData(Number.isFinite(multiple)&&multiple>=1)
+  for(const [key,set] of visits){
+    if(set.size<4)continue
+    const days=[...set].filter(d=>d>cutoff).sort().slice(-9)
+    if(days.length<4)continue
+    const gaps=days.slice(1).map((d,i)=>(time(d)-time(days[i]))/DAY).sort((a,b)=>a-b)
+    const typical=gaps[Math.floor(gaps.length/2)], elapsed=(time(end)-time(days.at(-1)))/DAY
+    if(elapsed>typical*multiple)overdue.push({key,typical,elapsed,lastDate:days.at(-1)})
+  }
+  const direction=map=>finished?[...map].flatMap(([key,amounts])=>{
+    const [a,b,c]=amounts
+    return (a>b&&b>c)||(a<b&&b<c)?[{key,amounts,delta:c-a}]:[]
+  }):null
+  return {first,lastSunday,code:direction(weeks.code),brand:direction(weeks.brand),overdue}
+}
+
 export function analyze(rows,options) {
   const {start,end,prevStart,prevEnd,filters={},coveredDates,thresholds={}}=options
   const dates=range(start,end), prior=prevStart&&prevEnd?range(prevStart,prevEnd):[]
@@ -108,7 +164,7 @@ export function analyze(rows,options) {
   const missing=dates.filter(d=>!covered.has(d)), previousMissing=prior.filter(d=>!covered.has(d))
   const complete=!missing.length, comparable=complete&&prior.length>0&&!previousMissing.length
   const available=missing.length<dates.length, priorAvailable=previousMissing.length<prior.length
-  const periods=[[],[]], totals=[bucket(),bucket()], history=new Set(), daily=new Map()
+  const historyRows=[], periods=[[],[]], totals=[bucket(),bucket()], history=new Set(), daily=new Map()
   const versions=new Map(), ids=new Set(), seenDates=new Set(), mostRecent=new Map()
   let unkeyed=0, unlinked=0, source
   for(const r of rows) {
@@ -127,6 +183,7 @@ export function analyze(rows,options) {
     } else unkeyed++
     if(!covered.has(r.date)||checks.some(([d,list])=>list.size&&!list.has(keyOf(r,d))))continue
     const code=text(r.code)
+    historyRows.push(r)
     if(code && (!mostRecent.has(code)||mostRecent.get(code)<r.date))mostRecent.set(code,r.date)
     if(r.date<prevStart && code)history.add(code)
     const p=r.date>=start?0:prior.length&&r.date>=prevStart&&r.date<=prevEnd?1:-1
@@ -173,7 +230,9 @@ export function analyze(rows,options) {
     inactivity[n]=range(first,end).every(d=>covered.has(d))?
       [...mostRecent].filter(([,date])=>date<first).map(([key,lastDate])=>({key,lastDate})):null
   }
-  const report={start,end,prevStart,prevEnd,source,complete,comparable,missing,previousMissing,
+  const business=businessComparison(dates,prior,daily,options.calendar,covered,current,previous)
+  const trend=trends(historyRows,end,covered,thresholds)
+  const report={business,trend,start,end,prevStart,prevEnd,source,complete,comparable,missing,previousMissing,
     current,previous,delta,rate,groups,days,composition,top,inactivity,unkeyed,unlinked}
   return {...report,...describe(report,thresholds)}
 }
@@ -215,6 +274,16 @@ function describe(report,{days=14,minAmount=0,minOrders=0,dropPercent=20}={}) {
   }
   ask('공통 거래점 실적 변화는?','code',shops.filter(r=>r.lines&&r.previousLines),c?fmt(c.commonDelta):lack)
   ask('이번 기간에만 거래한 점포는?','code',shops.filter(r=>r.cohort),c?fmt(c.gained):lack)
+  const {trend,business}=report
+  if(business)note('동일 영업일 '+business.count+'일 기준 증감 '+fmt(business.delta))
+  for(const d of ['code','brand'])for(const sign of [1,-1]){
+    const matches=trend[d]?.filter(r=>r.delta*sign>0)??[]
+    ask('최근 3개 완료 주에 연속 '+(sign>0?'증가':'감소')+'한 '+(d==='code'?'점포':'브랜드')+'는?',d,matches,
+      trend[d]?matches.length+'건':'3주 수집자료 부족')
+  }
+  ask('기존 거래 주기보다 지연된 곳은?','code',trend.overdue,trend.overdue.length+'곳 · 연속 관측 4일 이상 거래점 기준')
+  const fewer=shops.filter(r=>r.orders!=null&&r.previousOrders!=null&&r.orders<r.previousOrders)
+  ask('거래 횟수가 줄었나요?','code',fewer,comparable&&current.orders&&report.previous.orders?fewer.length+'곳':'거래 ID 또는 비교 자료 부족')
   const quiet=inactivity[days]
   ask('최근 '+days+'일 미거래처는?','code',quiet??[],quiet?quiet.length+'곳':lack)
   if(quiet)note('관측 이력 중 최근 '+days+'일 미거래 '+quiet.length+'곳')
