@@ -14,7 +14,7 @@ const day=i=>new Date(start+i*86400000).toISOString().slice(0,10)
 const now=()=>performance.now()
 const cpu=baseline=>{const p=process.cpuUsage(baseline);return (p.user+p.system)/1000}
 const wait=()=>new Promise(resolve=>setImmediate(resolve))
-const users=[1,5,10,20]
+const users=[1,3,5,10,20]
 
 async function run(days){
   const state={revision:0,days:{},blobs:new Map()}
@@ -137,7 +137,7 @@ if(process.argv[2]==='--run'){
   process.stdout.write(JSON.stringify(await run(Number(process.argv[3]))))
 }else{
   const results=[]
-  for(const d of [7,30,90,180,365]){
+  for(const d of [7,30,90,180,365].filter(d=>!process.argv.includes("--short")||d<=90)){
     const child=spawnSync(process.execPath,['--expose-gc','--max-old-space-size=352',fileURLToPath(import.meta.url),'--run',d],{encoding:'utf8'})
     if(child.status!==0)throw Error('BENCHMARK_FAILED_'+d)
     results.push(JSON.parse(child.stdout))

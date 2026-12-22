@@ -19,6 +19,7 @@ function range(start,end) {
 }
 export function period(kind,asOf) {
   const t=time(asOf), date=new Date(t)
+  if(kind==='day')return {start:asOf,end:asOf,prevStart:offset(asOf,-7),prevEnd:offset(asOf,-7)}
   if(kind==='week') {
     const start=offset(asOf,-((date.getUTCDay()+6)%7))
     return {start,end:asOf,prevStart:offset(start,-7),prevEnd:offset(asOf,-7)}

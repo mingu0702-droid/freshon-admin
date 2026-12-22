@@ -162,7 +162,7 @@ async function streamSummary(entries,q,store) {
 }
 
 const allowed=['summary','detail','all','assigned','excel','pdf','insights','settings']
-function scope(identity,q) {
+export function scope(identity,q) {
   assert(identity?.active===true&&safe(identity.staffId)&&safe(identity.sessionId)&&
     Number.isFinite(identity.expiresAt)&&identity.expiresAt>Date.now()&&Array.isArray(identity.grants),'SALES_DENIED')
   const has=p=>identity.grants.includes('sales.'+p)

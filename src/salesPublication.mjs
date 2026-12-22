@@ -9,7 +9,7 @@ export function verify(p,doc){
  exact(doc,'kind window version writtenAt sections')
  check(doc.kind===p.kind&&doc.version===p.version&&digest(doc.window)===digest(p.window))
  check(typeof doc.writtenAt==='string'&&new Date(doc.writtenAt).toISOString()===doc.writtenAt&&Date.parse(doc.writtenAt)<=Date.now()+60000)
- check(['week','month'].includes(doc.kind))
+ check(['day','week','month'].includes(doc.kind))
  check(Array.isArray(doc.sections)&&doc.sections.length===headings.length)
  return doc.sections.map((items,i)=>{
   check(Array.isArray(items)&&items.length&&items.length<=5)
@@ -31,8 +31,8 @@ export function verify(p,doc){
  })
 }
 function folder(root,p){
- check(['week','month'].includes(p.kind)&&/^\d{4}-\d\d-\d\d$/.test(p.window.end)&&/^[a-f0-9]{64}$/.test(p.version))
- return join(root,p.kind+'ly',p.window.end)
+ check(['day','week','month'].includes(p.kind)&&/^\d{4}-\d\d-\d\d$/.test(p.window.end)&&/^[a-f0-9]{64}$/.test(p.version))
+ return join(root,(p.kind==='day'?'daily':p.kind+'ly'),p.window.end)
 }
 const read=f=>JSON.parse(readFileSync(f,'utf8'))
 function change(root,p,fn){

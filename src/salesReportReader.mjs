@@ -8,7 +8,7 @@ export function reportReader({authorize,resolvePacket,read=readFile}){
  const cache=new Map()
  return async function lookup(req,{kind,end,version}){
   const denied={state:'권한 없음'}
-  if(typeof end!=='string'||typeof version!=='string'||!['week','month'].includes(kind)||!/^\d{4}-\d\d-\d\d$/.test(end)||!/^[a-f0-9]{64}$/.test(version))return denied
+  if(typeof end!=='string'||typeof version!=='string'||!['day','week','month'].includes(kind)||!/^\d{4}-\d\d-\d\d$/.test(end)||!/^[a-f0-9]{64}$/.test(version))return denied
   const access=()=>authorize(req,'sales.read.all')
   try{
    const user=await access()
@@ -18,7 +18,7 @@ export function reportReader({authorize,resolvePacket,read=readFile}){
    if(!source)return denied
    const {root,p}=source
    if(p.kind!==kind||p.window.end!==end||p.version!==version)return {state:'재분석 필요'}
-   const dir=join(root,kind+'ly',end)
+   const dir=join(root,(kind==='day'?'daily':kind+'ly'),end)
    const index=async()=>JSON.parse(await read(join(dir,'index.json'),'utf8'))
    let idx
    try{idx=await index()}catch(e){if(e.code==='ENOENT')return {state:'생성 전'};throw e}
