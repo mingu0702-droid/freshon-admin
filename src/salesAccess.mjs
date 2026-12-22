@@ -82,6 +82,85 @@ export function createSalesStore({storage,source}) {
   return {publish,index,read}
 }
 
+// Streaming long-window summaries. Avoid approximate unique counts and never multiply
+// distinct orders by summing daily counts. Detailed insights still require the bounded engine.
+async function streamSummary(entries,q,store) {
+  const range=(a,b)=>{
+    const dates=[]
+    for(let t=Date.parse(a);t<=Date.parse(b);t+=86400000)dates.push(new Date(t).toISOString().slice(0,10))
+    return dates
+  }
+  const dates=range(q.start,q.end),prior=q.prevStart?range(q.prevStart,q.prevEnd):[]
+  const daily=new Map()
+  const group=new Map()
+  const filters=Object.entries(q.filters??{}).map(([f,list])=>[f,new Set((Array.isArray(list)?list:[list]).map(String))])
+  const blank=()=>({amount:0,lines:0,stores:new Set(),activeDays:0,lastDate:null})
+  const total=[blank(),blank()]
+  let pairs=0
+  function add(acc,row,date,code){
+    acc.amount+=row.amount
+    assert(Number.isSafeInteger(acc.amount),'SALES_OVERFLOW')
+    if(acc.lastDate!==date)acc.activeDays++
+    acc.lastDate=date
+    acc.lines++
+    if(code&&!acc.stores.has(code)){
+      assert(++pairs<=150000,'SALES_GROUP_LIMIT')
+      acc.stores.add(code)
+    }
+  }
+  for(const [date,entry] of entries){
+    const weekday='일월화수목금토'[new Date(date).getUTCDay()]
+    const key=(row,d)=>d==='weekday'?weekday:String(row[d]??'').trim()||'미분류'
+    let sum=0
+    const p=date<q.start?1:0
+    for(const row of await store.read(entry,date)){
+      if(q.center!=null&&row.center!==q.center)continue
+      if(filters.some(([d,list])=>list.size&&!list.has(key(row,d))))continue
+      sum+=row.amount
+      assert(Number.isSafeInteger(sum),'SALES_OVERFLOW')
+      const k=key(row,q.dimension),code=String(row.code??'').trim()
+      if(!group.has(k)){
+        assert(group.size<20000,'SALES_GROUP_LIMIT')
+        group.set(k,{key:k,label:k,acc:[blank(),blank()]})
+      }
+      const item=group.get(k)
+      if(q.dimension==='code'&&row.name)item.label=String(row.name)
+      add(item.acc[p],row,date,code)
+      add(total[p],row,date,code)
+    }
+    daily.set(date,sum)
+    await new Promise(resolve=>setImmediate(resolve))
+  }
+  const missing=dates.filter(d=>!daily.has(d)),previousMissing=prior.filter(d=>!daily.has(d))
+  const complete=missing.length===0,comparable=complete&&prior.length>0&&!previousMissing.length
+  const available=[missing.length<dates.length,previousMissing.length<prior.length]
+  function summary(v,p){
+    const stores=available[p]?v.stores.size:null
+    return {amount:available[p]?v.amount:null,stores,avgStore:stores?v.amount/stores:null,
+      lines:v.lines,lastDate:v.lastDate,activeDays:v.activeDays,orders:null,deliveries:null,avgOrder:null,avgDelivery:null}
+  }
+  const changes=(a,b)=>{
+    const delta=comparable?a-b:null
+    assert(delta===null||Number.isSafeInteger(delta),'SALES_OVERFLOW')
+    return {delta,rate:comparable&&b>0?delta/b*100:null}
+  }
+  const current=summary(total[0],0),previous=summary(total[1],1)
+  const ordered=[...group.values()].sort((a,b)=>b.acc[0].amount-a.acc[0].amount||a.key.localeCompare(b.key))
+  for(const p of [0,1]){
+    const sum=ordered.reduce((n,r)=>n+BigInt(r.acc[p].amount),0n)
+    assert(sum===BigInt(total[p].amount),'SALES_TOTAL_MISMATCH')
+  }
+  const page=ordered.slice(q.offset,q.offset+q.size).map(({key,label,acc})=>{
+    const a=summary(acc[0],0),b=summary(acc[1],1)
+    return {key,label,...a,lastDate:a.lastDate||b.lastDate,previous:b.amount,previousStores:b.stores,previousLines:b.lines,
+      previousOrders:null,previousDeliveries:null,...changes(a.amount,b.amount),
+      share:current.amount>0?a.amount*100/current.amount:null,previousShare:previous.amount>0?b.amount*100/previous.amount:null}
+  })
+  return JSON.stringify({mode:'stream-amount',current,previous,complete,comparable,missing,previousMissing,
+    ...changes(current.amount,previous.amount),total:ordered.length,entries:page,
+    days:dates.map(date=>({date,amount:daily.get(date)??null}))})
+}
+
 const allowed=['summary','detail','all','assigned','excel','pdf','insights','settings']
 function scope(identity,q) {
   assert(identity?.active===true&&safe(identity.staffId)&&safe(identity.sessionId)&&
@@ -104,7 +183,32 @@ export function createSalesAccess({store,verify,maxBytes=2*1024*1024,concurrency
     Number.isSafeInteger(maxBytes)&&maxBytes>=0&&maxBytes<=8*1024*1024&&
     Number.isSafeInteger(maxInput)&&maxInput>0&&maxInput<=48*1024*1024)
   const cache=new Map(),pending=new Map()
-  let size=0
+  let size=0,active=0
+  const waiting=[]
+  async function schedule(work,recheck){
+    if(active>=concurrency){
+      assert(waiting.length<20,'SALES_BUSY')
+      await new Promise((resolve,reject)=>{
+        const slot=()=>{clearTimeout(timer);resolve()}
+        const timer=setTimeout(()=>{
+          const index=waiting.indexOf(slot)
+          if(index>=0)waiting.splice(index,1)
+          reject(Error('SALES_BUSY'))
+        },90000)
+        waiting.push(slot)
+      })
+    } else {
+      active++
+      recheck=null
+    }
+    try{
+      if(recheck)await recheck()
+      return await work()
+    } finally {
+      if(waiting.length)waiting.shift()()
+      else active--
+    }
+  }
   function save(key,body) {
     const bytes=Buffer.byteLength(body)
     if(bytes>maxBytes)return
@@ -117,7 +221,13 @@ export function createSalesAccess({store,verify,maxBytes=2*1024*1024,concurrency
     size+=bytes
   }
   async function calculate(entries,q) {
-    assert(entries.reduce((n,[,v])=>n+v.size,0)<=maxInput,'SALES_INPUT_LIMIT')
+    assert(entries.every(([,v])=>v.size<=maxInput),'SALES_INPUT_LIMIT')
+    const bytes=entries.reduce((n,[,v])=>n+v.size,0)
+    const count=entries.reduce((n,[,v])=>n+v.count,0)
+    if(q.action!=='insights'&&(bytes>maxInput||count>100000))
+      return streamSummary(entries,q,store)
+    assert(bytes<=maxInput,'SALES_INPUT_LIMIT')
+    assert(count<=100000,'SALES_ROW_LIMIT')
     const rows=[]
     for(const [date,entry] of entries) {
       for(const row of await store.read(entry,date)){
@@ -153,8 +263,8 @@ export function createSalesAccess({store,verify,maxBytes=2*1024*1024,concurrency
     let body=cache.get(key)?.body
     if(!body){
       if(!pending.has(key)){
-        assert(pending.size<concurrency,'SALES_BUSY')
-        pending.set(key,calculate(entries,q).then(value=>{save(key,value);return value}).finally(()=>pending.delete(key)))
+        const recheck=async()=>assert(scope(await verify(session),q)===actor,'SALES_DENIED')
+        pending.set(key,schedule(()=>calculate(entries,q),recheck).then(value=>{save(key,value);return value}).finally(()=>pending.delete(key)))
       }
       body=await pending.get(key)
     }

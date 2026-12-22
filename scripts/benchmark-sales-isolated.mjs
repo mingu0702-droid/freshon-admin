@@ -85,6 +85,7 @@ async function run(days){
     const service=create()
     const before=now()
     const results=await Promise.allSettled(Array.from({length:n},(_,i)=>service.query(identity(i),q)))
+    for(const r of results)if(r.status==='fulfilled')assert.equal(r.value.current.amount,total)
     const rejected=results.filter(r=>r.status==='rejected')
     assert(rejected.every(r=>r.reason.message==='SALES_BUSY'))
     accessLoad.push({n,busy:rejected.length,elapsed:now()-before})
@@ -141,14 +142,14 @@ if(process.argv[2]==='--run'){
     if(child.status!==0)throw Error('BENCHMARK_FAILED_'+d)
     results.push(JSON.parse(child.stdout))
   }
-  const lines=['# 매출 분석 격리 부하시험','',
+  const lines=['','## 장기 순차 조회 및 대기열 적용 후 재시험','',
     '실적과 분리한 합성자료. 하루 1,900개소 각 1행, 전체 5,500개소 순환, 날짜별 결정적 난수 금액. 기간별 별도 Node '+process.version+' 프로세스에서 실행했다. 노드 구세대 힙 352MiB, 처리 중 RSS 512MiB 중단 검사. 실제 Render 컨테이너의 강제 한도나 기존 서비스와의 동거 상태를 재현한 결과는 아니다. 시간은 ms, 용량은 MiB, CPU는 프로세스 사용자·커널 합산 시간이다.','',
     '## 실제 격리 저장·조회 모듈','',
-    '일별 정규 행을 압축하고 메모리 저장소의 판본·해시를 확인한다. 준비시간에는 합성자료 생성과 경량 표본 생성이 함께 포함된다. 조회는 전체 센터 브랜드 요약이다. 거절 시간은 성능으로 표시하지 않는다.','',
+    '7·30일은 기존 차원별 분석, 90일 이상은 요청 차원만 하루 단위로 순차 합산한다. 장기 조회에서 주문·배송 횟수는 미산출하며 상세 분석 문장은 기존 제한을 유지한다. 일별 정규 행을 압축하고 메모리 저장소의 판본·해시를 확인한다. 준비시간에는 합성자료 생성과 경량 표본 생성이 함께 포함된다. 조회는 전체 센터 브랜드 요약이다. 거절 시간은 성능으로 표시하지 않는다.','',
     '|일|행|압축 전|압축 후|준비|준비 CPU|최초|최초 CPU|재조회 10회 평균|최대 RSS 전체|',
     '|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
   for(const r of results)lines.push('|'+[r.days,r.days*1900,fmt(r.fullRaw/M),fmt(r.fullPacked/M),fmt(r.ingest),fmt(r.ingestCpu),r.full==='OK'?fmt(r.first):r.full,r.full==='OK'?fmt(r.accessCpu):'—',r.repeat==null?'—':fmt(r.repeat),fmt(r.peak)].join('|')+'|')
-  lines.push('','기본 24MiB·10만 행 한도 초과는 차단한다. 권한이 다른 직원 간 결과 캐시 공유는 허용하지 않는다. 다른 세션 동시 계산 상한은 2건이다.','',
+  lines.push('','24MiB·10만 행 한도 초과 시 장기 금액 조회는 일별로 전환한다. 권한이 다른 직원 간 결과 캐시 공유는 허용하지 않는다. 다른 세션 동시 계산 상한은 2건이고 최대 20건을 90초 이내 대기시킨다.','',
     '|일|독립 세션 수|성공|혼잡 거절|일괄 경과|','|---:|---:|---:|---:|---:|')
   for(const r of results)for(const a of r.accessLoad)lines.push('|'+[r.days,a.n,a.n-a.busy,a.busy,fmt(a.elapsed)].join('|')+'|')
   lines.push('','## 경량 실험 전용 경로','',

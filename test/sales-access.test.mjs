@@ -92,3 +92,53 @@ test('읽는 도중 판본 변경, 가용 메모리 및 AI 장애 보호',async(
   await assert.rejects(gate.query(user,q),/REVISION_CHANGED/)
   assert.equal(approvedFeedback({feedback:[]},{}).mode,'rules')
 })
+test('장기 조회 전환 후 필터, 다중 차원, 미분류, 권한, 증감 및 페이지 유지',async()=>{
+  const {store,user}=fixture()
+  const days=['2026-12-20','2026-12-21','2026-12-22']
+  for(const [i,date] of days.entries()){
+    const rows=daily.rows.map(row=>({...row,date,amount:row.amount+i,brand:'brand'+row.id,
+      channel:'channel'+row.id,province:'province'+row.id,district:'district'+row.id}))
+    await store.publish({...daily,date,rows,total:30+i*2})
+  }
+  user.grants.push('sales.detail','sales.all','sales.insights')
+  const large=createSalesAccess({store,verify:async()=>user})
+  const bytes=(await store.index()).days[date].size
+  const small=createSalesAccess({store,verify:async()=>user,maxInput:bytes+10})
+  const base={start:date,end:date,prevStart:days[1],prevEnd:days[1],size:1}
+  for(const dimension of ['code','brand','channel','province','district','type','weekday']){
+    for(const opts of [{},{offset:1},{center:'east'},{filters:{channel:['channel1']}}]){
+      const params={...base,dimension,...opts}
+      const a=await large.query(user,params)
+      const b=await small.query(user,params)
+      assert.equal(b.mode,'stream-amount')
+      assert.equal(b.delta,a.delta)
+      assert.equal(b.current.amount,a.current.amount)
+      assert.equal(b.current.stores,a.current.stores)
+      assert.deepEqual(b.entries.map(r=>[r.key,r.delta,r.amount]),a.entries.map(r=>[r.key,r.delta,r.amount]))
+    }
+  }
+  await assert.rejects(small.query(user,{...base,action:'insights'}),/INPUT_LIMIT/)
+})
+test('동시 20개 세션 순차 승인, 대기 중 철회 감지 및 무한 대기 방지',async()=>{
+  const {store,user}=fixture()
+  await store.publish(daily)
+  let runs=0,peak=0
+  const original=store.read
+  store.read=async(...args)=>{
+    runs++
+    peak=Math.max(peak,runs)
+    await new Promise(resolve=>setImmediate(resolve))
+    try{return await original(...args)}finally{runs--}
+  }
+  const query=createSalesAccess({store,verify:async u=>u}).query
+  const first=await Promise.all(Array.from({length:20},(_,i)=>query({...user,sessionId:'first'+i},q)))
+  assert(first.every(r=>r.current.amount===10))
+  assert.equal(peak,2)
+  const sessions=Array.from({length:23},(_,i)=>({...user,sessionId:'second'+i}))
+  const batch=Promise.allSettled(sessions.map(u=>query(u,q)))
+  setImmediate(()=>sessions[19].active=false)
+  const results=await batch
+  assert.match(results[19].reason.message,/DENIED/)
+  assert.match(results[22].reason.message,/BUSY/)
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,21)
+})
