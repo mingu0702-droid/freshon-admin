@@ -32,7 +32,7 @@ export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[]})
 function daily(day){
  const {date,center,version,rows,amount}=day
  const {items}=projectDay(date,center,rows,amount,classify)
- const {b:assigned,u:pending,x:excluded,v:vehicles,s:stops,h:reviewStops}=items[0]
+ const {b:assigned,u:pending,x:excluded,v:vehicles,s:stops,h:excludedStops}=items[0]
  const dims={}
  for(const [key,i] of [['province',4],['district',5],['channel',6],['brand',7],['type',8]]){
   const totals=new Map()
@@ -40,7 +40,7 @@ function daily(day){
   check([...totals.values()].reduce((a,b)=>a+b,0)===amount)
   dims[key]=[...totals]
  }
- return {date,center,version,amount,assigned,pending,excluded,vehicles,stops,reviewStops,dims}
+ return {date,center,version,amount,assigned,pending,excluded,vehicles,stops,excludedStops,dims}
 }
 export function salesPeriods(summaries,end,centers){
  const result={}

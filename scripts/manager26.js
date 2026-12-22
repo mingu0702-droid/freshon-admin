@@ -26,7 +26,7 @@ const base=db.pack.totals.at(-1).date
 const names=['총 배송금액','착지 생산성','배송금액 생산성','착지당 배송금액','투입 호차','착지수','거래 사업장','생산성 배정금액','미배정금액','기타 생산성 제외금액']
 const keys=['amount','stopsPerVehicle','amountPerVehicle','perStop','vehicles','stops','stores','assigned','pending','excluded']
 const basis='일자별 투입 호차 및 호차별 고유 고객 기준. 실차량 수와 WMS 공식 착수는 별도입니다.'
-const formula='착지 생산성 = 착지수 ÷ 투입 호차. 배송금액 생산성 = 생산성 배정금액 ÷ 투입 호차. 착지당 배송금액 = 생산성 배정금액 ÷ 착지수. 일자·센터·확정호차별 고객코드를 한 번씩 셉니다. 숫자 호차와 용·척 숫자 호차를 포함하며 미배정, 직송·택배·자체배송 등 기타 제외 금액은 총액에만 포함합니다.'
+const formula='착지 생산성 = 착지수 ÷ 투입 호차. 배송금액 생산성 = 생산성 배정금액 ÷ 투입 호차. 착지당 배송금액 = 생산성 배정금액 ÷ 착지수. 일자·센터·확정호차별 고객코드를 한 번씩 셉니다. 오산 중앙냉동·임시·분할·신규·폐점 등 확정호차를 포함합니다. 미배정, CJ 등 택배·간선·픽업과 명시적 직송·자체배송은 총액에만 포함합니다.'
 const modes={day:'일간',week:'주간',month:'월간',year:'연간',cumulative:'누계'}
 let kind='week',path=[],filters={},r,area,rows,prior,stamp,notes,summary,links=[],page=0,opened=false,scroll=0,zoomY=0,restore,chosen,detailGrid,detailKind
 const day=()=>$('end').value
@@ -409,11 +409,12 @@ function historyGrid(){
  const z=groups.get(k)
  z[1]++;z[2]+=d.amount;z[3]+=d.assigned;z[4]+=d.pending;z[5]+=d.excluded;z[6]+=d.vehicles;z[7]+=d.stops
  }
- return [['기간 · 센터','검산일','배송금액','배정','미배정','분류 보류','호차','착지','착지 생산성','배송금액 생산성'],...[...groups.values()].sort().map(x=>[...x,x[6]?x[7]/x[6]:null,x[6]?x[3]/x[6]:null])]
+ return [['기간 · 센터','검산일','배송금액','배정','미배정','기타 제외','호차','착지','착지 생산성','배송금액 생산성'],...[...groups.values()].sort().map(x=>[...x,x[6]?x[7]/x[6]:null,x[6]?x[3]/x[6]:null])]
 }
 function trend(){
  const centers=$('historyCenter').value==='전체'?['오산','영남','호남']:[$('historyCenter').value]
- if(historical()){if(!index||!r?.history)return;html('trend','');html('historic','<p>선택 기간 · 센터 전체 권역 · 검산 완료일만 포함 · 생산성은 잠정치</p>'+table(historyGrid()));return}
+ if(historical()){if(!index||!r?.history)return;html('trend','');html('historic','<p>선택 기간 · 센터 전체 권역 · 검산 완료일만 포함 · 확정호차별 고유 고객 기준</p>'+table(historyGrid()));return}
+ if(db.history){html('historic','<p>장기검산.mis 파일을 선택하면 동일한 생산성 기준으로 기간별 실적을 확인할 수 있습니다.</p>');html('trend','');return}
  const sample=db.samples.filter(x=>centers.includes(x.center))
  const trendGrid=[['기간','관측일','배송금액','배정금액','투입 호차','착지수','착지 생산성','배송금액 생산성']]
  for(const date of [...new Set(sample.map(x=>bucket(x.date)))]){
@@ -422,7 +423,7 @@ function trend(){
  trendGrid.push([date,new Set(group.map(x=>x.date)).size,t.amount,t.assigned,t.vehicles,t.stops,t.stopsPerVehicle,t.amountPerVehicle])
  }
  const daily=[['대표일','센터','배송금액','배정액','미배정','기타 제외','투입 호차','착지수','주소 공란'],...sample.map(x=>[x.date,x.center,x.amount,x.assigned,x.pending,x.excluded,x.vehicles,x.stops,x.blank])]
- html('historic','<h3>전 센터 과거 표본 · 선택 기간과 별도</h3><p>대표일만 합산합니다. 연간 확정 실적이 아닙니다. 구 호차는 현행 허용 형식만 생산성에 포함했습니다. 과거 주소 및 브랜드별 상세 미보관.</p>'+table(trendGrid)+table(daily))
+ html('historic','<h3>전 센터 과거 표본 · 선택 기간과 별도</h3><p>대표일만 합산합니다. 연간 확정 실적이 아닙니다. 과거 표본은 분류 변경 전 참고용입니다. 과거 주소 및 브랜드별 상세 미보관.</p>'+table(trendGrid)+table(daily))
  if(recent()||!rows?.length){html('trend','');return}
  const list=[['선택 권역 · 확보일','배송금액','배정금액','투입 호차','착지수','착지 생산성','배송금액 생산성']]
  const groups=new Map()

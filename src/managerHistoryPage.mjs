@@ -7,14 +7,7 @@ const n=v=>{
  return x
 }
 const clean=s=>String(s??'').trim()
-export function classify(v){
- if(!v||v==='미배정')return ['미배정','pending']
- if(/^\d+$/.test(v))return ['숫자','assigned']
- if(/^용\d+$/.test(v))return ['용','assigned']
- if(/^척\d+$/.test(v))return ['척','assigned']
- if(/\d+-\d+/.test(v))return ['분할표기','review']
- return [v.match(/^(중앙|HY|임시|척척|척|용|신규|직송|택배|자체배송|C|주)/)?.[0]||'기타','review']
-}
+export {classify} from '../public/opsmap/sales/productivity.mjs'
 const provinces={서울:'서울특별시',경기:'경기도',인천:'인천광역시',부산:'부산광역시',대구:'대구광역시',대전:'대전광역시',세종:'세종특별자치시',광주:'광주광역시',울산:'울산광역시',강원:'강원특별자치도',충북:'충청북도',충남:'충청남도',전북:'전북특별자치도',전남:'전라남도',경북:'경상북도',경남:'경상남도',제주:'제주특별자치도'}
 function region(address){
  const [a,b,c]=clean(address).split(/\s+/)

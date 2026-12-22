@@ -3,7 +3,7 @@ import {gzipSync,gunzipSync} from 'node:zlib'
 import {createHash} from 'node:crypto'
 import {join,resolve,relative} from 'node:path'
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs'
-import {projectDay,combine} from '../src/managerProjection.mjs'
+import {projectDay,combine,projectedRange} from '../src/managerProjection.mjs'
 import {classify} from '../src/managerHistoryPage.mjs'
 const [infile,dir,end]=process.argv.slice(2)
 if(!relative(process.cwd(),resolve(dir)).startsWith('..')||!/^20\d\d-\d\d-\d\d$/.test(end))throw Error('PRIVATE_ONLY')
@@ -11,9 +11,9 @@ mkdirSync(dir,{recursive:true})
 const db=new DatabaseSync(join(process.env.LOCALAPPDATA,'OpsmapSalesReview27','history.sqlite'),{readOnly:true})
 db.exec('PRAGMA busy_timeout=5000')
 const sha=x=>createHash('sha256').update(x).digest('hex')
-import {openSync,writeSync,closeSync,fsyncSync} from 'node:fs'
+import {openSync,readSync,writeSync,closeSync,fsyncSync} from 'node:fs'
 const output=join(dir,'장기검산.mis')
-const fd=openSync(output+'.part','w',0o600)
+const fd=openSync(output+'.part','w+',0o600)
 let offset=0
 function block(value){
  const bytes=gzipSync(JSON.stringify(value),{level:2})
@@ -73,6 +73,7 @@ for(const center of Object.keys(centers)){
   if(!days.length)return
   saveMonth(days)
   days=[]
+  global.gc?.()
  }
  for(let i=Date.parse(start);i<=Date.parse(end);i+=86400000){
   const date=new Date(i).toISOString().slice(0,10),t=info.get(date+center)
@@ -80,7 +81,7 @@ for(const center of Object.keys(centers)){
   if(old&&t)throw Error('OVERLAP')
   if(t?.state==='ZERO_VERIFIED'){
    if(!db.prepare('SELECT 1 FROM corroboration WHERE date=? AND center=?').get(date,center))throw Error('NO_PROOF')
-   summary.push({date,center:centers[center],amount:0,assigned:0,pending:0,excluded:0,vehicles:0,stops:0,reviewStops:0,rows:0,empty:true})
+   summary.push({date,center:centers[center],amount:0,assigned:0,pending:0,excluded:0,vehicles:0,stops:0,excludedStops:0,rows:0,empty:true})
    months.push({start:date,end:date,dates:[date],center:centers[center],namespace:'zero',scopes:{}})
    continue
   }
@@ -97,7 +98,7 @@ for(const center of Object.keys(centers)){
   if(days.length&&(days[0].date.slice(0,7)!==date.slice(0,7)||days[0].namespace!==d.namespace))flush()
   days.push(d)
   const {a,b,u,x,v,s,h}=d.items[0]
-  summary.push({date,center:d.center,amount:a,assigned:b,pending:u,excluded:x,vehicles:v,stops:s,reviewStops:h,rows:rows.length})
+  summary.push({date,center:d.center,amount:a,assigned:b,pending:u,excluded:x,vehicles:v,stops:s,excludedStops:h,rows:rows.length})
   for(const [route,group,state,amt,stops] of d.fleet){
    const year=date.slice(0,4),k=JSON.stringify([year,center,route])
    if(!inventory.has(k))inventory.set(k,[year,d.center,route,group,state,date,date,0,0,0])
@@ -111,7 +112,24 @@ db.close()
 const fleet=[...inventory.values()]
 if(fleet.reduce((a,x)=>a+x[8],0)!==summary.reduce((a,x)=>a+x.amount,0))throw Error('FLEET')
 const file=(name,content)=>{const path=join(dir,name);writeFileSync(path+'.part',content);renameSync(path+'.part',path)}
-const index=block({end,months,summary:summary.map(({rows,reviewStops,...d})=>d)})
+const prepared={}
+const read=([pos,length,hash])=>{
+ const b=Buffer.alloc(length)
+ if(readSync(fd,b,0,length,pos)!==length||sha(b)!==hash)throw Error('READ')
+ return JSON.parse(gunzipSync(b))
+}
+const firstWeek=new Date(Date.parse(end)-(new Date(end).getUTCDay()+6)%7*86400000).toISOString().slice(0,10)
+for(const keys of [Object.values(centers),...Object.values(centers).map(k=>[k])]){
+ for(const lo of new Set([start,end,end.slice(0,7)+'-01',end.slice(0,4)+'-01-01',firstWeek])){
+  const result=await projectedRange({months},read,lo,end,keys)
+  const d=summary.filter(x=>keys.includes(x.center)&&x.date>=lo&&x.date<=end)
+  for(const field of ['amount','stops','vehicles','assigned','excluded','pending']){
+   if(d.reduce((s,x)=>s+x[field],0)!==result.a[field])throw Error('SOURCE_TOTAL')
+  }
+  prepared[JSON.stringify([lo,end,keys])]=block(result)
+ }
+}
+const index=block({end,months,prepared,summary:summary.map(({rows,excludedStops,...d})=>d)})
 fsyncSync(fd);closeSync(fd)
 renameSync(output+'.part',output)
 file('history.json',JSON.stringify({end,version:index[2],index,summary,pending}))

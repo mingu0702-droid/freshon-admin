@@ -16,11 +16,13 @@ test('empty requires evidence, mismatches fail closed',()=>{
  assert.throws(()=>parse({...detail,stockDate:'2023-01-02'},subtotal))
  assert.equal(parse(detail,subtotal).amount,50)
 })
-test('route labels retain unverified evidence',()=>{
- for(const k of ['중앙','임시','202-1','HY'])assert.equal(classify(k)[1],'review')
- for(const k of ['101','용1','척3'])assert.equal(classify(k)[1],'assigned')
+test('confirmed delivery routes and explicit exclusions',()=>{
+ assert.deepEqual(classify('중앙02','오산'),['중앙냉동','assigned'])
+ assert.notEqual(classify('중앙02','영남')[0],'중앙냉동')
+ for(const k of ['CJ','CJ 택배','택배배송','픽업','호남간선'])assert.equal(classify(k)[1],'excluded')
+ for(const k of ['101','용1','척3','중앙02','임시02','HY01','202-1','주01','C01','용인','폐점(오)','오산신규'])assert.equal(classify(k)[1],'assigned')
 })
-const rows=[[1,'1',10,1,'서울','서울 중구'],[1,'1',5,1,'서울','서울 중구'],[2,'HY',20,1,'경기','경기 하남시']]
+const rows=[[1,'1',10,1,'서울','서울 중구'],[1,'1',5,1,'서울','서울 중구'],[2,'CJ',20,1,'경기','경기 하남시']]
 const day=projectDay(date,center,rows,35,classify)
 const month={...day,start:date,end:date,dates:[date]}
 test('unique store and route stops, review preserved, center-day completeness',()=>{
@@ -28,7 +30,7 @@ test('unique store and route stops, review preserved, center-day completeness',(
  const q={start:date,end:date,centers:[center,'영남','호남']}
  const {missing,a}=rangeReport([month,other],q)
  assert.equal(missing,1);assert.equal(a.stores,2);assert.equal(a.vehicles,2)
- assert.equal(a.stops,2);assert.equal(a.reviewStops,2);assert.equal(a.excluded,40)
+ assert.equal(a.stops,2);assert.equal(a.excludedStops,2);assert.equal(a.excluded,40)
  assert.equal(a.amountPerVehicle,15)
  assert.throws(()=>rangeReport([month,month],q))
  assert.equal(rangeReport([month,{...other,namespace:'legacy'}],q).a.stores,null)

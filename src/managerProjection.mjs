@@ -8,7 +8,7 @@ export function projectDay(date,center,rows,total,classify,namespace='history'){
  }
  for(const [id,route,value,,province,district] of rows){
   if(!id||!Number.isSafeInteger(value)||value<0)throw Error('ROW')
-  const [group,state]=classify(route)
+  const [group,state]=classify(route,center)
   if(!fleet.has(route))fleet.set(route,{group,state,amount:0,codes:new Set()})
   const f=fleet.get(route)
   f.amount+=value;f.codes.add(id)
@@ -63,16 +63,18 @@ export function rangeReport(index,{start,end,centers,path=[]}){
  const items=combine(parts),x=items.find(n=>n.p.length===path.length)
  const missing=((Date.parse(end)-Date.parse(start))/86400000+1)*centers.length-seen.size
  const mixed=sources.size>1
- const a={amount:x?.a??0,assigned:x?.b??0,pending:x?.u??0,excluded:x?.x??0,vehicles:x?.v??0,stops:x?.s??0,reviewStops:x?.h??0,stores:mixed?null:x?.stores.length??0,stopsPerVehicle:x?.v?x.s/x.v:null,amountPerVehicle:x?.v?x.b/x.v:null,perStop:x?.s?x.b/x.s:null}
+ const a={amount:x?.a??0,assigned:x?.b??0,pending:x?.u??0,excluded:x?.x??0,vehicles:x?.v??0,stops:x?.s??0,excludedStops:x?.h??0,stores:mixed?null:x?.stores.length??0,stopsPerVehicle:x?.v?x.s/x.v:null,amountPerVehicle:x?.v?x.b/x.v:null,perStop:x?.s?x.b/x.s:null}
  return {a,observations:seen.size,days:daySet.size,missing,mixed,shops:x?.stores||[],area:items.filter(n=>n!==x).map(n=>({key:n.p.at(-1),amount:n.a,stores:mixed?null:n.stores.length}))}
 }
 // The national view never touches a shop's delivery amounts. A scope uses
 // one monthly rollup, except at a partial boundary where daily rollups are used.
 export async function projectedRange(index,read,start,end,centers,path=[],detail=false){
  if(!centers.length||new Set(centers).size!==centers.length||start>end||path.length>2)throw Error('WINDOW')
+ const ready=index.prepared?.[JSON.stringify([start,end,centers])]
+ if(ready&&!path.length&&!detail)return read(ready)
  if(detail&&path.length!==2)throw Error('DISTRICT_REQUIRED')
  const seen=new Set(),dates=new Set(),sources=new Set(),shops=new Map(),area=new Map(),ids=new Map()
- const a={amount:0,assigned:0,pending:0,excluded:0,vehicles:0,stops:0,reviewStops:0}
+ const a={amount:0,assigned:0,pending:0,excluded:0,vehicles:0,stops:0,excludedStops:0}
  for(const m of index.months){
   if(!centers.includes(m.center)||m.end<start||m.start>end)continue
   let included=0
@@ -89,7 +91,7 @@ export async function projectedRange(index,read,start,end,centers,path=[],detail
    for(const n of items){
     if(!path.every((v,i)=>n.p[i]===v))continue
     if(n.p.length===path.length){
-     a.amount+=n.a;a.assigned+=n.b;a.pending+=n.u;a.excluded+=n.x;a.vehicles+=n.v;a.stops+=n.s;a.reviewStops+=n.h
+     a.amount+=n.a;a.assigned+=n.b;a.pending+=n.u;a.excluded+=n.x;a.vehicles+=n.v;a.stops+=n.s;a.excludedStops+=n.h
      sources.add(m.namespace)
      for(let i=0;i<n.bits.length;i+=2)ids.set(n.bits[i],(ids.get(n.bits[i])||0)|n.bits[i+1])
     }else if(n.p.length===path.length+1){

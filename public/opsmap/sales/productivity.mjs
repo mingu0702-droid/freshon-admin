@@ -1,3 +1,17 @@
+// Applies only to the MIS delivery report. Never changes operational dispatch eligibility.
+export function classify(value,center,mode,nonFleet=false){
+ const v=String(value??'').trim()
+ const label=v.toUpperCase().replace(/[\s_.()\-]/g,'')
+ if(!label||['미배정','미배차','미지정'].includes(label))return ['미배정','pending']
+ if(/택배|^CJ(?:대한통운|배송|[0-9]|$)|^씨제이|^대한통운/.test(label)||/택배/.test(mode||''))return ['택배','excluded']
+ if(/간선|픽업|PICKUP/.test(label)||/간선|픽업/.test(mode||''))return [label.includes('간선')||mode==='간선'?'간선':'픽업','excluded']
+ if(nonFleet===true||['직송','자체배송'].includes(label)||['직송','자체배송'].includes(mode))return ['비대상','excluded']
+ if(['011','오산','오산센터','osan'].includes(center)&&v.startsWith('중앙'))return ['중앙냉동','assigned']
+ if(/신규|폐점/.test(label))return [label.includes('신규')?'신규':'폐점','assigned']
+ const type=/^\d+$/.test(v)?'숫자':/\d+-\d+/.test(v)?'분할표기':
+  v.match(/^(용인|용|HY|임시|척척|척|퀵|가평|C|주|예비|제주)/)?.[0]||'기타'
+ return [type,'assigned']
+}
 // One daily MIS snapshot per center. Customer/route pairs are a proxy, not physical stops.
 export function dailyDelivery(rows){
  const dates=new Map(), ids=new Set()
@@ -16,7 +30,7 @@ export function dailyDelivery(rows){
   if(r.cancelled===true)continue
   day.total+=r.amount
   const vehicle=String(r.vehicle||'').trim()
-  if(!/^(?:용|척)?[0-9]+$/.test(vehicle)||r.nonFleet===true||['택배','직송','자체배송'].includes(r.mode)){
+  if(classify(vehicle,r.center,r.mode,r.nonFleet)[1]!=='assigned'){
    const reason=r.mode||vehicle||'미배정'
    day.excluded[reason]=(day.excluded[reason]||0)+r.amount
    day.unlinked+=r.amount
