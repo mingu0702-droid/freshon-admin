@@ -18,6 +18,38 @@ const workbookTypes = {
   }
 };
 
+// Only the area workbook receives the structured result. Keep the clipboard and CSV layouts intact.
+const dayOrder = [...'월화수목금토일'];
+function exportDays(raw) {
+  const parts = Array.isArray(raw) ? raw : [raw];
+  const days = new Set();
+  for (const part of parts) {
+    const text = String(part ?? '').normalize('NFKC').replace(/[;|、ㆍ·/]+/g, ' ')
+      .replace(/([월화수목금토일])\s*[-–—]\s*(?=[월화수목금토일])/g, '$1~');
+    const expanded = globalThis.MapPeriodUi.formatDeliveryWeekdays(text);
+    if (/^[월화수목금토일 ]+$/.test(expanded)) {
+      for (const day of expanded) if (day !== ' ') days.add(day);
+    }
+  }
+  return dayOrder.filter(day => days.has(day)).join(' ');
+}
+
+function areaWorkbookRow(row, result) {
+  if (row.every(value => value === '')) return Array(row.length + 2).fill('');
+  const routes = result.nearestDispatch || [];
+  const assigned = routes.map(item => exportDays(item.weekdays));
+  const nearest = exportDays(assigned);
+  const nearby = exportDays(result.fixedNearbyWeekdays);
+  const notes = [row[12]];
+  if (routes.length > 1) notes.push('최근접 호차별 ' + row[11]);
+  else if (!nearest && row[11]) notes.push('최근접 ' + row[11]);
+  if (!nearby) notes.push('500m 내 ' + String(row[13] || '미확인').replace(/^500m 내 /, ''));
+  if (result.fixedNearbyWeekdaysStale && nearby) notes.push('500m 내 이전 배차표');
+  if (result.fixedNearbyWeekdayState === 'PARTIAL') notes.push('500m 내 일부 자료 미확인');
+  return [...row.slice(0, 11), row[6], nearest, nearby,
+    nearest && nearest === nearby ? '일치' : '', notes.filter(Boolean).join('\n'), ...row.slice(14)];
+}
+
 const baseStyle = { fontFamily: '맑은 고딕', fontSize: 10, verticalAlignment: 'center' };
 const headerStyle = { ...baseStyle, bold: true, fill: 'FF17365D', fontColor: 'FFFFFFFF',
   horizontalAlignment: 'center', wrapText: true };
@@ -106,6 +138,9 @@ function writeSheet(sheet, options) {
       if (workflow === 'area' && Object.hasOwn(statuses, status)) {
         sheet.cell(rowNumber, statusColumn).style(statuses[status]);
       }
+      if (workflow === 'area' && headings[14] === '일치 여부' && row[14] === '일치') {
+        sheet.cell(rowNumber, 15).style(statuses.O);
+      }
     });
     centers.forEach(column =>
       sheet.range(firstRow, column, lastRow, column).style('horizontalAlignment', 'center'));
@@ -121,7 +156,7 @@ function writeSheet(sheet, options) {
 }
 
 export async function buildOpsmapResultsXlsx({
-  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows, postcodes
+  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows, postcodes, areaResults
 }, xlsxPopulate) {
   if (!Object.hasOwn(workbookTypes, workflow)) throw new Error('EXCEL_EXPORT_INVALID_WORKFLOW');
   const type = workbookTypes[workflow];
@@ -147,14 +182,26 @@ export async function buildOpsmapResultsXlsx({
   const showW=workflow==='area'&&postcodes!==undefined;
   if(showW&&(!Array.isArray(postcodes)||postcodes.length!==detailRows.length||
     postcodes.some(v=>typeof v!=='string'||(v!==''&&!/^\d{5}$/.test(v)))))throw new Error('INVALID_AREA_POSTCODES');
+  let widths = type.detailWidths, centers = type.detailCenterColumns;
+  if (workflow === 'area' && areaResults !== undefined) {
+    if (!Array.isArray(areaResults) || areaResults.length !== detailRows.length) {
+      throw new Error('EXCEL_EXPORT_INVALID_ROWS');
+    }
+    detailHeadings = [...detailHeadings.slice(0, 11), '최근접 호차', '최근접 매장 배정 요일',
+      '500m 내 배정 배송요일', '일치 여부', detailHeadings[12], ...detailHeadings.slice(14)];
+    detailRows = detailRows.map((row, index) => areaWorkbookRow(row, areaResults[index]));
+    widths = [...widths.slice(0, 11), 18, 28, 28, 15, 55, ...widths.slice(14)];
+    centers = [3, 5, 6, 7, 10, 12, 13, 14, 15, 18, 20];
+  }
+  const postcodeColumn = detailHeadings.length + 1;
   writeSheet(detailSheet, {
     title: type.title + ' 상세 근거', date: detailDate, workflow, headings: showW?[...detailHeadings,"검증 우편번호 (W)"]:detailHeadings,
     rows: showW?detailRows.map((row,i)=>[...row,postcodes[i]]):detailRows,
-    widths: showW?[...type.detailWidths,20]:type.detailWidths,
-    centers: showW?[...type.detailCenterColumns,19]:type.detailCenterColumns,
+    widths: showW?[...widths,20]:widths,
+    centers: showW?[...centers,postcodeColumn]:centers,
     statusColumn: type.detailStatus, detail: true
   });
-  if(showW&&detailRows.length)detailSheet.range(5,19,4+detailRows.length,19).style('numberFormat','@');
+  if(showW&&detailRows.length)detailSheet.range(5,postcodeColumn,4+detailRows.length,postcodeColumn).style('numberFormat','@');
   // The bundled XlsxPopulate writer only declares the original blank sheet.
   const types=workbook._contentTypes;
   const sheetType='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml';

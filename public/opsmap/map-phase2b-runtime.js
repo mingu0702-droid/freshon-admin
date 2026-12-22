@@ -8795,10 +8795,11 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261215-area-w');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261222-area-days');
         if(!current())return;
         if(workflow==='area'){
           const {verifiedPostcodes}=await import('./area-postcodes.mjs?v=20261215-w');
+          records.areaResults=results;
           records.postcodes=await verifiedPostcodes(results,newAreaLocality||await prepareNewAreaLocality());
           if(!current())return;
         }
