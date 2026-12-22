@@ -153,8 +153,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       !syncHash(input.evidenceVersion) || input.complete !== true) throw Error('COORDINATE_QUEUE_INCOMPLETE');
   const at = now(), date = kstDay(at), old = snapshot.checkpoint ?? {};
   const limit = snapshot.checkpoint ? batchSize : bootstrapBatchSize;
-  const resolver = createFixedCoordinateResolver(snapshot.ledger, {manualRows:input.manualRows});
-  const stores = input.stores.map(row => {
+  function bindStores(ledger){
+  const resolver = createFixedCoordinateResolver(ledger, {manualRows:input.manualRows});
+  return input.stores.map(row => {
     const code = recoveryCustomerCode(row.customerCode || row.code);
     const hash = coordinateAddressHash(addressOf(row));
     const point = resolver.get(code, hash);
@@ -169,6 +170,8 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       originalAddressHash:hash, coordinateAddressHash:hash, addressHash:hash};
     return {...resolver.join([retired])[0], recoveryBound:true};
   });
+  }
+  const stores=bindStores(snapshot.ledger);
   const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings,allowCurrentAddressRecovery:expandedRecovery===true});
   const manualCodes = new Set((input.manualRows ?? []).map(row => row.customerCode));
   const jobs = {}, ready = [];
@@ -294,7 +297,33 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
       await store.commit({version:snapshot.version, ledger, checkpoint});
   }
-  let retryFromDistrict;
+  let retryFromDistrict, providerAttempted=false;
+  async function finish(result){
+    const initialMissing=plan.eligibleStores-plan.locatedStores;
+    const publicSaved=result.shopReview?.saved??0;
+    const sourceDeadlineReached=Number.isFinite(shopReview?.deadline)&&now()>=shopReview.deadline;
+    const verification={initialMissing,publicSaved,sourceDeadlineReached,finalLedgerConnected:null,finalMissing:null,finalCheckFailed:false};
+    try {
+      if(result.shopReview?.stale) throw Error("COORDINATE_FINAL_GENERATION");
+      if(!providerAttempted&&!publicSaved){
+        verification.finalLedgerConnected=result.located;
+        verification.finalMissing=result.missing;
+      }else{
+        const final=await store.read();
+        if(["registryVersion","dispatchVersion","evidenceVersion"].some(key=>final.checkpoint?.[key]!==input[key]))
+          throw Error("COORDINATE_FINAL_GENERATION");
+        if(final.ledger.sha256===ledger.sha256){
+          verification.finalLedgerConnected=result.located; verification.finalMissing=result.missing;
+          return {...result,verification};
+        }
+        const finalized=planCoordinateRecovery({...input,stores:bindStores(final.ledger),priorBindings:old.bindings,allowCurrentAddressRecovery:expandedRecovery===true});
+        if(finalized.eligibleStores!==plan.eligibleStores)throw Error("COORDINATE_FINAL_SCOPE");
+        verification.finalLedgerConnected=finalized.locatedStores;
+        verification.finalMissing=finalized.eligibleStores-finalized.locatedStores;
+      }
+    } catch { verification.finalCheckFailed=true; }
+    return {...result,verification};
+  }
   if (onPendingAddress && old.archive?.allBindings) {
     const priorGeoFollowup=([code,target])=>{
       const review=old.providerReviews?.candidates?.[code];
@@ -413,6 +442,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
           if(!search||seen.has(search.scopeHash))continue;
           seen.add(search.scopeHash);
           remaining--;
+          providerAttempted=true;
           const result=await onPendingAddress({...target,officialSearch:search,candidateRecheck:Boolean(previous.candidate),
             newOrChanged:jobs[code].providerNewOrChanged===true,previousReview:true,priorJuso:null});
           await afterProviderGroup?.({hasNext:false});
@@ -423,6 +453,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     // Consume the one-shot allowance before I/O, using the existing CAS.
     await commitCheckpoint();
     for(let start=0; start<batch.length; start+=providerConcurrency){
+      providerAttempted=true;
       const results=await Promise.all(batch.slice(start,start+providerConcurrency).map(item=>{
         const [code,target]=item;
         return onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
@@ -439,7 +470,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     if(shopReview.prepareDistrict){
       const current=await store.read(),cp=current.checkpoint;
       if(cp?.registryVersion!==input.registryVersion||cp.dispatchVersion!==input.dispatchVersion||
-         cp.evidenceVersion!==input.evidenceVersion)return {...metrics,shopReview:{stale:true}};
+         cp.evidenceVersion!==input.evidenceVersion)return finish({...metrics,shopReview:{stale:true}});
       targets=new Map([...targets].filter(([code,target])=>unresolvedShop(target,current,manualCodes)&&
         (reviewBacklog||cp.jobs[code].providerNewOrChanged)));
       // 공급자가 이미 저장한 현재 주소의 새 좌표만 최종 표시용 집계에 포함한다.
@@ -455,9 +486,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
         metrics={...metrics,located:metrics.located+verified.size,missing:metrics.missing-verified.size,
           todayRecovered:metrics.todayRecovered+verified.size};
       }
-      if(!targets.size)return metrics;
+      if(!targets.size)return finish(metrics);
       const status=await shopReview.prepareDistrict([...targets.values()].map(t=>t.row));
-      if(status.status==='STALE')return metrics;
+      if(status.status==='STALE')return finish({...metrics,shopReview:{stale:true}});
       if(catalog.acceptsDistrict){
         for(const [code,t] of targets)if(!catalog.acceptsDistrict(t.row))targets.delete(code);
         await retryFromDistrict?.(targets,current);
@@ -467,9 +498,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       registryVersion:input.registryVersion,dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion});
     const {metrics:updated,...summary}=shops;
     if(updated&&shopReview.prepareDistrict&&summary.saved<=metrics.missing)
-      return {...updated,located:metrics.located+summary.saved,missing:metrics.missing-summary.saved,
-        todayRecovered:metrics.todayRecovered+summary.saved,shopReview:summary};
-    return {...(updated??metrics),shopReview:summary};
+      return finish({...updated,located:metrics.located+summary.saved,missing:metrics.missing-summary.saved,
+        todayRecovered:metrics.todayRecovered+summary.saved,shopReview:summary});
+    return finish({...(updated??metrics),shopReview:summary});
   }
-  return metrics;
+  return finish(metrics);
 }

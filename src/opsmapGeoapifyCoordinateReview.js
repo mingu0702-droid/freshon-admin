@@ -324,6 +324,6 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       }
       checkpoint.juso={...previous,lastAttempts,charges};
     }
-    return {result:{status},next:{ledger,checkpoint}};
+    return {result:{status,...(status==="AWAITING_STAFF_MAP_VERIFICATION"&&{savedProvider:verifiedGeoapify?"geoapify":"juso"})},next:{ledger,checkpoint}};
   });
 }
