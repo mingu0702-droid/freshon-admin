@@ -28,7 +28,7 @@ for(const t of totals){
 const shapes=JSON.parse(read('../public/opsmap/assets/franchise-boundaries-v1/national.json')).map(([name,,polygons])=>[name,polygons.map(poly=>poly.map(ring=>'M'+ring.map(([x,y])=>[(x-124.45)*53+5,(38.8-y)*72+10].map(z=>z.toFixed(1)).join(',')).join(' ')+'Z').join('')).join('')])
 const html=read('sales-preview.html')
 const xlsx=fs.readFileSync(createRequire(import.meta.url).resolve('xlsx/dist/xlsx.full.min.js'),'utf8')
-const scripts={ENGINE:read('../public/opsmap/sales/engine.mjs'),UI:read('sales-view.mjs'),SHAPES:JSON.stringify(shapes),PAYLOAD:JSON.stringify({data,totals}).replaceAll('<','\\u003c'),XLSX:xlsx}
+const scripts={PRODUCTIVITY:read('../public/opsmap/sales/productivity.mjs'),FLEET:read('sales-fleet.mjs'),ENGINE:read('../public/opsmap/sales/engine.mjs'),UI:read('sales-view.mjs'),SHAPES:JSON.stringify(shapes),PAYLOAD:JSON.stringify({data,totals}).replaceAll('<','\\u003c'),XLSX:xlsx}
 fs.writeFileSync(output,html.replace(/\/\*([A-Z]+)\*\//g,(_,name)=>scripts[name]),{flag:'wx'})
 for(const kind of ['week','month']){
  const r=analyze(data,{...period(kind,dates.at(-1)),coveredDates:dates})

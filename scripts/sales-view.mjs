@@ -34,8 +34,8 @@ function run(){
  if(focused)filters.province=focused
  R=analyze(rows,{...opts,filters,coveredDates:dates,thresholds:{minAmount:Math.max(0,+$('min').value),days:+$('silent').value,dropPercent:Math.max(0,+$('drop').value)}})
  const a=R.current,c=R.composition
- put('note','FreshOn MIS · 오산 배차금액　 /　정산 매출 미확정　 /　'+latestRange()+'　 /　'+(R.complete?'선택일 확보':'확보일 소계')+(focused?'　 /　'+focused:''))
- const cards=[['배차금액'+(R.complete?'':' · 일부'),num(a.amount)+'원',R.days.length-R.missing.length+'일 확보 / '+R.days.length+'일'],['직전 기간 대비',sign(R.delta),R.comparable?pct(R.rate):'비교 기간 미확보'],['거래 점포',num(a.stores)+'곳','미배정 포함'],['점포당 평균',num(a.avgStore)+'원','원 단위 표시'],['공통 거래점',c?num(c.common)+'곳':'—',c?'증감 '+sign(c.commonDelta)+'원':'비교 보류'],['배송 건수',a.amount==null?'—':num(sliceRows().reduce((s,r)=>s+r.deliveries,0))+'건','주문 횟수 미확인']]
+ put('note','FreshOn MIS · 오산 배송금액　 /　확정호차·고객 기준 착지 추정　 /　'+latestRange()+'　 /　'+(R.complete?'선택일 확보':'확보일 소계')+(focused?'　 /　'+focused:''))
+ const cards=[['총 배송금액'+(R.complete?'':' · 일부'),num(a.amount)+'원',R.days.length-R.missing.length+'일 확보 / '+R.days.length+'일'],[kind==='week'?'전주 대비':'전월 대비',sign(R.delta),R.comparable?pct(R.rate):'비교 기간 미확보'],['거래 점포',num(a.stores)+'곳','미배정 포함'],['점포당 배송금액',num(a.avgStore)+'원','원 단위 표시'],['공통 거래점',c?num(c.common)+'곳':'—',c?'증감 '+sign(c.commonDelta)+'원':'비교 보류'],['배송 건수',a.amount==null?'—':num(sliceRows().reduce((s,r)=>s+r.deliveries,0))+'건','미배정 포함']]
  $('cards').innerHTML=cards.map(([l,v,n],i)=>'<div>'+l+'<b class="'+(i===1?tint(R.delta):i?'':'blue')+'">'+v+'</b><small>'+n+'</small></div>').join('')
  const facts=R.feedback.slice(0,2)
  const regions=R.groups.province.filter(x=>x.key!=='미분류'&&x.lines)
@@ -50,6 +50,7 @@ function run(){
    facts.push(...R.feedback.filter(f=>f.text.includes('상위 10')))
  }
  $('facts').innerHTML=facts.map((f,i)=>'<button data-i="'+i+'">'+esc(f.text)+'　›</button>').join('')
+ renderFleet()
  $('facts').onclick=e=>{const f=facts[e.target.dataset.i];if(f)focusGroup(f.evidence,f.key?[f.key]:null,f.text)}
  if(!c) {
  const weeks=new Map()
@@ -65,7 +66,7 @@ function run(){
  if(R.days.length>10)for(const [i,el]of Array.from($('chart').children).entries()){
    el.firstChild.textContent='';el.lastChild.textContent=i%4?'':R.days[i].date.slice(-2)
  }
- put('quality',R.missing.length?'자료 없음 '+R.missing.join(', ')+' · 0원 처리하지 않음':'배차 원본과 일자별 금액 검산 완료 · 주문·취소·반품 별도 확인 필요')
+ put('quality',R.missing.length?'자료 없음 '+R.missing.join(', ')+' · 0원 처리하지 않음':'배차 원본과 일자별 금액 검산 완료')
  $('cohort').innerHTML=c?'<table>'+[['공통 거래점',c.common,c.commonDelta],['이번 기간에만 거래',c.onlyCurrent,c.gained],['직전 기간에만 거래',c.onlyPrevious,c.lost],['전체 증감',null,R.delta]].map(([l,n,v])=>'<tr><td>'+l+'</td><td>'+(n==null?'':num(n)+'곳')+'</td><td class="'+tint(v)+'">'+sign(v)+'</td></tr>').join('')+'</table><small>이번 기간만 거래한 곳 중 관측 내 첫 거래 '+c.firstObserved+'곳, 앞선 거래가 확인된 곳 '+c.resumed+'곳</small>':'<p>비교 기간의 자료가 불완전합니다.</p><p>누락일은 0원으로 계산하지 않습니다.</p>'
  $('questions').innerHTML=R.questions.map((q,i)=>option(i,q.title)).join('')
  put('stamp','보관 기준 '+dates[0]+' ~ '+latest+' · '+dates.length+'개 판본　 /　최근 관측 '+new Date(payload.totals.at(-1).observedAt).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' KST')
@@ -117,13 +118,14 @@ $('excel').onclick=()=>{
    for(const [k,v] of Object.entries(sh))if(v.t==='n')v.z='#,##0.##'
    XLSX.utils.book_append_sheet(book,sh,title)
  }
- sheet('검산 요약',[['FreshOn MIS 오산 배차금액','정산 매출 미확정'],['기간',R.start,R.end],['비교',R.prevStart,R.prevEnd],['필터',JSON.stringify(filters)],['확보분',R.current.amount],['비교 차이',R.delta],['미수집',R.missing.join(',')],...R.feedback.map(x=>[x.text])])
+ sheet('검산 요약',[['FreshOn MIS 오산 배송금액','확정호차·고객 기준 착지 추정'],['기간',R.start,R.end],['비교',R.prevStart,R.prevEnd],['필터',JSON.stringify(filters)],['확보분',R.current.amount],['비교 차이',R.delta],['미수집',R.missing.join(',')],...R.feedback.map(x=>[x.text])])
  for(const d of ['code','brand','channel','province','district','vehicle','weekday','center','mode','type','selected']){
  const list=d==='selected'?shown:R.groups[d]
  sheet(labels[d]||'화면 선택',[['항목','금액','비교','증감','증감률(%)','점포 수','마지막 관측일'],...list.map(r=>[r.label,r.amount,R.comparable?r.previous:null,r.delta,r.rate,r.stores,r.lastDate])])
  }
  sheet('일별 대조',[['기준일','선택 금액','원본 전체','전체 행 수','미배정 건수'],...R.days.map(x=>{const y=payload.totals.find(t=>t.date===x.date);return [x.date,x.amount,y?.sum,y?.rows,y?.m]})])
- XLSX.writeFile(book,'배차금액-'+R.end+'.xlsx')
+ for(const [title,values] of Object.entries(fleetSheets))sheet(title,values)
+ XLSX.writeFile(book,'배송금액-'+R.end+'.xlsx')
 }
 for(const id of ['asof','range','from','center','channel','brand'])$(id).onchange=()=>{$('from').classList.toggle('hide',$('range').value!=='custom');run()}
 $('apply').onclick=run
