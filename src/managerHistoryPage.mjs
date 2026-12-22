@@ -39,7 +39,7 @@ export function parseHistoryPage(payload,date,center,alias){
   if(groups.has(route)||group&&group.route!==route)fail('GROUP')
   group??={route,amount:0,loads:0}
   group.amount+=v;group.loads+=loads;amount+=v;deliveries+=loads
-  rows.push([alias(clean(x.estCd).toUpperCase()),route,v,loads,...region(x.address)])
+  rows.push([alias(clean(x.estCd).toUpperCase(),x.estName),route,v,loads,...region(x.address)])
  }
  if(totals.some(v=>v!==rows.length))fail('COUNT')
  if(group||!rows.length||rows.length!==declared||!Number.isSafeInteger(amount))fail('INCOMPLETE')

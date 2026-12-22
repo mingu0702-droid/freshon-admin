@@ -1,0 +1,90 @@
+import {historyWindow} from './managerHistory.mjs'
+import {period} from '../public/opsmap/sales/engine.mjs'
+import {verify,headings} from './salesPublication.mjs'
+import {digest} from './salesPacket.mjs'
+const units={amount:'원',prev:'원',delta:'원',rate:'%',assigned:'원',pending:'원',excluded:'원',vehicles:'호차',stops:'착',stopsPerVehicle:'착/호차',amountPerVehicle:'원/호차',perStop:'원/착',stores:'개소',storeDelta:'개소',prevStores:'개소',first:'개소',resumed:'개소',lost:'개소',shared:'개소',common:'원',stopDelta:'착',share:'%',reach:'%',routeShare:'%',stopShare:'%',contribution:'%'}
+export function naverPacket(reader,end,kind,version){
+ const win=historyWindow({kind,end},period),series=[],metrics={}
+ const all=['오산','영남','호남']
+ function add(center,path,t){
+  const {current:c,before:b,cohorts}=t
+  if(path.length&&(c.a.stores<5||b&&b.a.stores<5))return
+  const row={center,path,coverage:[c.observations,c.missing],state:c.missing?'PARTIAL':!c.full?'TOTAL_ONLY':'OBSERVED',evidence:{}}
+  const put=(prefix,obj)=>{
+   for(const [k,unit] of Object.entries(units)){
+    if(!Number.isFinite(obj?.[k]))continue
+    const id='naver_'+series.length+'_'+prefix+k
+    row.evidence[prefix+k]=id
+    metrics[id]={value:obj[k],unit}
+   }
+  }
+  if(c.observations)put('now_',c.a)
+  if(b){
+   put('prev_',b.a)
+   const delta=c.a.amount-b.a.amount
+   put('change_',{...cohorts.mix,delta,rate:b.a.amount?100*delta/b.a.amount:null,stopDelta:c.a.stops!=null&&b.a.stops!=null?c.a.stops-b.a.stops:null,contribution:net?100*delta/net:null})
+   if(!b.a.stores&&b.a.stores===0&&c.a.stores>0)row.activity=cohorts.mix?.resumed?'재진입':'확보분 첫 관측'
+   if(!c.a.stores&&c.a.stores===0&&b.a.stores>0)row.activity='당기 미거래'
+  }
+  series.push(row)
+ }
+ const root=reader({win,kind}),net=root.before?root.current.a.amount-root.before.a.amount:null
+ Object.assign(win,root.window)
+ for(const center of ['전체',...all]){
+  const keys=center==='전체'?all:[center]
+  const visit=(path,t)=>{
+   add(center,path,t)
+   if(path.length===2||!t.current.full||t.before&&!t.before.full)return
+   const regions=new Set([...t.current.area,...(t.before?.area||[])].map(x=>x.key))
+   for(const k of regions){
+    const next=[...path,k]
+    visit(next,reader({win,keys,path:next,skipComparison:true}))
+   }
+  }
+  visit([],center==='전체'?root:reader({win,keys,skipComparison:true}))
+ }
+ const trends={week:[],month:[]}
+ for(const grain of ['week','month'])for(const x of root.series[grain]){
+  const evidence={}
+  for(const [k,unit] of Object.entries({...units,cumulative:'개소'}))if(Number.isFinite(x[k])){
+   const id='naver_'+grain+'_'+trends[grain].length+'_'+k
+   metrics[id]={value:x[k],unit};evidence[k]=id
+  }
+  trends[grain].push({lo:x.lo,hi:x.hi,missing:x.missing,evidence})
+ }
+ const allowed=new Set(series.flatMap(x=>x.path))
+ const firstObserved=root.series.events.filter(x=>allowed.has(x.key)||all.includes(x.key))
+ const packet={headings,trends,firstObserved,schema:'long-v5-naver',channel:'네이버',kind,win,version,sourceDigest:root.sourceDigest,series,metrics,
+ ready:root.series.week.every(x=>!x.missing)&&!!root.current.observations&&!root.current.missing&&root.current.full&&(win.noComparison||!!root.before?.full),
+ limitations:['확보분 첫 관측은 신규 계약을 의미하지 않음','미거래는 폐점과 구분','참여 호차는 혼재 가능, 착지는 확정호차별 고유 고객 추정','분류 미확보일은 0원 처리 금지','소수 권역은 비공개, 반복 감소는 연속 비교기간이 확보된 경우에 한함']}
+ return {...packet,inputDigest:digest(packet)}
+}
+
+const labels={amount:'배송금액',assigned:'배정금액',pending:'미배정',excluded:'제외금액',vehicles:'참여 호차',stops:'추정 착지',stores:'거래처',delta:'금액 증감',rate:'증감률',stopsPerVehicle:'참여 호차당 착지',amountPerVehicle:'참여 호차당 금액',perStop:'착지당 금액',shared:'공통 거래처',common:'공통 증감',first:'첫 관측',resumed:'재거래',lost:'미거래',share:'금액 비중',reach:'거래처 비중',routeShare:'참여 호차 내 금액 비중',stopShare:'참여 호차 내 착지 비중',stopDelta:'착지 증감',storeDelta:'거래처 순증',contribution:'순증 기여도',prevStores:'비교 거래처',cumulative:'누적 거래처'}
+export function verifyNaver(packet,doc,pinned){
+ const {inputDigest,...payload}=packet
+ const check=x=>{if(!x)throw Error('NAVER_INPUT')}
+ check(packet.ready===true&&packet.channel==='네이버'&&packet.schema==='long-v5-naver'&&digest(payload)===pinned&&inputDigest===pinned)
+ const dictionary={},metrics={}
+ for(const item of [...packet.series,...packet.trends.week,...packet.trends.month]){
+  const scope=item.path?[item.center,...item.path].join(' '):item.lo+' ~ '+item.hi
+  for(const [name,id] of Object.entries(item.evidence)){
+   const k=name.replace(/^(now|prev|change)_/,'')
+   const {unit,value}=packet.metrics[id]
+   check(labels[k]&&unit===(units[k]||'개소')&&Number.isFinite(value)&&!Object.hasOwn(metrics,id))
+   const label=scope+(name.startsWith('prev_')?' 비교 ':' ')+labels[k]
+   dictionary[id]={label,unit:({'개소':'곳','호차':'개','원/착':'원','원/호차':'원','착/호차':'착'})[unit]||unit}
+   metrics[id]=value
+  }
+ }
+ check(Object.keys(metrics).length===Object.keys(packet.metrics).length)
+ const result=verify({schema:4,kind:packet.kind,window:packet.win,version:pinned,metrics,dictionary},doc)
+ for(const section of result)for(const line of section.lines){
+  const changes=line.refs.filter(x=>/_(delta|rate|storeDelta|common|stopDelta)$/.test(x))
+  if(changes.length!==1)continue
+  const n=metrics[changes[0]]
+  if(/증가|상승|늘었/.test(line.text))check(n>0)
+  if(/감소|하락|줄었/.test(line.text))check(n<0)
+ }
+ return result
+}

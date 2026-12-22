@@ -36,9 +36,11 @@ export function releaseStore(git,key){
   }
   const delta=await readObject(ref.outline)
   check(delta.end===ref.end&&delta.version===ref.version)
+  const removed=new Set(delta.replaced)
+  const replaced=(date,center)=>removed.has(date+'/'+center)
   const index={end:delta.end,prepared:delta.prepared,
-   months:[...base.index.months.filter(m=>m.end<=delta.cut),...delta.months],
-   summary:[...base.index.summary.filter(d=>d.date<=delta.cut),...delta.summary]}
+   months:[...base.index.months.filter(m=>m.end<=delta.cut&&!m.dates.some(d=>replaced(d,m.center))),...delta.months],
+   summary:[...base.index.summary.filter(d=>d.date<=delta.cut&&!replaced(d.date,d.center)),...delta.summary]}
   const blocks=new Map(),pending=new Map()
   async function load(id){
    if(!blocks.has(id)){
@@ -66,11 +68,18 @@ export function releaseStore(git,key){
   const prior=await read(rev,pointer)
   const index=files.read(view.ref)
   check('view-'+digest(index)===view.ref&&index.base===base.version&&index.version===view.version)
+  const corrections=Object.entries(index.corrections||{})
+  for(const [k,c] of corrections){
+   check(k===c.date+'/'+c.center&&/^01[123]$/.test(c.center)&&c.source==='FreshOn MIS'&&
+    [c.evidence,c.day,c.previousDay].every(v=>/^[0-9a-f]{64}$/.test(v))&&c.day!==c.previousDay)
+   const rows=index.summary.filter(x=>x.date===c.date&&x.center===['오산','영남','호남'][+c.center-11])
+   check(rows.length===1&&rows[0].amount===c.amount&&rows[0].contribution==='change-'+c.date+'-'+c.center+'-'+c.day)
+  }
   let reuse={}
   if(prior){
    const p=decode(pointer,prior)
    if(p.version===view.version)return rev
-   check(p.base===base.version&&p.end<index.end)
+   check(p.base===base.version&&(p.end<index.end||p.end===index.end&&Object.values(index.corrections||{}).some(x=>x.previous===p.version)))
    const bytes=await read(rev,path(p.outline))
    check(sha(bytes)===p.outline)
    reuse=decode('view-part',bytes).parts
@@ -81,7 +90,10 @@ export function releaseStore(git,key){
    check(b.length<=4194304&&digest(decode('view-part',b))===digest(x))
    blobs.set(path(id),b);return id
   }
-  const delta={cut,end:index.end,version:view.version,prepared:index.prepared,parts:{},months:index.months.filter(m=>m.end>cut||!base.index.months.some(b=>b.center===m.center&&b.start===m.start&&b.end===m.end&&b.end<=cut)),summary:index.summary.filter(d=>d.date>cut)}
+  const replaced=Object.values(index.corrections||{}).map(x=>x.date+'/'+['오산','영남','호남'][+x.center-11])
+  const delta={cut,end:index.end,version:view.version,prepared:index.prepared,parts:{},replaced,
+   months:index.months.filter(m=>m.end>cut||m.scopes?.['[]']?.[0]?.[0]==='patch'||m.dates.some(d=>replaced.includes(d+'/'+m.center))||!base.index.months.some(b=>b.center===m.center&&b.start===m.start&&b.end===m.end&&b.end<=cut)),
+   summary:index.summary.filter(d=>d.date>cut||replaced.includes(d.date+'/'+d.center))}
   function group(refs){
    refs=refs.filter(r=>{
     check(r[0]==='patch')

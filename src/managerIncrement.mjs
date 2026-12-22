@@ -72,16 +72,18 @@ export function connectView(base,files,ref){
  check('view-'+digest(index)===ref&&index.base===base.version)
  return {index,version:index.version,read:r=>r[0]==='patch'?files.read(r[1]):base.read(r)}
 }
-export async function rebuild({base,files,changes,version,until,baseEnd}){
+export async function rebuild({base,files,changes,version,until,baseEnd,corrections={}}){
  const put=x=>['patch',files.put('b-'+digest(x),x)]
- const months=base.index.months.filter(m=>m.end<=baseEnd),summary=base.index.summary.filter(s=>s.date<=baseEnd)
+ const replaced=(d,c)=>Object.hasOwn(corrections,d+'/'+'01'+(centers.indexOf(c)+1))
+ const split=m=>m.end>baseEnd||m.dates.some(d=>replaced(d,m.center))
+ const months=base.index.months.filter(m=>!split(m)),summary=base.index.summary.filter(s=>s.date<=baseEnd&&!replaced(s.date,s.center))
  // Split the cutoff month in the replay fixture without using the withheld day.
- for(const m of base.index.months.filter(m=>m.start<=baseEnd&&m.end>baseEnd)){
-  const dates=m.dates.filter(d=>d<=baseEnd)
+ for(const m of base.index.months.filter(m=>m.start<=baseEnd&&split(m))){
+  const dates=m.dates.filter(d=>d<=baseEnd&&!replaced(d,m.center))
   if(!dates.length)continue
   const scopes={}
   for(const [k,[,daily,detail]] of Object.entries(m.scopes)){
-   const rows=base.read(daily).filter(([d])=>d<=baseEnd)
+   const rows=base.read(daily).filter(([d])=>dates.includes(d))
    const merged=new Map()
    for(const [,items] of rows)for(const n of items){
     const key=JSON.stringify(n.p)
@@ -90,9 +92,9 @@ export async function rebuild({base,files,changes,version,until,baseEnd}){
     for(const f of ['a','b','u','x','v','s','h'])if(n[f]!=null)t[f]=(t[f]||0)+n[f]
     for(let i=0;i<(n.bits||[]).length;i+=2)t.bits.set(n.bits[i],(t.bits.get(n.bits[i])||0)|n.bits[i+1])
    }
-   scopes[k]=[put([...merged.values()].map(x=>({...x,bits:[...x.bits].flat()}))),put(rows),Object.fromEntries(Object.entries(detail).map(([name,r])=>[name,put(base.read(r).filter(([d])=>d<=baseEnd))]))]
+   scopes[k]=[put([...merged.values()].map(x=>({...x,bits:[...x.bits].flat()}))),put(rows),Object.fromEntries(Object.entries(detail).map(([name,r])=>[name,put(base.read(r).filter(([d])=>dates.includes(d)))]))]
   }
-  months.push({...m,dates,end:dates.at(-1),scopes})
+  months.push({...m,dates,start:dates[0],end:dates.at(-1),scopes})
  }
  let current,group=[]
  function flush(){
@@ -107,7 +109,7 @@ export async function rebuild({base,files,changes,version,until,baseEnd}){
    continue
   }
   const center=centers[+d.center-11],date=d.date
-  check(center&&date>baseEnd&&date<=until)
+  check(center&&(date>baseEnd||replaced(date,center))&&date<=until)
   const k=date.slice(0,7)+'/'+center
   if(k!==current){flush();current=k}
   const id=date+'-'+d.center+'-'+digest(d)
@@ -132,7 +134,7 @@ export async function rebuild({base,files,changes,version,until,baseEnd}){
  }
 
  flush()
- const index={version,base:base.version,end:until,summary,months,prepared:{}}
+ const index={version,base:base.version,end:until,summary,months,prepared:{},corrections}
  const read=r=>r[0]==='patch'?files.read(r[1]):base.read(r)
  for(const kind of kinds){
   const w=historyWindow({kind,end:until},period)
@@ -182,7 +184,8 @@ export async function stageView(journal,base,files,baseEnd,brand,key){
  const packet=JSON.parse(gunzipSync(await journal.read(h.review)))
  check(packet.ready&&packet.version===h.version)
  const groups=new Map()
- for(const [k,ref] of Object.entries(h.days))if(k.slice(0,10)>baseEnd){
+ for(const [k,ref] of Object.entries(h.days))if(k.slice(0,10)>baseEnd||h.corrections?.[k]){
+  if(h.corrections?.[k])check(h.corrections[k].day===ref.id)
   const id=k.slice(0,7)+'/'+k.slice(-3)
   if(!groups.has(id))groups.set(id,[])
   groups.get(id).push([k,ref])
@@ -205,10 +208,10 @@ export async function stageView(journal,base,files,baseEnd,brand,key){
    }
   }
  }
- const {src,ref}=await rebuild({base,files,changes:changed(),baseEnd,version:h.version,until:packet.end})
+ const {src,ref}=await rebuild({base,files,changes:changed(),baseEnd,version:h.version,until:packet.end,corrections:h.corrections})
  for(const [cache,id] of save){
-  const match=(date,c)=>date>baseEnd&&date.slice(0,7)===id.slice(0,7)&&c===centers[+id.slice(-3)-11]
-  files.put(cache,{months:src.index.months.filter(m=>match(m.start,m.center)),summary:src.index.summary.filter(t=>match(t.date,t.center))})
+  const match=(date,c)=>date.slice(0,7)===id.slice(0,7)&&c===centers[+id.slice(-3)-11]
+  files.put(cache,{months:src.index.months.filter(m=>match(m.start,m.center)&&m.dates.every(date=>date>baseEnd||h.corrections?.[date+'/'+id.slice(-3)])),summary:src.index.summary.filter(t=>match(t.date,t.center)&&(t.date>baseEnd||h.corrections?.[t.date+'/'+id.slice(-3)]))})
  }
  for(const w of Object.values(packet.windows)){
   const {a}=await projectedRange(src.index,src.read,w.start,w.end,centers)

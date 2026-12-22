@@ -1,3 +1,4 @@
+import {naverMark} from './managerNaver.mjs'
 import {parseHistoryPage,classify} from './managerHistoryPage.mjs'
 import {projectDay} from './managerProjection.mjs'
 import {rollup} from './managerHistory.mjs'
@@ -17,17 +18,19 @@ function datedLabel(key,labels,date){
 // Bind to the exact successful single-day response only. Never acquire credentials or call MIS.
 export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[]}){
  check(centers.includes(center)&&/^\d{4}-\d\d-\d\d$/.test(date)&&new Date(date).toISOString().startsWith(date)&&/^[a-f0-9]{64}$/.test(version))
- const ids=new Map(),labels=new Map()
- const parsed=parseHistoryPage(payload,date,center,code=>{
+ const ids=new Map(),labels=[]
+ const parsed=parseHistoryPage(payload,date,center,(code,name)=>{
   const id=alias(code)
   check(Number.isSafeInteger(id)&&id>0&&(!ids.has(id)||ids.get(id)===code))
   ids.set(id,code)
   const matches=lookup(code,center,date)
-  labels.set(id,['channel','brand','type'].map(k=>datedLabel(k,matches,date)))
+  const tags=['channel','brand','type'].map(k=>datedLabel(k,matches,date))
+  if(naverMark(name)||naverMark(tags[0]))tags[0]='네이버'
+  labels.push(tags)
   return id
  })
  check(parsed)
- return {date,center,version,amount:parsed.amount,rows:parsed.rows.map(row=>[...row,...labels.get(row[0])])}
+ return {date,center,version,amount:parsed.amount,rows:parsed.rows.map((row,i)=>[...row,...labels[i]])}
 }
 function daily(day){
  const {date,center,version,rows,amount}=day

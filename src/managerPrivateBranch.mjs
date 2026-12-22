@@ -63,6 +63,7 @@ export async function privateBranch({git,key,seed,branch='review/manager-history
   },
   async swap(expected,next){
    if(head.version!==expected||queued.size!==3)return false
+   if(head.corrections&&!next.corrections)next={...next,corrections:head.corrections}
    const files=new Map(queued)
    let current=next
    if(next.baseVersion){
@@ -76,7 +77,7 @@ export async function privateBranch({git,key,seed,branch='review/manager-history
     }
     current={...next,format:2,month:latest,checkpoint:checkpoint.version}
     for(const k of ['days','totals','months']){
-     current[k]=Object.fromEntries(Object.entries(next[k]).filter(([id,v])=>!Object.hasOwn(checkpoint[k],id)||id.startsWith(latest)&&JSON.stringify(checkpoint[k][id])!==JSON.stringify(v)))
+     current[k]=Object.fromEntries(Object.entries(next[k]).filter(([id,v])=>!Object.hasOwn(checkpoint[k],id)||checkpoint[k][id]!==v&&JSON.stringify(checkpoint[k][id])!==JSON.stringify(v)))
     }
    }
    files.set(root,encode(root,gzipSync(JSON.stringify(current))))
