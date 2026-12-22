@@ -64,30 +64,30 @@ function fixture({location,fetch,nightDispatch=false} = {}) {
   vm.runInContext(newAreaTestRuntime,ctx);
   return {...window.test,node,externalCalls:()=>calls,window};
 }
-test('logistics renders and exports the same six cells with a single route and tariff in the remarks',()=>{
+test('logistics renders and exports the eight result cells and four paste columns',()=>{
   const f=fixture(); f.startLogistics(logisticsReview);
   const route={key:'osan:101',centerLabel:'오산센터',vehicle:'101',frequency:'주 3회',cycle:'월수금',weekdays:['월','수','금']};
   const row={address:'경기도 화성시 합성로 2',logisticsCandidates:[route],logisticsSelected:route.key,
-    reviewStatus:'REVIEW',logisticsBand:'WITHIN_5KM',logisticsCenter:'osan',logisticsWeek:{frequency:'주 3회',cycle:'월수금'},
+    reviewStatus:'REVIEW',logisticsBand:'WITHIN_5KM',logisticsCenter:'osan',logisticsWeek:{complete:true,frequency:'주 3회',cycle:'월수금'},
     nearestStore:'상세에만 표시',nearestDistanceMeters:1420,logisticsCharterUnitRate:250000};
   const cells=logisticsReview.logisticsResultCells(row);
-  assert.deepEqual(cells,[row.address,'오산센터','101','주 3회','월수금','인근호차 · 검토필요 · 회당 용차단가 250,000원']);
+  assert.deepEqual(cells,[row.address,'오산센터','주 3회','월수금','인근호차','101',250000,'']);
   const html=f.logisticsRow(row);
-  assert.equal((html.match(/<td>/g)||[]).length,6);
+  assert.equal((html.match(/<td>/g)||[]).length,8);
   assert.match(html,/<details class="areaLogisticsDetails"><summary>경기도 화성시 합성로 2<\/summary>/);
   assert.match(html,/상세에만 표시.*\n.*직선거리 1,420m/u);
-  assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>101<\/td><td>주 3회<\/td><td>월수금<\/td><td>인근호차 · 검토필요 · 회당 용차단가 250,000원<\/td>/u);
+  assert.match(html,/<\/details><\/td><td>오산센터<\/td><td>주 3회<\/td><td>월수금<\/td><td>인근호차<\/td><td>101<\/td><td>250,000<\/td>/u);
   const excluded={...row,logisticsBand:'EXCLUDED',logisticsOutside:true,logisticsCharterUnitRate:null};
   const jeju={...row,address:'제주특별자치도 제주시 법원로 1',logisticsJejuExcluded:true,reviewStatus:'UNDELIVERABLE'};
   const blank={address:'',blankInput:true};
   const input=[row,blank,row,excluded,jeju];
-  assert.equal(logisticsReview.logisticsClipboardText(input).split('\r\n')[1],'\t\t\t\t\t');
+  assert.equal(logisticsReview.logisticsClipboardText(input).split('\r\n')[1],'\t\t\t');
   const detail=f.logisticsExport(input).detailRows;
   for(const [index,r] of input.entries()){
     assert.equal(detail[index].length,19);
-    assert.deepEqual([1,3,4,5,6,9].map(col=>detail[index][col]),logisticsReview.logisticsResultCells(r));
+    assert.deepEqual([1,3,4,5,6,9].map(col=>detail[index][col]),[0,1,5,2,3,4].map(i=>logisticsReview.logisticsResultCells(r)[i]));
   }
-  assert.match(detail[3][9],/배송외권역.*용차단가 미확인/);
+  assert.match(detail[3][9],/배송동선 외/);
   assert.deepEqual([detail[4][4],detail[4][9],detail[4][14]],['','배송불가','제주도 배송 제외']);
 });
 
@@ -185,7 +185,7 @@ test('first logistics lookup waits for the active dispatch roster before joining
   await processing;
   const [result]=f.state.newAreaResults;
   assert.equal(result.logisticsSelected,'osan:124');
-  assert.deepEqual(logisticsReview.logisticsResultCells(result).slice(1,5),['오산센터','124','주 6회','월~토']);
+  assert.deepEqual([1,5,2,3].map(i=>logisticsReview.logisticsResultCells(result)[i]),['오산센터','124','주 6회','월~토']);
   assert.equal(f.externalCalls(),0);
 });
 
@@ -304,7 +304,7 @@ test('regional evidence rules out remote coordinate gaps but holds gaps near a b
     {decision:'검토',reason:'500m 초과 · 주변 좌표 확인 필요',nearestDistanceMeters:829}
   ]);
   assert.equal(unlocated[3],'주소 후보 확인');assert.match(unlocated[14],/거리 미확인/);
-  assert.equal(outside[3],'주변 매장 좌표 확인');assert.match(outside[14],/최근접 직선 829m/);
+  assert.equal(outside[3],'주변 매장 위치 미확인');assert.match(outside[14],/최근접 직선 829m/);
 });
 
 test('a locality in the bounding square corner cannot block a verified 500 m circle',()=>{
@@ -576,8 +576,8 @@ test('approval blank spacers preserve both clipboard ranges and all 18 evidence 
     assert.equal(out.length,5);assert.equal(out[1],empty);assert.equal(out[0],out[2]);
     if(kind==='decision'){
       assert.match(out[0],/^O\t/);
-      assert.match(out[3],/^검토필요\t/);
-      assert.match(out[4],/^검토필요\t/);
+      assert.match(out[3],/^미확인\t/);
+      assert.match(out[4],/^미확인\t/);
     }
   }
 });
@@ -1053,7 +1053,7 @@ test('area-only center-scoped weekday evidence and exact boundary decisions',()=
   assert.equal(judge([[499.99,mwf],[501,tts]])[3],'월수금');
   assert.equal(judge([[500.01,mwf]])[2],'X');
   assert.equal(judge([[501,mwf]])[2],'X');
-  assert.equal(judge([[490,mwf]],{verifiedQueryBuilding:a=>a===input.address?{lat:37.199,lng:127}:null})[2],'검토필요');
+  assert.equal(judge([[490,mwf]],{verifiedQueryBuilding:a=>a===input.address?{lat:37.199,lng:127}:null})[2],'미확인');
 });
 
 test('area history uses a single selected-code request and never mixes dispatch versions',async()=>{

@@ -394,10 +394,10 @@
       // A blank X:Y spacer must not write a decision or an effective date into the approval ledger.
       if(!row.inputAmbiguous&&typeof row.originalAddress==='string'&&typeof row.originalCustomer==='string'&&
           !row.originalAddress.trim()&&!row.originalCustomer.trim())return Array(areaExportHeadings.length).fill('');
-      const decision=['O','X'].includes(row.decision)?row.decision:'검토필요';
+      const decision=['O','X'].includes(row.decision)?row.decision:'미확인';
       const reviewReason=row.lookupError||row.lookupState==='LOOKUP_BLOCKED'
         ?row.evidence||row.reason||'조회 실패':row.reason||'확인 자료 부족';
-      const reason=decision==='검토필요'
+      const reason=decision==='미확인'
         ?[reviewReason,Number.isFinite(row.nearestDistanceMeters)?'최근접 직선 '+row.nearestDistanceMeters.toLocaleString('ko-KR')+'m':'거리 미확인'].join(' · ')
         :String(row.reason||'').replace('배송동선 맞지 않음','배송동선 맞지않음');
       const assigned=row.nearestDispatch||[];
@@ -411,7 +411,7 @@
         areaDispatchReference(row),areaFixedWeekdayLabel(row),row.evidence||'',row.lookupState||'',
         row.storeCounts?.[0.5]??'',row.nearestBaseVehicle||''];
       cells[3]=approvalReason(cells);
-      cells[14]=[row.evidence,'담당 권역 '+region,reason!==cells[3]?reason:'',row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence]
+      cells[14]=[row.evidence?.replace('반올림 전 직선거리','직선거리'),region!=='미확인'&&'담당 권역 '+region,reason!==cells[3]?reason:'',row.weekdayEvidence,row.boundaryEvidence,row.activityEvidence?.includes('확인 중')?'기간별 이력 미확인':row.activityEvidence]
         .filter(Boolean).join('\n');
       return cells;
     });
@@ -434,7 +434,7 @@
     if(/미처리/.test(reason))return '미처리';
     if(/입력 열|따옴표/.test(reason))return '입력 확인';
     if(/고객코드/.test(reason))return '고객코드 확인';
-    if(/주변|운영 매장 좌표|비교 가능한 매장|등록 매장 좌표/.test(reason))return '주변 매장 좌표 확인';
+    if(/주변|운영 매장 좌표|비교 가능한 매장|등록 매장 좌표/.test(reason))return '주변 매장 위치 미확인';
     if(/등록 주소 미연결|주소 권역/.test(reason))return '등록 주소 확인';
     if(/확정배차/.test(reason))return '확정배차 확인';
     if(/복수|후보|동일 주소/.test(reason))return '주소 후보 확인';

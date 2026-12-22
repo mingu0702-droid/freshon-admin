@@ -36,7 +36,7 @@ function checkTable(archive, sheetNumber, endColumn, lastRow) {
 const fill = cell => cell.style('fill').color.rgb;
 const cells = (sheet, address) => sheet.range(address).value().map(row => row.map(value => value ?? ''));
 
-test('logistics XLSX keeps all evidence and text values behind its six-column result', async () => {
+test('logistics XLSX keeps all evidence and text values behind its eight-column result', async () => {
   const details = [
     [1, '서울 검증주소', '서울 검색주소', '오산센터', '00123', '주 6회', '월화수목금토',
       '운영 매장', 350, '회당 용차단가 120,000원 · 추가 용차비 0원',
@@ -54,9 +54,9 @@ test('logistics XLSX keeps all evidence and text values behind its six-column re
   });
   assert.equal(filename, '순증물류비검토.xlsx');
   assert.equal(summary.cell('A2').value(), '조회 기준일 2026-12-05');
-  assert.deepEqual(cells(summary, 'A4:F8'), [
-    ['주소', '물류센터', '배송예정', '배송가능횟수', '배송주기', '비고'],
-    ...details.map(row=>[1,3,4,5,6,9].map(col=>row[col]))
+  assert.deepEqual(cells(summary, 'A4:H8'), [
+    ['주소', '물류센터', '배송가능횟수', '배송주기', '비고', '배송예정 호차', '회당 용차단가', '부족요일'],
+    ...details.map(row=>[...[1,3,5,6,9,4].map(col=>row[col]),'',''])
   ]);
   assert.deepEqual(cells(detail, 'A4:S8'), [logisticsHeaders, ...details]);
   assert.equal(detail.cell('K5').formula(), undefined);
@@ -72,10 +72,10 @@ test('logistics XLSX keeps all evidence and text values behind its six-column re
   assert.equal(summary.cell('F4').style('border').bottom.color.rgb, 'FF000000');
   assert.equal(summary.cell('A6').style('wrapText'), true);
   assert.equal(summary.cell('E5').style('verticalAlignment'), 'center');
-  assert.equal(summary.cell('F7').style('horizontalAlignment'), 'left');
-  assert.equal(summary.cell('D7').value(), undefined);
+  assert.equal(summary.cell('E7').style('horizontalAlignment'), 'left');
+  assert.equal(summary.cell('C7').value(), undefined);
   assert.equal(summary.column('A').width(), 46);
-  checkTable(archive, 1, 'F', 8);
+  checkTable(archive, 1, 'H', 8);
   checkTable(archive, 2, 'S', 8);
 });
 
@@ -129,7 +129,7 @@ test('approval copy and download preserve blank rows, quotes, line breaks, km ze
   const {detail,archive}=await openResults({workflow:'area',detailHeadings:areaHeaders,detailRows,applyDate:date});
   const decisions=ui.areaPasteRows(detailRows,date,'decision');
   assert.deepEqual(decisions,[['O','','1-2',''],['','','',''],['O','','1-2',''],['O','화목토','1-2','영남권'],
-    ['X','제주도','1-2','제주도'],['X','아파트','1-2','호남권'],['X','배송동선 맞지않음','1-2',''],['검토필요','주변 매장 좌표 확인','1-2','']]);
+    ['X','제주도','1-2','제주도'],['X','아파트','1-2','호남권'],['X','배송동선 맞지않음','1-2',''],['미확인','주변 매장 위치 미확인','1-2','']]);
   assert.deepEqual(cells(detail,'A5:R12'),detailRows);
   assert.equal(detail.cell('B5').value(),item.originalCustomer);
   assert.equal(archive.Sheets['상세 근거'].I5.v,0);
