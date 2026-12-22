@@ -144,7 +144,7 @@ function result(state,date,centerKey,observedAt,sourceSha256,detail,rows) {
   return Object.freeze(Object.defineProperty(summary,'detail',{value:detail}));
 }
 
-export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now=Date.now,deadlineMs=65_000}={}) {
+export function createStageFreshonNightDispatchReader({login,stageSales,onSalesDeferred,fetchImpl=fetch,now=Date.now,deadlineMs=65_000}={}) {
   if (typeof login!=='function'||typeof fetchImpl!=='function'||typeof now!=='function'||
       !Number.isSafeInteger(deadlineMs)||deadlineMs<1||deadlineMs>90_000) fail('CONFIG');
   let batchSignal, session, queue=Promise.resolve(), requestCount=0;
@@ -170,7 +170,7 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
       Origin:origin,Referer:origin+'/bo/main#/bo/wm/dispatch/LOTMTR005_list',Cookie:cookie
     }};
     const {payload,digest}=await abortable(async()=>responseBody(await fetchImpl(sourceUrl,options)),signal);
-    return {...readPage(payload,{dates:[start,end],center}),digest};
+    return {...readPage(payload,{dates:[start,end],center}),digest,...(stageSales&&start===end?{payload}:{})};
   }
 
   async function read(date,centerKey,{signal,neighbor}={}) {
@@ -188,6 +188,12 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
           const addressEvidence=vehicles.map(route=>exact.addresses.get(customerCode)?.get(route)).filter(Boolean);
           return {customerCode,vehicles,...(addressEvidence.length&&{addressEvidence})};
         });
+        // Optional isolated handoff. Only a local staging sink, no publishing or extra MIS requests here.
+        const deferred=()=>{try{onSalesDeferred?.({date,center,state:'SALES_STAGE_DEFERRED'});}catch{}};
+        if(stageSales)try{
+          const pending=stageSales({date,center,payload:exact.payload,version:exact.digest});
+          Promise.resolve(pending).catch(deferred);
+        }catch{deferred();}
         return result('VERIFIED',date,centerKey,new Date(now()).toISOString(),exact.digest,exact.detail,rows);
       }
       if (typeof neighbor==='function') neighbor=await abortable(neighbor,active);

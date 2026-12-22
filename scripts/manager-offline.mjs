@@ -32,7 +32,19 @@ const sampleFile=join(dir,'samples.json')
 const samples=fs.existsSync(sampleFile)?JSON.parse(fs.readFileSync(sampleFile)):[]
 const historyFile=join(dir,'history.json')
 const history=fs.existsSync(historyFile)?JSON.parse(fs.readFileSync(historyFile)):null
-if(history){delete history.pending;delete history.summary}
+if(history){
+ const daily=date=>['오산','영남','호남'].map(k=>{
+  const row=history.summary.find(d=>d.center===k&&d.date===date)
+  if(!row)throw Error('MISSING_CENTER')
+  return [k,row.amount,row.assigned,row.pending,row.excluded,row.vehicles,row.stops]
+ })
+ if(history.end!==asOf)throw Error('BASIS')
+ latest.splice(0,latest.length,...daily(asOf))
+ prior.splice(0,prior.length,...daily(new Date(Date.parse(asOf)-86400000).toISOString().slice(0,10)))
+ delete history.pending;delete history.summary
+ pack.data=[];pack.totals=[{date:asOf}]
+ plus.length=0;sample.length=0;samples.length=0
+}
 const blob=gzipSync(JSON.stringify({pack,history,shapes,samples,sample,latest,prior,stamp:digest(d),asOf,plus,centerVersion:digest({latest,prior,asOf,plus})})).toString('base64')
 const engine=read('../public/opsmap/sales/engine.mjs').split('const fmt=')[0]
 const model=read('../src/managerReport.mjs')

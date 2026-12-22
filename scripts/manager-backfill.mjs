@@ -21,6 +21,15 @@ function protect(){
 async function confirmZeros(db,cookie,limit,find,salt,end){
  db.exec('CREATE TABLE IF NOT EXISTS corroboration(date TEXT,center TEXT,anchor TEXT,digest TEXT,ts TEXT,PRIMARY KEY(date,center))')
  const days=db.prepare('SELECT date,center,state,version,chk,n,total FROM d WHERE date<=? ORDER BY center,date').all(end)
+ const saved=JSON.parse(readFileSync(process.argv[4]))
+ const legacyCheck=rows=>hash(JSON.stringify(rows.map(([,v,n,k])=>JSON.stringify([v,n,k])).sort()))
+ for(const t of saved.totals){
+  if(t.date>end||days.some(d=>d.center==='011'&&d.date===t.date))continue
+  const rows=saved.data.filter(x=>x.date===t.date).map(x=>[null,x.vehicle||'미배정',x.amount,x.deliveries])
+  if(!rows.length||rows.reduce((s,x)=>s+x[2],0)!==t.sum)safe('LEGACY')
+  days.push({center:'011',date:t.date,total:t.sum,n:rows.length,state:'OK',legacy:true,chk:legacyCheck(rows)})
+ }
+ days.sort((a,b)=>a.center.localeCompare(b.center)||a.date.localeCompare(b.date))
  const sample=days.find(d=>d.state==='EMPTY_PENDING')
  if(!sample)return
  let remaining=limit
@@ -41,8 +50,9 @@ async function confirmZeros(db,cookie,limit,find,salt,end){
   await delay(950)
   return {payload,digest:hash(bytes)}
  }
- const proof=await fetchPage(sample.center,sample.date,sample.date)
- if(proof.digest!==sample.version||proof.payload.data.length||![proof.payload.status,proof.payload.statusCode].some(x=>String(x)==='200'))safe('EMPTY_FORMAT')
+ const priorProof=db.prepare("SELECT version FROM d WHERE state='ZERO_VERIFIED' AND version=? LIMIT 1").get(sample.version)
+ const proof=priorProof?{digest:priorProof.version}:await fetchPage(sample.center,sample.date,sample.date)
+ if(!priorProof&&(proof.digest!==sample.version||proof.payload.data.length||![proof.payload.status,proof.payload.statusCode].some(x=>String(x)==='200')))safe('EMPTY_FORMAT')
  const known=k=>find.get(hash(salt+k))?.id??safe('UNKNOWN')
  let count=0
  for(let i=0;i<days.length;i++){
@@ -52,14 +62,23 @@ async function confirmZeros(db,cookie,limit,find,salt,end){
   let j=i
   while(days[j+1]?.state==='EMPTY_PENDING'&&days[j+1].version===proof.digest&&gap(days[j],days[j+1])&&j-i<5)j++
   const group=days.slice(i,j+1),prior=days[i-1],next=days[j+1]
-  const anchor=prior?.state==='OK'&&gap(prior,first)?prior:next?.state==='OK'&&gap(days[j],next)?next:null
+  const left=prior?.state==='OK'&&gap(prior,first)?prior:null
+  const right=next?.state==='OK'&&gap(days[j],next)?next:null
+  const anchor=priorProof&&!left?.legacy?(right||left):(left||right)
   i=j
   if(!anchor)continue
   const [lo,,hi]=[first.date,anchor.date,days[j].date].sort()
   const {payload,digest}=await fetchPage(center,lo,hi)
   let result
-  try{result=parseHistoryPage(payload,anchor.date,center,known)}catch{continue}
-  if(!result||result.amount!==anchor.total||result.rows.length!==anchor.n||hash(gzipSync(JSON.stringify(result.rows)))!==anchor.chk)continue
+  try{result=parseHistoryPage(payload,anchor.date,center,anchor.legacy?()=>1:known)}catch(e){log({date:first.date,reason:e.reviewCode||'EVIDENCE'});continue}
+  if(!result||result.amount!==anchor.total||result.rows.length!==anchor.n){log({date:first.date,reason:'ANCHOR',amount:result?.amount===anchor.total,rows:result?.rows.length===anchor.n});continue}
+  if(anchor.legacy){
+   if(legacyCheck(result.rows)!==anchor.chk){log({date:first.date,reason:'LEGACY_ROWS'});continue}
+  }else{
+   const {blob}=db.prepare('SELECT blob FROM d WHERE date=? AND center=?').get(anchor.date,center)
+   const canonical=rows=>hash(JSON.stringify(rows.map(row=>JSON.stringify(row)).sort()))
+   if(hash(blob)!==anchor.chk||canonical(JSON.parse(gunzipSync(blob)))!==canonical(result.rows))continue
+  }
   db.exec('BEGIN IMMEDIATE')
   for(const d of group){
    if(db.prepare("UPDATE d SET state='ZERO_VERIFIED', total=0 WHERE date=? AND center=? AND state='EMPTY_PENDING' AND version=?").run(d.date,center,d.version).changes!==1)safe('CONFLICT')
@@ -94,7 +113,7 @@ async function main(){
  for(let i=Date.parse(start);i<=Date.parse(end);i+=86400000){
   const date=new Date(i).toISOString().slice(0,10)
   for(const center of ['011','012','013']){
-   if(center==='011'&&old.includes(date)||done.get(date,center))continue
+   if(center==='011'&&old.includes(date)&&process.argv[5]!=='uniform'||done.get(date,center))continue
    plan.push([date,center])
   }
  }

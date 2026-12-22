@@ -41,3 +41,35 @@ test('periods weight trips and keep missing center-days',()=>{
  assert.equal(r.day.missing,1)
  assert.equal(r.cumulative.missing,4)
 })
+
+import {privateBranch} from '../src/managerPrivateBranch.mjs'
+import {randomBytes} from 'node:crypto'
+import {createStageFreshonNightDispatchReader} from '../src/stageFreshonNightDispatch.js'
+test('private branch is pinned and verified; no written plaintext or live service',async()=>{
+ const key=randomBytes(32),files=new Map()
+ let revision='old'
+ const git={inspect:()=>({private:true,deploys:false,sha:revision,empty:!files.size}),read:(_,sha,path)=>files.get(path)??null,
+  commitIfHead:(_,branch,sha,blobs)=>{
+   if(sha!==revision)return false
+   for(const [path,b] of blobs)files.set(path,b)
+   return revision='next'
+  }}
+ const run=salesTail({store:await privateBranch({git,key}),ready})
+ assert.equal(await run(day),'PUBLISHED')
+ assert.equal(files.size,4)
+ const next=await privateBranch({git,key})
+ assert.equal(await salesTail({store:next,ready})(day),'NO_CHANGE')
+ await assert.rejects(privateBranch({git,key:randomBytes(32)}))
+ await assert.rejects(privateBranch({git,key,branch:'main'}))
+ await assert.rejects(privateBranch({git:{...git,inspect:()=>({private:false})},key}))
+})
+test('existing MIS response reused once and report failure does not fail the map',async()=>{
+ let count=0,n=0,deferred=0
+ const read=createStageFreshonNightDispatchReader({
+ login:async()=>({cookie:'fixture=1'}),fetchImpl:async()=>{count++;return Response.json({status:200,data:input.payload.data})},
+ stageSales:v=>{n=stageSalesDay({...v,alias:()=>1}).amount;throw Error('offline')},
+ onSalesDeferred:()=>deferred++})
+ const result=await read(date,'osan')
+ assert.equal(result.state,'VERIFIED')
+ assert.deepEqual([count,n,deferred],[1,200,1])
+})

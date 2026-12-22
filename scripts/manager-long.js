@@ -59,8 +59,10 @@ async function historyRender(id){
  $('excel').disabled=$('pdf').disabled=false
  $('shops').disabled=scope.length!==2
  if(!valid||['first','storeDelta'].includes($('metric').value))$('metric').value='amount'
+ if(!valid)sort='amount'
  cards();analysis();draw()
- $('stopKpi').disabled=$('cashKpi').disabled=$('routes').disabled=true
+ $('stopKpi').onclick=$('cashKpi').onclick=openFacts
+ $('routes').disabled=true
  $('prev').disabled=$('next').disabled=true
  $('detailTitle').textContent='점포별 합산 · 비식별'
  $('result').hidden=false
@@ -71,6 +73,52 @@ function historyNotes(link){
  const sections=[['검산 범위',fmt(t.observations)+'센터·일 합산',t.missing?'빈 응답과 미수집을 포함한 '+fmt(t.missing)+'센터·일이 남아 있어 기간 전체 증감을 확정하지 않았습니다.':'전체 센터·일의 금액을 검산했습니다.',link('집계 근거','facts')],
  ['생산성','확정호차별 고유 고객을 한 착으로 계산합니다.','기타 생산성 제외 금액 '+fmt(a.excluded)+'원과 호차별 고유 고객 '+fmt(a.excludedStops)+'착은 총액에만 반영했습니다. 미배정 '+fmt(a.pending)+'원은 별도입니다.',link('검산표','facts')],
  ['거래처',t.mixed?'비식별 기준이 서로 다른 자료가 포함됐습니다.':'기간 내 중복을 제거한 거래처 '+fmt(a.stores)+'곳',t.mixed?'통합 거래처 수는 보류합니다. P 표시는 이전 보관자료입니다.':'판매유형과 브랜드는 당시 공식 분류가 없어 미분류로 보존합니다.',path.length===2?link('점포별 금액','shops'):link('집계 근거','facts')]]
+ sections.push(...trajectory(link))
  if(lead&&a.amount>0)sections.push(['권역 집중',lead.key+'의 배송금액이 가장 큽니다.',fmt(lead.amount)+'원으로 선택 실적의 '+fmt(100*lead.amount/a.amount,1)+'%입니다. 미분류는 순위에서 제외했습니다.',link('해당 지역',[...path,lead.key])])
  return {title:(t.missing?'확보한 자료의 ':'')+'배송금액은 '+money(a.amount)+'입니다.',lines:[r.b?'비교 기간보다 '+delta(a.amount-r.b.amount,'원')+' 변동했습니다.':sections[0][2],a.excluded?'택배·간선·픽업 등은 총 배송금액에만 포함합니다.':'확정호차별 고유 고객 수를 착지수로 사용했습니다.'],sections}
+}
+function trajectory(link){
+ if(path.length||!['year','cumulative','month'].includes(kind))return []
+ const c=$('center').value.slice(1),keys=c==='전체'?['오산','영남','호남']:[c]
+ function totals(start,end,selected=keys){
+  const expected=((Date.parse(end)-Date.parse(start))/86400000+1)*selected.length
+  const xs=index.summary.filter(d=>d.date>=start&&d.date<=end&&selected.includes(d.center))
+  if(xs.length!==expected)return null
+  const plus=k=>xs.reduce((s,t)=>s+t[k],0)
+  return {amount:plus('amount'),assigned:plus('assigned'),vehicles:plus('vehicles'),stops:plus('stops')}
+ }
+ const result=[],annual=[]
+ const action=link('기간 검산표','history')
+ for(let y=+r.win.start.slice(0,4)+1;y<=+r.win.end.slice(0,4);y++){
+  const stop=r.win.end.slice(0,4)===String(y)?r.win.end.slice(4):'-12-31'
+  const prev=stop==='-02-29'?'-02-28':stop
+  if(String(y-1)+'-01-01'<r.win.start)continue
+  const a=totals(y+'-01-01',y+stop),b=totals((y-1)+'-01-01',(y-1)+prev)
+  if(!a||!b?.amount)continue
+  const change=a.amount-b.amount
+  annual.push(y+'년'+(stop==='-12-31'?'':' '+stop.slice(1).replace('-','.')+'까지')+' '+rate(pc(a.amount,b.amount)))
+  if(y===+r.win.end.slice(0,4)){
+   const parts=keys.map(k=>{
+    const d=totals(y+'-01-01',y+stop,[k]).amount-totals((y-1)+'-01-01',(y-1)+prev,[k]).amount
+    return [k,d]
+   }).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]))
+   result.push(['센터별 전년 동기 비교',parts[0][0]+'의 변동 폭이 가장 큽니다.',parts.map(([k,v])=>k+' '+signed(v)+money(v)).join(' · ')+'으로 합계는 '+signed(change)+money(change)+' 변동했습니다.',action])
+   if(a.vehicles&&b.vehicles)result.push(['생산성 변화','같은 경과 기간의 호차당 실적을 비교했습니다.','착지수는 '+fmt(b.stops/b.vehicles,2)+'착에서 '+fmt(a.stops/a.vehicles,2)+'착으로, 배송금액은 '+money(b.assigned/b.vehicles)+'에서 '+money(a.assigned/a.vehicles)+'으로 변했습니다. 차량 증감과 건당 배송금액을 함께 확인하세요.',link('산정 기준','facts')])
+  }
+ }
+ if(annual.length)result.unshift(['연도별 흐름','전년 같은 기간 대비 배송금액',annual.join(' · ')+'입니다. 두 기간의 모든 대상일을 검산한 경우만 비교했습니다.',action])
+ const changes=[]
+ for(let month=2;month<=12;month++){
+  const samples=[]
+  for(let y=+r.win.start.slice(0,4);y<=+r.win.end.slice(0,4);y++){
+   const first=y+'-'+String(month-1).padStart(2,'0')+'-01',next=y+'-'+String(month).padStart(2,'0')+'-01'
+   const last=new Date(Date.UTC(y,month,0)).toISOString().slice(0,10)
+   if(first<r.win.start||last>r.win.end)continue
+   const a=totals(next,last),b=totals(first,new Date(Date.parse(next)-86400000).toISOString().slice(0,10))
+   if(a&&b?.amount)samples.push(pc(a.amount,b.amount))
+  }
+  if(samples.length>=3&&(samples.every(v=>v>0)||samples.every(v=>v<0)))changes.push(month+'월 '+(samples[0]>0?'증가':'감소')+'('+samples.length+'회)')
+ }
+ if(changes.length)result.push(['반복 변동','전월 대비 방향이 같았던 달',changes.join(', ')+'가 관측됐습니다. 영업일 수와 명절 배치 차이가 있어 계절적 원인으로 단정할 수 없습니다.',action])
+ return result
 }

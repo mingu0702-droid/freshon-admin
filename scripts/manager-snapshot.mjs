@@ -77,8 +77,8 @@ for(const center of Object.keys(centers)){
  }
  for(let i=Date.parse(start);i<=Date.parse(end);i+=86400000){
   const date=new Date(i).toISOString().slice(0,10),t=info.get(date+center)
-  const old=center==='011'&&legacy.totals.find(t=>t.date===date)
-  if(old&&t)throw Error('OVERLAP')
+  const old=!t&&center==='011'&&legacy.totals.find(t=>t.date===date)
+
   if(t?.state==='ZERO_VERIFIED'){
    if(!db.prepare('SELECT 1 FROM corroboration WHERE date=? AND center=?').get(date,center))throw Error('NO_PROOF')
    summary.push({date,center:centers[center],amount:0,assigned:0,pending:0,excluded:0,vehicles:0,stops:0,excludedStops:0,rows:0,empty:true})
@@ -98,7 +98,14 @@ for(const center of Object.keys(centers)){
   if(days.length&&(days[0].date.slice(0,7)!==date.slice(0,7)||days[0].namespace!==d.namespace))flush()
   days.push(d)
   const {a,b,u,x,v,s,h}=d.items[0]
-  summary.push({date,center:d.center,amount:a,assigned:b,pending:u,excluded:x,vehicles:v,stops:s,excludedStops:h,rows:rows.length})
+  const classes=new Map()
+  for(const [,group,state,amt,stops] of d.fleet){
+   const key=group+'|'+state
+   if(!classes.has(key))classes.set(key,[group,state,0,0,0])
+   const z=classes.get(key)
+   z[2]+=amt;z[3]+=state==='pending'?0:1;z[4]+=stops
+  }
+  summary.push({date,center:d.center,classes:[...classes.values()],amount:a,assigned:b,pending:u,excluded:x,vehicles:v,stops:s,excludedStops:h,rows:rows.length})
   for(const [route,group,state,amt,stops] of d.fleet){
    const year=date.slice(0,4),k=JSON.stringify([year,center,route])
    if(!inventory.has(k))inventory.set(k,[year,d.center,route,group,state,date,date,0,0,0])
