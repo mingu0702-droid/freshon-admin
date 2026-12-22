@@ -6454,6 +6454,7 @@
     const explicitDongHo = /(^|[^\dA-Za-z가-힣])(?:[A-Za-z]|\d{1,4})\s*동\s*\d{1,4}\s*호(?=$|[^\d가-힣])/;
     const attachedDongHo = /(^|[^\dA-Za-z가-힣])(?:[A-Za-z]|\d{1,4})\s*동\s*\d{2,4}(?=$|[^\d가-힣])/;
     const hyphenDongHo = /(^|[^\d])\d{1,4}\s*[-\/]\s*\d{2,4}(?=$|[^\d가-힣])/;
+    if (/(?:^|[\s,(])(?:단지\s*내\s*)?(?:상가동|상가|근린생활시설|근생동)(?=\s*(?:제?\d+층\s*)?\d+호)/.test(value)) return "";
     if (apartment.test(value) && (explicitDongHo.test(value) || attachedDongHo.test(value) ||
         hyphenDongHo.test(Phase2bUi.withoutHyphenatedAddressNumbers(value)))) return "아파트";
     if (commercial.test(value)) return "";
@@ -7476,7 +7477,7 @@
   const newAreaWorkflows = new Map();
   const areaBatchHeadings={
     area:['순번','주소','배송판정','최근접 운영 매장','기준호차','직선거리','배송 가능 요일 / 사유','판정 사유'],
-    logistics:['주소','물류센터','배송예정','배송가능횟수','배송주기','비고']
+    logistics:['주소','물류센터','배송가능횟수','배송주기','비고','배송예정 호차','회당 용차단가','부족요일']
   };
   const logisticsCandidate=row=>row?.logisticsCandidates?.find(candidate=>candidate.key===row.logisticsSelected);
   function batchSearchedAddress(row) {
@@ -7688,8 +7689,8 @@
       decisionBasis.textContent=source||'';
       decisionBasis.hidden=!source;
     }
-    const labels=newAreaWorkflow==='logistics'?{all:'전체',O:'호차·요일 확인',X:undeliverable?'별도 용차·배송불가':'별도 용차 검토',review:'검토 필요'}:
-      {all:'전체',O:'배송 가능',X:'배송 불가',review:'검토 필요'};
+    const labels=newAreaWorkflow==='logistics'?{all:'전체',O:'호차·요일 확인',X:undeliverable?'별도 용차·배송불가':'별도 용차 검토',review:'미확인'}:
+      {all:'전체',O:'배송 가능',X:'배송 불가',review:'미확인'};
     for(const control of $$('[data-area-filter]')){
       const filter=control.dataset.areaFilter;
       control.hidden=newAreaWorkflow==='logistics'&&filter==='X'&&!counts.X&&newAreaFilter!=='X';
@@ -7944,7 +7945,7 @@
     const daysLabel=MapPeriodUi.areaFixedWeekdayLabel(row);
     const fullWeek=row.decision==='O'&&approval[2]==='O'&&approval[3]==='';
     const fixedDays=`<div data-area-fixed-weekdays data-state="${esc(row.fixedNearbyWeekdayState||'UNKNOWN')}">500m 내 종합 배송요일 ${esc(daysLabel)}</div>`;
-    const label=row.decision==='O'?'배송 가능 (O)':row.decision==='X'?'배송 불가 (X)':'검토 필요';
+    const label=row.decision==='O'?'배송 가능 (O)':row.decision==='X'?'배송 불가 (X)':'미확인';
     const kind=row.decision==='O'?'ok':row.decision==='X'?'no':'review';
     const vehicle=row.nearestBaseVehicle?vehicleLabel(row.nearestBaseVehicle):row.nearestDispatchLabel||'미확인';
     const weekdays=(row.nearestDispatch||[]).map(item=>vehicleLabel(item.vehicle)+' '+MapPeriodUi.areaDispatchDays(item)).join(' ')||'미확인';
@@ -7952,7 +7953,7 @@
     return {
       values:`<td><span class="judgeBadge ${kind}">${label}</span></td><td data-area-nearest>${areaBatchStoreName(row.nearestStore,located&&row.nearestStoreCode)}</td>
         <td data-area-nearest-vehicles>${esc(vehicle)}</td><td>${distance}</td><td data-area-bw>${esc(fullWeek?'월~토 · 주 6회':approval[3])}</td>`,
-      notes:`${row.decision==='O'?fixedDays:''}<div>${esc(row.reason||row.evidence||'—')}</div>
+      notes:`${row.decision==='O'?fixedDays:''}<div>${esc(label==='미확인'?approval[3]:row.reason||row.evidence||'—')}</div>
         <details><summary>조회 근거</summary>
           <div>담당 권역 ${esc(MapPeriodUi.approvalRegion(row))}</div>
           <div>최근접 호차 배송요일 <span data-area-nearest-weekdays>${esc(weekdays)}</span></div>
@@ -7997,7 +7998,7 @@
       vehicleLabel(route.vehicle),route.weekdays?.join('·')||'요일 미확인',route.distanceMeters+'m'
     ].join(' · '));
     return {
-      values:cells.map(cell=>`<td>${esc(cell)}</td>`).join(''),
+      values:cells.map(cell=>`<td>${esc(typeof cell==='number'?cell.toLocaleString('ko-KR'):cell??'')}</td>`).join(''),
       detail:`${review?`<div>${esc(review)}</div>`:''}
         ${located?`<div>조회 좌표 ${row.lat.toFixed(6)}, ${row.lng.toFixed(6)}</div>`:''}
         ${store?`<div>${selected?.exactAddressMatch?'동일 주소 운영 매장':'최근접 운영 매장'} ${areaBatchStoreName(store,located&&(selected?.nearestStoreCode||row.nearestStoreCode))}</div>`:''}
@@ -8327,7 +8328,7 @@
     try {
       showProgress();
       if(logistics&&!logisticsEngine){
-        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261215-dedicated');}
+        try{logisticsEngine=window.MapLogisticsReview||await import('./logistics-review.mjs?v=20261222-cost2');}
         catch{
           loadError='순증물류비 검토를 불러오지 못했습니다. 다시 조회해 주세요.';
           return;
@@ -8738,7 +8739,7 @@
         (row.logisticsOutside?'':' · 주 '+week.requiredTrips+'회 용차 검토'):'',
       !week?.complete&&week?.uncoveredDays?.length?'미확인·부족 후보 요일 '+week.uncoveredDays.join('·'):'',
       Number.isSafeInteger(row.logisticsCharterUnitRate)&&row.reviewStatus==='REVIEW'?'검증된 회당 단가 · 실제 운행비는 검토 필요':'',
-      row.logisticsAdditionalCharterCost===0?'추가 용차비 0원':'추가 용차비는 운행 횟수 확정 후 산정',
+
       rate?.basis||rate?.reason||(row.logisticsCharterRateUnconfirmed?'단가 확인 필요':'')
     ].filter(Boolean);
   }
@@ -8749,7 +8750,7 @@
       '호차 후보','용차비 산정 근거','조회 위도','조회 경도','좌표 확인 상태','검토 상태'];
     const detailRows=rows.map((row,index)=>{
       if(row.blankInput)return Array(detailHeadings.length).fill('');
-      const [inputAddress,center,vehicle,frequency,cycle,notes]=logisticsEngine.logisticsResultCells(row);
+      const [inputAddress,center,frequency,cycle,notes,vehicle]=logisticsEngine.logisticsResultCells(row);
       const rate=row.charterRate;
       const distinctSearch=distinctBatchAddress(inputAddress,batchSearchedAddress(row));
       if(row.logisticsJejuExcluded)return [index+1,inputAddress,distinctSearch,center,vehicle,frequency,cycle,'','',notes,
@@ -8761,7 +8762,7 @@
         [band,item.centerLabel,item.vehicle,item.frequency||'횟수 미확인',item.cycle||item.weekdays?.join(' '),item.nearestStore,
           item.referenceAddress,logisticsWeekdayEvidence(item),row.logisticsOutside&&(item.territoryQualified?'동일 행정구역 근거':'참고'),
           Number.isFinite(item.distanceMeters)?item.distanceMeters+'m':'',...(item.reviewReasons||[])].filter(Boolean).join(' · '));
-      const costEvidence=[...logisticsAssessmentLines(row),logisticsCharterFreshness(rate),rate?.version,
+      const costEvidence=[...logisticsAssessmentLines(row),logisticsCharterFreshness(rate),
         row.reviewReason].filter(Boolean).join(' · ');
       const corroboration=(row.logisticsRouteStores||[]).map(corroboratingLogisticsStore);
       return [index+1,inputAddress,distinctSearch,center,vehicle,frequency,cycle,
@@ -8772,7 +8773,7 @@
         Number.isFinite(row.lat)?row.lat:'',Number.isFinite(row.lng)?row.lng:'',
         row.lookupState||row.lookupStatus||'',row.reviewStatus||''];
     });
-    return {detailHeadings,detailRows};
+    return {detailHeadings,detailRows,logisticsRows:rows.map(logisticsEngine.logisticsResultCells)};
   }
 
   function newAreaOutputSelection() {
@@ -8795,7 +8796,7 @@
     let file;
     if(format==='xlsx'){
       try{
-        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261222-area-days');
+        const {buildOpsmapResultsXlsx}=await import('./opsmap-results-xlsx.mjs?v=20261222-cost2');
         if(!current())return;
         if(workflow==='area'){
           const {verifiedPostcodes}=await import('./area-postcodes.mjs?v=20261215-w');
@@ -9034,7 +9035,7 @@
       const {rows,current}=selection;
       try{
         await navigator.clipboard.writeText(logisticsEngine.logisticsClipboardText(rows));
-        if(current())$('#newAreaBatchStatus').textContent=`${rows.length}행 · 6열 복사 완료`;
+        if(current())$('#newAreaBatchStatus').textContent=`${rows.length}행 · 물류센터~비고 4열 복사 완료`;
       }catch{
         if(current())$('#newAreaBatchStatus').textContent='클립보드 권한을 확인하거나 Excel 다운로드를 사용해 주세요.';
       }

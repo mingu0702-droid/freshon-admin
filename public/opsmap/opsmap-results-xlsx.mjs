@@ -1,13 +1,13 @@
-import {logisticsResultHeadings} from './logistics-review.mjs?v=20261212-logistics-rate-basis';
+import {logisticsResultHeadings} from './logistics-review.mjs?v=20261222-cost2';
 
 const workbookTypes = {
   logistics: {
     title: '순증물류비검토',
     headings: logisticsResultHeadings,
-    widths: [46, 15, 14, 17, 18, 55],
+    widths: [46, 16, 19, 18, 36, 18, 19, 18],
     detailWidths: [8, 42, 42, 18, 16, 17, 19, 25, 13, 53, 20, 18, 32, 65, 58, 16, 16, 24, 16],
-    summaryRow: row => [row[1], row[3], row[4], row[5], row[6], row[9]],
-    centerColumns: [2, 3, 4, 5],
+    summaryRow: row => [row[1], row[3], row[5], row[6], row[9], row[4], null, null],
+    centerColumns: [2, 3, 4, 6, 8],
     detailCenterColumns: [1, 4, 5, 6, 7, 12]
   },
   area: {
@@ -40,7 +40,7 @@ function areaWorkbookRow(row, result) {
   const assigned = routes.map(item => exportDays(item.weekdays));
   const nearest = exportDays(assigned);
   const nearby = exportDays(result.fixedNearbyWeekdays);
-  const notes = [row[12]];
+  const notes = [String(row[12]||'').replace(/^배차표 기준일 [0-9.-]+ · 배정 자료 확인$/, '확인')];
   if (routes.length > 1) notes.push('최근접 호차별 ' + row[11]);
   else if (!nearest && row[11]) notes.push('최근접 ' + row[11]);
   if (!nearby) notes.push('500m 내 ' + String(row[13] || '미확인').replace(/^500m 내 /, ''));
@@ -57,9 +57,9 @@ const tableBorder = { style: 'thin', color: 'FFDCE4EF' };
 const logisticsBorder = { style: 'thin', color: 'FF000000' };
 const logisticsHeader = { ...headerStyle, fill: 'FFFFFF00', fontColor: 'FF000000', border: logisticsBorder };
 const statuses = {
-  O: { fill: 'FFE8F5EC', fontColor: 'FF166534', bold: true },
+  O: { fill: 'FFE5F0FE', fontColor: 'FF134E94', bold: true },
   X: { fill: 'FFFDEBEC', fontColor: 'FFB42318', bold: true },
-  '검토필요': { fill: 'FFFFF1DC', fontColor: 'FF9A4C08', bold: true }
+  '미확인': { fill: 'FFFFF1DC', fontColor: 'FF9A4C08', bold: true }
 };
 const excelType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -138,8 +138,8 @@ function writeSheet(sheet, options) {
       if (workflow === 'area' && Object.hasOwn(statuses, status)) {
         sheet.cell(rowNumber, statusColumn).style(statuses[status]);
       }
-      if (workflow === 'area' && headings[14] === '일치 여부' && row[14] === '일치') {
-        sheet.cell(rowNumber, 15).style(statuses.O);
+      if (workflow === 'area' && headings[14] === '배송요일 일치 여부' && row[14] === '일치') {
+        sheet.cell(rowNumber, 15).style({ ...statuses.O, fill:'FFDFF5E4' });
       }
     });
     centers.forEach(column =>
@@ -149,6 +149,7 @@ function writeSheet(sheet, options) {
       distances.forEach(([column, format]) =>
         sheet.range(firstRow, column, lastRow, column).style('numberFormat', format));
     }
+    if (logistics && !detail) sheet.range(firstRow,7,lastRow,7).style({numberFormat:'#,##0',horizontalAlignment:'right'});
     if (logistics && detail) sheet.range(firstRow, 9, lastRow, 9).style('numberFormat', '#,##0" m"');
   }
   sheet.freezePanes('A' + firstRow);
@@ -156,7 +157,7 @@ function writeSheet(sheet, options) {
 }
 
 export async function buildOpsmapResultsXlsx({
-  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows, postcodes, areaResults
+  workflow, lookupDate, applyDate, decisionBasisLabel, detailHeadings, detailRows, postcodes, areaResults, logisticsRows
 }, xlsxPopulate) {
   if (!Object.hasOwn(workbookTypes, workflow)) throw new Error('EXCEL_EXPORT_INVALID_WORKFLOW');
   const type = workbookTypes[workflow];
@@ -173,9 +174,12 @@ export async function buildOpsmapResultsXlsx({
   const summaryDate = [logisticsDate, application].filter(Boolean).join('   ');
   const detailDate = workflow === 'logistics' ? summaryDate :
     [decisionBasisLabel || '배차 조회기간 미확인', application].filter(Boolean).join('   ');
+  if(logisticsRows && (!Array.isArray(logisticsRows)||logisticsRows.length!==detailRows.length||
+      logisticsRows.some((r,i)=>!Array.isArray(r)||r.length!==8||r[0]!==detailRows[i][1]||
+        (r[6]!=null&&r[6]!==''&&(!Number.isSafeInteger(r[6])||r[6]<=0)))))throw Error('EXCEL_EXPORT_INVALID_ROWS');
   if(workflow==='logistics') writeSheet(workbook.sheet(0).name('결과'), {
     title: type.title, date: summaryDate, workflow, headings: type.headings,
-    rows: detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,
+    rows: logisticsRows ?? detailRows.map(type.summaryRow), widths: type.widths, centers: type.centerColumns,
     statusColumn: type.summaryStatus
   });
   const detailSheet=workflow==='area'?workbook.sheet(0).name('상세 근거'):workbook.addSheet('상세 근거');
@@ -188,9 +192,9 @@ export async function buildOpsmapResultsXlsx({
       throw new Error('EXCEL_EXPORT_INVALID_ROWS');
     }
     detailHeadings = [...detailHeadings.slice(0, 11), '최근접 호차', '최근접 매장 배정 요일',
-      '500m 내 배정 배송요일', '일치 여부', detailHeadings[12], ...detailHeadings.slice(14)];
+      '500m 내 배정 배송요일', '배송요일 일치 여부', detailHeadings[12], ...detailHeadings.slice(14)];
     detailRows = detailRows.map((row, index) => areaWorkbookRow(row, areaResults[index]));
-    widths = [...widths.slice(0, 11), 18, 28, 28, 15, 55, ...widths.slice(14)];
+    widths = [...widths.slice(0, 11), 18, 28, 28, 24, 45, ...widths.slice(14)];
     centers = [3, 5, 6, 7, 10, 12, 13, 14, 15, 18, 20];
   }
   const postcodeColumn = detailHeadings.length + 1;

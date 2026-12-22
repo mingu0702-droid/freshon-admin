@@ -397,7 +397,15 @@ export function stageNearbyDispatchDay(prepared,date,day) {
     state:verified===dailyCenters.length?'VERIFIED':verified?'PARTIAL':'UNAVAILABLE',centers,rows:[...rows.values()]};
 }
 
-export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, validation, readBaseVehicles, readSnapshot, readReadySnapshot, readOfficialIndex, readAddressMaster, readReadyAddressMaster, scopeAddressSnapshot, externalAddressLookup, useCurrentAddressRegistry=false, origin=STAGE_ORIGIN}) {
+export function decisionBuildingFallback(existing,includeCustomers,decisionBuildings,query){
+  if(existing||includeCustomers||!decisionBuildings)return existing;
+  // Supplemental read only. Never replace conflicting, held or existing evidence.
+  if(!/^(?:[가-힣0-9·.]+ )+[가-힣0-9·.]+(?:대로|로|길) \d+(?:-\d+)?$/.test(query))return null;
+  const point=decisionBuildings.resolve(query);
+  return point?{lat:point.lat,lng:point.lng,coordinateKind:'BUILDING'}:null;
+}
+
+export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, validation, readBaseVehicles, readSnapshot, readReadySnapshot, readOfficialIndex, decisionBuildings, readAddressMaster, readReadyAddressMaster, scopeAddressSnapshot, externalAddressLookup, useCurrentAddressRegistry=false, origin=STAGE_ORIGIN}) {
   const noStore = (_req, res, next) => {res.set('Cache-Control','private, no-store').vary('Cookie'); next();};
   const readVehicleDays=createLegacyNearbyVehicleReader();
   router.get(STAGE_BUNDLE_ROUTE, requireStaff, noStore, (_req, res) => res.json(publicStatus(validation.active())));
@@ -502,11 +510,12 @@ export function mountStageAbValidation(router, {requireStaff, isSessionCurrent, 
           return res.status(409).json({error:failureCode});
         }
         const bundled=prepared?.bundledAddress, independent=readOfficialIndex?.();
-        const official=bundled||independent?{lookup(query){
+        const official=bundled||independent||decisionBuildings?{lookup(query){
           const primary=bundled?.lookup(query);
           const scoped=value=>scopeAddressSnapshot&&value?.coordinateKind==='STORED'?null:value;
           if(scoped(primary)&&(!primary.kind||primary.kind==='EXACT'||primary.kind==='CHOOSE'))return primary;
-          return scoped(independent?.lookup(query))??scoped(primary);
+          const existing=scoped(independent?.lookup(query))??scoped(primary);
+          return decisionBuildingFallback(existing,includeCustomers,decisionBuildings,query);
         }}:null;
         const retained=scopeAddressSnapshot?scopeAddressSnapshot(saved,master):saved;
         const snapshotReady=Array.isArray(retained?.rows);

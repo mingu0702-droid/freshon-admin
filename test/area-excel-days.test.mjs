@@ -43,7 +43,7 @@ test('신규권역 XLSX 전용 요일 비교, 상태와 결재 열 보존, 일�
   const data=await file.blob.arrayBuffer(), book=XLSX.read(data,{bookFiles:true,cellStyles:true});
   const sheet=book.Sheets['상세 근거'];
   const table=XLSX.utils.sheet_to_json(sheet,{header:1,defval:'',blankrows:true});
-  assert.deepEqual(table[3].slice(11,16),['최근접 호차','최근접 매장 배정 요일','500m 내 배정 배송요일','일치 여부','배차표 기준일·확인 상태']);
+  assert.deepEqual(table[3].slice(11,16),['최근접 호차','최근접 매장 배정 요일','500m 내 배정 배송요일','배송요일 일치 여부','배차표 기준일·확인 상태']);
   assert.equal(sheet['!autofilter'].ref,'A4:U1005');
   assert.equal(sheet['!cols'][12].width,sheet['!cols'][13].width);
   assert.match(String(book.files['xl/worksheets/sheet1.xml'].content),/topLeftCell="A5"/);
@@ -52,7 +52,7 @@ test('신규권역 XLSX 전용 요일 비교, 상태와 결재 열 보존, 일�
     assert.deepEqual(r.slice(0,11),old.slice(0,11));
     assert.deepEqual(r.slice(16),[...old.slice(14),'01234']);
     assert.equal(r[11],old[6]); assert.equal(r[14],c[2]);
-    assert.ok(r[15].includes(old[12]));
+    assert.ok(r[15].includes(old[12].replace(/^배차표 기준일 [0-9.-]+ · 배정 자료 확인$/, '확인')));
     if(c[3])assert.match(r[15],/500m 내 일부 자료 미확인/);
     if(c[4]!==undefined)assert.ok(r[15].includes(old[11]));
     for(const s of r.slice(12,14)) assert.match(s,/^(?:[월화수목금토일](?: [월화수목금토일])*)?$/);
@@ -61,7 +61,7 @@ test('신규권역 XLSX 전용 요일 비교, 상태와 결재 열 보존, 일�
   assert.deepEqual(table[1004],Array(21).fill(''));
   const reopened=(await XlsxPopulate.fromDataAsync(data)).sheet(0);
   for(const col of ['L','O'])assert.equal(reopened.cell(col+'5').style('horizontalAlignment'),'center');
-  assert.equal(reopened.cell('O5').style('fill').color.rgb,'FFE8F5EC');
+  assert.equal(reopened.cell('O5').style('fill').color.rgb,'FFDFF5E4');
   assert.equal(reopened.cell('O5').style('bold'),true);
   assert.equal(reopened.cell('O8').style('fill').color.rgb,reopened.cell('N8').style('fill').color.rgb);
 });

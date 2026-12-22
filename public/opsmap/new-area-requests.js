@@ -31,6 +31,9 @@
   }
   function decisionAddressInput(value) {
     const text=String(value||'').normalize('NFKC').replace(/\s+/g,' ').trim()
+      // Punctuation between a road and its number, or before clearly separated suite text.
+      .replace(/(대로|로|길),\s+(?=\d+(?:-\d+)?(?:\s|$))/,'$1 ')
+      .replace(/((?:대로|로|길)\s+\d+(?:-\d+)?)\.\s+(?=[가-힣A-Za-z]|\d+\s*(?:호|층|동))/, '$1, ')
       .replace(/^([가-힣]+)틀별자치([도시])(?=\s)/,'$1특별자치$2');
     const parse=root.Phase2bUi.parseAddress;
     const parsed=parse(text);

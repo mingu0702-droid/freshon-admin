@@ -297,7 +297,7 @@ test('a regional rate is independent of pin and delivery assignment, including v
   assert.equal(result.logisticsSelected,'');
   assert.equal(result.logisticsAdditionalCharterCost,null);
   assert.equal(result.logisticsRateReference,true);
-  assert.match(logisticsResultCells(result)[5],/검토필요.*160,000원 \(권역 참고\)/);
+  assert.equal(logisticsResultCells(result)[6],160000);assert.match(logisticsResultCells(result)[4],/단가 참고/);
   const mismatch=review({...pending,candidates:[{address:'경기 용인시 처인구 가상로 10'}]},[],[]);
   assert.equal(applyLogisticsCharterRate(mismatch,()=>assert.fail('district mismatch')).logisticsCharterUnitRate,null);
   const ambiguous=review({...pending,address:'고성군 가상로 10'},[],[]);
@@ -314,9 +314,9 @@ test('unavailable tariff names its source gap without blanking verified delivery
   assert.equal(result.reviewStatus,'READY');
   assert.equal(result.logisticsCharterUnitRate,null);
   const cells=logisticsResultCells(result);
-  assert.equal(cells.length,6);
-  assert.deepEqual(cells.slice(2,5),['124','주 6회','월~토']);
-  assert.equal(cells[5],'용차단가 미확인 (기본운임 적용 종료 (2026-11-30)) · 추가 용차비 0원');
+  assert.equal(cells.length,8);
+  assert.deepEqual(cells.slice(2,7),['주 6회','월~토','단가 미확인','124',null]);
+  assert.match(result.charterRate.basis,/기본운임 적용 종료/);
 });
 
 test('the nearest route breaks a tie after the number of verified days, while the same address overrides both',()=>{
@@ -484,7 +484,7 @@ test('a single verified regional rate over 5km is a note only, not a center assi
  assert.equal(r.logisticsCenter,null);
  assert.equal(r.logisticsCharterUnitRate,null);
  assert.equal(r.reviewStatus,'REVIEW');
- assert.match(logisticsResultCells(r)[5],/200,000원 .*담당 미확정/);
+ assert.equal(logisticsResultCells(r)[6],200000);assert.match(logisticsResultCells(r)[4],/센터 미확인.*단가 참고/);
 });
 
 test('dedicated Osan exact address cannot supply a route or fill a regular route gap',()=>{

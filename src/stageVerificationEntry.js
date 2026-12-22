@@ -732,7 +732,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         mountRecentOperations(router,{requireStaff,read:readRecentOperations,readOperating:readNightOperating,readWmsExport,now});
         driverContacts.mount(binding,{readBaseVehicles:codes=>base.get(codes),
           readDatedAssignment:readDatedDelivery.readDriverAssignment,readVerifiedVehicleRegistration});
-        mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,
+        mountStageAbValidation(router,{...binding,origin:stageOrigin,validation,readSnapshot,readReadySnapshot:()=>selectSnapshot(snapshot),readOfficialIndex,decisionBuildings:wmsOfficialBuildings,
           readAddressMaster:readStaffRegistry,
           readReadyAddressMaster:primary?operatingRegistry?.lastVerified:undefined,
           scopeAddressSnapshot:primary?(saved,master)=>master?.ref?.version&&
