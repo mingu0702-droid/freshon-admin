@@ -22,6 +22,7 @@ import { config } from "./config.js";
 import {attachDatedStopDriver} from './privateDriverContact.js';
 import {parseDriverSheetValues} from "./driverSheetRows.js";
 import { requireAdmin, requireView } from "./auth.js";
+import { enforcePilotReadScope, requireCollectorAccess, projectPilotDelivery } from "./fv2PilotRead.js";
 import { generalMapResponse, redactPublicData } from "./publicDataSecurity.js";
 import { clearDailyRouteCache, readDailyRoute, readDispatchCache, readDispatchCacheLocalFirst, readDispatchMeta, readMonthlyDispatchSummaryLocalFirst, writeDailyRoute, writeDailyRouteCache, writeMonthlyDispatchSummary } from "./store.js";
 import { writeDispatchCache } from "./store.js";
@@ -54,6 +55,7 @@ fsSync.mkdirSync(uploadDir, { recursive: true });
 fsSync.mkdirSync(chunkDir, { recursive: true });
 
 const app = express();
+app.use(enforcePilotReadScope);
 let primaryMap;
 let readFreshonCurrentDetail;
 if(opsmapArchiveSite(process.env)==='primary'){
@@ -98,7 +100,7 @@ const productionMap = mountProductionMapApi(app, {
 mountProductionOpsmapCandidate(app,{publicDir,readManualPinScope:primaryMap?.readManualPinScope,readFreshonCurrentDetail,refreshCustomerRegistryInBackground:!primaryMap,readManualPinCustomer:customerCode=>verifiedMapHubRead('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:Date.now()+15000}),readDriverMaster:date=>readDriverMasterFromGoogleSheet({date}),readStoredDriverRoute:(date,vehicle)=>readRouteFromGoogleRouteIndex(date,vehicle),callHub,sharedBaseCache:productionMap.baseCache,readBaseVehicleMaster:sharedFixedVehicleReader,sharedReadModel,sharedCoordinateSupplement,readPhase2bSnapshot,getSnapshotMemory:()=>phase2bSnapshotMemory,phase2bKstDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus});
 app.use(express.json({ limit: "10mb" }));
 // Sensitive namespaces must never inherit PUBLIC_VIEW or the SPA fallback.
-app.use('/api/collector', requireAdmin);
+app.use('/api/collector', requireCollectorAccess);
 app.use('/api/map-phase2b/private', requireAdmin, (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   return res.status(404).json({ error: 'PRIVATE_ENDPOINT_NOT_AVAILABLE' });
@@ -3504,15 +3506,16 @@ app.get("/api/collector/freshon", requireAdmin, async (req, res) => {
   }
 });
 
-app.get("/api/collector/delivery", requireAdmin, async (req, res) => {
+app.get("/api/collector/delivery", requireCollectorAccess, async (req, res) => {
   const date = normalizeDateValue(req.query.date);
   const page = Math.max(0, Number(req.query.page) || 0);
   const pageSize = Math.min(300, Math.max(1, Number(req.query.pageSize) || 250));
   if (!date) return res.status(400).json({ ok: false, error: "valid date is required" });
   try {
     const result = await fetchDeliveryCollectorPage(date, page, pageSize);
-    return res.json({ ok: true, date, page, pageSize, ...result });
+    return res.json({ ok: true, date, page, pageSize, ...(req.fv2PilotRead ? projectPilotDelivery(result) : result) });
   } catch (error) {
+    if (req.fv2PilotRead) return res.status(502).json({ ok: false, error: 'PILOT_SOURCE_UNAVAILABLE' });
     return res.status(error.status || 502).json({ ok: false, date, page, error: error.message || String(error) });
   }
 });

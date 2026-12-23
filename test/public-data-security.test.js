@@ -8,12 +8,15 @@ test('public map removes nested sensitive fields while preserving route totals',
 });
 test('collector guards use existing authenticated automation token contract',()=>{
  const src=fs.readFileSync(new URL('../src/server.js',import.meta.url),'utf8');
- for(const name of ['delivery','freshon'])assert.ok(src.includes(`app.get("/api/collector/${name}", requireAdmin,`));
+ assert.ok(src.includes('app.get("/api/collector/freshon", requireAdmin,'));
+ assert.ok(src.includes('app.get("/api/collector/delivery", requireCollectorAccess,'));
+ const pilotGate=src.indexOf('app.use(enforcePilotReadScope)');
+ assert.ok(pilotGate>=0&&pilotGate<src.indexOf("app.use('/api/collector', requireCollectorAccess)"));
 });
 test('sensitive namespaces require admin before public views and SPA fallback',()=>{
  const src=fs.readFileSync(new URL('../src/server.js',import.meta.url),'utf8');
- for(const namespace of ['/api/collector','/api/map-phase2b/private']) {
-  const gate=src.indexOf(`app.use('${namespace}', requireAdmin`);
+ for(const [namespace,middleware] of [['/api/collector','requireCollectorAccess'],['/api/map-phase2b/private','requireAdmin']]) {
+  const gate=src.indexOf(`app.use('${namespace}', ${middleware}`);
   assert.ok(gate>=0);
   assert.ok(gate<src.indexOf('app.use(express.static(publicDir))'));
  }
