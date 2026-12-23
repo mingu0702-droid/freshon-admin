@@ -31,3 +31,10 @@ test('reject different period and v4 swapped directions, preserve review text on
  assert.ok(reviewDraft(p,doc)[0].lines[0].requiresReview)
  assert.match(verify(p,draft('v','{diff_amount} · {diff_stores}'))[0].lines[0].text,/10원 증가.*2곳 감소/)
 })
+test('독립 판본에서도 금액과 개소 단위를 뒤바꿀 수 없다',()=>{
+ const copy=structuredClone(data)
+ copy.metrics.up.unit='개소'
+ copy.metrics.count.unit='원'
+ const rev=digest(copy)
+ assert.throws(()=>verifyNaver({...copy,inputDigest:rev},draft(rev,'{up} · {count}'),rev))
+})
