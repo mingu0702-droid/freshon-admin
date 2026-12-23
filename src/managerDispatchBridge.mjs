@@ -28,10 +28,19 @@ export function reportSidecar(services){
    linked.add(id)
    return id
   })
-  const rows=day.rows.map(([i,v,n,h,p,k,channel])=>{
+  if(day.rows.length&&day.annotation?.evidence.length!==day.rows.length)throw Error('EVIDENCE')
+  const rows=day.rows.map(([i,v,n,h,p,k,channel],j)=>{
    if(!Number.isSafeInteger(i)||!ids[i-1])throw Error('ALIAS')
    const labels=services.lookup?.(codes[i-1],day.center,day.date)||[]
-   return [ids[i-1],v,n,h,p,k,...salesTags(channel,labels,day.date)]
+   const tags=salesTags(channel,labels,day.date)
+   const e=day.annotation.evidence[j]
+   if(e.mark){
+    const observed=e.mark==='RS'||e.mark==='네이버'?e.mark:'프랜차이즈'
+    const conflict=tags[0]!=='미분류'&&tags[0]!==observed||observed==='프랜차이즈'&&tags[1]!=='미분류'&&tags[1]!==e.mark
+    if(conflict){e.basis='근거 충돌';tags[0]=tags[1]='미분류'}
+    else {tags[0]=observed;if(observed==='프랜차이즈')tags[1]=e.mark}
+   }else if(tags[0]!=='미분류'||tags[1]!=='미분류')e.reference='기간 검증 자료'
+   return [ids[i-1],v,n,h,p,k,...tags]
   })
   return services.queue.enqueue({...day,rows})
  }

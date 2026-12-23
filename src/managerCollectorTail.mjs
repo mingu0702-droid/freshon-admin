@@ -1,3 +1,5 @@
+import {observedTag,dictionary} from './managerChannel38.mjs'
+const revision=digest({dictionary,rule:'dispatch-observed-1'})
 import {naverMark} from './managerNaver.mjs'
 import {parseHistoryPage,classify} from './managerHistoryPage.mjs'
 import {projectDay} from './managerProjection.mjs'
@@ -21,19 +23,31 @@ export function salesTags(name,matches,date){
  return tags
 }
 // Bind to the exact successful single-day response only. Never acquire credentials or call MIS.
-export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[]}){
+export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[],nameArchive}){
  check(centers.includes(center)&&/^\d{4}-\d\d-\d\d$/.test(date)&&new Date(date).toISOString().startsWith(date)&&/^[a-f0-9]{64}$/.test(version))
- const ids=new Map(),labels=[]
+ const ids=new Map(),labels=[],evidence=[],privateNames=[]
  const parsed=parseHistoryPage(payload,date,center,(code,name)=>{
   const id=alias(code)
   check(Number.isSafeInteger(id)&&id>0&&(!ids.has(id)||ids.get(id)===code))
   ids.set(id,code)
   const matches=lookup(code,center,date)
-  labels.push(salesTags(name,matches,date))
+  const tags=salesTags(name,matches,date)
+  const mark=naverMark(name)?'네이버':observedTag(name)
+  const basis=mark?'조회 시점 표기':String(name??'').trim()?'사전 미일치':'명칭 없음'
+  evidence.push({mark,basis})
+  if(nameArchive)privateNames.push(String(name??''))
+  labels.push(tags)
   return id
  })
  check(parsed)
- return {date,center,version,amount:parsed.amount,rows:parsed.rows.map((row,i)=>[...row,...labels[i]])}
+ const annotation={revision,evidence}
+ if(nameArchive){
+  const ref='labels-'+digest({date,center,version})
+  if(!nameArchive.has(ref))nameArchive.put(ref,privateNames)
+  check(digest(nameArchive.read(ref))===digest(privateNames))
+  annotation.ref=ref
+ }
+ return {date,center,version,annotation,amount:parsed.amount,rows:parsed.rows.map((row,i)=>[...row,...labels[i]])}
 }
 function daily(day){
  const {date,center,version,rows,amount}=day

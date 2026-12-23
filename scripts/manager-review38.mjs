@@ -8,7 +8,8 @@ import fs from 'node:fs'
 import {join,basename} from 'node:path'
 import {gzipSync,gunzipSync} from 'node:zlib'
 import X from 'xlsx'
-const [dir,lab,out,mode,...args]=process.argv.slice(2)
+const [dir,lab,out,command,...args]=process.argv.slice(2)
+const enhanced=command.startsWith('39-'),mode=enhanced?command.slice(3):command
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key), {index,version,files}=store.get('index'), {meta,aliases}=store.get('identity',files.identity)
 const hash=x=>createHash('sha256').update(x).digest('hex'),ids=new Map(aliases.map(x=>[x.h,x.id]))
@@ -207,8 +208,18 @@ if(mode==='revise'){
  db.put(id,{blocks,periods:[...periods]});db.put(id38,id);console.log(id);process.exit()
 }
 
-const classRev=db.read(id38)
+import {compareBasis,schema39} from '../src/managerVerify39.mjs'
+const classRev=enhanced?fs.readFileSync(join(out,'통합39','판본.txt'),'utf8').trim():db.read(id38)
+if(enhanced)assert(classRev==='release39-'+hash(JSON.stringify(db.read(classRev))))
 const {blocks,periods:classTimes}=db.read(classRev)
+if(enhanced){
+ const original=new Map(db.read(db.read(id38)).blocks)
+ assert(original.size===blocks.length)
+ for(const [month,code] of blocks)if(original.get(month)!==code){
+ const change=sealedFiles(join(lab,'names39'),view).read(code)
+ assert(change.ref===original.get(month)&&change.patch.length>0,'원천 판본 불일치')
+ }
+}
 const coverage=classTimes.filter(([k])=>k.length===7).map(([k,g])=>[k,[g[0]+g[6],g[1]+g[2],g[3]+g[4]]])
 
 const scope=JSON.parse(s).rows,addr=new Map(scope.map(x=>[x.customerCode,x.addressHash]))
@@ -318,7 +329,7 @@ function report({lo,hi,bl,bh,c='',t='',p='',q='',history=false,confirmed=false})
  const ranking=[...x.ids].sort((a,b)=>b[1][0]-a[1][0]),largest=ranking[0]?.[0]
  const row={label,proof:x.proof,prevProof:y.proof,rest:x.a-(ranking[0]?.[1][0]||0),restBefore:y.a-(y.ids.get(largest)?.[0]||0),top5:ranking.slice(0,5).reduce((a,r)=>a+r[1][0],0),top10:ranking.slice(0,10).reduce((a,r)=>a+r[1][0],0),a:x.a,b:x.b,v:x.v,s:x.s,h:x.h,f:x.f,days:x.days.size,y:y.a,yv:y.v,ys:y.s,yb:y.b,n:x.ids.size,m:y.ids.size,common:0,change:0,fresh:0,ret:0,repeat:0,max:0,checked:0,representative:0,prevDays:y.days.size,old:!!old?.ids.size}
  for(const [id,[amt,,rep]] of x.ids){
- if(rep)row.repeat++
+ if(rep){row.repeat++;if(enhanced)row.repeatAmount=(row.repeatAmount||0)+amt}
  if(y.ids.has(id)){row.common++;row.change+=amt-y.ids.get(id)[0]}
  else if(old?.ids.has(id))row.ret++
  else row.fresh++
@@ -326,11 +337,26 @@ function report({lo,hi,bl,bh,c='',t='',p='',q='',history=false,confirmed=false})
  row.max=Math.max(row.max,amt)
  }
  if(q&&label.startsWith('z'))row.xy=pins.get(+label.slice(1))
+ if(enhanced&&bl&&(label.startsWith('b')||label==='tRS')) Object.assign(row,compareBasis(row))
  rows.push(row)
  }
  const sum=k=>rows.filter(x=>x.label[0]===k).reduce((s,x)=>s+x.a,0)
  assert(sum('b')===rows.find(x=>x.label==='t프랜차이즈').a&&sum('z')===rows[0].a&&sum('c')===rows[0].a)
  if(!t)assert(sum('t')===rows[0].a)
+ if(enhanced&&bl&&brands.includes(t)){
+ const current=rows.find(x=>x.label==='b'+t)
+ if(confirmed&&strict){
+ const both=report({lo,hi,bl,bh,c,t,p,q,confirmed:false}).rows.find(x=>x.label==='b'+t)
+ if(both?.hold)Object.assign(current,{hold:true,dh:both.dh,d:both.d})
+ strict=true
+ }
+ if(current?.hold)Object.assign(rows[0],{hold:true,dh:current.dh,d:current.d})
+ }
+ if(enhanced&&confirmed&&bl&&!brands.includes(t)){
+ const both=new Map(report({lo,hi,bl,bh,c,t,p,q}).rows.filter(r=>r.hold).map(r=>[r.label,r]))
+ for(const row of rows)if(both.has(row.label)){const {d,dh}=both.get(row.label);Object.assign(row,{hold:true,d,dh})}
+ strict=true
+ }
  const result={rows,daily:now.daily}
  if(q){
  const path='public/opsmap/assets/franchise-boundaries-v1/'
@@ -429,11 +455,13 @@ if(mode==='views'){
 const navStart=db.read('start-'+binding)
 
 import {verify38,topics} from '../src/managerVerify38.mjs'
-const schema='long-v7-integrated'
-const root38=join(lab,schema)
+const schema=enhanced?schema39:'long-v7-integrated'
+const root38=join(lab,enhanced?'release39':'.',schema)
 const dict={
  a:['배송금액','원'],y:['비교 배송금액','원'],delta:['배송금액 증감','원',1],rate:['증감률','%',1],net:['순증 기여율','%'],n:['거래','개소'],m:['비교 거래','개소'],dn:['거래 증감','개소',1],b:['생산성 대상','원'],v:['참여 호차','호차'],s:['추정 착지','착'],sv:['착지 생산성','착/호차'],bv:['배송금액 생산성','원/호차'],bs:['착지당','원/착'],mean:['사업장당','원/개소'],dv:['호차 증감','호차',1],ds:['착지 증감','착',1],dsv:['착지 생산성 증감','착/호차',1],dbv:['금액 생산성 증감','원/호차',1],common:['공통','개소'],change:['공통 증감','원',1],fresh:['처음 관측','개소'],ret:['재거래','개소'],lost:['당기 미거래','개소'],repeat:['반복 배송','개소'],direct:['원천 및 당일 대조','원'],ref:['참고','원'],rest:['당기 최대 고객 제외 약액','백만원'],restBefore:['동일 고객 제외 비교 약액','백만원'],top:['최대 집중도 근사','%'],top5:['상위 5 집중도 근사','%'],top10:['상위 10 집중도 근사','%'],pending:['미배정','원'],excluded:['기타 생산성 제외','원'],days:['실적일','일'],yearAgo:['전년 동기','원'],yoy:['전년 동기 증감','원',1]
 }
+if(enhanced)Object.assign(dict,{
+ previousDirect:['이전 직접','원'],previousRef:['이전 참고','원'],unknown:['미확인·충돌 제외','원'],previousUnknown:['이전 미확인·충돌 제외','원'],conflict:['분류 충돌','원'],previousConflict:['이전 분류 충돌','원'],dd:['직접 증감','원',1],dr:['참고 증감','원',1],du:['미확인 증감','원',1],dc:['충돌 증감','원',1],repeatAmount:['반복 배송처 기간금액','원']})
 const columns=Object.keys(dict)
 const ratio38=(a,b)=>b?a/b:null
 const activeCount=r=>!!(r.n||r.m)
@@ -460,12 +488,24 @@ function calendar38(lo,hi,c){
  return {...totals,days:coverage.실적일,coverage}
 }
 function build38(kind,generatedAt){
- const {lo,hi,bl,bh}=opts(kind),rows=[],hidden={},cals={}
+ const {lo,hi,bl,bh}=opts(kind),rows=[],hidden={},cals={},policy={}
  const add=(label,r,cmp=false,net=null,focus=false)=>{
  const x={a:r.a,b:r.b,v:r.v,s:r.s,n:r.n,sv:ratio38(r.s,r.v),bv:ratio38(r.b,r.v),bs:ratio38(r.b,r.s),mean:ratio38(r.a,r.n),days:r.days,pending:r.pending,excluded:r.excluded,repeat:r.repeat,yearAgo:r.yearAgo}
  if(Number.isFinite(r.yearAgo))x.yoy=r.a-r.yearAgo
  if(r.proof){x.direct=r.h;x.ref=r.f}
  if(cmp)Object.assign(x,{y:r.y,delta:r.a-r.y,rate:ratio38(100*(r.a-r.y),r.y),net:ratio38((r.a-r.y)*100,net),m:r.m,dn:r.n-r.m,dv:r.v-r.yv,ds:r.s-r.ys,dsv:r.v&&r.yv?x.sv-r.ys/r.yv:null,dbv:r.v&&r.yv?x.bv-r.yb/r.yv:null,common:r.common,change:r.common>=5?r.change:null,fresh:r.fresh,ret:r.ret,lost:r.m-r.common})
+ if(enhanced&&r.proof){
+ const [u,,,f,g,,h]=r.proof,[pu,pa,pb,pf,pg,,ph]=r.prevProof
+ const hold=!!r.hold
+ policy[rows.length]={hold,comparison:hold?'판단 보류':!cmp?'비교 없음':r.f||pf||pg?'참고 포함':'동일 기준',basis:r.f?'참고 포함':u||h?'미확인 포함':'직접',previousBasis:!cmp?'비교 없음':pf||pg?'참고 포함':pu||ph?'미확인 포함':'직접',protected:false}
+ Object.assign(x,{unknown:u,conflict:h,repeatAmount:r.repeat>=5?r.repeatAmount:null})
+ if(cmp)Object.assign(x,{previousDirect:pa+pb,previousRef:pf+pg,previousUnknown:pu,previousConflict:ph,dd:r.h-pa-pb,dr:f+g-pf-pg,du:u-pu,dc:h-ph})
+ if(label.includes(' / ')&&(r.n<10||cmp&&r.m<10)){
+ for(const k of ['direct','ref','conflict','unknown','previousDirect','previousRef','previousUnknown','previousConflict','dd','dr','du','dc'])x[k]=null
+ policy[rows.length].hiddenBreakdown=true
+ }
+ if(hold)for(const k of ['delta','net','rate','dd','dr','du','dc','change'])x[k]=null
+ }
  if(focus&&r.n>=20&&r.a>0){
  x.rest=Math.round(r.rest/1e6);if(cmp&&r.m>=20)x.restBefore=Math.round(r.restBefore/1e6)
  for(const k of ['top','top5','top10'])x[k]=Math.round(100*(k==='top'?r.max:r[k])/r.a)
@@ -477,6 +517,10 @@ function build38(kind,generatedAt){
  const previous=offset(lo,-12)>=first?calendar38(offset(lo,-12),offset(hi,-12),c):null
  assert(total.a===top.a&&total.b===top.b&&total.v===top.v&&total.s===top.s&&!total.coverage.미수집)
  cals[title]=total.coverage
+ if(enhanced){
+ const dates=(start,stop)=>{const s=calendar38(start,stop,c);return {start,stop,...s.coverage,amountKRW:s.a,wonPerActiveDay:s.days?Math.round(s.a/s.days):null}}
+ cals[title]={current:dates(lo,hi),previous:bl?dates(bl,bh):null,yearDate:previous?dates(offset(lo,-12),offset(hi,-12)):null,yearWeekday:shift(lo,-364)>=first?dates(shift(lo,-364),shift(hi,-364)):null}
+ }
  add(title,{...top,pending:total.pending,excluded:total.excluded,yearAgo:previous?.a},!!bl,null,true)
  for(const prefix of ['t','b','z','d']){
  const list=a.rows.filter(x=>x.label.startsWith(prefix)&&activeCount(x))
@@ -501,13 +545,14 @@ function build38(kind,generatedAt){
  }
  const ranking=rows.filter(x=>x[0].startsWith('전체 / 브랜드')&&x[3]!==null).sort((a,b)=>b[3]-a[3])
  const refs=xs=>xs.map(x=>'r'+rows.indexOf(x)+'.delta')
- return {schema,kind,scope:'전체·참고 포함',window:{lo,hi,bl:bl||null,bh:bh||null},ready:true,generatedAt,sourceDigest:hash(version),classification:classRev,columns,dictionary:dict,rows,hidden,coverage:cals,ranking:{증가:refs(ranking.filter(x=>x[3]>0).slice(0,5)),감소:refs(ranking.filter(x=>x[3]<0).reverse().slice(0,5))}}
+ return {schema,kind,...(enhanced?{policy,centers}:{}),scope:'전체·참고 포함',window:{lo,hi,bl:bl||null,bh:bh||null},ready:true,generatedAt,sourceDigest:hash(version),classification:classRev,columns,dictionary:dict,rows,hidden,coverage:cals,ranking:{증가:refs(ranking.filter(x=>x[3]>0).slice(0,5)),감소:refs(ranking.filter(x=>x[3]<0).reverse().slice(0,5))}}
 }
 
-function repeat38(){
+function repeat38(naver=false){
  const ids=new Map()
  for(const [,code] of blocks)for(const [date,i,data] of block(code)){
  for(let j=0;j<data.length;j+=3){
+ if(naver&&((data[j+2]>>>12)&4095)!==2)continue
  const id=data[j]&65535
  let g=ids.get(id);if(!g)ids.set(id,g=[date,null])
  if(g[0]>date)g.unshift(date)
@@ -515,22 +560,27 @@ function repeat38(){
  }}
  return [7,14,30].map(n=>{
  const list=[...ids.values()].filter(x=>shift(x[0],n)<=end)
- return {days:n,denominator:list.length,returned:list.filter(([d,d2])=>d2&&d2<=shift(d,n)).length}
+ return {days:n,denominator:list.length,...(enhanced?{insufficient:ids.size-list.length}:{}),returned:list.filter(([d,d2])=>d2&&d2<=shift(d,n)).length}
  })
 }
 if(mode==='packet'){
  const generatedAt=new Date().toISOString(),manifest={schema,generatedAt,inputs:[],production:false}
  const filesOut=(path,b)=>{fs.mkdirSync(join(root38,path,'..'),{recursive:true});fs.writeFileSync(join(root38,path),b,{flag:'wx'})}
- const follow=repeat38()
+ const follow=enhanced?{전체:repeat38(),네이버:repeat38(true)}:repeat38()
  for(const kind of Object.keys(ranges)){
  const a=build38(kind,generatedAt)
- if(kind==='cumulative')a.recurrence=follow
+ if(enhanced){
+ a.recurrenceSinceFirst={through:end,naverObservation:navStart,cohorts:follow}
+ a.holds=Object.values(a.policy).filter(x=>x.hold).length
+ a.protection='소수 집단 및 일부 근거 세부금액 보호. 빈 값은 0이 아님'
+ }
+ if(!enhanced&&kind==='cumulative')a.recurrence=follow
  const bytes=JSON.stringify(a),sha=hash(bytes)
  const path='input/'+kind+'/'+sha.slice(0,16)+'.json',inbox='inbox/'+kind+'/'+sha+'.json'
  assert(!/S\d{6}|주소|연락처|@|https?:/.test(bytes))
  const doc={schema,kind,scope:a.scope,window:a.window,sourceDigest:a.sourceDigest,classification:a.classification,inputSha:sha,writtenAt:generatedAt,sections:topics.map((topic,i)=>({topic,facts:['r0.'+['a','n','v','s','b','days','mean','sv','top','bv'][i]],review:''}))}
- assert(verify38(bytes,doc,sha).length===10)
- for(const bad of [{kind:'invalid'},{inputSha:'bad'},{sections:doc.sections.map((x,i)=>i?x:{...x,facts:['r0.a 감소']})}]){
+ if(!enhanced)assert(verify38(bytes,doc,sha).length===10)
+ if(!enhanced)for(const bad of [{kind:'invalid'},{inputSha:'bad'},{sections:doc.sections.map((x,i)=>i?x:{...x,facts:['r0.a 감소']})}]){
  let rejected=false;try{verify38(bytes,{...doc,...bad},sha)}catch{rejected=true}assert(rejected)
  }
  filesOut(path,bytes);filesOut('inbox/'+kind+'/.gitkeep','')
@@ -542,7 +592,7 @@ if(mode==='packet'){
 }
 
 import {chromium} from 'playwright'
-const dest=join(out,'통합38');fs.mkdirSync(dest,{recursive:true})
+const dest=join(out,enhanced?'통합39':'통합38');fs.mkdirSync(dest,{recursive:true})
 const save=(name,data)=>fs.writeFileSync(join(dest,name),data)
 const tpl='approved-html-'+binding
 if(mode==='verify'&&!db.has(tpl))db.put(tpl,fs.readFileSync(args[0],'utf8'))
@@ -551,7 +601,7 @@ function lookup(o){
  const k=Object.keys(ranges).find(k=>{const x=opts(k);return x.lo===o.lo&&x.hi===o.hi&&x.bl===o.bl&&x.bh===o.bh})
  if(!k||o.confirmed||o.t||o.p||o.q||o.c&&!centers.includes(o.c))return report(o)
  const data=getReport(opts(k,o.c||''))
- if(!o.c)try{
+ if(!enhanced&&!o.c)try{
  const item=JSON.parse(fs.readFileSync(join(root38,'manifest.json'))).inputs.find(x=>x.kind===k)
  const path=join(root38,'inbox',k,item.sha+'.json'),packet=fs.readFileSync(join(root38,'input',k,item.sha.slice(0,16)+'.json'))
  assert(JSON.parse(packet).classification===classRev)
@@ -580,10 +630,11 @@ function book(opts){
  }
  sheet('조회 조건',['구분','조건'],Object.entries(opts).map(([k,v])=>[({confirmed:'당일만',lo:'시작',hi:'종료',bl:'비교 시작',bh:'비교 종료',p:'시도',q:'시군구',t:'유형',c:'센터'})[k],v||'전체 / 해당 없음']))
  for(const [prefix,name] of Object.entries({'*':'선택 실적',c:'센터',z:'권역 상세',t:'판매유형',b:'브랜드 전체'})){
- sheet(name,['구분','현재 원','이전 원','증감 원','증감률 %','개소','이전 개소','대상 원','호차','착지','착지 생산성','금액 생산성','착지당','당일 분류 원','참고 분류 원','기타 원','공통 개소','공통 증감','첫 관측','재개','미거래','반복','검증 위치','대표 위치'],a.rows.filter(r=>r.label[0]===prefix).map(r=>[r.label.slice(1)||'합계',r.label==='t네이버'&&opts.hi<navStart?'미확보':r.a,opts.bl?r.y:null,opts.bl?r.a-r.y:null,r.y?(r.a/r.y-1)*100:null,r.n,opts.bl?r.m:null,r.b,r.v,r.s,r.v?r.s/r.v:null,r.v?r.b/r.v:null,r.s?r.b/r.s:null,r.h,r.f,r.a-r.h-r.f,opts.bl?r.common:null,opts.bl?r.change:null,r.fresh,r.ret,opts.bl?r.m-r.common:null,r.repeat,r.checked,r.representative]))
+ sheet(name,['구분','현재 원','이전 원','증감 원','증감률 %','개소','이전 개소','대상 원','호차','착지','착지 생산성','금액 생산성','착지당','당일 분류 원','참고 분류 원','기타 원','공통 개소','공통 증감','첫 관측','재개','미거래','반복','검증 위치','대표 위치'],a.rows.filter(r=>r.label[0]===prefix).map(r=>[r.label.slice(1)||'합계',r.label==='t네이버'&&opts.hi<navStart?'미확보':r.a,opts.bl?r.y:null,r.hold||a.rows[0].hold?'판단 보류':opts.bl?r.a-r.y:null,!a.rows[0].hold&&!r.hold&&r.y?(r.a/r.y-1)*100:null,r.n,opts.bl?r.m:null,r.b,r.v,r.s,r.v?r.s/r.v:null,r.v?r.b/r.v:null,r.s?r.b/r.s:null,r.h,r.f,r.a-r.h-r.f,opts.bl?r.common:null,opts.bl?r.change:null,r.fresh,r.ret,opts.bl?r.m-r.common:null,r.repeat,r.checked,r.representative]))
  }
  sheet('근거',['대상',...basisNames],a.rows.filter(r=>r.label[0]!=='d').map(r=>[r.label,...r.proof]));if(!opts.t&&!opts.p)sheet('연도 전체 분류',['연도 센터','기타·미분류','당일 근거','참고 분류','분류 비율 %'],coverage.filter(([k])=>!opts.p&&!opts.t&&(!opts.c||k.endsWith(opts.c))&&k.slice(0,4)>=opts.lo.slice(0,4)&&k.slice(0,4)<=opts.hi.slice(0,4)).map(([k,[u,h,f]])=>[k,u,h,f,(h+f)*100/(h+f+u)]))
  if(!opts.t&&!opts.p)sheet('센터별 일계',['일자','센터','상태','배송금액','생산성 대상','미배정','기타 제외','호차','착지','착지 생산성','금액 생산성','착지당'],days.filter(d=>!opts.t&&!opts.p&&(!opts.c||d.center===opts.c)&&d.date>=opts.lo&&d.date<=opts.hi).map(d=>[d.date,d.center,d.empty?new Date(d.date).getUTCDay()?'무배차':'휴무':'실적',d.amount,d.assigned,d.pending,d.excluded,d.vehicles,d.stops,d.vehicles?d.stops/d.vehicles:null,d.vehicles?d.assigned/d.vehicles:null,d.stops?d.assigned/d.stops:null]))
+ if(enhanced)sheet('판단 보류',['브랜드','참고 포함 차액','직접 차액','사유'],a.rows.filter(x=>x.hold&&x.label.startsWith('b')).map(x=>[x.label.slice(1),x.d,x.dh,'분류 근거에 따라 방향이 다름']))
  return X.write(b,{type:'buffer',bookType:'xlsx',compression:true})
 }
 const browser=await chromium.launch({channel:'chrome',headless:mode!=='open',args:['--start-maximized']})
@@ -603,6 +654,37 @@ await page.exposeFunction('trend',o=>{strict=o.confirmed;return collect(o.lo,o.h
 await page.exposeFunction('saveBook',o=>book(o).toString('base64'))
 await page.setContent(document)
 await page.waitForSelector('.metric',{timeout:8000}).catch(async()=>{console.log(await page.locator('#app').innerText().then(s=>s.slice(0,40)));process.exit(2)})
+if(enhanced&&mode==='focus'){
+ const ask=async expr=>{await page.evaluate(expr);await page.waitForFunction(()=>!document.querySelector('#app').inert)}
+ const held=await page.evaluate('R.rows.filter(x=>x.hold).map(x=>x.label.slice(1))')
+ assert(held.length)
+ for(const label of held){
+ await ask('choose('+JSON.stringify(label)+')')
+ assert(await page.evaluate('!!R.rows[0].hold&&!compare'))
+ }
+ await ask('t="";confirmed=true;load()')
+ assert(await page.evaluate('R.rows.filter(x=>x.hold).length')===held.length)
+ await ask('confirmed=false;p="서울";load()')
+ await ask('go(R.rows.findIndex(r=>r.label[0]==="z"&&r.checked))')
+ assert(await page.evaluate('!!q&&R.rows.some(x=>x.xy)'))
+ await page.screenshot({path:join(dest,'사업장.png'),fullPage:true})
+ console.log('권역, 고정핀, 보류 통과',held.length)
+ await browser.close();process.exit()
+}
+if(enhanced&&mode==='deliver'){
+ const snap=async(name)=>page.screenshot({path:join(dest,name+'.png'),fullPage:true})
+ await snap('통합')
+ const [file]=await Promise.all([page.waitForEvent('download'),page.click('button:has-text("Excel")')])
+ await file.saveAs(join(dest,'주간.xlsx'))
+ await page.pdf({path:join(dest,'주간보고.pdf'),format:'A4',landscape:true,printBackground:true})
+ await page.evaluate('sales()')
+ console.log('판단 보류',await page.evaluate('R.rows.filter(x=>x.hold).length'))
+ await snap('브랜드')
+ await page.evaluate('$("dlg").close();p="서울";load()')
+ await page.waitForFunction(()=>!document.querySelector('#app').inert)
+ await snap('서울')
+ await browser.close();process.exit()
+}
 if(mode==='click'){
  await page.locator('.strip button').last().click()
  await page.locator('#content button').filter({hasText:'할맥'}).first().click()

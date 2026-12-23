@@ -36,7 +36,7 @@ async function load(){
  const n=++seq
  if(!lo||hi<lo||hi>end||lo<first||bl&&(bh<bl||bh>end||bl<first)||!!bl!==!!bh){alert('보관 기간과 날짜 순서를 확인하세요.');return}
  $('dlg').close();$('app').inert=true;$('status').textContent='실적 조회 중…'
- try{const data=await query(scope());if(seq!==n)return;R=data;compare=!!bl&&!(t==='네이버'&&bl<navStart);draw();$('status').textContent='사내 검토'}
+ try{const data=await query(scope());if(seq!==n)return;R=data;compare=!R.rows[0].hold&&!!bl&&!(t==='네이버'&&bl<navStart);draw();$('status').textContent='사내 검토'}
  catch{$('app').textContent='자료 검증 실패 · 새로고침 후 다시 확인하세요.';$('status').textContent='조회 중단'}
  finally{if(seq===n)$('app').inert=false}
 }
@@ -50,9 +50,10 @@ function line(r){
  return label(r)+' '+(delta(r)>0?'증가 ':delta(r)<0?'감소 ':'변동 없음 ')+money(Math.abs(delta(r)))
 }
 function narrative(){
- const a=R.rows[0],z=sorted(get('z')),b=sorted(get('b').filter(r=>r.n||r.m)),u=sorted(get('t')),h=sorted(get('c'))
+ const a=R.rows[0],z=sorted(get('z')),b=sorted(get('b').filter(r=>!r.hold&&(r.n||r.m))),u=sorted(get('t')),h=sorted(get('c'))
  const swing=xs=>[xs[0]].filter(x=>x&&delta(x)>0).concat([xs.at(-1)].filter(x=>x&&delta(x)<0)).map(line).join(' · ')
  if(t==='네이버'&&hi<navStart)return ['해당 기간의 네이버 분류 자료 미확보','확보한 기간부터 조회할 수 있습니다.','']
+ if(a.hold)return ["증감 판단 보류 · "+t,"참고 포함 차액 "+fmt(a.d)+"원 · 직접 대조 차액 "+fmt(a.dh)+"원","분류 근거에 따라 증감 방향이 달라집니다."]
  if(!compare)return [money(a.a)+' · 거래 '+fmt(a.n)+'개소', '조회 기간 중 실적이 가장 큰 대상은 '+(z[0]?label(z[0])+' '+money(z[0].a):'없음')+'입니다.','생산성 산정 대상 '+money(a.b)+' · 누적 '+fmt(a.v)+'호차']
  const now=values(a.a,a.b,a.v,a.s),old=values(a.y,a.yb,a.yv,a.ys)
  const move=(x,u)=>x?diff(x,0,u)+(x>0?' 늘고':' 줄고'):'변동 없고'
@@ -83,10 +84,10 @@ function draw(){
 
  const dt=(id,val)=>'<input id="'+id+'" type=date min="'+first+'" max="'+end+'" value="'+val+'">'
  $('app').innerHTML='<div class=top><h1>배송·생산성 리포트</h1>'+select(['3센터 전체',...centers],c||'3센터 전체','c=this.selectedIndex?this.value:undefined;c=c||String();load()')+select(['전체 판매유형',...types,...brands],t||'전체 판매유형','choose(this.selectedIndex?this.value:String())')+'<div class=push></div><div class=tabs>'+periods.map((x,i)=>btn(x,'period('+i+')',k===i)).join('')+'</div>'+btn(exact?'단위 축약':'원 단위','flip()')+btn('Excel ↓','excel()')+btn('인쇄 · PDF','print()',true)+'</div>'+
- '<div class="row range">'+(k===5?dt('start',lo)+' ~ ':lo+' ~ ')+dt('end',hi)+(k===5?'　비교 '+dt('prev',bl)+' ~ '+dt('until',bh):compare?'　비교 '+bl+' ~ '+bh:'　보유 기간 합계')+btn('조회','applyRange()')+(lo<navStart?'<small>네이버 분류 확인 '+navStart+' 이후</small>':'')+btn('참고분 '+money(a.f)+' · 근거 ↗','proof()')+btn(confirmed?'당일만 · 참고 포함으로':'참고 포함 · 당일만 보기','confirmed=!confirmed;load()')+'</div>'+
+ '<div class="row range">'+(k===5?dt('start',lo)+' ~ ':lo+' ~ ')+dt('end',hi)+(k===5?'　비교 '+dt('prev',bl)+' ~ '+dt('until',bh):a.hold?'　판단 보류 · 비교 '+bl+' ~ '+bh:compare?'　비교 '+bl+' ~ '+bh:'　보유 기간 합계')+btn('조회','applyRange()')+(lo<navStart?'<small>네이버 분류 확인 '+navStart+' 이후</small>':'')+btn('참고분 '+money(a.f)+' · 근거 ↗','proof()')+btn(confirmed?'당일만 · 참고 포함으로':'참고 포함 · 당일만 보기','confirmed=!confirmed;load()')+'</div>'+
  '<div class=kpis>'+metrics.map((x,i)=>'<article class="box metric" role=button tabindex=0 onclick="historyView('+i+')" onkeydown="if(event.keyCode===13)this.click()"><h3>'+x+'</h3><div class=big>'+metric(now[i],i)+'</div><div class=row>'+(compare&&now[i]!=null&&old[i]!=null?rate(now[i],old[i])+'<small>이전 '+metric(old[i],i)+'</small>':'<small>기간 합산 기준</small>')+'</div></article>').join('')+'</div>'+
  '<div class=meta>'+['투입 호차 '+fmt(a.v)+'호차','추정 착지 '+fmt(a.s)+'착','거래 사업장 '+fmt(a.n)+'개소','실적일 '+a.days+'일','실적일 평균 '+money(a.days?Math.round(a.a/a.days):null)].join('<i></i>')+'</div>'+
- '<section class="brief box"><div class=tag>✦ 종합 분석<br><small>검산자료 해설</small></div><div class=insight><h2>'+story[0]+'</h2><p>'+story.slice(1,3).join('<br>')+'</p></div>'+btn(R.ai?'뚜비 검토 ↗':'상세 분석 ↗','details()')+'</section>'+
+ '<section class="brief box"><div class=tag>✦ 종합 분석<br><small>검산자료 해설</small></div><div class=insight><h2>'+story[0]+'</h2><p>'+story.slice(1,3).join('<br>')+(get('b').some(x=>x.hold)&&!t?'<br><strong>증감 판단 보류　'+get('b').filter(x=>x.hold).slice(0,3).map(label).join(' · ')+(get('b').filter(x=>x.hold).length>3?' 외 '+(get('b').filter(x=>x.hold).length-3)+'개':'')+'</strong>':'')+'</p></div>'+btn(R.ai?'뚜비 검토 ↗':'상세 분석 ↗','details()')+'</section>'+
  '<div class="row strip box">'+get('t').map(strip).join('')+btn('상세 실적 ↗','sales()')+'</div>'+
  '<div class=lower><section class="panel box"><div class=row><h2>'+[p||'전국 시도',q].filter(Boolean).join(' › ')+' 실적</h2><div class=push></div>'+(p?btn('← 이전','back()')+btn('전국','p=q=String();load()'):'')+btn(zoom?'↙ 기본 보기':'↗ 지도 확대','zoom=!zoom;draw()')+'</div><svg class=map viewBox="0 0 700 340"></svg><div class=legend><span class=up>▲ 증가</span><span class=down>▼ 감소</span><span class=fresh>● 첫 관측</span><span class=again>◆ 거래 재개</span> 회색 · 표시 외</div><small>'+(q?'현 등록 위치 참고 · 원은 검증, 사각형은 주소 대표 · 배송 당시 좌표 미확정':'배송 당시 행정구역 · 좌표 미확보 실적 포함')+'</small></section><section class="panel box"><div class=row><h2>'+(q?'사업장':p?'시군구':'시도')+'별 비교</h2><div class=push></div>'+['증가순','감소순','금액순'].map((x,i)=>btn(x,'sort='+i+';draw()',sort===i)).join('')+'</div><div class=list id=regionBox></div><div class=focus>'+(story[3]||story[2])+'</div></section></div>'+
  '<details><summary>산정 기준 · 거래처 구성 · 센터별 실적</summary><p>'+note+'</p><p>당일 대조 '+money(a.h)+' · 참고 재분류 '+money(a.f)+' · 기타 '+money(a.a-a.h-a.f)+' · 유형 간 거래처 중복 가능</p>'+stats(get('c'))+'</details>'
@@ -114,11 +115,11 @@ async function alternate(which){
 function sales(){
  const all=get('b'),a=all.filter(r=>showAll||r.n||r.m),max=Math.max(1,...a.flatMap(x=>[x.a,x.y])),f=get('t')[0]
  const growth=x=>x.y?delta(x)/x.y:null
- a.sort((u,v)=>{const x=growth(u),y=growth(v);return [-u.a+v.a,delta(v)-delta(u),delta(u)-delta(v),x==null||y==null?(x==null)-(y==null):y-x,x==null||y==null?(x==null)-(y==null):x-y,(v.n-v.m)-(u.n-u.m)][brandSort]})
- const line=r=>[btn(label(r),'choose(R.rows['+R.rows.indexOf(r)+'].label.slice(1))'),compare?money(r.y):'—',money(r.a),compare?diff(delta(r)):'—',compare?rate(r.a,r.y):'—',fmt(r.n),compare?diff(r.n-r.m):'—',money(r.n?Math.round(r.a/r.n):null)]
- modal('상세 실적 · '+lo+' ~ '+hi,'<div class=hnav><small>비교 '+(bl?bl+' ~ '+bh:'없음')+' · 참고 분류 포함</small>'+['전주','전월','전년'].map((v,i)=>btn(v+' 동기간','alternate('+i+')')).join('')+'</div>'+table(['판매유형','이전','현재','증감액','증감률','개소','순증','사업장당'],get('t').map(r=>label(r)==='네이버'&&hi<navStart?['네이버','미확보',...Array(6).fill('—')]:line(r)))+
+ a.sort((u,v)=>{if(brandSort&&(u.hold||v.hold))return Number(!!u.hold)-Number(!!v.hold);const x=growth(u),y=growth(v);return [-u.a+v.a,delta(v)-delta(u),delta(u)-delta(v),x==null||y==null?(x==null)-(y==null):y-x,x==null||y==null?(x==null)-(y==null):x-y,(v.n-v.m)-(u.n-u.m)][brandSort]})
+ const line=r=>[btn(label(r),'choose(R.rows['+R.rows.indexOf(r)+'].label.slice(1))'),compare?money(r.y):'—',money(r.a),r.hold?'판단 보류':compare?diff(delta(r)):'—',r.hold?'—':compare?rate(r.a,r.y):'—',fmt(r.n),compare?diff(r.n-r.m):'—',money(r.n?Math.round(r.a/r.n):null)]
+ modal('상세 실적 · '+lo+' ~ '+hi,'<div class=hnav><small>비교 '+(bl?bl+' ~ '+bh:'없음')+' · 참고 분류 포함</small>'+['전주','전월','전년'].map((v,i)=>btn(v+' 동기간','alternate('+i+')')).join('')+'</div>'+(all.some(x=>x.hold)?'<p><strong>분류 근거에 따라 방향이 달라 증감 판정을 보류합니다.</strong></p>'+table(['브랜드','이전 직접','현재 직접','직접 차액','이전 참고 포함','현재 참고 포함','포함 차액'],all.filter(r=>r.hold).map(r=>[label(r),...[r.prior,r.h,r.dh,r.y,r.a,r.d].map(v=>fmt(v)+'원')])):'')+table(['판매유형','이전','현재','증감액','증감률','개소','순증','사업장당'],get('t').map(r=>label(r)==='네이버'&&hi<navStart?['네이버','미확보',...Array(6).fill('—')]:line(r)))+
  '<div class=hnav><h3>당기 거래 '+all.filter(x=>x.n).length+'개 · 사전 '+all.length+'개 '+btn(showAll?'거래만':'사전 전체','showAll=!showAll;sales()')+'　<small>회색 이전 · 청록 현재</small></h3>'+select(['배송금액순','증가액순','감소액순','증가율순','감소율순','거래처 증가순'],['배송금액순','증가액순','감소액순','증가율순','감소율순','거래처 증가순'][brandSort],'brandSort=this.selectedIndex;sales()')+'</div>'+
- table(['브랜드','금액 비교','이전','현재','증감액','증감률','개소','순증','평균','비중','순증 기여'],a.map(r=>{const v=line(r);v.splice(1,0,'<div style="width:125px"><div style="background:#b2c4d8;height:7px;width:'+r.y/max*100+'%"></div><div style="margin-top:3px;background:#038780;height:7px;width:'+r.a/max*100+'%"></div></div>');return [...v,f.a?fmt(100*r.a/f.a,2)+'%':'—',compare&&delta(f)?fmt(delta(r)*100/delta(f),2)+'%':'—']}))+
+ table(['브랜드','금액 비교','이전','현재','증감액','증감률','개소','순증','평균','비중','순증 기여'],a.map(r=>{const v=line(r);v.splice(1,0,'<div style="width:125px"><div style="background:#b2c4d8;height:7px;width:'+r.y/max*100+'%"></div><div style="margin-top:3px;background:#038780;height:7px;width:'+r.a/max*100+'%"></div></div>');return [...v,f.a?fmt(100*r.a/f.a,2)+'%':'—',compare&&!r.hold&&delta(f)?fmt(delta(r)*100/delta(f),2)+'%':'—']}))+
  '<details><summary>거래처 산정</summary>'+note+'</details>')
 }
 let metricIndex=0,lastMode=0
@@ -150,7 +151,7 @@ async function historyView(i,mode=k<4?[0,2,3,4][k]:4){
  const rows=ranges.map(calc)
  const metricTotal=([a,b])=>values(...Object.entries(series).filter(([d])=>d>=a&&d<=b).reduce((z,[,v])=>z.map((s,i)=>s+v[i]),[0,0,0,0]))[i]
  const current=values(R.rows[0].a,R.rows[0].b,R.rows[0].v,R.rows[0].s)[i]
- const reference=refs.map(r=>{const prev=metricTotal(r);return [...calc(r),prev&&current!=null?rate(current,prev):'—']})
+ const reference=refs.map(r=>{const prev=metricTotal(r);return [...calc(r),!R.rows[0].hold&&prev&&current!=null?rate(current,prev):'—']})
  modal(metrics[i]+' · '+hi,'<div class=hnav>'+['최근 7일','동일 요일','8주','12개월','연도 동기간','마감 4주','12주','동일 월','마감 월','연간'].map((x,j)=>btn(x,'historyView('+i+','+j+')',mode===j)).join('')+'</div><div class=history data-focus="'+i+'">'+table(headings,rows)+(refs.length?'<h3>비교 기준</h3>'+table([...headings,'선택 실적 증감률'],reference):'')+'</div><p>'+note+'</p>'+stats(get('c')))
  document.querySelectorAll('.history tr').forEach(tr=>tr.children[[1,4,5,6][i]].style.background='#e3f5f3')
 }

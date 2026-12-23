@@ -9,3 +9,10 @@ export function tagOf(name){
  const b=classifyFranchise(x)
  return b?names.indexOf(b==='역전할머니맥주'?'할맥':b):0
 }
+
+
+export function observedTag(name){
+ const t=tagOf(name)
+ return t>0?names[t]:null
+}
+export const dictionary=brandAliases
