@@ -46,7 +46,7 @@ function select(a,v,f){return '<select onchange="'+f+'">'+a.map(x=>'<option '+(x
 async function choose(x){
  t=x
  await load()
- if(x===types[3]&&R.reasons&&t===x)modal('기타·미분류 상세　'+lo+' ~ '+hi,table(['분류 근거','거래 사업장','배송금액'],R.reasons.map(([name,n,v])=>[name,n==null?'—':fmt(n),v==null?(name.startsWith('공식')?'미확인':'해당 내역 없음'):fmt(v)+'원']))+'<p>시험·특수 거래는 확인 후보입니다. 원장과 생산성에는 그대로 포함합니다. 고객 수는 사유 간 중복될 수 있습니다.</p>')
+ if(x===types[3]&&R.reasons&&t===x)modal('기타·미분류 상세　'+lo+' ~ '+hi,table(['분류 근거','거래 사업장','배송금액'],R.reasons.map(([name,n,v],i)=>[audit41&&n?btn(name,'group41('+i+')'):name,n==null?'—':fmt(n),v==null?(name.startsWith('공식')?'미확인':'해당 내역 없음'):fmt(v)+'원']))+'<p>시험·특수 거래는 확인 후보입니다. 원장과 생산성에는 그대로 포함합니다. 고객 수는 사유 간 중복될 수 있습니다.</p>')
 }
 function go(i){if(q)return;q=p?label(R.rows[i]):'';if(!q)p=label(R.rows[i]);load()}
 function back(){if(q)q='';else p='';load()}
@@ -88,13 +88,13 @@ function draw(){
 
  const dt=(id,val)=>'<input id="'+id+'" type=date min="'+first+'" max="'+end+'" value="'+val+'">'
  $('app').innerHTML='<div class=top><h1>배송·생산성 리포트</h1>'+select(['3센터 전체',...centers],c||'3센터 전체','c=this.selectedIndex?this.value:undefined;c=c||String();load()')+select(['전체 판매유형',...types,...brands],t||'전체 판매유형','choose(this.selectedIndex?this.value:String())')+'<div class=push></div><div class=tabs>'+periods.map((x,i)=>btn(x,'period('+i+')',k===i)).join('')+'</div>'+btn(exact?'단위 축약':'원 단위','flip()')+btn('Excel ↓','excel()')+btn('인쇄 · PDF','print()',true)+'</div>'+
- '<div class="row range">'+(k===5?dt('start',lo)+' ~ ':lo+' ~ ')+dt('end',hi)+(k===5?'　비교 '+dt('prev',bl)+' ~ '+dt('until',bh):a.hold?'　판단 보류 · 비교 '+bl+' ~ '+bh:compare?'　비교 '+bl+' ~ '+bh:'　보유 기간 합계')+btn('조회','applyRange()')+(lo<navStart?'<small>네이버 분류 확인 '+navStart+' 이후</small>':'')+btn('참고분 '+money(a.f)+' · 근거 ↗','proof()')+btn(confirmed?'당일만 · 참고 포함으로':'참고 포함 · 당일만 보기','confirmed=!confirmed;load()')+'</div>'+
+ '<div class="row range">'+(k===5?dt('start',lo)+' ~ ':lo+' ~ ')+dt('end',hi)+(k===5?'　비교 '+dt('prev',bl)+' ~ '+dt('until',bh):a.hold?'　판단 보류 · 비교 '+bl+' ~ '+bh:compare?'　비교 '+bl+' ~ '+bh:'　보유 기간 합계')+btn('조회','applyRange()')+(lo<navStart?'<small>네이버 분류 확인 '+navStart+' 이후</small>':'')+(audit41?btn('3개년 마감 · 네이버 재배송','review41()'):'')+btn('참고분 '+money(a.f)+' · 근거 ↗','proof()')+btn(confirmed?'당일만 · 참고 포함으로':'참고 포함 · 당일만 보기','confirmed=!confirmed;load()')+'</div>'+
  '<div class=kpis>'+metrics.map((x,i)=>'<article class="box metric" role=button tabindex=0 onclick="historyView('+i+')" onkeydown="if(event.keyCode===13)this.click()"><h3>'+x+'</h3><div class=big>'+metric(now[i],i)+'</div><div class=row>'+(compare&&now[i]!=null&&old[i]!=null?rate(now[i],old[i])+'<small>이전 '+metric(old[i],i)+'</small>':'<small>기간 합산 기준</small>')+'</div></article>').join('')+'</div>'+
  '<div class=meta>'+['투입 호차 '+fmt(a.v)+'호차','추정 착지 '+fmt(a.s)+'착','거래 사업장 '+fmt(a.n)+'개소','실적일 '+a.days+'일','실적일 평균 '+money(a.days?Math.round(a.a/a.days):null)].join('<i></i>')+'</div>'+
  '<section class="brief box"><div class=tag>✦ 종합 분석<br><small>검산자료 해설</small></div><div class=insight><h2>'+story[0]+'</h2><p>'+story.slice(1,3).join('<br>')+(get('b').some(x=>x.hold)&&!t?'<br><strong>증감 판단 보류　'+get('b').filter(x=>x.hold).slice(0,3).map(label).join(' · ')+(get('b').filter(x=>x.hold).length>3?' 외 '+(get('b').filter(x=>x.hold).length-3)+'개':'')+'</strong>':'')+'</p></div>'+btn(R.ai?'뚜비 검토 ↗':'상세 분석 ↗','details()')+'</section>'+
  '<div class="row strip box">'+get('t').map(strip).join('')+btn('상세 실적 ↗','sales()')+'</div>'+
  '<div class=lower><section class="panel box"><div class=row><h2>'+[p||'전국 시도',q].filter(Boolean).join(' › ')+' 실적</h2><div class=push></div>'+(p?btn('← 이전','back()')+btn('전국','p=q=String();load()'):'')+btn(zoom?'↙ 기본 보기':'↗ 지도 확대','zoom=!zoom;draw()')+'</div><svg class=map viewBox="0 0 700 340"></svg><div class=legend><span class=up>▲ 증가</span><span class=down>▼ 감소</span><span class=fresh>● 첫 관측</span><span class=again>◆ 거래 재개</span> 회색 · 표시 외</div><small>'+(q?'현 등록 위치 참고 · 원은 검증, 사각형은 주소 대표 · 배송 당시 좌표 미확정':'배송 당시 행정구역 · 좌표 미확보 실적 포함')+'</small></section><section class="panel box"><div class=row><h2>'+(q?'사업장':p?'시군구':'시도')+'별 비교</h2><div class=push></div>'+['증가순','감소순','금액순'].map((x,i)=>btn(x,'sort='+i+';draw()',sort===i)).join('')+'</div><div class=list id=regionBox></div><div class=focus>'+(story[3]||story[2])+'</div></section></div>'+
- '<details><summary>산정 기준 · 거래처 구성 · 센터별 실적</summary><p>'+note+'</p><p>당일 대조 '+money(a.h)+' · 참고 재분류 '+money(a.f)+' · 기타 '+money(a.a-a.h-a.f)+' · 유형 간 거래처 중복 가능</p>'+stats(get('c'))+'</details>'
+ (audit41&&!t&&!confirmed&&a.a?'<p>판매유형 분류 '+fmt(100*(a.h+a.f)/a.a,2)+'%　·　원천 및 당일 대조 '+fmt(100*a.h/a.a,2)+'%　·　등록 참고 '+fmt(100*a.proof[3]/a.a,2)+'%　·　타일자 참고 '+fmt(100*a.proof[4]/a.a,2)+'%　·　미분류 '+money(a.a-a.h-a.f)+'</p>':'')+'<details><summary>산정 기준 · 거래처 구성 · 센터별 실적</summary><p>'+note+'</p><p>당일 대조 '+money(a.h)+' · 참고 재분류 '+money(a.f)+' · 기타 '+money(a.a-a.h-a.f)+' · 유형 간 거래처 중복 가능</p>'+stats(get('c'))+'</details>'
  regions()
 }
 function applyRange(){hi=$('end').value;if(!hi)return;if(k===5){lo=$('start').value;bl=$('prev').value;bh=$('until').value;load()}else period(k)}
@@ -161,3 +161,13 @@ async function historyView(i,mode=k<4?[0,2,3,4][k]:4){
 }
 function excel(){if(t==='네이버'&&hi<navStart){alert('선택 기간에는 네이버 분류 자료가 없습니다.');return}saveBook(scope()).then(bytes=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))]));a.download='관리자_'+hi+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)})}
 period(1)
+
+
+async function review41(){
+ const {annual,cohorts}=await overview41()
+ modal('마감 3개년 및 당해 진행 실적 · 전체 판매유형',table(['연도','센터','배송금액','호차당 착지','호차당 금액','원천·당일','참고','미분류','시험·특수 검토'],annual.filter(x=>x[1]===(c||'전체')).map(x=>[x[0]+(x[0]===end.slice(0,4)?' 진행':' 마감'),x[1],money(x[2]),fmt(x[8],2),money(x[9]),...x.slice(13,16).map(v=>money(v)),money(x[17]+x[18])]))+'<p>센터 전체 권역 · '+end+'까지. 시험·특수 거래는 기존 금액에 포함됩니다. 과거 소속은 참고 분류입니다.</p><h3>네이버 재배송 · 전체 센터 · '+cohorts.naverObservation+' ~ '+cohorts.through+'</h3>'+table(['첫 배송 이후','관찰 충족','관찰 미충족','재배송','재배송률'],cohorts.cohorts.네이버.map(x=>[x.days+'일',x.denominator,x.insufficient,x.returned,x.denominator?fmt(x.returned*100/x.denominator,2)+'%':'—'])))
+}
+async function group41(i){
+ const rows=await residual41({lo,hi,c,t,p,q,confirmed},i)
+ modal(R.reasons[i][0]+' · '+lo+' ~ '+hi,table(['비식별 사업장','배송금액'],rows.map(([id,v])=>[id,fmt(v)+'원'])))
+}

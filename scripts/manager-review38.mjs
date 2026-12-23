@@ -9,7 +9,7 @@ import {join,basename} from 'node:path'
 import {gzipSync,gunzipSync} from 'node:zlib'
 import X from 'xlsx'
 const [dir,lab,out,command,...args]=process.argv.slice(2)
-const latest=command.startsWith('40-'),enhanced=latest||command.startsWith('39-'),mode=enhanced?command.slice(3):command
+const audit41=command.startsWith('41-'),latest=audit41||command.startsWith('40-'),enhanced=latest||command.startsWith('39-'),mode=enhanced?command.slice(3):command
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key), {index,version,files}=store.get('index'), {meta,aliases}=store.get('identity',files.identity)
 const hash=x=>createHash('sha256').update(x).digest('hex'),ids=new Map(aliases.map(x=>[x.h,x.id]))
@@ -576,6 +576,7 @@ function repeat38(naver=false){
  return {days:n,denominator:list.length,...(enhanced?{insufficient:ids.size-list.length}:{}),returned:list.filter(([d,d2])=>d2&&d2<=shift(d,n)).length}
  })
 }
+if(audit41)assert(['open','deliver','focus'].includes(mode))
 if(mode==='packet'){
  const generatedAt=new Date().toISOString(),manifest={schema,generatedAt,inputs:[],production:false}
  const filesOut=(path,b)=>{fs.mkdirSync(join(root38,path,'..'),{recursive:true});fs.writeFileSync(join(root38,path),b,{flag:'wx'})}
@@ -606,7 +607,7 @@ if(mode==='packet'){
 }
 
 import {chromium} from 'playwright'
-const dest=join(out,latest?'통합40':enhanced?'통합39':'통합38');fs.mkdirSync(dest,{recursive:true})
+const dest=join(out,audit41?'통합41':latest?'통합40':enhanced?'통합39':'통합38');fs.mkdirSync(dest,{recursive:true})
 const save=(name,data)=>fs.writeFileSync(join(dest,name),data)
 const tpl='approved-html-'+binding
 if(mode==='verify'&&!db.has(tpl))db.put(tpl,fs.readFileSync(args[0],'utf8'))
@@ -634,7 +635,7 @@ if(mode==='traffic'){
  fs.writeFileSync(join(lab,'views38.json'),JSON.stringify(refs))
  process.exit()
 }
-const document=template+'<style>body{background:white}.strip button small b{display:inline!important;font-size:12px}.strip .strong small b{color:white!important}.strip button small{display:inline-block;margin-top:3px}.range{margin:0 0 12px;gap:9px;flex-wrap:wrap}.range small{margin-left:auto}input,select{font:inherit;color:#123453;border:1px solid #cfdfeb;border-radius:6px;padding:6px;background:white}.strip{padding:9px;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-top:12px}.strip button{flex:1;white-space:nowrap}.strip button:last-child{flex:.5}#regionBox td{padding:5px 8px}.paragraph{font-size:16px;border-bottom:1px solid #e4ebf3;padding-bottom:12px}details{margin:12px 0}summary{cursor:pointer}.map [data-name]{cursor:pointer}dialog{max-width:96vw;width:1340px}#content{overflow:auto}#content th,#content td{white-space:nowrap;padding:8px}.history td{font-size:14px}#app .strong{background:#143957;color:white}.metric{cursor:pointer}.metric .big{font-size:clamp(20px,1.7vw,32px)}.tabs button{padding:7px 10px} @media print{.range input{border:none}.strip button,#regionBox button{display:inline-block;padding:1px;border:none}.list{max-height:none!important;overflow:visible!important}.lower .panel table tbody tr{display:table-row!important}.lower{display:block}.panel{break-inside:auto}.panel:first-child{break-inside:avoid}tr{break-inside:avoid}}</style><script>const '+Object.entries({geo,shapes,basisNames,first,end,types,brands,centers,calendar,navStart}).map(([k,v])=>k+'='+JSON.stringify(v)).join(',')+';\n'+extract('const pos=', '\n')+'\n'+extract('function drawCountry(', 'function exportRows(').split('\n}')[0]+'\n}\n'+extract('function drawDistrict(', '\n}').concat('\n}\n')+src+'</script></body></html>'
+const document=template+'<style>body{background:white}.strip button small b{display:inline!important;font-size:12px}.strip .strong small b{color:white!important}.strip button small{display:inline-block;margin-top:3px}.range{margin:0 0 12px;gap:9px;flex-wrap:wrap}.range small{margin-left:auto}input,select{font:inherit;color:#123453;border:1px solid #cfdfeb;border-radius:6px;padding:6px;background:white}.strip{padding:9px;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-top:12px}.strip button{flex:1;white-space:nowrap}.strip button:last-child{flex:.5}#regionBox td{padding:5px 8px}.paragraph{font-size:16px;border-bottom:1px solid #e4ebf3;padding-bottom:12px}details{margin:12px 0}summary{cursor:pointer}.map [data-name]{cursor:pointer}dialog{max-width:96vw;width:1340px}#content{overflow:auto}#content th,#content td{white-space:nowrap;padding:8px}.history td{font-size:14px}#app .strong{background:#143957;color:white}.metric{cursor:pointer}.metric .big{font-size:clamp(20px,1.7vw,32px)}.tabs button{padding:7px 10px} @media print{.range input{border:none}.strip button,#regionBox button{display:inline-block;padding:1px;border:none}.list{max-height:none!important;overflow:visible!important}.lower .panel table tbody tr{display:table-row!important}.lower{display:block}.panel{break-inside:auto}.panel:first-child{break-inside:avoid}tr{break-inside:avoid}}</style><script>const '+Object.entries({geo,shapes,basisNames,first,end,types,brands,centers,calendar,navStart,audit41}).map(([k,v])=>k+'='+JSON.stringify(v)).join(',')+';\n'+extract('const pos=', '\n')+'\n'+extract('function drawCountry(', 'function exportRows(').split('\n}')[0]+'\n}\n'+extract('function drawDistrict(', '\n}').concat('\n}\n')+src+'</script></body></html>'
 function book(opts){
  const a=lookup(opts),b=X.utils.book_new()
  function sheet(name,headers,rows){
@@ -657,6 +658,24 @@ const page=await browser.newPage({viewport:mode==='open'?null:{width:1920,height
 await page.route('**/*',r=>r.abort())
 page.on('pageerror',e=>console.log('JS',e.message.slice(0,100),e.stack.split('\n')[1]))
 await page.exposeFunction('query',o=>{const a=lookup(o);return {...a,rows:a.rows.filter(r=>r.label[0]!=='d')}})
+if(audit41){
+ const manifest=JSON.parse(fs.readFileSync(join(root38,'manifest.json')))
+ const pin=manifest.inputs.find(x=>x.kind==='week'),raw=fs.readFileSync(join(root38,pin.path))
+ assert(hash(raw)===pin.sha&&pin.classification===classRev)
+ const snapshot=JSON.parse(fs.readFileSync(join(dest,'조회판.json')))
+ assert(snapshot.rev===classRev&&snapshot.annual.length===16)
+ await page.exposeFunction('overview41',()=>({
+  annual:snapshot.annual,
+  cohorts:JSON.parse(raw).recurrenceSinceFirst
+ }))
+ await page.exposeFunction('residual41',({lo,hi,c,t,p,q,confirmed},index)=>{
+ assert(Number.isInteger(index)&&conf.reasons[index]&&t===types[3])
+ report({lo,hi,c,t,p,q,confirmed})
+ strict=confirmed
+ const ids=collect(lo,hi,c,t,p,q).map.get('m'+(index+1))?.ids
+ return [...ids||[]].map(([id,[amount]])=>['검토 '+id,amount]).sort((a,b)=>b[1]-a[1])
+ })
+}
 await page.exposeFunction('annual',o=>{
  const list=[]
  for(let i=+o.lo.slice(0,4);i<=+o.hi.slice(0,4);i++){
@@ -689,6 +708,11 @@ if(enhanced&&mode==='focus'){
 if(enhanced&&mode==='deliver'){
  const snap=async(name)=>page.screenshot({path:join(dest,name+'.png'),fullPage:true})
  await snap('통합')
+ if(audit41){
+ await page.evaluate('review41()')
+ await snap('마감과재배송')
+ await page.evaluate('$("dlg").close()')
+ }
  const [file]=await Promise.all([page.waitForEvent('download'),page.click('button:has-text("Excel")')])
  await file.saveAs(join(dest,'주간.xlsx'))
  await page.pdf({path:join(dest,'주간보고.pdf'),format:'A4',landscape:true,printBackground:true})
@@ -699,6 +723,10 @@ if(enhanced&&mode==='deliver'){
  await page.evaluate('$("dlg").close();choose(types[3])')
  await page.waitForFunction(()=>document.querySelector('#dlg').open)
  await snap('기타')
+ if(audit41){
+ await page.evaluate('group41(R.reasons.findIndex(x=>x[1]>0))')
+ await snap('원인상세')
+ }
  await page.evaluate('$("dlg").close();t="";period(4)')
  await page.waitForFunction(()=>!document.querySelector('#app').inert)
  assert(await page.evaluate('R.rows[0].a')===sumAll())
