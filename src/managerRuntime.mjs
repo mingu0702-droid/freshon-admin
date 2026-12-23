@@ -43,7 +43,7 @@ export function managerReader(app,{release,base,activeRevision,previousRevision,
  const load=async get=>{
   const rev=await get()
   const src=await release.retrieve(base,rev)
-  const extra=await extensions(src.version)
+  const extra=await Promise.resolve().then(()=>extensions(src.version)).catch(()=>({}))
   // Keep the channel archive independent of the operating map and overall sales.
   let side
   const naver=async q=>{

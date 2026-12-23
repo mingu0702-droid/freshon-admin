@@ -153,7 +153,7 @@ async function enqueueOpsmapSchedule(store, receipt, config) {
   if (!await confirm()) throw Error('OPSMAP_SCHEDULE_DISPATCH_READBACK');
 }
 
-export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Date.now,log=console.log,readFixedScope,readNationalScope,
+export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Date.now,log=console.log,reportTail,readFixedScope,readNationalScope,
   readNationalCompletion,openDispatchStore=()=>stageFixedMasterStorage({env,write:true}),openJobStore,measureMemory=stageSyncMemory}={}) {
   const settings=env.OPSMAP_STAGE_SYNC_JOB_SETTINGS_FILE;
   const fullJob=path.isAbsolute(settings || '');
@@ -218,6 +218,10 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
       })();
       try{
         const result=await jobFlight;
+        if(reportTail&&result.done&&!jobWake)setImmediate(()=>{
+          if(jobFlight||child||jobWake)return;
+          Promise.resolve().then(()=>reportTail.afterUnlock()).then(state=>log(JSON.stringify({component:'manager-tail',state}))).catch(()=>log(JSON.stringify({component:'manager-tail',state:'RETRY_PRIVATE'})));
+        });
         if(!result.done)scheduleJobs(Math.max(250,result.nextAt-now()));
       }catch(error){
         const code=/^(?:OPSMAP_JOBS|FIXED_STORE)_[A-Z_]{1,60}$/.test(error?.code||'')?error.code:null;
@@ -303,7 +307,13 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
     if(signal)args.unshift('--max-old-space-size=144','--max-semi-space-size=8');
     if(signal&&['national','recent-delivery','recent-orders'].includes(input.scheduledKind))args.unshift('--expose-gc');
     const {OPSMAP_CHARTER_REPO_KEY_B64: tariffKey,...workerEnv}=env;
-    const processHandle=launch(process.execPath,args,{env:workerEnv,stdio:['pipe',sourceJobs?'pipe':'ignore','pipe'],windowsHide:true});
+    const capture=!!reportTail&&input.scheduledKind==='recent'&&sourceJobs;
+    const streams=['pipe',sourceJobs?'pipe':'ignore','pipe'];
+    if(capture)streams.push('ipc');
+    const processHandle=launch(process.execPath,args,{env:workerEnv,stdio:streams,windowsHide:true});
+    if(capture)processHandle.on('message',message=>{
+      try{reportTail.receive(message)}catch{log(JSON.stringify({component:'manager-tail',state:'STAGE_INCOMPLETE'}))}
+    });
     let settle, jobResult, stopReason;
     const completion=new Promise(resolve=>{settle=resolve;});
     const stop=reason=>{stopReason??=reason;processHandle.kill('SIGKILL');};

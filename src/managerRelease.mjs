@@ -149,7 +149,7 @@ export function releaseStore(git,key){
   return next
  }
  // Sidecar follows the verified base revision, with no writes to its active pointer.
- const side='manager-history/v1/naver/'
+ const side='manager-history/v1/naver-v6/'
  async function publishNaver(candidate,files,rev){
   const {version,refs,packets}=candidate
   check(/^[a-f0-9]{64}$/.test(version)&&refs.length&&Object.keys(packets).length===5)

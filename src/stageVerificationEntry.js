@@ -562,7 +562,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     } finally {clearTimeout(timer);}
     return validation.active();
   }
-  mountOpsmapScheduledRun(app,{env:stage,now,readFixedScope:async()=>{
+  mountOpsmapScheduledRun(app,{env:stage,now,reportTail:primaryServices?.manager?.collector,readFixedScope:async()=>{
     if (!staffRegistry) return null;
     const [active,additional]=await Promise.all([readScheduleRegistry(),staffRegistry.read()]);
     return stageFixedMasterScope(active,additional,await nationalRegistry?.read());
@@ -657,6 +657,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     if(primary&&route===STAGE_BUNDLE_ROUTE)return res.status(404).end();
     if (/^\/(?:internal|api\/collector|api\/map-phase2b\/admin)(?:\/|$)/.test(route)) return res.status(404).end();
     if (req.method==='GET' || req.method==='HEAD' || req.method==='POST' && (authPosts.has(route) || readPosts.has(route) ||
+        primary&&primaryServices?.manager?.reader&&req.path==='/manager-data'||
         route===addressDiagnosticRoute&&stageAddressApproved || isRoadRouteRequest(req))) return next();
     return res.status(403).json({error:'STAGE_READ_ONLY'});
   });
@@ -719,6 +720,20 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
       staffView = requireStaff;
+      if(primary&&primaryServices?.manager?.reader){
+        let reports;
+        router.use((req,res,next)=>{
+          if(!['/manager-report','/manager-data'].includes(req.path))return next();
+          res.set('Cache-Control','private, no-store');
+          reports??=import('./managerRuntime.mjs').then(({managerReader})=>{
+            const routes=express.Router();
+            routes.use(express.json({limit:'32kb'}));
+            managerReader(routes,{...primaryServices.manager.reader,requireStaff,origin:stage.RENDER_EXTERNAL_URL});
+            return routes;
+          });
+          reports.then(routes=>routes(req,res,next)).catch(()=>{reports=null;if(!res.headersSent)res.sendStatus(503)});
+        });
+      }
       if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>
         res.set('Cache-Control','private, no-store').json(transferAccounting.read()));
       staffIsCurrent = isSessionCurrent;

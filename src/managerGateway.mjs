@@ -24,7 +24,7 @@ function shell({index,version,channels,naver}){
  return managerTemplate(gzipSync(JSON.stringify(data)).toString('base64'),true)
 }
 // Isolated transport boundary. A trusted route supplies the authenticated staff session.
-export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=>process.memoryUsage().rss/1048576}){
+export function managerGateway({verify,source,approved,head,cold,now=Date.now,rss=()=>process.memoryUsage().rss/1048576}){
  let inFlight=0,bytes=0
  const cache=new Map(),pending=new Map(),queue=[],active=new Map()
  let timer,limited=false,since=null
@@ -98,6 +98,20 @@ export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=
   const actor=await guard()
   if(pressure()){
    // Under pressure never call the vault, recompute, or look up a new opinion.
+   if(!body&&cold&&head&&wire==='gzip'){
+    const h=await head({})
+    if(!h?.version||h.stale)throw Error('BUSY')
+    const file=await single('cold-shell-'+digest([h.version,h.naverRevision]),async()=>{
+     const data=await cold.read(h,null)
+     if(!data||data.length>4194304)throw Error('BUSY')
+     return data
+    })
+    if(!file||file.length>4194304)throw Error('BUSY')
+    const next=await head({})
+    if(next?.version!==h.version||next.stale||next.naverRevision!==h.naverRevision||actor!==await guard())throw Error('REVOKED')
+    pressure()
+    return file
+   }
    if(!body||!head||q.prevStart||q.prevEnd||wire!=='gzip'||q.path?.length||q.start||q.comparison&&q.comparison!=='default'||Object.keys(q.filters||{}).some(k=>k!=='channel'&&k!=='center'))throw Error('BUSY')
    // Browser-side exports need only a fresh authorization, never a new aggregation.
    if(q.action==='excel'||q.action==='pdf'){
@@ -105,9 +119,24 @@ export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=
     if(h?.version!==body.version||h.stale||actor!==await guard())throw Error('REVOKED')
     return {ok:true}
    }
-   if(q.action)throw Error('BUSY')
+   if(q.action&&!channel)throw Error('BUSY')
    const key=JSON.stringify([body.version,q.kind,q.end,q.filters?.center,q.filters?.channel])
    const hit=warm.get(key)
+   if(!hit&&cold){
+    const params=channel?{kind:'classification'}:{kind:q.kind,end:q.end,channel:q.filters?.channel,center:q.filters?.center}
+    const h=await head(params)
+    if(!h?.version||h.version!==body.version||h.stale||params.channel&&!h.naverRevision)throw Error('REVISION')
+    const b=await single('cold-ready-'+digest([key,params,h.naverRevision,h.approval]),async()=>{
+     const data=await cold.read(h,params)
+     if(!data||data.length>196608)throw Error('BUSY')
+     return data
+    })
+    if(!b||b.length>196608)throw Error('BUSY')
+    const next=await head(params)
+    if(next?.version!==h.version||next.stale||next.approval!==h.approval||next.naverRevision!==h.naverRevision||actor!==await guard())throw Error('REVOKED')
+    pressure()
+    return b
+   }
    if(!hit||!cache.has(hit.slot)||hit.bytes.length>196608)throw Error('BUSY')
    {
     const current=await head({kind:q.kind,end:q.end,channel:q.filters?.channel,center:q.filters?.center})

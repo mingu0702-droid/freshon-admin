@@ -429,8 +429,15 @@ async function runScheduled(job,settingsFile){
               if(new URL(config.freshonBaseUrl).origin!==origin)throw Error('NIGHT_DISPATCH_AUTH_SCOPE');
               const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
               const {createStageFreshonNightDispatchReader}=await import('../src/stageFreshonNightDispatch.js');
-              const read=createStageFreshonNightDispatchReader({login:({signal})=>
+              const bridge=job.scheduledKind==='recent'&&process.send?await import('../src/managerDispatchBridge.mjs').catch(()=>null):null;
+              const send=value=>{if(value&&process.connected)try{process.send(value,err=>{if(err)noteNightDispatch({date,state:'STAGE_INCOMPLETE'})})}catch{noteNightDispatch({date,state:'STAGE_INCOMPLETE'})}};
+              const original=createStageFreshonNightDispatchReader({...(bridge?{stageSales:p=>send(bridge.deliveryMessage(p)),onSalesDeferred:()=>noteNightDispatch({date,state:'STAGE_INCOMPLETE'})}:{}),login:({signal})=>
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
+              const read=bridge?Object.assign(async(...args)=>{
+                const result=await original(...args);
+                if(result?.state==='ZERO_VERIFIED')send(bridge.zeroMessage(result));
+                return result;
+              },original):original;
               const archive=createStageNightDispatchArchive({env,write:true});
               const {scopes,saveProgress}=await collectStageNightDispatchRun({date,archive,read,durableScopes:Boolean(nightly),
                 onCenter:value=>{

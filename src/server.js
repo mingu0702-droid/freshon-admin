@@ -61,7 +61,8 @@ if(opsmapArchiveSite(process.env)==='primary'){
   try{
     const {createFreshonCurrentDetail}=await import('./opsmap-abc/freshonCurrentDetail.js');
     readFreshonCurrentDetail=createFreshonCurrentDetail({baseUrl:config.freshonBaseUrl,getSession:ensureFreshonSession});
-    primaryMap=await createPrimaryOperationalMap({readFreshonCurrentDetail});
+    const manager=await import('./managerBinding.mjs').then(m=>m.managerServices()).catch(()=>undefined);
+    primaryMap=await createPrimaryOperationalMap({readFreshonCurrentDetail,manager});
     if(primaryMap)app.use(primaryMapDispatch(primaryMap));
   }catch(error){
     console.warn(JSON.stringify({component:'opsmap-primary-cutover',state:'LEGACY_RETAINED',

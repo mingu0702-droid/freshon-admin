@@ -12,7 +12,8 @@ import {localGit,sealedFiles} from '../src/managerLocalGit.mjs'
 import {releaseStore} from '../src/managerRelease.mjs'
 
 const [dir,lab,out,mode]=process.argv.slice(2)
-const test=mode==='inspect-test'||mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
+const coldTest=mode==='cold-test'
+const test=coldTest||mode==='inspect-test'||mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key),base=openVault(store),git=localGit(join(lab,'journal.git'))
 const latest=async()=>releaseStore(git,view).retrieve(base,git.inspect().sha)
@@ -210,22 +211,23 @@ if(mode!=='preview'&&evidence.version===base.version&&evidence.days.every(d=>src
   process.exit(0)
  }
 }
-const sample=mode==='parallel'?[JSON.parse(s),JSON.parse(m)]:null
+const sample=mode==='parallel'||coldTest?[JSON.parse(s),JSON.parse(m)]:null
 s.fill(0);m.fill(0)
-if(mode==='naver-input'){
+if(mode==='naver-input'||mode==='naver-v6'){
+ const tag=mode==='naver-v6'?'v6':'v5'
  const {naverPacket}=await import('../src/managerNaverInput.mjs')
  const entries=[]
  for(const kind of ['day','week','month','year','cumulative']){
-  const packet=naverPacket(src.naver,src.index.end,kind,src.version)
-  const file=join(out,'long-v5-naver-'+kind+'-'+packet.inputDigest.slice(0,12)+'.json')
+  const packet=naverPacket(src.naver,src.index.end,kind,src.version,'long-'+tag+'-naver')
+  const file=join(out,'long-'+tag+'-naver-'+kind+'-'+packet.inputDigest.slice(0,12)+'.json')
   if(!fs.existsSync(file))fs.writeFileSync(file,JSON.stringify(packet),{flag:'wx'})
   const content=fs.readFileSync(file)
   if(content.toString()!==JSON.stringify(packet)||/customerCode|addressHash|S[0-9]{6}|010-\d|password|Bearer|cookie|token/i.test(content.toString()))throw Error('INPUT_PRIVATE')
-  entries.push({kind,ready:packet.ready,window:packet.win,input:file.split(/[\\/]/).pop(),inputDigest:packet.inputDigest,sourceDigest:packet.sourceDigest,sha256:createHash('sha256').update(content).digest('hex'),bytes:content.length,inbox:'long-v5-naver/inbox/'+kind+'/'+packet.inputDigest+'.json'})
+  entries.push({kind,ready:packet.ready,window:packet.win,input:file.split(/[\\/]/).pop(),inputDigest:packet.inputDigest,sourceDigest:packet.sourceDigest,sha256:createHash('sha256').update(content).digest('hex'),bytes:content.length,inbox:'long-'+tag+'-naver/inbox/'+kind+'/'+packet.inputDigest+'.json'})
   console.log(kind,packet.ready,packet.series.length,Object.keys(packet.metrics).length,packet.metrics.naver_0_now_amount?.value)
  }
- const manifest=JSON.stringify({schema:'long-v5-naver',scope:'PRIVATE_REVIEW_ONLY',version:src.version,ready:entries.every(e=>e.ready),entries},null,2)
- const filename=join(out,'manifest-v5-'+createHash('sha256').update(manifest).digest('hex').slice(0,12)+'.json')
+ const manifest=JSON.stringify({schema:'long-'+tag+'-naver',scope:'PRIVATE_REVIEW_ONLY',version:src.version,ready:entries.every(e=>e.ready),entries},null,2)
+ const filename=join(out,'manifest-'+tag+'-'+createHash('sha256').update(manifest).digest('hex').slice(0,12)+'.json')
  if(!fs.existsSync(filename))fs.writeFileSync(filename,manifest,{flag:'wx'})
  process.exit(0)
 }
@@ -236,7 +238,7 @@ if(mode==='prepare'){
  process.exit(0)
 }
 if(mode!=='preview')src.cohorts=countReader(src,counts,cohorts(files,id=>points.get(id)))
-if(sample){
+if(sample&&!coldTest){
  const {parallel}=await import('./manager-parallel.mjs')
  await parallel(src,...sample)
  process.exit(0)
@@ -283,8 +285,49 @@ if(['naver-preview','inspect','inspect-test'].includes(mode)){
  }
 }
 const navPreview=mode==='naver-preview'?reviews.get(process.argv[9]):null
+const {coldSummary}=await import('../src/managerCold.mjs')
+const cold=coldSummary(sealedFiles(join(lab,'cold34'),view))
+const head=()=>({version:src.version,naverRevision:src.naverRevision,approval:null})
+if(mode==='cold-prepare'){
+ const run=managerGateway({verify:()=>({sessionId:'isolated',staffId:'isolated',active:true,grants:['sales.all','sales.summary'],expiresAt:Date.now()+30000}),source:()=>src})
+ await cold.prepare({...head(),channels:src.channels,end:src.index.end,head,render:b=>run('isolated',b,'gzip'),ready:()=>true})
+ console.log('prepared')
+ process.exit(0)
+}
+let map,control=[],mixed=[],reserve=[],startRSS,go
+if(coldTest){
+ map=await (await import('./manager-parallel.mjs')).parallel(src,...sample,process.argv[6]==='identity'?true:'gzip')
+ for(let i=0;i<12;i++)control.push(await map())
+}
 const windows=new Set()
-const gateway=managerGateway({verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']}:null,source:()=>src,head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null})})
+const gateway=managerGateway({cold,verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']}:null,source:()=>src,head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null})})
+if(coldTest){
+ const {fork}=await import('node:child_process')
+ const child=fork(new URL('./manager-cold-browser.mjs',import.meta.url),[],{serialization:'advanced',windowsHide:true,stdio:['ignore','ignore','ignore','ipc']})
+ const ids=Array.from({length:5},(_,i)=>({isClosed:()=>false,i}))
+ ids.forEach(t=>windows.add(t))
+ let loop,started
+ child.on('message',async msg=>{
+  if(!go){
+   for(let j=0;j<5&&process.memoryUsage().rss<415*1048576;j++)reserve.push(Buffer.alloc(Math.max(0,Math.floor(415.52*1048576-process.memoryUsage().rss)),1))
+   startRSS=process.memoryUsage().rss/1048576
+   go=performance.now()
+   console.log('start',startRSS)
+  }
+  if(msg.id){
+   let data
+   try{data=await gateway(ids[msg.tab],msg.body,'gzip')}catch(e){console.log('blocked',msg.body?.query?.kind,msg.body?.query?.action,e.stack?.split('managerGateway.mjs:')[1]?.split(')')[0],process.memoryUsage().rss/1048576)}
+   if(child.connected)child.send({id:msg.id,data})
+  }else if(msg.first)console.log('first',performance.now()-go,process.resourceUsage().maxRSS/1024)
+  else if(msg.start){
+   started=performance.now()
+   loop=(async()=>{for(let j=0;j<12;j++){mixed.push(await map());await new Promise(r=>setImmediate(r))}})()
+  }else console.log(msg,performance.now()-started)
+ })
+ await new Promise(resolve=>child.once('exit',resolve));await loop
+ console.log('peak',process.resourceUsage().maxRSS/1024,'reserve',reserve.length,'map',JSON.stringify([control,mixed]))
+ process.exit(0)
+}
 const b=await chromium.launch({channel:'chrome',headless:test,args:test?[]:['--start-maximized']})
 const ctx=await b.newContext({viewport:test?{width:1536,height:970}:null,serviceWorkers:'block',acceptDownloads:true})
 await ctx.route('**/*',async r=>{
@@ -306,7 +349,7 @@ await ctx.route('**/*',async r=>{
    if(result.current?.a.amount!==preview.packet.metrics.now_amount||result.before?.a.amount!==preview.packet.metrics.prev_amount)throw Error('BINDING')
    return r.fulfill({headers,json:{...result,preview:preview.sections}})
   }
-  if(Buffer.isBuffer(val))return r.fulfill({headers,contentType:'application/json',body:(await import('node:zlib')).gunzipSync(val)})
+  if(Buffer.isBuffer(val))return r.fulfill({headers,contentType:body?'application/json':'text/html; charset=utf-8',body:(await import('node:zlib')).gunzipSync(val)})
   return r.fulfill(body?{headers,json:val}:{headers,contentType:'text/html; charset=utf-8',body:val})
  }catch(e){
   if(test)console.log('failed',String(e.message).replace(/[^A-Z_]/g,'').slice(0,25),e.stack?.split('\n')[1]?.split('/').at(-1))

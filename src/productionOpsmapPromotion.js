@@ -111,7 +111,7 @@ export function primaryMapDispatch(operationalApp) {
   };
 }
 
-export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fetch,readFreshonCurrentDetail}={}) {
+export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fetch,readFreshonCurrentDetail,manager}={}) {
   const operational=primaryOperationalEnv(env);
   if(!operational)return null;
   // Some approved deployments use the sealed baseline and independent daily ledgers.
@@ -145,7 +145,11 @@ export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fet
       branch:env.OPSMAP_PIN_STORE_BRANCH,fetchImpl}):null;
   const roadRouteService=createRoadRouteService({env:{...env,OPSMAP_ROAD_ROUTE_ENABLED:productionRoadRouteFlag(env)},
     budget,requireDurableBudget:true,fetchImpl});
+  if(manager){
+    try{manager=await (await import('./managerBinding.mjs')).managerBinding(manager)}
+    catch{manager=undefined}
+  }
   return createStageVerificationApp({env:shadow.env,fetchImpl,syncReaders,readWmsExport,
     readShadowDirectory:shadow.configured?shadow.readDirectory:undefined,
-    primaryServices:{sessions,roadRouteService,geocodeBudget,readFreshonCurrentDetail}});
+    primaryServices:{sessions,roadRouteService,geocodeBudget,readFreshonCurrentDetail,manager}});
 }

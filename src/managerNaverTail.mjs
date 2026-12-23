@@ -11,7 +11,7 @@ const check=ok=>{if(!ok)throw Error('NAVER_RELEASE')}
 export async function prepareNaver({journal,view,files,seed,ready}){
  const h=await journal.head(),version=view.version
  check(h.published===version&&h.version===version&&h.review===h.staged)
- const id='naver-ready-'+version
+ const id='naver-ready-v6-'+version
  if(files.has(id))return files.read(id)
  const days=new Map(seed.map(d=>[d.date+'/'+d.center,d]))
  const refs=[]

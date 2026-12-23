@@ -15,6 +15,11 @@ function datedLabel(key,labels,date){
  const [v]=names
  return names.size===1&&typeof v==='string'&&/^[가-힣A-Za-z0-9 +·-]{1,30}$/.test(v)&&!/[0-9]{5}/.test(v)?v:'미분류'
 }
+export function salesTags(name,matches,date){
+ const tags=['channel','brand','type'].map(k=>datedLabel(k,matches,date))
+ if(naverMark(name)||naverMark(tags[0]))tags[0]='네이버'
+ return tags
+}
 // Bind to the exact successful single-day response only. Never acquire credentials or call MIS.
 export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[]}){
  check(centers.includes(center)&&/^\d{4}-\d\d-\d\d$/.test(date)&&new Date(date).toISOString().startsWith(date)&&/^[a-f0-9]{64}$/.test(version))
@@ -24,9 +29,7 @@ export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[]})
   check(Number.isSafeInteger(id)&&id>0&&(!ids.has(id)||ids.get(id)===code))
   ids.set(id,code)
   const matches=lookup(code,center,date)
-  const tags=['channel','brand','type'].map(k=>datedLabel(k,matches,date))
-  if(naverMark(name)||naverMark(tags[0]))tags[0]='네이버'
-  labels.push(tags)
+  labels.push(salesTags(name,matches,date))
   return id
  })
  check(parsed)

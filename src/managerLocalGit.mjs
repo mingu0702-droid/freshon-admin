@@ -44,25 +44,26 @@ export function localGit(dir,review=false){
 export function sealedFiles(dir,key){
  mkdirSync(dir,{recursive:true,mode:0o700})
  const path=id=>{check(/^[a-zA-Z0-9_-]+$/.test(id));return join(dir,id+'.sealed')}
- function read(id){
+ function read(id,binary=false){
   const b=readFileSync(path(id)),d=createDecipheriv('aes-256-gcm',key,b.subarray(0,12))
   d.setAAD(Buffer.from(id));d.setAuthTag(b.subarray(12,28))
-  return JSON.parse(gunzipSync(Buffer.concat([d.update(b.subarray(28)),d.final()]),{maxOutputLength:16777216}))
+  const plain=Buffer.concat([d.update(b.subarray(28)),d.final()])
+  return binary?plain:JSON.parse(gunzipSync(plain,{maxOutputLength:16777216}))
  }
- function put(id,data){
+ function put(id,data,binary=false){
   const file=path(id)
   if(!existsSync(file)){
    const tmp=file+'.'+randomBytes(10).toString('hex')
    const iv=randomBytes(12),c=createCipheriv('aes-256-gcm',key,iv)
    c.setAAD(Buffer.from(id))
-   const buf=Buffer.concat([c.update(gzipSync(JSON.stringify(data))),c.final()])
+   const buf=Buffer.concat([c.update(binary?data:gzipSync(JSON.stringify(data))),c.final()])
    writeFileSync(tmp,Buffer.concat([iv,c.getAuthTag(),buf]),{flag:'wx',mode:0o600})
    try{linkSync(tmp,file)}catch(e){if(e.code!=='EEXIST')throw e}finally{unlinkSync(tmp)}
   }
-  check(digest(read(id))===digest(data))
+  check(binary?read(id,true).equals(data):digest(read(id))===digest(data))
   return id
  }
- return {put,read,has:id=>existsSync(path(id)),enqueue(day){return put(day.date+'-'+day.center+'-'+digest(day),day)},
+ return {putBinary:(id,data)=>put(id,data,true),readBinary:id=>read(id,true),put:(id,data)=>put(id,data),read:id=>read(id),has:id=>existsSync(path(id)),enqueue(day){return put(day.date+'-'+day.center+'-'+digest(day),day)},
   peek(){const f=readdirSync(dir).filter(x=>/^\d{4}-\d\d-\d\d-01[123]-[a-f0-9]{64}\.sealed$/.test(x)).sort()[0]
    if(f){const id=f.slice(0,-7);return {id,day:read(id)}}
   },confirm(id){check(/^\d{4}-\d\d-\d\d-01[123]-[a-f0-9]{64}$/.test(id));unlinkSync(path(id))}}

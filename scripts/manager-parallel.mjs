@@ -1,7 +1,7 @@
 import {createMapStartupReader} from '../src/opsmapMapStartup.js'
 import {digest} from '../src/salesPacket.mjs'
 import {managerGateway} from '../src/managerGateway.mjs'
-export async function parallel(src,scope,more){
+export async function parallel(src,scope,more,onlyMap=false){
  let read
  const v=digest(scope),rows=scope.rows
  const snap={sourceGeneration:v,rows:more.pts}
@@ -13,8 +13,9 @@ export async function parallel(src,scope,more){
  const fixed={ok:true,transferVersion:v,meta:{version:v,basis,checkedAt:more.checked,stale:false,total:data.length},data}
  read=createMapStartupReader({readRegistry:()=>national,readOperating:()=>report,readSnapshot:()=>snap,snapshotMeta:()=>({version:v}),projectSnapshot:s=>s.rows,readFixed:t=>t===v?{...fixed,notModified:true}:fixed})
  const gateway=managerGateway({head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null}),verify:id=>({sessionId:id,staffId:id,active:true,grants:['sales.summary','sales.all','sales.detail','sales.excel','sales.pdf'],expiresAt:Date.now()+30000}),source:()=>src})
- const map=async()=>{const t=performance.now(),v=await read(true);if(!v?.compressed?.length||v.retained)throw Error('MAP');await v.identity();return [performance.now()-t,v.compressed.length]}
+ const map=async()=>{const t=performance.now(),v=await read(true);if(!v?.compressed?.length||v.retained)throw Error('MAP');if(onlyMap!=='gzip')await v.identity();return [performance.now()-t,v.compressed.length]}
  await map()
+ if(onlyMap)return map
  const q=(a,p)=>+a.sort((x,y)=>x-y)[Math.ceil(p*a.length)-1].toFixed(2)
  let reserve
  for(const mode of ['control','annual','naver','control','warm-annual','warm-naver']){

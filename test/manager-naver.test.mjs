@@ -24,7 +24,7 @@ test('one delivery, one channel and mixed participating routes',()=>{
 test('partial data cannot be used as a full comparison or authorized AI input',()=>{
  const read=naverReader(days)
  for(const kind of ['day','week','month','year','cumulative']){
-  const p=naverPacket(read,win.end,kind,'v')
+  const p=naverPacket(read,win.end,kind,'v','long-v5-naver')
   assert.equal(p.ready,false);assert.equal(p.metrics.naver_0_now_amount.unit,'원')
   assert.ok(!JSON.stringify(p).includes('중앙02'))
  }
@@ -33,7 +33,7 @@ test('partial data cannot be used as a full comparison or authorized AI input',(
 test('separate Naver contract binds coverage, direction, period and signed-off input',async()=>{
  const full=[]
  for(let i=15;i<=22;i++)for(const center of ['오산','영남','호남'])full.push({...day('2026-12-'+i,[row(1,i)]),center})
- const packet=naverPacket(naverReader(full),win.end,'day','view')
+ const packet=naverPacket(naverReader(full),win.end,'day','view','long-v5-naver')
  const doc={window:packet.win,kind:'day',version:packet.inputDigest,writtenAt:new Date().toISOString(),sections:packet.headings.map(()=>[{text:'{naver_0_change_delta} 증가했습니다.',refs:['naver_0_change_delta']}])}
  assert.equal(verifyNaver(packet,doc,packet.inputDigest).length,10)
  const {approvedNaver}=await import('../src/managerNaverInput.mjs')
