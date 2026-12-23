@@ -12,7 +12,7 @@ import {localGit,sealedFiles} from '../src/managerLocalGit.mjs'
 import {releaseStore} from '../src/managerRelease.mjs'
 
 const [dir,lab,out,mode]=process.argv.slice(2)
-const test=mode==='verify'||mode==='preview'
+const test=mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key),base=openVault(store),git=localGit(join(lab,'journal.git'))
 const latest=async()=>releaseStore(git,view).retrieve(base,git.inspect().sha)
@@ -33,6 +33,13 @@ function positions(){
  return result
 }
 const points=positions()
+const links=sealedFiles(join(lab,'position33'),view)
+if(links.has('verified'))for(const [id,pos] of links.read('verified').pins)points.set(id,pos)
+const displayPins=new Map()
+if(links.has('display')&&links.has('verified')){
+ const d=links.read('display'),v=links.read('verified')
+ if(d.registry===v.registry&&d.revision===v.revision)for(const [id,xy] of d.pins)displayPins.set(id,[...xy,'display'])
+}
 const evidence=JSON.parse(fs.readFileSync(join(out,'naver-evidence.json')))
 if(mode!=='preview'&&evidence.version===base.version&&evidence.days.every(d=>src.index.summary.find(x=>x.date===d.date&&x.center===d.center)?.amount===d.total)){
  function openNaver(){
@@ -78,12 +85,12 @@ if(mode!=='preview'&&evidence.version===base.version&&evidence.days.every(d=>src
  const manifestFile=join(lab,'naver','ready.json')
  if(fs.existsSync(manifestFile))src.naverRevision=createHash('sha256').update(fs.readFileSync(manifestFile)).digest('hex')
  const summaries=sealedFiles(join(lab,'naver-summaries'),view)
- const summaryId=q=>'summary4-'+createHash('sha256').update(JSON.stringify([src.version,src.naverRevision,q.kind,q.win.start,q.win.end,q.win.prevStart,q.win.prevEnd,q.win.noComparison||false,q.keys])).digest('hex')
+ const summaryId=q=>'summary5-'+createHash('sha256').update(JSON.stringify([src.version,src.naverRevision,q.kind,q.win.start,q.win.end,q.win.prevStart,q.win.prevEnd,q.win.noComparison||false,q.keys])).digest('hex')
  src.naver=q=>{
   if(!q.path?.length&&q.kind&&summaries.has(summaryId(q)))return summaries.read(summaryId(q))
   if(!reader){
    dayMap=openNaver()
-   reader=naverReader([...dayMap.values()],id=>points.get(id))
+   reader=naverReader([...dayMap.values()],id=>points.get(id)??displayPins.get(id))
   }
   return reader(q)
  }
@@ -105,6 +112,80 @@ if(mode!=='preview'&&evidence.version===base.version&&evidence.days.every(d=>src
   }
   process.exit(0)
  }
+ if(mode==='naver-roundtrip'){
+  const {prepareNaver,openNaverView}=await import('../src/managerNaverTail.mjs')
+  const {naverPacket}=await import('../src/managerNaverInput.mjs')
+  const {digest}=await import('../src/salesPacket.mjs')
+  const {gzipSync}=await import('node:zlib')
+  const {files:refs}=store.get('index')
+  const records=new Map(),days={},seed=[]
+  for(const d of dayMap.values()){
+   if(d.date!==src.index.end||!d.rows.length){seed.push(d);continue}
+   const center='01'+(['오산','영남','호남'].indexOf(d.center)+1)
+   const name='source/'+d.date.slice(0,7)+'/'+center
+   const raw=store.get(name,refs[name]).find(x=>x.date===d.date)
+   const hits=new Set(d.hitIndexes)
+   const rows=JSON.parse(gunzipSync(Buffer.from(raw.blob,'base64'))).map((x,j)=>[...x.slice(0,6),hits.has(j)?'네이버':'미분류'])
+   if(digest(rows)!==d.version)throw Error('SCOPE')
+   const obj={date:d.date,center,amount:d.total,rows,version:d.version}
+   const id=digest(obj)
+   days[d.date+'/'+center]={id,detail:id,version:d.version}
+   records.set(id,gzipSync(JSON.stringify(obj)))
+  }
+  const version=src.version,files=sealedFiles(join(lab,'tail33c'),view)
+  const journal={head:()=>({days,version,published:version,review:'ok',staged:'ok'}),read:id=>records.get(id)}
+  const ref=await prepareNaver({journal,view:src,files,seed,ready:()=>true})
+  const read=openNaverView(ref,files)
+  const isolated=localGit(join(lab,'side33.git')),side=releaseStore(isolated,view)
+  const rev=await side.publishNaver(ref,files,isolated.inspect().sha)
+  const restoredSide=await side.retrieveNaver(version,rev)
+  for(const block of Object.values(ref.summaries))if(digest(await restoredSide.get(block))!==digest(files.read(block)))throw Error('RESTORE')
+  console.log('side',isolated.stats)
+  for(const [kind,id] of Object.entries(ref.packets)){
+   const packet=files.read(id),expected=naverPacket(src.naver,src.index.end,kind,version)
+   const compare=p=>{
+    const data=[]
+    for(const item of [...p.series,...p.trends.week,...p.trends.month]){
+     for(const [key,ref] of Object.entries(item.evidence))data.push(JSON.stringify([item.center,item.path,item.lo,item.hi,key,p.metrics[ref].value,p.metrics[ref].unit]))
+    }
+    if(data.length!==Object.keys(p.metrics).length)throw Error('COUNT')
+    return digest(data.sort())
+   }
+   if(compare(packet)!==compare(expected))throw Error('DIFFERENCE')
+   console.log(kind,Object.keys(packet.metrics).length,read({win:packet.win}).current.a.amount)
+  }
+  console.log('changed',records.size,'refs',ref.refs.length,'peak',process.resourceUsage().maxRSS/1024)
+  process.exit(0)
+ }
+ if(mode==='naver-reconcile'){
+  const {classify}=await import('../public/opsmap/sales/productivity.mjs')
+  const {files}=store.get('index')
+  for(const [i,c] of ['오산','영남','호남'].entries()){
+   const date=src.index.end,name='source/'+date.slice(0,7)+'/01'+(i+1)
+   const raw=store.get(name,files[name]).find(x=>x.date===date)
+   const rows=JSON.parse(gunzipSync(Buffer.from(raw.blob,'base64')))
+   const active=rows.filter(x=>classify(x[1],c)[1]==='assigned')
+   const old=active.filter(x=>/^(?:용|척)?[0-9]+$/.test(x[1]))
+   const stats=xs=>[new Set(xs.map(x=>x[1])).size,new Set(xs.map(x=>x[1]+'|'+x[0])).size,xs.reduce((s,x)=>s+x[2],0)]
+   console.log(c,stats(old),stats(active),active.filter(x=>!old.includes(x)).map(x=>[classify(x[1],c)[0],x[2]]))
+  }
+  const prior=links.read('verified'),disp=links.read('display')
+  const area=new Map([...prior.areas,...disp.areas]),mismatch=new Set(),all=new Set()
+  const fix=s=>s?.replace(/특별자치도|특별자치시|광역시|특별시|도$/g,'').replace('전라북','전북').replace('전라남','전남').replace('경상북','경북').replace('경상남','경남').replace('충청북','충북').replace('충청남','충남')
+  for(const d of dayMap.values())for(const [id,,,,p,k] of d.rows){
+   all.add(id)
+   const [a,b]=area.get(id)??[]
+   if(!a||fix(a)!==fix(p)||(!p.includes('세종')&&!k.includes(b)))mismatch.add(id)
+  }
+  console.log('area',all.size,mismatch.size)
+  for(const year of new Set(src.index.summary.map(d=>d.date.slice(0,4)))){
+   const records=src.index.summary.filter(d=>d.date.startsWith(year)&&!d.empty)
+   const touched=records.filter(d=>d.classes?.some(x=>['신규','폐점','중앙냉동','임시','분할표기'].includes(x[0])))
+   const errors=touched.filter(d=>['assigned','vehicles','stops'].some((key,i)=>d.classes.filter(x=>x[1]==='assigned').reduce((s,x)=>s+x[i+2],0)!==d[key]))
+   console.log(year,records.length,records.filter(x=>!x.classes).length,touched.length,errors.length)
+  }
+  process.exit(0)
+ }
  if(mode==='naver-audit'){
   const {exportNaver}=await import('./manager-naver-audit.mjs')
   exportNaver(src,[...dayMap.values()],out)
@@ -118,7 +199,10 @@ if(mode!=='preview'&&evidence.version===base.version&&evidence.days.every(d=>src
   const ids=new Map(aliases.map(x=>[x.h,x.id]))
   const registered=new Set(JSON.parse(s).rows.map(x=>ids.get(createHash('sha256').update(meta.salt+x.customerCode.trim().toUpperCase()).digest('hex'))))
   const navIds=new Set(days.flatMap(d=>d.rows?.map(x=>x[0])||[]))
-  console.log('location',points.size,registered.size,navIds.size,[...navIds].filter(x=>registered.has(x)).length,[...navIds].filter(x=>points.has(x)).length)
+  const selected=JSON.parse(s).rows.map(x=>[ids.get(createHash('sha256').update(meta.salt+x.customerCode.trim().toUpperCase()).digest('hex')),x.customerCode,x.addressHash]).filter(x=>navIds.has(x[0]))
+  if(new Set(selected.map(x=>x[0])).size!==selected.length)throw Error('AMBIGUOUS')
+  links.put('requested',selected)
+  console.log('location' ,points.size,registered.size,navIds.size,[...navIds].filter(x=>registered.has(x)).length,[...navIds].filter(x=>points.has(x)).length)
   console.log('days',t.current.observations,'missing',t.current.missing,'first',JSON.stringify(t.series.first))
   console.log('summary',JSON.stringify(t.current.a))
   console.log('controls',JSON.stringify(days.filter(x=>x.date===win.end).map(x=>[x.center,x.stores,x.amount])))
@@ -181,8 +265,23 @@ if(mode==='preview'){
  const receipt=JSON.parse(fs.readFileSync(log,'utf8').trim().split('\n').at(-1))
  preview=await technicalPreview(repo,pin,receipt,base,src)
 }
+let navPreview
+if(mode==='naver-preview'){
+ const {execFileSync}=await import('node:child_process')
+ const {verifyNaver}=await import('../src/managerNaverInput.mjs')
+ const [repo,rev,pin,kind]=process.argv.slice(6)
+ if(!/^[a-f0-9]{40}$/.test(rev))throw Error('REVISION')
+ const get=name=>execFileSync('git',['-C',repo,'cat-file','blob',rev+':'+name],{windowsHide:true,stdio:['ignore','pipe','ignore']})
+ const sha=b=>createHash('sha256').update(b).digest('hex')
+ const raw=get('long-v5-naver/manifest.json')
+ if(sha(raw)!==pin)throw Error('MANIFEST')
+ const m=JSON.parse(raw),e=m.entries.find(x=>x.kind===kind)
+ const b=get(e.input),p=JSON.parse(b),doc=JSON.parse(get(e.inbox))
+ if(!m.ready||m.scope!=='PRIVATE_REVIEW_ONLY'||p.version!==src.version||p.kind!==kind||sha(b)!==e.sha256||e.sourceDigest!==p.sourceDigest)throw Error('REVISION')
+ navPreview={kind,packet:p,sections:verifyNaver(p,doc,e.inputDigest,true)}
+}
 const windows=new Set()
-const gateway=managerGateway({verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']}:null,source:()=>src,head:()=>({version:src.version,approval:null})})
+const gateway=managerGateway({verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']}:null,source:()=>src,head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null})})
 const b=await chromium.launch({channel:'chrome',headless:test,args:test?[]:['--start-maximized']})
 const ctx=await b.newContext({viewport:test?{width:1536,height:970}:null,serviceWorkers:'block',acceptDownloads:true})
 await ctx.route('**/*',async r=>{
@@ -192,6 +291,12 @@ await ctx.route('**/*',async r=>{
   const body=req.postDataJSON()
   const val=await gateway(p,body,'gzip')
   const headers={'cache-control':'private,no-store'}
+  if(navPreview&&body?.query.kind===navPreview.kind&&!body.query.path?.length&&!body.query.start&&!body.query.comparison&&body.query.filters?.channel==='네이버'&&!body.query.filters?.center){
+   const result=JSON.parse((await import('node:zlib')).gunzipSync(val))
+   const t=navPreview.packet
+   if(result.sourceDigest!==t.sourceDigest||JSON.stringify(result.window)!==JSON.stringify(t.win)||result.current.a.amount!==t.metrics.naver_0_now_amount.value)throw Error('BINDING')
+   return r.fulfill({headers,json:{...result,preview:navPreview.sections}})
+  }
   if(preview&&body?.query.kind==='day'&&!body.query.path?.length&&!body.query.start&&!body.query.comparison&&!body.query.filters?.channel&&!body.query.filters?.center&&body.query.end===preview.packet.window.end){
    const result=JSON.parse((await import('node:zlib')).gunzipSync(val))
    if(result.current?.a.amount!==preview.packet.metrics.now_amount||result.before?.a.amount!==preview.packet.metrics.prev_amount)throw Error('BINDING')
@@ -220,7 +325,42 @@ if(test){
 try{
  await p.goto('https://review.invalid/manager-report')
  await p.waitForSelector('#result:not([hidden]) .big',{timeout:15000})
- if(preview){
+ if(navPreview){
+  const k=navPreview.kind,prefix='naver-ai-'+k
+  await p.click('[data-k="'+k+'"]')
+  await p.waitForSelector('#result:not([hidden]) .big')
+  await p.selectOption('#channel','네이버')
+  await p.waitForSelector('#analysis:has-text("관리자 미승인")',{timeout:7000})
+  await p.click('#expand')
+  if(await p.locator('#long details').count()!==10)throw Error('SECTIONS')
+  await p.locator('#analysis').screenshot({path:join(out,prefix+'.png')})
+  const [dl]=await Promise.all([p.waitForEvent('download'),p.click('#excel')])
+  await dl.saveAs(join(out,prefix+'.xlsx'))
+  await p.click('#full')
+  await p.waitForFunction(()=>document.body.dataset.print)
+  await p.pdf({path:join(out,prefix+'.pdf'),format:'A4',printBackground:true})
+  console.log(k,'REVIEW_ONLY')
+ }else if(mode==='simultaneous'){
+  const peers=[p]
+  for(let i=0;i<4;i++){
+   const tab=await ctx.newPage()
+   windows.add(tab);peers.push(tab)
+   await tab.goto('https://review.invalid/manager-report')
+   await tab.waitForSelector('#result:not([hidden]) .big')
+   await tab.addInitScript(()=>window.print=()=>{})
+  }
+  await Promise.all(peers.map(async(tab,i)=>{
+   await tab.evaluate(()=>window.print=()=>document.body.dataset.print='ready')
+   if(i%2){await tab.selectOption('#channel','네이버');await tab.waitForSelector('#period:has-text("네이버")')}
+  }))
+  const t=performance.now()
+  const [file,doc]=await Promise.all([
+   Promise.all([p.waitForEvent('download'),p.click('#excel')]).then(async([dl])=>fs.statSync(await dl.path()).size),
+   (async()=>{await peers[1].click('#pdf');await peers[1].waitForFunction(()=>document.body.dataset.print);return (await peers[1].pdf({format:'A4',printBackground:true})).length})(),
+   ...peers.slice(2).map(async(tab,i)=>{await tab.click('[data-k="'+['year','month','cumulative'][i]+'"]');await tab.waitForSelector('#result:not([hidden]) .big')})
+  ])
+  console.log('mixed',file,doc,Math.round(performance.now()-t),process.resourceUsage().maxRSS/1024)
+ }else if(preview){
   await p.click('[data-k="day"]')
   await p.waitForSelector('#analysis:has-text("관리자 미승인")')
   await p.click('#expand')

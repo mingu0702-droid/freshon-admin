@@ -17,6 +17,22 @@ export function exportNaver(src,days,out){
  const week=range('week'),month=range('month')
  const overall=read({win:range('cumulative'),kind:'cumulative'})
  const observed=overall.series
+ const monthReport=read({win:month,kind:'month'})
+ const shops=new Map()
+ const detail=[]
+ for(const d of days)if(d.date>=month.start&&d.date<=month.end)for(const [id,v,n,count,p,k] of d.rows){
+  shops.set(id,(shops.get(id)||0)+n)
+  detail.push([id,d.date,d.center,p,k,v,n,count])
+ }
+ const [top,value]=[...shops].sort(([i,a],[j,b])=>b-a||i-j)[0]
+ const daily=detail.filter(x=>x[0]===top).sort((a,b)=>a[1].localeCompare(b[1]))
+ assert.equal(detail.reduce((s,x)=>s+x[6],0),monthReport.current.a.amount)
+ assert.equal(value+monthReport.current.focus.rest,monthReport.current.a.amount)
+ sheet('최대 거래처 일별',[['비식별 점포','배송일','센터','시도','시군구','확정호차','배송금액','원천 횟수'],...daily])
+ const f=monthReport.current.focus
+ sheet('당월 집중도',[['최대 비중(%)','상위 5(%)','상위 10(%)','최대 제외(원)','비교 동일코드 제외(원)','제외 증감(원)','공통 성장률(%)','첫 관측 금액','첫 관측 기여도(%)'],[f.topShare,f.fiveShare,f.tenShare,f.rest,f.restBefore,f.restChange,f.commonRate,f.freshAmount,f.freshShare]])
+ console.log('focus',JSON.stringify(f),daily.length,new Set(daily.map(x=>x[1])).size,daily.map(x=>[x[1],x[6]]))
+
  const plus=(xs,f)=>xs.reduce((a,x)=>a+f(x),0)
  for(const d of days){
   assert.ok(d.rows)
@@ -60,7 +76,7 @@ export function exportNaver(src,days,out){
      const now=new Map(result.current.shops),before=new Map(result.before.shops)
      for(const [id,label,pos] of result.cohorts.shops){
       const value=now.get(id)||0,prev=before.get(id)||0
-      business.push([path[0],k,'점포 '+id,value,prev,value-prev,label,pos?'연결':'미연결'])
+      business.push([path[0],k,'점포 '+id,value,prev,value-prev,label,pos?.[2]==='display'?'대표좌표':pos?'검증 좌표':'미연결'])
      }
     }
    }

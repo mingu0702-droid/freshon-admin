@@ -48,7 +48,7 @@ async function historyRender(id){
   const amount=current?.amount??0,v=valid?before?.amount??0:null
   return {key,amount,prev:v,stores:now.mixed?null:current?.stores??null,delta:valid?amount-v:null,rate:pc(amount,v),storeDelta:null,...counts.get(key)}
  })
- r={series:remote?.series,naver:remote?.naver,preview:remote?.preview,mix:remote?.cohorts?.mix,shopInfo:new Map(remote?.cohorts?.shops.map(([id,label,pos])=>['점포 '+id,{label,pos}])||[]),comparison:remote?.comparison,opinion:remote?.opinion,a:now.a,b:valid?prev.a:null,win,area:values,avg:null,history:now}
+ r={focus:remote?.current?.focus,series:remote?.series,naver:remote?.naver,preview:remote?.preview,mix:remote?.cohorts?.mix,shopInfo:new Map(remote?.cohorts?.shops.map(([id,label,pos])=>['점포 '+id,{label,pos}])||[]),comparison:remote?.comparison,opinion:remote?.opinion,a:now.a,b:valid?prev.a:null,win,area:values,avg:null,history:now}
  const asRows=t=>t.shops.map(([id,amount])=>({code:'점포 '+id,amount}))
  rows=asRows(now);prior=valid?asRows(prev):[]
  const open=now.observations>0

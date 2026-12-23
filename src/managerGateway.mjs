@@ -1,4 +1,5 @@
 import {digest} from './salesPacket.mjs'
+import {approvedNaver} from './managerNaverInput.mjs'
 import {scope} from './salesAccess.mjs'
 import {historyWindow} from './managerHistory.mjs'
 import {period} from '../public/opsmap/sales/engine.mjs'
@@ -97,19 +98,26 @@ export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=
   const actor=await guard()
   if(pressure()){
    // Under pressure never call the vault, recompute, or look up a new opinion.
-   if(!body||!head||q.prevStart||q.prevEnd||wire!=='gzip'||q.action||q.path?.length||q.start||q.comparison||q.filters&&Object.keys(q.filters).length||inFlight>=2)throw Error('BUSY')
-   const key=JSON.stringify([body.version,q.kind,q.end])
+   if(!body||!head||q.prevStart||q.prevEnd||wire!=='gzip'||q.path?.length||q.start||q.comparison&&q.comparison!=='default'||Object.keys(q.filters||{}).some(k=>k!=='channel'&&k!=='center'))throw Error('BUSY')
+   // Browser-side exports need only a fresh authorization, never a new aggregation.
+   if(q.action==='excel'||q.action==='pdf'){
+    const h=await head({action:q.action})
+    if(h?.version!==body.version||h.stale||actor!==await guard())throw Error('REVOKED')
+    return {ok:true}
+   }
+   if(q.action)throw Error('BUSY')
+   const key=JSON.stringify([body.version,q.kind,q.end,q.filters?.center,q.filters?.channel])
    const hit=warm.get(key)
    if(!hit||!cache.has(hit.slot)||hit.bytes.length>196608)throw Error('BUSY')
-   inFlight++
-   try{
-    const current=await head({kind:q.kind,end:q.end})
+   {
+    const current=await head({kind:q.kind,end:q.end,channel:q.filters?.channel,center:q.filters?.center})
+    if(q.filters?.channel&&(!current?.naverRevision||current.naverRevision!==hit.naverRevision))throw Error('REVISION')
     if(current?.version!==body.version||current.stale||current.approval!==hit.approval||actor!==await guard())throw Error('REVOKED')
     pressure()
     return hit.bytes
-   }finally{releaseLight()}
+   }
   }
-  function releaseLight(){if(queue.length)queue.shift()();else inFlight--}
+
   await enter(person)
   try{
    checkPressure()
@@ -133,8 +141,10 @@ export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=
      await new Promise(resolve=>setImmediate(resolve))
      checkPressure();return read(ref)
     },lo,hi,keys,path,path.length===2)
+    let selected
+    const selectNaver=()=>selected??=Promise.resolve(src.naver({win,keys,path,kind:q.start?'custom':q.kind}))
     const make=async()=>{
-    if(filters.channel)return JSON.stringify({...await src.naver({win,keys,path,kind:q.start?'custom':q.kind}),version,stale})
+    if(filters.channel)return JSON.stringify({...await selectNaver(),version,stale})
     const current=await range(win.start,win.end)
     const before=win.noComparison||current.missing?null:await range(win.prevStart,win.prevEnd)
     const summary=path.length?[]:index.summary.filter(d=>keys.includes(d.center)&&d.date>=win.start&&d.date<=win.end).map(({contribution,...safe})=>safe)
@@ -153,17 +163,22 @@ export function managerGateway({verify,source,approved,head,now=Date.now,rss=()=
      const report=await Promise.resolve().then(()=>approved({version,kind:q.kind,win})).catch(()=>null)
      if(report?.version===version&&report?.validated===true&&report.kind===q.kind&&JSON.stringify(report.win)===JSON.stringify(win))opinion=report.text
     }
+    if(!stale&&filters.channel&&src.readApprovedNaver&&!filters.center&&!path.length&&!q.start&&!q.prevStart&&!q.prevEnd&&(!q.comparison||q.comparison==='default')){
+     const t=await selectNaver()
+     opinion=await approvedNaver(src.readApprovedNaver,{version,kind:q.kind,win:t.window,sourceDigest:t.sourceDigest,revision:src.naverRevision}).catch(()=>null)
+    }
     const encoded=wire==='gzip'
     const storageKey=(encoded?'gzip':'json')+key+(opinion?digest(opinion):'')
     const encode=text=>encoded?compress(text):text
     if(!path.length&&q.reuse===key&&cache.has(storageKey))out=await encode(JSON.stringify({reuse:key,version,opinion}))
     else if(opinion)out=await single(storageKey,async()=>encode((await make()).slice(0,-1)+',"opinion":'+JSON.stringify(opinion)+'}'))
     else out=path.length||filters.channel&&!src.naverRevision?await encode(await make()):await single(storageKey,async()=>encode(await make()))
-    if(encoded&&!stale&&!q.reuse&&!path.length&&!filters.center&&!filters.channel&&!q.start&&!q.comparison&&cache.has(storageKey)&&out.length<=196608){
-     warm.set(JSON.stringify([version,q.kind,q.end]),{slot:storageKey,bytes:out,approval:opinion?digest(opinion):null})
+    if(encoded&&!stale&&!q.reuse&&!path.length&&!q.start&&(!q.comparison||q.comparison==='default')&&cache.has(storageKey)&&out.length<=196608){
+     warm.set(JSON.stringify([version,q.kind,q.end,filters.center,filters.channel]),{naverRevision:src.naverRevision,slot:storageKey,bytes:out,approval:opinion?digest(opinion):null})
     }
    }
-   if(version!==(await source()).version||actor!==await guard())throw Error('REVOKED')
+   const final=await source()
+   if(version!==final.version||q.filters?.channel&&src.naverRevision!==final.naverRevision||actor!==await guard())throw Error('REVOKED')
    return body&&!q.action&&!wire?JSON.parse(out):out
   }finally{release(person)}
  }

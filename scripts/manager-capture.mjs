@@ -42,6 +42,12 @@ export async function capture(p,out){
  for(const k of ['week','month','year','cumulative','day']){
   await click('[data-k="'+k+'"]')
   await shot('naver-'+k)
+  if(k==='month'){
+   await p.click('#expand')
+   await p.waitForSelector('#long:has-text("최대 거래처")')
+   await shot('naver-focus','#analysis')
+   await p.click('#close')
+  }
   if(k==='week'||k==='cumulative'){
    if(k==='week'){await click('#zoom');await shot('naver-map');await click('#zoom')}
    const [dl]=await Promise.all([p.waitForEvent('download'),p.click('#excel')])
@@ -60,7 +66,7 @@ export async function capture(p,out){
  await p.pdf({path:join(out,'naver.pdf'),format:'A4',printBackground:true})
  if(await p.locator('#regions tbody tr:visible').count()){
   await click('#regions tbody tr:first-child');await shot('naver-region')
-  await click('#regions tbody tr:first-child');await p.click('#detail tbody tr:first-child');await shot('naver-shop','#detailBox')
+  await click('#regions tbody tr:first-child');await p.locator('#detail tbody tr').filter({hasText:'등록 위치'}).first().click();await p.waitForSelector('#place svg circle');await shot('naver-shop','#detailBox')
  }
  console.log('complete',process.resourceUsage().maxRSS/1024)
 }

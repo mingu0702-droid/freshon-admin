@@ -1,3 +1,4 @@
+import {prepareNaver} from './managerNaverTail.mjs'
 import {afterCollection} from './managerContinuity.mjs'
 import {prepareCounts} from './managerCohort.mjs'
 import {connectView} from './managerIncrement.mjs'
@@ -7,7 +8,7 @@ import {stageView} from './managerIncrement.mjs'
 import {stageReview} from './managerReviewFeed.mjs'
 
 // Invoke after the mandatory collection lock is released. No timer, no MIS request.
-export function followup({queue,openJournal,ready,base,files,cut,brand,key,release,feed,commit,privacy,previous,correction,counts,now=Date.now}){
+export function followup({queue,openJournal,ready,base,files,cut,brand,key,release,feed,commit,privacy,previous,correction,counts,naver,now=Date.now}){
  let busy=false,paused=false
  async function permitted(){
   const g=await ready()
@@ -51,6 +52,11 @@ export function followup({queue,openJournal,ready,base,files,cut,brand,key,relea
     const view=await release.retrieve(base,rev)
     if(view.version!==h.version)throw Error('SOURCE')
     await stageReview(feed,view,commit,{ready:permitted,privacy,previous})
+    if(naver){
+     const candidate=await prepareNaver({journal,view,files:naver.files,seed:await naver.seed(),ready:permitted})
+     if(!await permitted())return 'REVIEW_DEFERRED'
+     await release.publishNaver(candidate,naver.files,rev)
+    }
     return 'REVIEW_READY'
    }catch{return 'REVIEW_RETRY'}
   }catch{return 'RETRY_PRIVATE'}finally{busy=false}

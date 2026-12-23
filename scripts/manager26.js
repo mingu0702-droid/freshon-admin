@@ -161,13 +161,24 @@ function explain(){
 }
 function analysis(){
  notes=explain()
- const narrative=r.opinion||r.preview
+ // Preserve approved text and proofs. Normalize Korean metric labels and particles for display only.
+ const prose=s=>s.replaceAll('월 경과 네이버 배송금액 전체 배송금액','이달 네이버 배송금액')
+  .replaceAll('전체 비교 배송금액','배송금액').replaceAll('배송금액은 전체 배송금액','배송금액은')
+  .replaceAll('네이버 누계는 전체 배송금액','네이버 누적 배송금액은').replaceAll('거래처는 전체 거래처','거래처는')
+  .replaceAll('날짜별 참여 호차 합은 전체 참여 호차','누적 참여 호차는')
+  .replaceAll('전주 동일 요일 대비 비교 전체 배송금액','전주 같은 요일의 배송금액')
+  .replaceAll('현재 전체 배송금액','이번 배송금액').replaceAll('증감률 전체 배송금액','증감률')
+  .replaceAll('증감 전체 배송금액','증감액').replaceAll('증감 생산성 대상 배정금액','생산성 대상 배정금액의 변동분')
+  .replaceAll('증감 미배정금액','미배정금액의 변동분')
+  .replace(/(\d[원착곳건일])([가를는와])(?=\s|[.,]|$)/g,(_,v,p)=>v+({가:'이',를:'을',는:'은',와:'과'})[p])
+  .replace(/(\d[%개회])([이을은과])(?=\s|[.,]|$)/g,(_,v,p)=>v+({이:'가',을:'를',은:'는',과:'와'})[p])
+ const narrative=(r.opinion||r.preview)?.map(x=>({...x,lines:x.lines.map(y=>({...y,text:prose(y.text)}))}))
  if(narrative?.length){
   const lines=narrative[0].lines.map(x=>x.text)
   const link=proofButton
   const refs=x=>{
    const evidence=x.lines.flatMap(l=>l.proof||[])
-   const region=r.area.find(t=>evidence.some(v=>/^(region|district)/.test(v.id)&&v.label.startsWith(t.key+' ')))
+   const region=r.area.find(t=>evidence.some(v=>/^(region|district)/.test(v.id)&&v.label.startsWith(t.key+' ')||v.id.startsWith('naver_')&&v.label.includes(' '+t.key+' ')))
    const source=evidence.map(v=>esc(v.label+' '+fmt(v.value,2)+v.unit+' ['+v.id+']')).join(' · ')
    return '<small>'+source+'</small> '+(region?link(region.key+' 지도',[region.key]):link('산정 기준','facts'))
   }
@@ -269,7 +280,7 @@ function routeGrid(){
  const rs=list=>days(list).flatMap(d=>d.routes.map(x=>[x.date,x.center,x.vehicle,x.stops,x.amount,x.amount/x.stops]))
  return [['기간','배송일','센터','확정호차','착지수','배정액','착지당 금액'],...rs(rows).map(x=>['현재',...x]),...(r.b?rs(prior).map(x=>['비교',...x]):[])]
 }
-function storeGrid(){if(r.shopInfo?.size)return [['사업장','현재 배송금액','비교 배송금액','증감액','거래 구분','지도 대조'],...compare(rows,prior,x=>x.code).map(([id,a,b,d])=>[id,a,r.b?b:null,r.b?d:null,r.shopInfo.get(id)?.label,r.shopInfo.get(id)?.pos?'등록 위치':'미연결'])]
+function storeGrid(){if(r.shopInfo?.size)return [['사업장','현재 배송금액','비교 배송금액','증감액','거래 구분','지도 대조'],...compare(rows,prior,x=>x.code).map(([id,a,b,d])=>[id,a,r.b?b:null,r.b?d:null,r.shopInfo.get(id)?.label,r.shopInfo.get(id)?.pos?.[2]==='display'?'대표좌표':r.shopInfo.get(id)?.pos?'등록 위치':'미연결'])]
  return [['사업장','현재 배송금액','비교 배송금액','증감액'],...compare(rows,r.b?prior:[],x=>x.code).map(x=>r.b?x:[x[0],x[1],null,null])]}
 function show(k,jump=true){
  detailKind=k;page=0
@@ -476,7 +487,7 @@ function historyGrid(grain=$('grain').value,choice=$('historyCenter').value,merg
  ...x.slice(0,4),x[1]-x[2]-x[3],...(x[2]+x[3]?x.slice(4):Array(6).fill(null)),x[8]?x[9]/x[8]:null,x[8]?x[5]/x[8]:null,x[2]+x[3]?x[4]-x[5]-x[6]-x[7]:null])]
 }
 function longSheets(){
- if(r.naver)return path.length===2?{점포:storeGrid()}:{...(!path.length?{네이버:navGrid(),주차별:navPeriod('week'),월별:navPeriod('month'),권역최초:[['센터 또는 권역','최초 확인일'],...r.series.events.map(x=>[x.key,x.date])]}:{}),참여호차:[['상위 참여 호차','네이버 금액','네이버 착지','전체 금액','전체 착지'],...r.history.routes]}
+ if(r.naver)return path.length===2?{점포:storeGrid()}:{...(!path.length?{네이버:navGrid(),집중도:[['최대 비중(%)','상위 5(%)','상위 10(%)','최대 제외(원)','비교기 동일 코드 제외(원)','제외 후 증감(원)','공통 성장률(%)','첫 관측 기여도(%)'],['topShare','fiveShare','tenShare','rest','restBefore','restChange','commonRate','freshShare'].map(k=>r.focus?.[k]??null)],주차별:navPeriod('week'),월별:navPeriod('month'),권역최초:[['센터 또는 권역','최초 확인일'],...r.series.events.map(x=>[x.key,x.date])]}:{}),참여호차:[['상위 참여 호차','네이버 금액','네이버 착지','전체 금액','전체 착지'],...r.history.routes]}
  if(path.length)return path.length===2?{점포:storeGrid()}:{}
  const choice=$('center').value.slice(1),byType=[['기간','센터','호차 유형','산정','최초일','최종일','배송금액','누적 호차','고유 고객 착지']]
  const sums=new Map()

@@ -148,5 +148,48 @@ export function releaseStore(git,key){
   check(next&&digest(decode(pointer,await read(next,pointer)))===digest(obj))
   return next
  }
- return {retrieve:(base,rev)=>open(base,rev),publish}
+ // Sidecar follows the verified base revision, with no writes to its active pointer.
+ const side='manager-history/v1/naver/'
+ async function publishNaver(candidate,files,rev){
+  const {version,refs,packets}=candidate
+  check(/^[a-f0-9]{64}$/.test(version)&&refs.length&&Object.keys(packets).length===5)
+  check(await inspect()===rev)
+  const repo='mingu0702-droid/freshon-cache',branch='review/manager-history-data'
+  const name=side+version+'.bin'
+  const existing=await read(rev,name)
+  if(existing){check(digest(decode(name,existing))===digest(candidate));return rev}
+  const changes=new Map()
+  const priorName=side+'last.bin'
+  const saved=await read(rev,priorName)
+  const priorIds=new Set(saved?decode(priorName,saved):[])
+  const ids=[...refs,...Object.values(packets),...Object.values(candidate.summaries)]
+  for(const ref of ids){
+   check(/^naver-(block|packet)-[a-f0-9]{64}$/.test(ref))
+   if(priorIds.has(ref))continue
+   const data=files.read(ref),p=side+ref+'.bin'
+   const prior=await read(rev,p)
+   if(prior)check(digest(decode(p,prior))===digest(data))
+   else changes.set(p,encode(p,data))
+  }
+  const staged=changes.size?await git.commitIfHead(repo,branch,rev,changes):rev
+  check(staged)
+  for(const [p,b] of changes)check(b.equals(await read(staged,p)))
+  const next=await git.commitIfHead(repo,branch,staged,new Map([[name,encode(name,candidate)],[priorName,encode(priorName,ids)]]))
+  check(next&&digest(decode(name,await read(next,name)))===digest(candidate))
+  return next
+ }
+ async function retrieveNaver(version,rev){
+  check(/^[a-f0-9]{64}$/.test(version))
+  const name=side+version+'.bin',b=await read(rev,name)
+  if(!b)return null
+  const candidate=decode(name,b)
+  check(candidate.version===version)
+  const ids=new Set([...candidate.refs,...Object.values(candidate.packets),...Object.values(candidate.summaries)])
+  return {candidate,async get(ref){
+   check(ids.has(ref)&&/^naver-(block|packet)-[a-f0-9]{64}$/.test(ref))
+   const p=side+ref+'.bin'
+   return decode(p,await read(rev,p))
+  }}
+ }
+ return {retrieve:(base,rev)=>open(base,rev),publish,publishNaver,retrieveNaver}
 }

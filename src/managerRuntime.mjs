@@ -3,6 +3,7 @@ import {stageSalesDay} from './managerCollectorTail.mjs'
 import {followup} from './managerFollowup.mjs'
 import {lastVerified} from './managerContinuity.mjs'
 import {mountManager} from './managerBoundary.mjs'
+import {digest} from './salesPacket.mjs'
 import {approvedBrief} from './managerBrief.mjs'
 const centers={osan:'011',yeongnam:'012',honam:'013'}
 // Inject into the existing daily reader factory only. The tail never invokes the reader.
@@ -43,7 +44,23 @@ export function managerReader(app,{release,base,activeRevision,previousRevision,
   const rev=await get()
   const src=await release.retrieve(base,rev)
   const extra=await extensions(src.version)
-  return {...src,revision:rev,channels:extra.channels,cohorts:extra.cohorts,naver:extra.naver,naverRevision:extra.naverRevision}
+  // Keep the channel archive independent of the operating map and overall sales.
+  let side
+  const naver=async q=>{
+   if(release.retrieveNaver){
+    side??=release.retrieveNaver(src.version,rev).catch(()=>{side=null;return null})
+    const archive=await side
+    const ref=!q.path?.length&&archive?.candidate.summaries[digest([q.kind,q.win,q.keys])]
+    if(ref){
+     const result=await archive.get(ref)
+     if('naver-block-'+digest(result)!==ref)throw Error('REVISION')
+     return result
+    }
+   }
+   if(!extra.naver)throw Error('UNAVAILABLE')
+   return extra.naver(q)
+  }
+  return {...src,revision:rev,channels:extra.channels,cohorts:extra.cohorts,naver:extra.naver?naver:undefined,naverRevision:extra.naverRevision,readApprovedNaver:extra.readApprovedNaver}
  }
  const source=lastVerified({latest:()=>load(activeRevision),previous:()=>load(previousRevision),verify:verifyView})
  const approved=approvedRoot?async req=>{

@@ -20,6 +20,22 @@ export function compactNaver(d){
 }
 
 // rows are the complete verified day. The channel is a single attribute, never an appended sale.
+export function concentration(A,B,past=new Set()){
+ const ranked=[...A].sort(([i,a],[j,b])=>b-a||i-j)
+ if(!ranked.length)return {}
+ const total=sum(ranked,x=>x[1]),[top,amount]=ranked[0]
+ const share=n=>pct(sum(ranked.slice(0,n),x=>x[1]),total)
+ const result={topShare:share(1),fiveShare:share(5),tenShare:share(10),rest:total-amount}
+ if(!B)return result
+ const prior=sum([...B.values()],x=>x),restBefore=prior-(B.get(top)??0)
+ let commonA=0,commonB=0,freshAmount=0
+ for(const [id,v] of ranked){
+  if(B.has(id)){commonA+=v;commonB+=B.get(id)}
+  else if(!past.has(id))freshAmount+=v
+ }
+ return {...result,restBefore,restChange:result.rest-restBefore,restRate:pct(result.rest-restBefore,restBefore),
+  commonRate:pct(commonA-commonB,commonB),freshAmount,freshShare:pct(freshAmount,total-prior)}
+}
 export function naverReader(days,position=()=>null){
  const seen=new Set()
  for(const d of days){
@@ -118,6 +134,7 @@ export function naverReader(days,position=()=>null){
   return {stores:A.size,...(comparable?{prevStores:B.size,storeDelta:A.size-B.size,first,resumed,lost:B.size-shared,shared,common,state:!B.size&&A.size?(prev.size?'재진입':'첫 관측'):!A.size&&B.size?'당기 미거래':''}:{})}
  }
  if(current.full&&(!before||before.full)){
+  if(!current.missing)current.focus=concentration(now.groups.get('').shops,comparable?old.groups.get('').shops:null,previous.get(''))
   if(comparable)cohorts.mix=cohort('');else if(path.length===2)cohort('')
   for(const k of new Set([...current.area,...(comparable?before.area:[])].map(x=>x.key))){
    const a=current.area.find(x=>x.key===k),b=before?.area.find(x=>x.key===k)

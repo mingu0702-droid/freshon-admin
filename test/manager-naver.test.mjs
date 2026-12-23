@@ -30,12 +30,20 @@ test('partial data cannot be used as a full comparison or authorized AI input',(
  }
 })
 
-test('separate Naver contract binds coverage, direction, period and signed-off input',()=>{
+test('separate Naver contract binds coverage, direction, period and signed-off input',async()=>{
  const full=[]
  for(let i=15;i<=22;i++)for(const center of ['오산','영남','호남'])full.push({...day('2026-12-'+i,[row(1,i)]),center})
  const packet=naverPacket(naverReader(full),win.end,'day','view')
  const doc={window:packet.win,kind:'day',version:packet.inputDigest,writtenAt:new Date().toISOString(),sections:packet.headings.map(()=>[{text:'{naver_0_change_delta} 증가했습니다.',refs:['naver_0_change_delta']}])}
  assert.equal(verifyNaver(packet,doc,packet.inputDigest).length,10)
+ const {approvedNaver}=await import('../src/managerNaverInput.mjs')
+ const {digest}=await import('../src/salesPacket.mjs')
+ const receipt={inputDigest:packet.inputDigest,approved:true,resultDigest:digest(doc),revision:'r',sourceDigest:packet.sourceDigest}
+ const get=()=>({receipt,packet,doc}),q={kind:'day',version:'view',win:packet.win,revision:'r',sourceDigest:packet.sourceDigest}
+ assert.equal((await approvedNaver(get,q)).length,10)
+ for(const override of [{kind:'month'},{version:'other'},{revision:'changed'},{sourceDigest:'other'}])assert.equal(await approvedNaver(get,{...q,...override}),null)
+ receipt.approved=false
+ assert.equal(await approvedNaver(get,q),null)
  doc.sections[0][0].text='{naver_0_change_delta} 감소했습니다.'
  assert.throws(()=>verifyNaver(packet,doc,packet.inputDigest))
  assert.throws(()=>verifyNaver(packet,doc,'another'))
@@ -63,4 +71,34 @@ test('sales data, exports, revocation, approval and channel never share scope',a
  grants=[]
  await assert.rejects(request())
  assert.equal(approvals,0)
+})
+
+test('same maximum code removed on both sides, reorders excluded from first observations',()=>{
+ const f=naverReader(days)({keys:['오산'],win}).current.focus
+ assert.deepEqual([f.rest,f.restBefore,f.restChange,f.freshAmount,f.commonRate],[40,105,-65,10,-62.5])
+})
+test('sealed channel increment, correction and interrupted release stay separate',async()=>{
+ const {prepareNaver,openNaverView}=await import('../src/managerNaverTail.mjs')
+ const {digest}=await import('../src/salesPacket.mjs')
+ const {gzipSync}=await import('node:zlib')
+ const seed=[],summary=[],mem=new Map()
+ for(let i=1;i<=22;i++)for(const center of ['오산','영남','호남']){
+  const date='2026-12-'+String(i).padStart(2,'0')
+  seed.push(compactNaver({...day(date,[row(1,i)]),center}))
+  summary.push({date,center,amount:i})
+ }
+ for(let i=1;i<=30;i++)for(const center of ['오산','영남','호남']){
+  const date='2026-11-'+String(i).padStart(2,'0')
+  seed.push(compactNaver({...day(date,[row(1,i)]),center}))
+  summary.push({date,center,amount:i})
+ }
+ const key='2026-12-22/013',src={date:win.end,center:'013',amount:22,rows:[row(1,22,'일반')]}
+ const id=digest(src),h={version:'v',published:'v',review:'x',staged:'x',days:{[key]:{detail:'ref',id}},corrections:{[key]:{day:id}}}
+ const files={has:k=>mem.has(k),put:(k,v)=>mem.set(k,v),read:k=>mem.get(k)}
+ const options={journal:{head:()=>h,read:()=>gzipSync(JSON.stringify(src))},files,seed,view:{version:'v',index:{end:win.end,summary}}}
+ await assert.rejects(prepareNaver({...options,ready:()=>false}))
+ assert.equal(files.has('naver-ready-v'),false)
+ const ref=await prepareNaver({...options,ready:()=>true})
+ assert.equal(Object.keys(ref.packets).length,5)
+ assert.equal(openNaverView(ref,files)({win}).current.a.amount,44)
 })

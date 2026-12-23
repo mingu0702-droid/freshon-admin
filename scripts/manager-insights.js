@@ -9,7 +9,7 @@ function locate(row){
   const layer=region.map(([k,,poly])=>'<path fill="'+(k===path[1]?'#bad9fe':'#e6eef9')+'" stroke="white" fill-rule="evenodd" d="'+poly.map(a=>a.map(t=>'M'+t.map(project).join('L')+'Z').join('')).join('')+'"/>').join('')
   map='<svg viewBox="0 0 340 160" width="340" height="160" style="background:#f5f9ff;border-radius:10px">'+layer+'<circle cx="170" cy="80" r="13" fill="'+color+'" opacity=".18"/><circle cx="170" cy="80" r="6" fill="'+color+'" stroke="white" stroke-width="2"/></svg>'
  }
- html('place',map+'<div><h2>'+esc(id)+'　'+esc(label)+'</h2><p>'+esc(path.join(' › '))+' · 배송 당시 집계 권역</p><b>'+fmt(v)+'원</b>　'+(b!=null?'비교 '+fmt(b)+'원　<span class="'+dir(d)+'">'+delta(d,'원')+'</span>':'')+'<p>'+(pos?'운영지도 등록 위치 · 동일 코드 및 등록주소 검증 좌표 · 과거 위치와 다를 수 있습니다.':'현재 명단과 검증 좌표의 연결 근거가 부족합니다. 과거 실적은 유지합니다.')+'</p></div>')
+ html('place',map+'<div><h2>'+esc(id)+'　'+esc(label)+'</h2><p>'+esc(path.join(' › '))+' · 배송 당시 집계 권역</p><b>'+fmt(v)+'원</b>　'+(b!=null?'비교 '+fmt(b)+'원　<span class="'+dir(d)+'">'+delta(d,'원')+'</span>':'')+'<p>'+(pos?(pos[2]==='display'?'주소 대표좌표 · 표시 전용':'검증 좌표')+' · 현재 등록 위치입니다. 배송 당시 상세주소는 확인되지 않았습니다.':'현재 명단과 검증 좌표의 연결 근거가 부족합니다. 과거 실적은 유지합니다.')+'</p></div>')
  $('place').hidden=false
 }
 function classification(){
@@ -75,6 +75,12 @@ function naverNotes(link){
  const {a,b,history:h}=r
  const lines=[(h.missing?'확인한 센터·일만 집계했습니다. ':'')+'같은 범위의 전체 배송금액 중 '+(a.share==null?'비중 미확인':fmt(a.share,2)+'%')+' · '+fmt(h.observations)+'센터·일 확인']
  const sections=[['집계 범위',stamp,'판매유형은 배송 당시 표기를 사용하고 영업담당은 교차검산에만 사용합니다. 첫 관측은 보유한 분류자료 기준입니다.',link('집계 근거','facts')]]
+ const f=r.focus
+ if(f?.topShare!=null){
+  const rate=v=>v==null?'산정 불가':fmt(v,2)+'%'
+  sections.push(['거래처 집중도','최대 거래처 '+rate(f.topShare)+' · 상위 5곳 '+rate(f.fiveShare)+' · 상위 10곳 '+rate(f.tenShare),
+   '최대 거래처를 제외한 배송금액은 '+fmt(f.rest)+'원입니다.'+(f.restBefore!=null?' 비교 기간에서도 같은 고객코드를 제외하면 '+fmt(f.restBefore)+'원으로, 증감액은 '+fmt(f.restChange)+'원입니다. 공통 거래처 증감률은 '+rate(f.commonRate)+', 첫 관측 거래처의 순증 기여도는 '+rate(f.freshShare)+'입니다.':''),link('집계 근거','facts')])
+ }
  if(!h.full){
   lines.push('센터 합계만 확인했습니다. 권역·참여 호차·점포별 실적은 배송행 대조가 필요합니다.')
   if(!path.length)sections.push(['센터별 확인분','전체 배송금액에 포함된 네이버 실적',index.summary.map(x=>x.date.slice(5)+' '+x.center+' '+fmt(x.amount)+'원 · '+fmt(x.stores)+'곳').join(' / '),link('센터별 확인','centers')])
