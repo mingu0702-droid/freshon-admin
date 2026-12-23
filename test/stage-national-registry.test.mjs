@@ -655,6 +655,11 @@ test('re-entering customers with an older update get exact verification and neve
     readCustomer:async()=>assert.fail('a proven checkpoint must not query the same customer')});
   assert.equal(resumed.targetedReads,0);
   assert.deepEqual(resumed.rows,result.rows);
+  const retryCodes=[];
+  const recovered=await planDispatchScopedNationalRegistry({...args,targetCheckpoint,retryUnresolved:true,
+    async readCustomer(code){retryCodes.push(code);return customer(code,{basicAddress:newAddress,postalCode:'18101',sourceUpdatedAt:reentryTime});}});
+  assert.deepEqual(retryCodes,['S50604']);
+  assert.equal(recovered.state,'SCOPED_COMPARISON_READY');
   await assert.rejects(planDispatchScopedNationalRegistry({...args,previousDispatch:{...args.previousDispatch,complete:false}}),
     {code:'NATIONAL_REGISTRY_PREVIOUS_DISPATCH_SCOPE_UNAVAILABLE'});
   const verified=await planDispatchScopedNationalRegistry({...args,async readCustomer(code){

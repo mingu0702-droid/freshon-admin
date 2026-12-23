@@ -857,6 +857,16 @@ function localityAnnotation(base,incoming) {
   return road||!!lot&&lot[1]===annotated[2];
 }
 
+// Missing province on an otherwise complete city parcel. Keep the validated
+// address & pin only for an exact municipality, village, lot and postal match.
+function equivalentParcel(old,row) {
+  if(!/^\d{5}$/.test(old.postalCode??'')||old.postalCode!==row.postalCode||
+      old.centerGroup!==row.centerGroup||old.lifecycle!=='ACTIVE'||row.lifecycle!=='ACTIVE')return false;
+  const base=normalizeAddress(old.basicAddress), full=normalizeAddress(row.basicAddress);
+  if(!/^[가-힣]+시 [가-힣]+[읍면] [가-힣]+리 [1-9]\d*(?:-[1-9]\d*)?번지$/.test(base))return false;
+  return !!addressRegionParts(full)&&full.slice(full.indexOf(' ')+1)===base.slice(0,-2);
+}
+
 function sameOfficialAddress(left,right,leftKey,rightKey) {
   if(!leftKey||leftKey!==rightKey)return false;
   const first=normalizeAddress(left), second=normalizeAddress(right);
@@ -897,7 +907,7 @@ export function mergeStageNationalRegistry(previous, incoming, official=[], revi
       if(!observed.basicAddress.trim())addressHeld=true;
       else if(existing.basicAddress&&existing.addressHash!==observed.addressHash){
         const oldKey=officialAddressKey(existing.basicAddress), nextKey=officialAddressKey(observed.basicAddress);
-        if(sameOfficialAddress(existing.basicAddress,observed.basicAddress,oldKey,nextKey)){
+        if(equivalentParcel(existing,observed)||sameOfficialAddress(existing.basicAddress,observed.basicAddress,oldKey,nextKey)){
           addressHeld=true;
           sameObservedAddress=true;
         }
@@ -934,7 +944,7 @@ export function mergeStageNationalRegistry(previous, incoming, official=[], revi
 }
 
 export async function planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows,window,currentFixed,previousFixed,
-  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint,targetCheckpointInterval=1,verifiedTargetThrough}) {
+  readCustomer,officialRows=[],fixedMetadataHints,targetCheckpoint,saveTargetCheckpoint,targetCheckpointInterval=1,retryUnresolved=false,verifiedTargetThrough}) {
   if(!dispatch?.complete||dispatch.verifiedScopes!==270||!hash(dispatch.version)||!Array.isArray(dispatch.rows)||
       dispatch.rows.length>limit||typeof readCustomer!=='function'||window?.state!=='WAITING_RECONCILIATION'||
       !Array.isArray(window.candidates)||!Array.isArray(window.conflictedCodes))
@@ -993,7 +1003,10 @@ export async function planDispatchScopedNationalRegistry({dispatch,previousDispa
   const blocked=[];
   let targetedReads=0, savedTargets=Object.keys(outcomes).length;
   for(const code of lookup){
-    const resumed=Object.hasOwn(outcomes,code);
+    const cached=outcomes[code];
+    const resumed=Object.hasOwn(outcomes,code)&&(!retryUnresolved||cached?.customerCode===code&&
+      offsetTimestamp(cached.sourceUpdatedAt)&&Date.parse(cached.sourceUpdatedAt)<=exactUpper&&
+      (!entrants.has(code)||verifiesMetadata(cached,existing.get(code),exactUpper)));
     let row;
     try{row=resumed?outcomes[code]:await readCustomer(code);}
     catch(error){
@@ -1414,6 +1427,7 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
       if(!head.current||!previousSuccessAt)throw failure('NATIONAL_REGISTRY_INCREMENTAL_BASELINE');
       const checkpoint=attempt.progress?await decodeRegistryObject(store,{version:attempt.progress}):null;
       const next=await prepareIncremental({previous,official,
+        retryUnresolved:nationalRetry&&!checkpointReplay&&head.lastError==='NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED',
         reconcileScope:nationalRetry&&!checkpointReplay&&['NATIONAL_REGISTRY_DISPATCH_SCOPE_UNAVAILABLE',
           'NATIONAL_REGISTRY_INCREMENTAL_FIXED_SCOPE_MISMATCH'].includes(head.lastError),ref:previousRef,lowerBound:currentRegistryIncrementalThrough(head),checkpoint,checkpointReplay,allowFullScopeScan:!useOverlay,
         async saveCheckpoint(progress){
@@ -1423,7 +1437,15 @@ export async function syncStageNationalRegistry({store,receipt,readCenter,readOf
           await finish({attempt:{...attempt,progress:version}});
           attempt.progress=version;
         }});
-      if(next?.state!=='SCOPED_COMPARISON_READY')throw failure('NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED');
+      if(next?.state!=='SCOPED_COMPARISON_READY'){
+        const reasons={address:next?.addressUnconfirmed??0,source:0,center:0};
+        for(const [,why] of next?.unresolved??[]) {
+          if(why==='FRESHON_CUSTOMER_UNCONFIRMED')reasons.source++;
+          if(why==='FIXED_MASTER_CENTER_UNCONFIRMED')reasons.center++;
+        }
+        throw Object.assign(failure(reasons.center||reasons.address?'NATIONAL_REGISTRY_INCREMENTAL_REVIEW_REQUIRED':'NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED'),
+          {registryDiagnostic:{reason:'REGISTRY_REVIEW',...reasons}});
+      }
       const rows=normalizeRows(next.rows,true);
       assertStageNationalRegistryDelta(previous,rows,{dispatchScopedCodes:next.operatingCodes});
       const overlay=useOverlay?buildOperatingRegistryOverlay({baseVersion:head.current.version,

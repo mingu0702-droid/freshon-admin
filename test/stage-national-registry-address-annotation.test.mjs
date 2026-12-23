@@ -83,3 +83,15 @@ test('a bulk location loss or meaningful field change is blocked before publicat
   const renamed=before.map(row=>({...row,customerName:'변경'}));
   assert.throws(()=>assertStageNationalRegistryDelta(before,renamed),{code:'NATIONAL_REGISTRY_BULK_CHANGE'});
 });
+test('only exact provincial expansion of a complete city parcel with matching postcode retains old pin',()=>{
+  const before={...record('T9','osan','춘천시 시험면 검증리 123-4번지'),postalCode:'12345'};
+  for(const [address,postalCode,ok] of [['강원특별자치도 춘천시 시험면 검증리 123-4','12345',true],
+      ['강원특별자치도 춘천시 시험면 검증리 123-5','12345',false],
+      ['경기도 춘천시 시험면 검증리 123-4','12345',false],
+      ['강원특별자치도 춘천시 시험면 검증리 123-4','12346',false]]){
+    const review={};
+    const [next]=mergeStageNationalRegistry([point(before)],[{...record('T9','osan',address),postalCode}],[],review);
+    assert.equal(!review.addressUnconfirmed,ok);
+    if(ok)assert.deepEqual(next.verifiedLocation,point(before).verifiedLocation);
+  }
+});

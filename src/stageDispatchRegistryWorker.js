@@ -23,7 +23,7 @@ export async function readStageDispatchRegistryWindows({archive,date,lowerBound,
 }
 
 export async function prepareStageDispatchRegistry({
-  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,reconcileScope=false,allowCurrentExactRecovery=false,checkpointReplay=false,allowFullScopeScan=true
+  env,receipt,previous,ref,lowerBound,checkpoint,saveCheckpoint,retryUnresolved=false,reconcileScope=false,allowCurrentExactRecovery=false,checkpointReplay=false,allowFullScopeScan=true
 }) {
   if(checkpointReplay&&(Object.keys(checkpoint?.window?.completed??{}).length!==6||!checkpoint.targeted?.outcomes))
     throw Error('NATIONAL_REGISTRY_INCREMENTAL_CHECKPOINT');
@@ -64,7 +64,7 @@ export async function prepareStageDispatchRegistry({
     }});
   const projected=await planDispatchScopedNationalRegistry({dispatch,previousDispatch,previousRows:previous,window,currentFixed,
     ...((checkpointReplay||allowCurrentExactRecovery)&&{verifiedTargetThrough:new Date().toISOString()}),
-    readCustomer:source.readScopedCustomer,targetCheckpoint:progress.targeted,targetCheckpointInterval:25,
+    retryUnresolved,readCustomer:source.readScopedCustomer,targetCheckpoint:progress.targeted,targetCheckpointInterval:25,
     async saveTargetCheckpoint(next,expected){
       if(Object.keys(progress.targeted?.outcomes??{}).length!==expected)return false;
       await persist({...progress,targeted:next});

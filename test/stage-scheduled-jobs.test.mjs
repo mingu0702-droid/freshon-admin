@@ -1050,3 +1050,22 @@ test('응답 유실 뒤 같은 일일 요청은 원래 작업만 실행하고 �
  assert.equal(count,1);
  assert.deepEqual(events.map(x=>[x.pending,x.started]),[[true,true],[false,true]]);
 });
+test('signed morning source delay resumes national once, then skipped postal, after restart',async()=>{
+  for(const date of ['2026-12-24','2026-12-25']){
+    const issuedAt=date+'T06:10:00+09:00',t=Date.parse(issuedAt);
+    const file='fixed-master-daily-v1/primary-jobs-'+date+'.json';
+    const {store,inspect}=fixture(file),calls=[];
+    const body={version:1,receipt:{date,issuedAt,version:2,origin:'APPS_SCRIPT_TIME_TRIGGER',audience:PRIMARY_ORIGIN,slot:Math.floor(t/3600000),runId:receipt.runId},
+      expiresAt:t+10800000,lease:null,jobs:[{kind:'recent',state:'PUBLISHED',attempts:1},{kind:'fixed',state:'PUBLISHED',attempts:1},
+      {kind:'national',state:'FAILED',attempts:1,error:'NATIONAL_REGISTRY_INCREMENTAL_UNRESOLVED',finishedAt:t+60000},
+      {kind:'postal',state:'SKIPPED',error:'POSTAL_REGISTRY_DEPENDENCY_UNAVAILABLE'}]};
+    const proof=createHmac('sha256',secret).update('opsmap-stage-jobs-v1\0').update(JSON.stringify(body)).digest('hex');
+    await store.write(file,{...body,proof},null);
+    const open=()=>createStageScheduledJobs({store,secret,namespace:'primary-jobs',now:()=>t+600000,log(){},
+      measure:async()=>memory(250),recoverInterruptedJobs:true,requireCoherentPublication:true,
+      async execute({kind,nationalRetry}){calls.push([kind,nationalRetry]);return {state:'PUBLISHED'};}});
+    for(let i=0;i<4;i++)await open().drain();
+    assert.deepEqual(calls,[['national',true],['postal',false]]);
+    assert.equal(inspect().jobs[2].attempts,2);
+  }
+});
