@@ -17,7 +17,7 @@ async function sendWindow(query){
  if(cached)query={...query,reuse:cached.reuse}
  const response=await fetch('./manager-data',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify({query,version:db.history.version})})
  if(!response.ok){
-  if([401,403,409,503].includes(response.status))document.body.replaceChildren(document.createTextNode('권한 또는 판본을 다시 확인하세요.'))
+  if([401,403,409,503].includes(response.status)){lastSummary=null;index.summary=[];document.body.replaceChildren(document.createTextNode('권한 또는 판본을 다시 확인하세요.'))}
   throw Error(response.status===429?'BUSY':'REPORT')
  }
  const data=await response.json()

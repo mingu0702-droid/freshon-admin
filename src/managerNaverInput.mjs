@@ -1,6 +1,6 @@
 import {historyWindow} from './managerHistory.mjs'
 import {period} from '../public/opsmap/sales/engine.mjs'
-import {verify,headings} from './salesPublication.mjs'
+import {verify,reviewDraft,headings} from './salesPublication.mjs'
 import {digest} from './salesPacket.mjs'
 const regional={expanded:'신규 거래 발생 권역',declined:'감소 권역',absent:'당기 미거래 권역',returned:'재진입 권역',observed:'첫 관측 권역'}
 const units={...Object.fromEntries(Object.keys(regional).map(k=>[k,'개'])),topShare:'%',fiveShare:'%',tenShare:'%',rest:'원',restBefore:'원',restChange:'원',restRate:'%',commonRate:'%',freshAmount:'원',freshShare:'%',amount:'원',prev:'원',delta:'원',rate:'%',assigned:'원',pending:'원',excluded:'원',vehicles:'호차',stops:'착',stopsPerVehicle:'착/호차',amountPerVehicle:'원/호차',perStop:'원/착',stores:'개소',storeDelta:'개소',prevStores:'개소',first:'개소',resumed:'개소',lost:'개소',shared:'개소',common:'원',stopDelta:'착',share:'%',reach:'%',routeShare:'%',stopShare:'%',contribution:'%'}
@@ -106,7 +106,9 @@ export function naverPacket(reader,end,kind,version,schema='long-v6-naver'){
 }
 
 const labels={...regional,topShare:'최대 거래처 비중',fiveShare:'상위 다섯 곳 비중',tenShare:'상위 열 곳 비중',rest:'최대 거래처 제외 금액',restBefore:'같은 거래처 제외 비교액',restChange:'최대 거래처 제외 증감',restRate:'최대 거래처 제외 증감률',commonRate:'공통 거래처 증감률',freshAmount:'첫 관측 금액',freshShare:'첫 관측 순증 기여도',amount:'배송금액',assigned:'배정금액',pending:'미배정',excluded:'제외금액',vehicles:'참여 호차',stops:'추정 착지',stores:'거래처',delta:'금액 증감',rate:'증감률',stopsPerVehicle:'참여 호차당 착지',amountPerVehicle:'참여 호차당 금액',perStop:'착지당 금액',shared:'공통 거래처',common:'공통 증감',first:'첫 관측',resumed:'재거래',lost:'미거래',share:'금액 비중',reach:'거래처 비중',routeShare:'참여 호차 내 금액 비중',stopShare:'참여 호차 내 착지 비중',stopDelta:'착지 증감',storeDelta:'거래처 순증',contribution:'순증 기여도',prevStores:'비교 거래처',cumulative:'누적 거래처'}
-export function verifyNaver(packet,doc,pinned,proof=false){
+export function verifyNaver(packet,doc,pinned,proof=false){return inspectNaver(packet,doc,pinned,proof,verify)}
+export function reviewNaverDraft(packet,doc,pinned,proof=false){return inspectNaver(packet,doc,pinned,proof,reviewDraft)}
+function inspectNaver(packet,doc,pinned,proof,validate){
  const {inputDigest,...payload}=packet
  const check=x=>{if(!x)throw Error('NAVER_INPUT')}
  check(packet.ready===true&&packet.channel==='네이버'&&['long-v5-naver','long-v6-naver'].includes(packet.schema)&&digest(payload)===pinned&&inputDigest===pinned)
@@ -118,19 +120,14 @@ export function verifyNaver(packet,doc,pinned,proof=false){
    const {unit,value}=packet.metrics[id]
    check(labels[k]&&unit===(units[k]||'개소')&&Number.isFinite(value)&&!Object.hasOwn(metrics,id))
    const label=scope+(name.startsWith('prev_')?' 비교 ':' ')+labels[k]
-   dictionary[id]={label,unit:({'개소':'곳','호차':'개','원/착':'원','원/호차':'원','착/호차':'착'})[unit]||unit}
+   const state={observed:'첫 관측',returned:'재진입',absent:'당기 미거래',declined:'감소',expanded:'확대'}[k]
+   const states=state&&item.states?.filter(x=>k==='expanded'?x.zeroBefore&&!x.zeroNow:k==='declined'?['당기 미거래','감소'].includes(x.state):x.state===state).map(x=>x.province+' '+x.state).join(', ')
+   dictionary[id]={label,states,displayUnit:unit,change:['delta','rate','storeDelta','common','stopDelta','restChange','restRate','commonRate'].includes(k),unit:({'개소':'곳','호차':'개','원/착':'원','원/호차':'원','착/호차':'착'})[unit]||unit}
    metrics[id]=value
   }
  }
  check(Object.keys(metrics).length===Object.keys(packet.metrics).length)
- const result=verify({schema:4,kind:packet.kind,window:packet.win,version:pinned,metrics,dictionary},doc)
- for(const section of result)for(const line of section.lines){
-  const changes=line.refs.filter(x=>/_(delta|rate|storeDelta|common|stopDelta|restChange|restRate|commonRate)$/.test(x))
-  if(changes.length!==1)continue
-  const n=metrics[changes[0]]
-  if(/증가|상승|늘었/.test(line.text))check(n>0)
-  if(/감소|하락|줄었/.test(line.text))check(n<0)
- }
+ const result=validate({schema:4,kind:packet.kind,window:packet.win,version:pinned,metrics,dictionary},doc)
  if(proof)return result.map(s=>({...s,lines:s.lines.map(line=>({...line,proof:line.refs.map(id=>({id,label:dictionary[id].label,...packet.metrics[id]}))}))}))
  return result
 }

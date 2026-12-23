@@ -1,5 +1,5 @@
 import {digest} from './salesPacket.mjs'
-import {headings,verify} from './salesPublication.mjs'
+import {headings,verify,reviewDraft} from './salesPublication.mjs'
 import {createHash} from 'node:crypto'
 export const kinds=['day','week','month','year','cumulative']
 export const sha=b=>createHash('sha256').update(b).digest('hex')
@@ -36,10 +36,12 @@ export function validateInput(p){
  check(!/S[0-9]{6}|010-\d|@|https?:|customerCode|password|token|address/i.test(JSON.stringify(p)))
  return true
 }
-export function checkInbox(manifest,entry,bytes,doc){
+export function checkInbox(manifest,entry,bytes,doc){return inspectInbox(manifest,entry,bytes,doc,verify)}
+export function reviewInboxDraft(manifest,entry,bytes,doc){return inspectInbox(manifest,entry,bytes,doc,reviewDraft)}
+function inspectInbox(manifest,entry,bytes,doc,validate){
  check(manifest.ready===true&&entry.sha256===sha(bytes)&&manifest.inputs.some(i=>digest(i)===digest(entry)))
  const p=JSON.parse(bytes)
  validateInput(p)
  check(p.version===entry.version&&p.kind===entry.kind&&digest(p.window)===digest(entry.window)&&entry.source===manifest.source)
- return verify(p,doc)
+ return validate(p,doc)
 }

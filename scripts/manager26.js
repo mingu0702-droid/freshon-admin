@@ -186,7 +186,7 @@ function analysis(){
  }
  const {title,lines,sections}=notes
  const factsLink=links.push('facts')-1
- html('analysis','<div><h3>✦　뚜비 종합 분석</h3><small>'+(r.preview?'기술검증 · 관리자 미승인':r.opinion?'승인된 뚜비 분석':'검산자료 기반 해설<br>AI 승인 전')+'</small></div><div><h2>'+esc(title)+'</h2>'+lines.map(x=>'<p>'+esc(x)+'</p>').join('')+'<div class="line"><button id="expand"></button><button class="link" data-proof="'+factsLink+'">분석 근거 보기</button><button class="link" id="full">분석 보고서 출력</button></div></div><div id="long"><div class="line"><button id="unfold">전체 펼치기</button><button id="fold">전체 접기</button></div>'+sections.map(([name,t,s,action],i)=>'<details open><summary>'+String(i+1).padStart(2,'0')+'　'+esc(name)+'</summary><b>'+esc(t)+'</b><p>'+esc(s)+'</p>'+action+'</details>').join('')+'<button id="close">분석 접기 ∧</button> <button id="jump">지도 바로가기 ↓</button></div>')
+ html('analysis','<div><h3>✦　뚜비 종합 분석</h3><small>'+(r.preview?'문장 검토 필요 · 관리자 미승인':r.opinion?'승인된 뚜비 분석':'검산자료 기반 해설<br>AI 승인 전')+'</small></div><div><h2>'+esc(title)+'</h2>'+lines.map(x=>'<p>'+esc(x)+'</p>').join('')+'<div class="line"><button id="expand"></button><button class="link" data-proof="'+factsLink+'">분석 근거 보기</button><button class="link" id="full">분석 보고서 출력</button></div></div><div id="long"><div class="line"><button id="unfold">전체 펼치기</button><button id="fold">전체 접기</button></div>'+sections.map(([name,t,s,action],i)=>'<details open><summary>'+String(i+1).padStart(2,'0')+'　'+esc(name)+'</summary><b>'+esc(t)+'</b><p>'+esc(s)+'</p>'+action+'</details>').join('')+'<button id="close">분석 접기 ∧</button> <button id="jump">지도 바로가기 ↓</button></div>')
 
  const toggle=()=>{$('long').hidden=!opened;$('expand').textContent=opened?'상세 분석 접기 ∧':'상세 분석 펼치기 ∨'}
  toggle()
@@ -374,7 +374,7 @@ async function generateOutput(type){
  const extra=db.channels?[['센터','네이버 거래처','표기 금액'],...db.channels.sample.rows.map(x=>[x.center,x.stores,x.amount])]:[['센터','네이버 거래처','표기 금액','전체 금액'],...db.plus]
  if(type==='excel'){
  const wb=XLSX.utils.book_new()
- for(const [name,data] of Object.entries({종합:[[stamp],...summary,[basis],[formula],...facts.map(s=>[s])],권역:grid,...(historical()?longSheets():recent()?{}:{점포:storeGrid(),호차:routeGrid()}),...(!r.naver&&!r.preview&&db.channels&&!path.length?{당일표기:[[db.channels.sample.date+' 네이버 일간'],...extra],분류대조:[['별도 검산',db.channels.start,db.channels.end,db.channels.prevStart,db.channels.prevEnd],['유형','센터','시도','시군구','현재','전주','증감','분류 근거'],...db.channels.channels.flatMap(x=>x.rows.length?x.rows.map(t=>[x.name,t.center,t.province,t.district,t.now,t.prev,t.now-t.prev,x.basis]):[[x.name,null,null,null,null,null,null,x.basis]])]}:{}),...(!path.length?{센터:[[r.comparison?r.win.start+' ~ '+r.win.end:$('centerDay').value+' · 별도 일간 조회'],...compareGrid()]}:{}),분석:[[r.preview?'기술검증 · 관리자 미승인':r.opinion?'승인된 뚜비 분석':'검산자료 예시 · AI 승인 전'],...analysisRows],...(db.history?{}:{분류근거:[[db.asOf+' · 공식 귀속 미확정'],...extra]})})){
+ for(const [name,data] of Object.entries({종합:[[stamp],...summary,[basis],[formula],...facts.map(s=>[s])],권역:grid,...(historical()?longSheets():recent()?{}:{점포:storeGrid(),호차:routeGrid()}),...(!r.naver&&!r.preview&&db.channels&&!path.length?{당일표기:[[db.channels.sample.date+' 네이버 일간'],...extra],분류대조:[['별도 검산',db.channels.start,db.channels.end,db.channels.prevStart,db.channels.prevEnd],['유형','센터','시도','시군구','현재','전주','증감','분류 근거'],...db.channels.channels.flatMap(x=>x.rows.length?x.rows.map(t=>[x.name,t.center,t.province,t.district,t.now,t.prev,t.now-t.prev,x.basis]):[[x.name,null,null,null,null,null,null,x.basis]])]}:{}),...(!path.length?{센터:[[r.comparison?r.win.start+' ~ '+r.win.end:$('centerDay').value+' · 별도 일간 조회'],...compareGrid()]}:{}),분석:[[r.preview?'문장 검토 필요 · 관리자 미승인':r.opinion?'승인된 뚜비 분석':'검산자료 예시 · AI 승인 전'],...analysisRows],...(db.history?{}:{분류근거:[[db.asOf+' · 공식 귀속 미확정'],...extra]})})){
  const sh=XLSX.utils.aoa_to_sheet(data)
  sh['!cols']=Array.from({length:Math.max(...data.map(a=>a.length))},(_,i)=>({wch:name==='분석'?65:i?21:34}))
  for(const [address,cell] of Object.entries(sh))if(cell.t==='n')cell.z=Number.isInteger(cell.v)?'#,##0':'#,##0.00'
@@ -383,7 +383,7 @@ async function generateOutput(type){
  XLSX.writeFile(wb,'매출생산성_'+day()+'.xlsx');return
  }
  const heading='<h1>매출·생산성 리포트　'+(type==='pdf'?'요약':'상세 분석')+'</h1><p>'+esc(stamp)+'</p>'
- const note='<h2>'+(r.preview?'기술검증 · 관리자 미승인':r.opinion?'승인된 뚜비 분석':'검산자료 기반 해설 · 승인 전')+'</h2><b>'+esc(notes.title)+'</b><p>'+esc(notes.lines.join(' '))+'</p>'
+ const note='<h2>'+(r.preview?'문장 검토 필요 · 관리자 미승인':r.opinion?'승인된 뚜비 분석':'검산자료 기반 해설 · 승인 전')+'</h2><b>'+esc(notes.title)+'</b><p>'+esc(notes.lines.join(' '))+'</p>'
  const center=path.length?'':'<h2>센터별 핵심 실적 · '+(r.comparison?'선택 기간':$('centerDay').value+' 별도 일간 조회')+'</h2>'+table(compareGrid())
  const top=[...area].sort((x,y)=>r.b?y.delta-x.delta:y.amount-x.amount)
  const map=$('geo').hidden||$('map').hidden?'':$('map').outerHTML.replace('id="map"','')

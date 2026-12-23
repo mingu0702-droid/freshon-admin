@@ -13,7 +13,7 @@ import {releaseStore} from '../src/managerRelease.mjs'
 
 const [dir,lab,out,mode]=process.argv.slice(2)
 const coldTest=mode==='cold-test'
-const test=coldTest||mode==='center-test'||mode==='year-output'||mode==='final-review'||mode==='inspect-test'||mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
+const test=coldTest||mode==='meter'||mode==='center-test'||mode==='year-output'||mode==='final-review'||mode==='inspect-test'||mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key),base=openVault(store),git=localGit(join(lab,'journal.git'))
 const latest=async()=>releaseStore(git,view).retrieve(base,git.inspect().sha)
@@ -53,12 +53,14 @@ if(mode!=='preview'&&evidence.version===base.version&&evidence.days.every(d=>src
   const views=sealedFiles(join(lab,'naver-view'),view)
   for(const item of src.index.summary)if(item.date>='2026-09-01'&&item.empty&&item.amount===0)dayMap.set(item.date+item.center,{...item,stores:0,total:0,rows:[],version:src.version})
   for(const ref of manifest.refs){
+   if(mode==='meter')meter().overlay=(meter().overlay||0)+1
    const d=overlays.read(ref)
    if(d.binding!==src.version||src.index.summary.find(x=>x.date===d.date&&x.center===d.center)?.amount!==d.total)continue
    const prev=dayMap.get(d.date+d.center)
    if(prev&&(prev.amount!==d.amount||prev.stores!==d.stores))throw Error('NAVER_REVISION')
    const id='regional2-'+ref
    if(views.has(id)){
+    if(mode==='meter')meter().regional=(meter().regional||0)+1
     const item=views.read(id)
     if(item.version!==d.version||item.binding!==src.version||item.amount!==d.amount||item.total!==d.total)throw Error('NAVER_VIEW')
     item.vehicles=new Map(item.vehicles)
@@ -272,7 +274,7 @@ const v6=process.argv.includes('--v6')
 if(['naver-preview','inspect','inspect-test','final-review'].includes(mode)){
  for(const k of (mode==='naver-preview'?[process.argv[9]]:v6?['day','week','month','year','cumulative']:['week','month','cumulative'])){
  const {execFileSync}=await import('node:child_process')
- const {verifyNaver}=await import('../src/managerNaverInput.mjs')
+ const {reviewNaverDraft}=await import('../src/managerNaverInput.mjs')
  const [repo,rev,pin]=process.argv.slice(6),kind=k
  if(!/^[a-f0-9]{40}$/.test(rev))throw Error('REVISION')
  const get=name=>execFileSync('git',['-C',repo,'cat-file','blob',rev+':'+name],{windowsHide:true,stdio:['ignore','pipe','ignore']})
@@ -282,7 +284,7 @@ if(['naver-preview','inspect','inspect-test','final-review'].includes(mode)){
  const m=JSON.parse(raw),e=m.entries.find(x=>x.kind===kind)
  const b=get(e.input),p=JSON.parse(b),doc=JSON.parse(get(e.inbox))
  if(p.schema!==(v6?'long-v6-naver':'long-v5-naver')||!m.ready||m.scope!=='PRIVATE_REVIEW_ONLY'||p.version!==src.version||p.kind!==kind||sha(b)!==e.sha256||e.sourceDigest!==p.sourceDigest)throw Error('REVISION')
- reviews.set(kind,{kind,packet:p,sections:verifyNaver(p,doc,e.inputDigest,true)})
+ reviews.set(kind,{kind,packet:p,sections:reviewNaverDraft(p,doc,e.inputDigest,true)})
  }
 }
 const navPreview=mode==='naver-preview'?reviews.get(process.argv[9]):null
@@ -304,7 +306,11 @@ if(coldTest){
  if(!fresh)for(let i=0;i<12;i++)control.push(await map())
 }
 const windows=new Set()
-const gateway=managerGateway({cold,verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,...(mode==='center-test'?{centers:['영남'],grants:['sales.summary','sales.assigned']}:{grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']})}:null,source:()=>src,head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null})})
+let phase='open'
+const measurements={}
+const meter=()=>measurements[phase]??={responses:0,body:0,reads:0,source:0}
+const measured=mode==='meter'?{read:async(...args)=>{meter().reads++;return cold.read(...args)}}:cold
+const gateway=managerGateway({cold:measured,verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,...(mode==='center-test'?{centers:['영남'],grants:['sales.summary','sales.assigned']}:{grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']})}:null,source:()=>{if(mode==='meter')meter().source++;return src},head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null})})
 if(coldTest){
  const {fork}=await import('node:child_process')
  const child=fork(new URL('./manager-cold-browser.mjs',import.meta.url),[],{serialization:'advanced',windowsHide:true,stdio:['ignore','ignore','ignore','ipc']})
@@ -342,7 +348,14 @@ await ctx.route('**/*',async r=>{
  if(!windows.has(p)||!['https://review.invalid/manager-report','https://review.invalid/manager-data'].includes(u))return r.abort()
  try{
   const body=req.postDataJSON()
+  const initial=mode==='meter'?{...git.stats}:null
   const val=await gateway(p,body,'gzip')
+  if(mode==='meter'){
+   meter().responses++
+   meter().gitReads=(meter().gitReads||0)+git.stats.reads-initial.reads
+   meter().gitBytes=(meter().gitBytes||0)+git.stats.readBytes-initial.readBytes
+   meter().body+=Buffer.isBuffer(val)?val.length:Buffer.byteLength(typeof val==='string'?val:JSON.stringify(val))
+  }
   const headers={'cache-control':'private,no-store'}
   const navPreview=reviews.get(body?.query.kind)
   if(navPreview&&body?.query.end===navPreview.packet.win.end&&body?.query.kind===navPreview.kind&&!body.query.path?.length&&!body.query.start&&!body.query.comparison&&body.query.filters?.channel==='네이버'&&!body.query.filters?.center){
@@ -380,7 +393,24 @@ if(test){
 try{
  await p.goto('https://review.invalid/manager-report')
  await p.waitForSelector('#result:not([hidden]) .big',{timeout:15000})
- if(mode==='center-test'){
+ if(mode==='meter'){
+  const ready=async()=>p.waitForSelector('#result:not([hidden]) .big')
+  for(const kind of ['week','day','week','month','year','cumulative','cumulative','week']){
+   phase='to-'+kind+Object.keys(measurements).length
+   measurements[phase]={responses:0,body:0,reads:0,source:0}
+   await p.click('[data-k="'+kind+'"]');await ready()
+  }
+  phase='naver'
+  await p.selectOption('#channel','네이버');await p.waitForSelector('#period:has-text("네이버")')
+  phase='zoom';meter();await p.click('#zoom');await p.click('#zoom')
+  phase='province';await p.locator('#regions tbody tr').filter({hasText:'대전'}).first().click()
+  await p.waitForSelector('#regions tbody tr:has-text("대덕")')
+  phase='detail';await p.locator('#regions tbody tr').filter({hasText:'대덕'}).first().click()
+  await p.waitForSelector('#detail tbody tr')
+  phase='excel';await Promise.all([p.waitForEvent('download'),p.click('#excel')])
+  phase='pdf';await p.click('#pdf');await p.waitForFunction(()=>document.body.dataset.print)
+  console.log(JSON.stringify(measurements))
+ }else if(mode==='center-test'){
   if(await p.locator('#center option').count()!==1||await p.inputValue('#center')!=='@영남')throw Error('SCOPE')
   for(const channel of ['','네이버']){
    if(channel)await p.selectOption('#channel',channel)

@@ -2,7 +2,7 @@ import {gzipSync} from 'node:zlib'
 import {digest} from './salesPacket.mjs'
 // Encrypted store and caller are server-side only. No browser credentials in persisted keys.
 export function coldSummary(files){
- const key=({version,naverRevision,approval},q)=>'cold-'+digest(['report-6c',version,q?.kind,q?.end,q?.center,q?.channel,naverRevision,approval])
+ const key=({version,naverRevision,approval},q)=>'cold-'+digest(['report-fact1',version,q?.kind,q?.end,q?.center,q?.channel,naverRevision,approval])
  async function prepare({version,end,naverRevision,channels,render,head,ready,renderAssigned}){
   const queries=[null,...(channels?[{kind:"classification"}]:[]),...['day','week','month','year','cumulative'].flatMap(kind=>[undefined,...(naverRevision?['네이버']:[])].map(channel=>({kind,end,channel})))]
   if(renderAssigned)for(const center of ['오산','영남','호남']){

@@ -102,7 +102,7 @@ export function managerGateway({verify,source,approved,head,cold,now=Date.now,rs
   if(q.filters&&Object.keys(q.filters).some(k=>k!=='channel'&&k!=='center')||
      q.filters?.center!=null&&!centers.includes(q.filters.center)||q.filters?.channel!=null&&q.filters.channel!=='네이버')throw Error('SCOPE')
   const limitedNow=pressure()
-  const preferCold=cold&&head&&wire==='gzip'&&(!body||!q.reuse&&(!q.filters?.center||assigned)&&(!q.action||channel)&&!q.start&&!q.prevStart&&!q.prevEnd&&!q.path?.length&&(!q.comparison||q.comparison==='default'))
+  const preferCold=cold&&head&&wire==='gzip'&&(!body||(!q.filters?.center||assigned)&&(!q.action||channel||q.action==='excel'||q.action==='pdf')&&!q.start&&!q.prevStart&&!q.prevEnd&&!q.path?.length&&(!q.comparison||q.comparison==='default'))
   if(limitedNow||preferCold)try{
    const shellQuery=assigned?{kind:'shell',center:assigned}:null
    // Under pressure never call the vault, recompute, or look up a new opinion.
@@ -135,7 +135,10 @@ export function managerGateway({verify,source,approved,head,cold,now=Date.now,rs
     const params=channel?{kind:'classification'}:{kind:q.kind,end:q.end,channel:q.filters?.channel,center:q.filters?.center}
     const h=await head(params)
     if(!h?.version||h.version!==body.version||h.stale||params.channel&&!h.naverRevision)throw Error('REVISION')
-    const b=await single('cold-ready-'+digest([key,params,h.naverRevision,h.approval]),async()=>{
+    const slot='cold-ready-'+digest([key,params,h.naverRevision,h.approval])
+    const repeat=!channel&&!params.channel&&q.reuse&&!h.approval&&cache.has(slot)&&
+     q.reuse===JSON.stringify([h.version,q.kind,historyWindow(q,period),assigned?[assigned]:centers,assigned,false,undefined,undefined])
+    const b=repeat?await compress(JSON.stringify({version:h.version,reuse:q.reuse})):await single(slot,async()=>{
      const data=await cold.read(h,params)
      if(!data||data.length>196608)throw Error('BUSY')
      return data

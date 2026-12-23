@@ -5,8 +5,7 @@ import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {pathToFileURL} from 'node:url'
 const [repo,revision,contract,pin]=process.argv.slice(2)
-const legacy='312e39b582030d15c2791909c9808cc10cdad454'
-const code=contract==='long-v6-naver'?process.argv[6]:legacy
+const code=process.argv[6] // Both contracts require the approved verifier revision.
 const check=x=>{if(!x)throw Error('INVALID')}
 const git=(dir,...args)=>execFileSync('git',['-C',dir,...args],{stdio:['ignore','pipe','ignore'],maxBuffer:2097152,windowsHide:true})
 const dir=mkdtempSync(join(tmpdir(),'sales-verify-'))

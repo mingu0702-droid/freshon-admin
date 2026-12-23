@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process'
-import {sha,checkInbox} from '../src/managerContract.mjs'
+import {sha,reviewInboxDraft} from '../src/managerContract.mjs'
 import {projectedRange} from '../src/managerProjection.mjs'
 // Review only. Reads the exact commit already retrieved by the independent inbox check.
 export async function technicalPreview(repo,pin,receipt,base,src){
@@ -18,6 +18,6 @@ export async function technicalPreview(repo,pin,receipt,base,src){
   check(!result.missing&&!result.mixed)
   for(const k of ['amount','assigned','pending','excluded','vehicles','stops'])check(result.a[k]===packet.metrics[prefix+'_'+k])
  }
- const sections=checkInbox(m,e,input,JSON.parse(result))
+ const sections=reviewInboxDraft(m,e,input,JSON.parse(result))
  return {packet,sections:sections.map(section=>({...section,lines:section.lines.map(line=>({...line,proof:line.refs.map(id=>({id,label:packet.dictionary[id].label,value:packet.metrics[id],unit:packet.dictionary[id].unit}))}))}))}
 }

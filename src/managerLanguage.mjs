@@ -24,14 +24,8 @@ const terms={
  onlyPrevious:['비교기에만 거래','곳','폐업으로 추정하지 않음'],
  channel_share:['선택 비중','%','동일 센터 전체 대비 선택 금액']
 }
-export const actions={
- scope:'동일한 조회 범위와 확보일을 기준으로 해석합니다.',
- check:'미배정과 기타 제외 내역을 구분해 확인하세요.',
- route:'실차와 회전 증빙을 확인한 후 배차 효율을 판단하세요.',
- area:'증감이 큰 지역의 거래일 이동과 점포 구성을 확인하세요.',
- change:'처음 관측된 거래와 기존 거래처의 재거래를 구분하세요.',
- caution:'산술적 기여액만으로 실제 영업 원인을 확정할 수 없습니다.'
-}
+import {actions} from './salesPublication.mjs'
+export {actions}
 export function languagePacket(r,allowed){
  const p=managerPacket(r,allowed),dictionary={}
  const flow=bridge(r)
