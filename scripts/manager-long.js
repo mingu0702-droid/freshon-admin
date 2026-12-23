@@ -20,7 +20,7 @@ if(db.history){
   if(historical())$('result').hidden=true
   try{
    index=await readBlock(db.history.index)
-   if(!historical()){$('center').value='@전체';kind='cumulative'}
+   if(!historical()){$('center').value=('@'+(db.assigned||'전체'));kind='cumulative'}
    path=[];switchSource()
   }catch{index=null;$('error').textContent='같은 판본의 장기검산.mis 파일을 선택하세요.'}
  }

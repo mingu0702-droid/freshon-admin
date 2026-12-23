@@ -5,10 +5,10 @@ import {connectView} from './managerIncrement.mjs'
 import {correctDay} from './managerCorrection.mjs'
 import {salesTail} from './managerCollectorTail.mjs'
 import {stageView} from './managerIncrement.mjs'
-import {stageReview} from './managerReviewFeed.mjs'
+import {stageReview,stageNaverReview} from './managerReviewFeed.mjs'
 
 // Invoke after the mandatory collection lock is released. No timer, no MIS request.
-export function followup({queue,openJournal,ready,base,files,cut,brand,key,release,feed,commit,privacy,previous,correction,counts,naver,prepareCold,now=Date.now}){
+export function followup({queue,openJournal,ready,base,files,cut,brand,key,release,feed,commit,privacy,previous,cadence,correction,counts,naver,prepareCold,now=Date.now}){
  let busy=false,paused=false
  async function permitted(){
   const g=await ready()
@@ -51,14 +51,27 @@ export function followup({queue,openJournal,ready,base,files,cut,brand,key,relea
     if(!await permitted())return 'REVIEW_DEFERRED'
     const view=await release.retrieve(base,rev)
     if(view.version!==h.version)throw Error('SOURCE')
-    await stageReview(feed,view,commit,{ready:permitted,privacy,previous})
-    if(naver){
+    let retry=false
+    if(naver)try{
      const candidate=await prepareNaver({journal,view,files:naver.files,seed:await naver.seed(),ready:permitted})
      if(!await permitted())return 'REVIEW_DEFERRED'
      await release.publishNaver(candidate,naver.files,rev)
+     if(!naver.privacy)retry=true
+     else{
+      const policy=typeof cadence==='function'?await cadence('long-v6-naver',view.version):cadence
+      await stageNaverReview(feed,candidate,naver.files,commit,{ready:permitted,privacy:naver.privacy,asOf:view.index.end,cadence:policy})
+     }
+    }catch{retry=true}
+    if(!await permitted())return 'REVIEW_DEFERRED'
+    try{
+     const policy=typeof cadence==='function'?await cadence('long-v4',view.version):cadence
+     await stageReview(feed,view,commit,{ready:permitted,privacy,previous,cadence:policy})
+    }catch{retry=true}
+    if(prepareCold){
+     if(!await permitted())return 'REVIEW_DEFERRED'
+     await prepareCold(view,permitted)
     }
-    if(prepareCold&&await permitted())await prepareCold(view,permitted)
-    return 'REVIEW_READY'
+    return retry?'REVIEW_RETRY':'REVIEW_READY'
    }catch{return 'REVIEW_RETRY'}
   }catch{return 'RETRY_PRIVATE'}finally{busy=false}
  }

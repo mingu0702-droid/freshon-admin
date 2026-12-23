@@ -13,7 +13,8 @@ export async function parallel(src,scope,more,onlyMap=false){
  const fixed={ok:true,transferVersion:v,meta:{version:v,basis,checkedAt:more.checked,stale:false,total:data.length},data}
  read=createMapStartupReader({readRegistry:()=>national,readOperating:()=>report,readSnapshot:()=>snap,snapshotMeta:()=>({version:v}),projectSnapshot:s=>s.rows,readFixed:t=>t===v?{...fixed,notModified:true}:fixed})
  const gateway=managerGateway({head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null}),verify:id=>({sessionId:id,staffId:id,active:true,grants:['sales.summary','sales.all','sales.detail','sales.excel','sales.pdf'],expiresAt:Date.now()+30000}),source:()=>src})
- const map=async()=>{const t=performance.now(),v=await read(true);if(!v?.compressed?.length||v.retained)throw Error('MAP');if(onlyMap!=='gzip')await v.identity();return [performance.now()-t,v.compressed.length]}
+ const map=async()=>{const t=performance.now(),v=await read(true);if(!v?.compressed?.length||v.retained)throw Error('MAP');if(onlyMap!=='gzip'&&onlyMap!=='fresh')await v.identity();return [performance.now()-t,v.compressed.length]}
+ if(onlyMap==='fresh')return map
  await map()
  if(onlyMap)return map
  const q=(a,p)=>+a.sort((x,y)=>x-y)[Math.ceil(p*a.length)-1].toFixed(2)

@@ -410,7 +410,7 @@ function switchSource(){
  if(recent()){kind='day';if(!db.prior||![previous,latest].includes(day()))$('end').value=latest;$('centerDay').value=day()}
  render()
 }
-$('center').replaceChildren(...(db.history?[]:[new Option('오산센터 · 기간 조회','')]),...(db.history?['전체','오산','영남','호남'].map(k=>new Option(k+(k==='전체'?' 센터':'센터'),'@'+k)):[]),...(connected?[]:['전체',...db.latest.map(x=>x[0])].map(x=>new Option(x+' · 일간 비교',x))))
+$('center').replaceChildren(...(db.history?[]:[new Option('오산센터 · 기간 조회','')]),...(db.history?(db.assigned?[db.assigned]:['전체','오산','영남','호남']).map(k=>new Option(k+(k==='전체'?' 센터':'센터'),'@'+k)):[]),...(connected?[]:['전체',...db.latest.map(x=>x[0])].map(x=>new Option(x+' · 일간 비교',x))))
 $('centerDay').replaceChildren(...(db.prior?[latest,previous]:[latest]).map(x=>new Option(x,x)))
 $('end').value=base
 $('centerDay').onchange=centers
@@ -443,7 +443,7 @@ if(connected&&db.naver){
  $('channel').replaceChildren(new Option('판매유형 전체',''),new Option('네이버','네이버'))
  $('channel').onchange=()=>{opened=false;switchSource()}
 }
-$('reset').onclick=()=>{$('channel').value='';kind='week';$('basisCompare').value='';$('end').value=base;$('center').value=db.history?'@전체':'';$('metric').value='delta';sort='delta';$('compare').selectedIndex=0;opened=false;$('proofBack').hidden=true;switchSource()}
+$('reset').onclick=()=>{$('channel').value='';kind='week';$('basisCompare').value='';$('end').value=base;$('center').value=db.history?('@'+(db.assigned||'전체')):'';$('metric').value='delta';sort='delta';$('compare').selectedIndex=0;opened=false;$('proofBack').hidden=true;switchSource()}
 document.querySelectorAll('[data-k]').forEach(btn=>btn.onclick=()=>{
  if(recent()&&btn.dataset.k!=='day'){$('error').textContent='선택한 일간 합계에는 기간별 상세가 없습니다. 오산센터 기간 조회에서 주간·월간을 선택하세요.';return}
  kind=btn.dataset.k;$('basisCompare').value='';render()
@@ -460,7 +460,7 @@ $('basisCompare').onchange=()=>{
 }
 $('apply').onclick=render
 $('showHistory').onclick=()=>{$('history').querySelector('details').open=true;$('history').scrollIntoView()}
-$('historyCenter').replaceChildren(...['전체','오산','영남','호남'].map(k=>new Option(k,k)))
+$('historyCenter').replaceChildren(...(db.assigned?[db.assigned]:['전체','오산','영남','호남']).map(k=>new Option(k,k)))
 $('historyCenter').onchange=$('grain').onchange=trend
 function bucket(d,mode=$('grain').value){
  if(mode!=='week')return d.slice(0,mode==='year'?4:7)
