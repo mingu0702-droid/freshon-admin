@@ -34,7 +34,8 @@ export function reportSidecar(services){
    const labels=services.lookup?.(codes[i-1],day.center,day.date)||[]
    const tags=salesTags(channel,labels,day.date)
    const e=day.annotation.evidence[j]
-   if(e.mark){
+   if(e.basis==='근거 충돌')tags[0]=tags[1]='미분류'
+   else if(e.mark){
     const observed=e.mark==='RS'||e.mark==='네이버'?e.mark:'프랜차이즈'
     const conflict=tags[0]!=='미분류'&&tags[0]!==observed||observed==='프랜차이즈'&&tags[1]!=='미분류'&&tags[1]!==e.mark
     if(conflict){e.basis='근거 충돌';tags[0]=tags[1]='미분류'}

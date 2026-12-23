@@ -9,7 +9,7 @@ import {join,basename} from 'node:path'
 import {gzipSync,gunzipSync} from 'node:zlib'
 import X from 'xlsx'
 const [dir,lab,out,command,...args]=process.argv.slice(2)
-const enhanced=command.startsWith('39-'),mode=enhanced?command.slice(3):command
+const latest=command.startsWith('40-'),enhanced=latest||command.startsWith('39-'),mode=enhanced?command.slice(3):command
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key), {index,version,files}=store.get('index'), {meta,aliases}=store.get('identity',files.identity)
 const hash=x=>createHash('sha256').update(x).digest('hex'),ids=new Map(aliases.map(x=>[x.h,x.id]))
@@ -209,10 +209,16 @@ if(mode==='revise'){
 }
 
 import {compareBasis,schema39} from '../src/managerVerify39.mjs'
-const classRev=enhanced?fs.readFileSync(join(out,'통합39','판본.txt'),'utf8').trim():db.read(id38)
-if(enhanced)assert(classRev==='release39-'+hash(JSON.stringify(db.read(classRev))))
+const classRev=enhanced?fs.readFileSync(join(out,latest?'통합40':'통합39','판본.txt'),'utf8').trim():db.read(id38)
+if(enhanced)assert(classRev===(latest?'release40-':'release39-')+hash(JSON.stringify(db.read(classRev))))
 const {blocks,periods:classTimes}=db.read(classRev)
-if(enhanced){
+const conf=latest?db.read(classRev):null
+if(latest){
+ brands.push(...conf.extra40);names.push(...conf.extra40)
+ assert(conf.prev===fs.readFileSync(join(out,'통합39','판본.txt'),'utf8').trim())
+ basisNames[1]='원천 표기';basisNames[2]='당일 귀속';basisNames[3]='등록 참고'
+}
+if(enhanced&&!latest){
  const original=new Map(db.read(db.read(id38)).blocks)
  assert(original.size===blocks.length)
  for(const [month,code] of blocks)if(original.get(month)!==code){
@@ -238,8 +244,8 @@ function block(id){
  if(!cache.has(id)){
   reads++
   if(cache.size>=4)cache.delete(cache.keys().next().value)
-  const {zones,parts}=db.read(id)
-  cache.set(id,parts.map(([date,i,b])=>{const u=Buffer.from(b,'base64');return [date,i,new Uint32Array(u.buffer,u.byteOffset,u.length/4),zones]}))
+  const {zones,parts,reasonsByDay}=db.read(id)
+  cache.set(id,parts.map(([date,i,b],pos)=>{const u=Buffer.from(b,'base64');return [date,i,new Uint32Array(u.buffer,u.byteOffset,u.length/4),zones,latest?Buffer.from(reasonsByDay[pos],'base64'):null]}))
  }
  return cache.get(id)
 }
@@ -265,7 +271,7 @@ function scan(ym,code,c,t,p,q,lo,hi){
  const full=lo<=ym+'-01'&&hi>=allDates.findLast(x=>x.startsWith(ym))
  if(full&&db.has(token))return db.read(token)
  const map=new Map(),daily=[]
- for(const [date,i,data,zones] of block(code)){
+ for(const [date,i,data,zones,why] of block(code)){
  if(date<lo||date>hi||c&&centers[i]!==c)continue
  const touched=new Set()
  function node(label){
@@ -278,6 +284,7 @@ function scan(ym,code,c,t,p,q,lo,hi){
  const id=data[j]&65535,[city,town]=zones[data[j]>>>16],amt=data[j+1],r=data[j+2]&4095,basis=data[j+2]>>>24,k=strict&&(basis===3||basis===4)?0:data[j+2]>>>12&4095
  if(p&&city!==p||q&&town!==q)continue
  const ch=type(k),brand=names[k]
+ if(latest&&!k)add(node('m'+(why[j/3]||7)),date,id,amt,r,basis)
  add(node('t'+ch),date,id,amt,r,basis)
  if(k>2)add(node('b'+brand),date,id,amt,r,basis)
  if(t&&t!==ch&&t!==brand)continue
@@ -357,7 +364,13 @@ function report({lo,hi,bl,bh,c='',t='',p='',q='',history=false,confirmed=false})
  for(const row of rows)if(both.has(row.label)){const {d,dh}=both.get(row.label);Object.assign(row,{hold:true,d,dh})}
  strict=true
  }
+ if(latest){
+ for(const row of rows)if(row.label[0]==='b'&&conf.suspect.includes(names.indexOf(row.label.slice(1))))row.caution=true
+ }
  const result={rows,daily:now.daily}
+ if(latest)result.reasons=conf.reasons.map((reason,i)=>{
+ const match=rows.find(x=>x.label==='m'+(i+1));return [reason,match?.n??null,match?.a??null]
+ })
  if(q){
  const path='public/opsmap/assets/franchise-boundaries-v1/'
  const i=JSON.parse(fs.readFileSync(path+'national.json')).findIndex(x=>short(x[0])===p)
@@ -455,8 +468,8 @@ if(mode==='views'){
 const navStart=db.read('start-'+binding)
 
 import {verify38,topics} from '../src/managerVerify38.mjs'
-const schema=enhanced?schema39:'long-v7-integrated'
-const root38=join(lab,enhanced?'release39':'.',schema)
+const schema=latest?'long-v9-integrated':enhanced?schema39:'long-v7-integrated'
+const root38=join(lab,latest?'release40':enhanced?'release39':'.',schema)
 const dict={
  a:['배송금액','원'],y:['비교 배송금액','원'],delta:['배송금액 증감','원',1],rate:['증감률','%',1],net:['순증 기여율','%'],n:['거래','개소'],m:['비교 거래','개소'],dn:['거래 증감','개소',1],b:['생산성 대상','원'],v:['참여 호차','호차'],s:['추정 착지','착'],sv:['착지 생산성','착/호차'],bv:['배송금액 생산성','원/호차'],bs:['착지당','원/착'],mean:['사업장당','원/개소'],dv:['호차 증감','호차',1],ds:['착지 증감','착',1],dsv:['착지 생산성 증감','착/호차',1],dbv:['금액 생산성 증감','원/호차',1],common:['공통','개소'],change:['공통 증감','원',1],fresh:['처음 관측','개소'],ret:['재거래','개소'],lost:['당기 미거래','개소'],repeat:['반복 배송','개소'],direct:['원천 및 당일 대조','원'],ref:['참고','원'],rest:['당기 최대 고객 제외 약액','백만원'],restBefore:['동일 고객 제외 비교 약액','백만원'],top:['최대 집중도 근사','%'],top5:['상위 5 집중도 근사','%'],top10:['상위 10 집중도 근사','%'],pending:['미배정','원'],excluded:['기타 생산성 제외','원'],days:['실적일','일'],yearAgo:['전년 동기','원'],yoy:['전년 동기 증감','원',1]
 }
@@ -496,7 +509,7 @@ function build38(kind,generatedAt){
  if(cmp)Object.assign(x,{y:r.y,delta:r.a-r.y,rate:ratio38(100*(r.a-r.y),r.y),net:ratio38((r.a-r.y)*100,net),m:r.m,dn:r.n-r.m,dv:r.v-r.yv,ds:r.s-r.ys,dsv:r.v&&r.yv?x.sv-r.ys/r.yv:null,dbv:r.v&&r.yv?x.bv-r.yb/r.yv:null,common:r.common,change:r.common>=5?r.change:null,fresh:r.fresh,ret:r.ret,lost:r.m-r.common})
  if(enhanced&&r.proof){
  const [u,,,f,g,,h]=r.proof,[pu,pa,pb,pf,pg,,ph]=r.prevProof
- const hold=!!r.hold
+ const hold=!!r.hold||!!r.caution
  policy[rows.length]={hold,comparison:hold?'판단 보류':!cmp?'비교 없음':r.f||pf||pg?'참고 포함':'동일 기준',basis:r.f?'참고 포함':u||h?'미확인 포함':'직접',previousBasis:!cmp?'비교 없음':pf||pg?'참고 포함':pu||ph?'미확인 포함':'직접',protected:false}
  Object.assign(x,{unknown:u,conflict:h,repeatAmount:r.repeat>=5?r.repeatAmount:null})
  if(cmp)Object.assign(x,{previousDirect:pa+pb,previousRef:pf+pg,previousUnknown:pu,previousConflict:ph,dd:r.h-pa-pb,dr:f+g-pf-pg,du:u-pu,dc:h-ph})
@@ -569,6 +582,7 @@ if(mode==='packet'){
  const follow=enhanced?{전체:repeat38(),네이버:repeat38(true)}:repeat38()
  for(const kind of Object.keys(ranges)){
  const a=build38(kind,generatedAt)
+ if(latest)a.guidance='현재 등록 참고는 과거 확정이 아님. 원장 총액에 검토 후보 포함. 보류 브랜드 순위 및 해설 금지. 구조화 지표만 인용.'
  if(enhanced){
  a.recurrenceSinceFirst={through:end,naverObservation:navStart,cohorts:follow}
  a.holds=Object.values(a.policy).filter(x=>x.hold).length
@@ -592,7 +606,7 @@ if(mode==='packet'){
 }
 
 import {chromium} from 'playwright'
-const dest=join(out,enhanced?'통합39':'통합38');fs.mkdirSync(dest,{recursive:true})
+const dest=join(out,latest?'통합40':enhanced?'통합39':'통합38');fs.mkdirSync(dest,{recursive:true})
 const save=(name,data)=>fs.writeFileSync(join(dest,name),data)
 const tpl='approved-html-'+binding
 if(mode==='verify'&&!db.has(tpl))db.put(tpl,fs.readFileSync(args[0],'utf8'))
@@ -634,6 +648,7 @@ function book(opts){
  }
  sheet('근거',['대상',...basisNames],a.rows.filter(r=>r.label[0]!=='d').map(r=>[r.label,...r.proof]));if(!opts.t&&!opts.p)sheet('연도 전체 분류',['연도 센터','기타·미분류','당일 근거','참고 분류','분류 비율 %'],coverage.filter(([k])=>!opts.p&&!opts.t&&(!opts.c||k.endsWith(opts.c))&&k.slice(0,4)>=opts.lo.slice(0,4)&&k.slice(0,4)<=opts.hi.slice(0,4)).map(([k,[u,h,f]])=>[k,u,h,f,(h+f)*100/(h+f+u)]))
  if(!opts.t&&!opts.p)sheet('센터별 일계',['일자','센터','상태','배송금액','생산성 대상','미배정','기타 제외','호차','착지','착지 생산성','금액 생산성','착지당'],days.filter(d=>!opts.t&&!opts.p&&(!opts.c||d.center===opts.c)&&d.date>=opts.lo&&d.date<=opts.hi).map(d=>[d.date,d.center,d.empty?new Date(d.date).getUTCDay()?'무배차':'휴무':'실적',d.amount,d.assigned,d.pending,d.excluded,d.vehicles,d.stops,d.vehicles?d.stops/d.vehicles:null,d.vehicles?d.assigned/d.vehicles:null,d.stops?d.assigned/d.stops:null]))
+ if(latest)sheet('기타 사유',['구분','고유 고객','배송금액'],a.reasons)
  if(enhanced)sheet('판단 보류',['브랜드','참고 포함 차액','직접 차액','사유'],a.rows.filter(x=>x.hold&&x.label.startsWith('b')).map(x=>[x.label.slice(1),x.d,x.dh,'분류 근거에 따라 방향이 다름']))
  return X.write(b,{type:'buffer',bookType:'xlsx',compression:true})
 }
@@ -680,6 +695,18 @@ if(enhanced&&mode==='deliver'){
  await page.evaluate('sales()')
  console.log('판단 보류',await page.evaluate('R.rows.filter(x=>x.hold).length'))
  await snap('브랜드')
+ if(latest){
+ await page.evaluate('$("dlg").close();choose(types[3])')
+ await page.waitForFunction(()=>document.querySelector('#dlg').open)
+ await snap('기타')
+ await page.evaluate('$("dlg").close();t="";period(4)')
+ await page.waitForFunction(()=>!document.querySelector('#app').inert)
+ assert(await page.evaluate('R.rows[0].a')===sumAll())
+ await snap('누계')
+ await page.evaluate('period(1)')
+ await page.waitForFunction(()=>!document.querySelector('#app').inert)
+ }
+ function sumAll(){return days.reduce((s,x)=>s+x.amount,0)}
  await page.evaluate('$("dlg").close();p="서울";load()')
  await page.waitForFunction(()=>!document.querySelector('#app').inert)
  await snap('서울')

@@ -43,14 +43,18 @@ async function load(){
 function modal(name,html){$('title').textContent=name;$('content').innerHTML=html;$('dlg').showModal();$('dlg').scrollTop=0;$('content').scrollTop=0}
 function flip(){exact=!exact;const h=$('dlg').open?$('title').textContent:'';$('dlg').close();draw();if(h.startsWith('상세 실적'))sales();else if(h.startsWith('상세 분석'))details();else if(h.includes('과거 비교')||h.includes(hi))historyView(metricIndex,lastMode)}
 function select(a,v,f){return '<select onchange="'+f+'">'+a.map(x=>'<option '+(x===v?'selected':'')+'>'+esc(x)+'</option>').join('')+'</select>'}
-function choose(x){t=x;load()}
+async function choose(x){
+ t=x
+ await load()
+ if(x===types[3]&&R.reasons&&t===x)modal('기타·미분류 상세　'+lo+' ~ '+hi,table(['분류 근거','거래 사업장','배송금액'],R.reasons.map(([name,n,v])=>[name,n==null?'—':fmt(n),v==null?(name.startsWith('공식')?'미확인':'해당 내역 없음'):fmt(v)+'원']))+'<p>시험·특수 거래는 확인 후보입니다. 원장과 생산성에는 그대로 포함합니다. 고객 수는 사유 간 중복될 수 있습니다.</p>')
+}
 function go(i){if(q)return;q=p?label(R.rows[i]):'';if(!q)p=label(R.rows[i]);load()}
 function back(){if(q)q='';else p='';load()}
 function line(r){
  return label(r)+' '+(delta(r)>0?'증가 ':delta(r)<0?'감소 ':'변동 없음 ')+money(Math.abs(delta(r)))
 }
 function narrative(){
- const a=R.rows[0],z=sorted(get('z')),b=sorted(get('b').filter(r=>!r.hold&&(r.n||r.m))),u=sorted(get('t')),h=sorted(get('c'))
+ const a=R.rows[0],z=sorted(get('z')),b=sorted(get('b').filter(r=>!r.hold&&!r.caution&&(r.n||r.m))),u=sorted(get('t')),h=sorted(get('c'))
  const swing=xs=>[xs[0]].filter(x=>x&&delta(x)>0).concat([xs.at(-1)].filter(x=>x&&delta(x)<0)).map(line).join(' · ')
  if(t==='네이버'&&hi<navStart)return ['해당 기간의 네이버 분류 자료 미확보','확보한 기간부터 조회할 수 있습니다.','']
  if(a.hold)return ["증감 판단 보류 · "+t,"참고 포함 차액 "+fmt(a.d)+"원 · 직접 대조 차액 "+fmt(a.dh)+"원","분류 근거에 따라 증감 방향이 달라집니다."]
@@ -116,10 +120,10 @@ function sales(){
  const all=get('b'),a=all.filter(r=>showAll||r.n||r.m),max=Math.max(1,...a.flatMap(x=>[x.a,x.y])),f=get('t')[0]
  const growth=x=>x.y?delta(x)/x.y:null
  a.sort((u,v)=>{if(brandSort&&(u.hold||v.hold))return Number(!!u.hold)-Number(!!v.hold);const x=growth(u),y=growth(v);return [-u.a+v.a,delta(v)-delta(u),delta(u)-delta(v),x==null||y==null?(x==null)-(y==null):y-x,x==null||y==null?(x==null)-(y==null):x-y,(v.n-v.m)-(u.n-u.m)][brandSort]})
- const line=r=>[btn(label(r),'choose(R.rows['+R.rows.indexOf(r)+'].label.slice(1))'),compare?money(r.y):'—',money(r.a),r.hold?'판단 보류':compare?diff(delta(r)):'—',r.hold?'—':compare?rate(r.a,r.y):'—',fmt(r.n),compare?diff(r.n-r.m):'—',money(r.n?Math.round(r.a/r.n):null)]
+ const line=r=>[btn(label(r),'choose(R.rows['+R.rows.indexOf(r)+'].label.slice(1))'),compare?money(r.y):'—',money(r.a),r.caution?'거래 검토':r.hold?'판단 보류':compare?diff(delta(r)):'—',r.hold||r.caution?'—':compare?rate(r.a,r.y):'—',fmt(r.n),compare?diff(r.n-r.m):'—',money(r.n?Math.round(r.a/r.n):null)]
  modal('상세 실적 · '+lo+' ~ '+hi,'<div class=hnav><small>비교 '+(bl?bl+' ~ '+bh:'없음')+' · 참고 분류 포함</small>'+['전주','전월','전년'].map((v,i)=>btn(v+' 동기간','alternate('+i+')')).join('')+'</div>'+(all.some(x=>x.hold)?'<p><strong>분류 근거에 따라 방향이 달라 증감 판정을 보류합니다.</strong></p>'+table(['브랜드','이전 직접','현재 직접','직접 차액','이전 참고 포함','현재 참고 포함','포함 차액'],all.filter(r=>r.hold).map(r=>[label(r),...[r.prior,r.h,r.dh,r.y,r.a,r.d].map(v=>fmt(v)+'원')])):'')+table(['판매유형','이전','현재','증감액','증감률','개소','순증','사업장당'],get('t').map(r=>label(r)==='네이버'&&hi<navStart?['네이버','미확보',...Array(6).fill('—')]:line(r)))+
  '<div class=hnav><h3>당기 거래 '+all.filter(x=>x.n).length+'개 · 사전 '+all.length+'개 '+btn(showAll?'거래만':'사전 전체','showAll=!showAll;sales()')+'　<small>회색 이전 · 청록 현재</small></h3>'+select(['배송금액순','증가액순','감소액순','증가율순','감소율순','거래처 증가순'],['배송금액순','증가액순','감소액순','증가율순','감소율순','거래처 증가순'][brandSort],'brandSort=this.selectedIndex;sales()')+'</div>'+
- table(['브랜드','금액 비교','이전','현재','증감액','증감률','개소','순증','평균','비중','순증 기여'],a.map(r=>{const v=line(r);v.splice(1,0,'<div style="width:125px"><div style="background:#b2c4d8;height:7px;width:'+r.y/max*100+'%"></div><div style="margin-top:3px;background:#038780;height:7px;width:'+r.a/max*100+'%"></div></div>');return [...v,f.a?fmt(100*r.a/f.a,2)+'%':'—',compare&&!r.hold&&delta(f)?fmt(delta(r)*100/delta(f),2)+'%':'—']}))+
+ table(['브랜드','금액 비교','이전','현재','증감액','증감률','개소','순증','평균','비중','순증 기여'],a.map(r=>{const v=line(r);v.splice(1,0,'<div style="width:125px"><div style="background:#b2c4d8;height:7px;width:'+r.y/max*100+'%"></div><div style="margin-top:3px;background:#038780;height:7px;width:'+r.a/max*100+'%"></div></div>');return [...v,f.a?fmt(100*r.a/f.a,2)+'%':'—',compare&&!r.hold&&!r.caution&&delta(f)?fmt(delta(r)*100/delta(f),2)+'%':'—']}))+
  '<details><summary>거래처 산정</summary>'+note+'</details>')
 }
 let metricIndex=0,lastMode=0

@@ -1,5 +1,5 @@
-import {observedTag,dictionary} from './managerChannel38.mjs'
-const revision=digest({dictionary,rule:'dispatch-observed-1'})
+import {observedTag,dictionary,inspectName} from './managerChannel38.mjs'
+const revision=digest({dictionary,rule:'dispatch-observed-2'})
 import {naverMark} from './managerNaver.mjs'
 import {parseHistoryPage,classify} from './managerHistoryPage.mjs'
 import {projectDay} from './managerProjection.mjs'
@@ -32,9 +32,11 @@ export function stageSalesDay({date,center,payload,version,alias,lookup=()=>[],n
   ids.set(id,code)
   const matches=lookup(code,center,date)
   const tags=salesTags(name,matches,date)
-  const mark=naverMark(name)?'네이버':observedTag(name)
+  const {states,mixed}=inspectName(name)
+  const mark=mixed?null:naverMark(name)?'네이버':observedTag(name)
+  if(mixed)tags[0]=tags[1]='미분류'
   const basis=mark?'조회 시점 표기':String(name??'').trim()?'사전 미일치':'명칭 없음'
-  evidence.push({mark,basis})
+  evidence.push({mark,states,basis:mixed?'근거 충돌':basis})
   if(nameArchive)privateNames.push(String(name??''))
   labels.push(tags)
   return id

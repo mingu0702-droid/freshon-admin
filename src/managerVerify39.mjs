@@ -25,7 +25,7 @@ export function claim(p,ref,topic){
 export function verify39(input,doc,pin){
  check(digest(input)===pin)
  const p=JSON.parse(input)
- check(p.ready===true&&p.schema===schema39&&['day','week','month','year','cumulative'].includes(p.kind))
+ check(p.ready===true&&[schema39,'long-v9-integrated'].includes(p.schema)&&['day','week','month','year','cumulative'].includes(p.kind))
  const {sections,writtenAt,...rest}=doc
  check(eq(rest,{schema:p.schema,kind:p.kind,inputSha:pin,scope:p.scope,classification:p.classification,sourceDigest:p.sourceDigest,window:p.window}))
  check(typeof writtenAt==='string'&&Date.parse(writtenAt)>=Date.parse(p.generatedAt)&&Date.parse(writtenAt)<=Date.now()+60000)
