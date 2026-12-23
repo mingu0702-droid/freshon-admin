@@ -12,7 +12,7 @@ import {localGit,sealedFiles} from '../src/managerLocalGit.mjs'
 import {releaseStore} from '../src/managerRelease.mjs'
 
 const [dir,lab,out,mode]=process.argv.slice(2)
-const test=mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
+const test=mode==='inspect-test'||mode==='naver-preview'||mode==='verify'||mode==='preview'||mode==='simultaneous'
 const [key,view,s,m]=fs.readFileSync(0,'utf8').trim().split(/\s+/).map(x=>Buffer.from(x,'base64'))
 const store=vault(dir,key),base=openVault(store),git=localGit(join(lab,'journal.git'))
 const latest=async()=>releaseStore(git,view).retrieve(base,git.inspect().sha)
@@ -265,11 +265,12 @@ if(mode==='preview'){
  const receipt=JSON.parse(fs.readFileSync(log,'utf8').trim().split('\n').at(-1))
  preview=await technicalPreview(repo,pin,receipt,base,src)
 }
-let navPreview
-if(mode==='naver-preview'){
+const reviews=new Map()
+if(['naver-preview','inspect','inspect-test'].includes(mode)){
+ for(const k of (mode==='naver-preview'?[process.argv[9]]:['week','month','cumulative'])){
  const {execFileSync}=await import('node:child_process')
  const {verifyNaver}=await import('../src/managerNaverInput.mjs')
- const [repo,rev,pin,kind]=process.argv.slice(6)
+ const [repo,rev,pin]=process.argv.slice(6),kind=k
  if(!/^[a-f0-9]{40}$/.test(rev))throw Error('REVISION')
  const get=name=>execFileSync('git',['-C',repo,'cat-file','blob',rev+':'+name],{windowsHide:true,stdio:['ignore','pipe','ignore']})
  const sha=b=>createHash('sha256').update(b).digest('hex')
@@ -278,8 +279,10 @@ if(mode==='naver-preview'){
  const m=JSON.parse(raw),e=m.entries.find(x=>x.kind===kind)
  const b=get(e.input),p=JSON.parse(b),doc=JSON.parse(get(e.inbox))
  if(!m.ready||m.scope!=='PRIVATE_REVIEW_ONLY'||p.version!==src.version||p.kind!==kind||sha(b)!==e.sha256||e.sourceDigest!==p.sourceDigest)throw Error('REVISION')
- navPreview={kind,packet:p,sections:verifyNaver(p,doc,e.inputDigest,true)}
+ reviews.set(kind,{kind,packet:p,sections:verifyNaver(p,doc,e.inputDigest,true)})
+ }
 }
+const navPreview=mode==='naver-preview'?reviews.get(process.argv[9]):null
 const windows=new Set()
 const gateway=managerGateway({verify:p=>windows.has(p)&&!p.isClosed()?{staffId:'isolated-review',sessionId:'desk',active:true,expiresAt:Date.now()+30000,grants:['sales.summary','sales.detail','sales.all','sales.excel','sales.pdf']}:null,source:()=>src,head:()=>({version:src.version,naverRevision:src.naverRevision,approval:null})})
 const b=await chromium.launch({channel:'chrome',headless:test,args:test?[]:['--start-maximized']})
@@ -291,6 +294,7 @@ await ctx.route('**/*',async r=>{
   const body=req.postDataJSON()
   const val=await gateway(p,body,'gzip')
   const headers={'cache-control':'private,no-store'}
+  const navPreview=reviews.get(body?.query.kind)
   if(navPreview&&body?.query.kind===navPreview.kind&&!body.query.path?.length&&!body.query.start&&!body.query.comparison&&body.query.filters?.channel==='네이버'&&!body.query.filters?.center){
    const result=JSON.parse((await import('node:zlib')).gunzipSync(val))
    const t=navPreview.packet
@@ -325,7 +329,15 @@ if(test){
 try{
  await p.goto('https://review.invalid/manager-report')
  await p.waitForSelector('#result:not([hidden]) .big',{timeout:15000})
- if(navPreview){
+ if(mode==='inspect-test'){
+  await p.selectOption('#channel','네이버')
+  for(const k of ['week','month','cumulative','day']){
+   await p.click('[data-k="'+k+'"]')
+   await p.waitForSelector('#result:not([hidden]) .big')
+   if((await p.textContent('#analysis')).includes('관리자 미승인')!==reviews.has(k))throw Error('FILTER')
+  }
+  console.log('REVIEW_SCOPE_OK')
+ }else if(navPreview){
   const k=navPreview.kind,prefix='naver-ai-'+k
   await p.click('[data-k="'+k+'"]')
   await p.waitForSelector('#result:not([hidden]) .big')
