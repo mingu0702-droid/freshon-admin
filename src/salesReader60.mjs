@@ -11,8 +11,8 @@ const limit=()=>Math.min(constrainedMemory()||Infinity,512*1048576)
 const pressure=()=>memoryUsage.rss()>limit()-40*1048576
 const commit='05af0895ea03bfceddfaaafea53467f2f061d4b1'
 const expected='683b9c53bc280ffb636ec68b146128e7a68ad0af8da971d0cb29292ff6722819'
-const runtimeCommit='2800cf464441f7ffea02fbad824b66fd7640142c'
-const runtime='90d0e3822cfadac7df4f065300c95b944546c8c2f15d81324b5c3e396573d9a9'
+const runtimeCommit='85aa415bebffd1888a7f0b912ea286bca4ab1e05'
+const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
 const check=x=>{if(!x)throw Error('READER_NOT_VERIFIED')}
