@@ -177,7 +177,8 @@ export function createProductionStaffSessionStore({env=process.env,fetchImpl=fet
     for(const [phase,ms] of Object.entries(value.timings))options?.onTiming?.(phase,ms);
     const {state}=value.snapshot,entry=state.sessions[key];
     if(state.credentialFingerprint!==fingerprint||!valid(key,entry)||entry.fingerprint!==fingerprint)return null;
-    return {expiresAt:entry.expiresAt,idleExpiresAt:entry.idleExpiresAt};
+    return {expiresAt:entry.expiresAt,idleExpiresAt:entry.idleExpiresAt,
+      ...(Object.hasOwn(entry,'sales53Proof')?{sales53Proof:entry.sales53Proof}:{})};
   },set:(key,session,fingerprint)=>write(key,{...session,fingerprint}),
     replace:(previous,key,session,fingerprint)=>write(key,{...session,fingerprint},false,previous),
     touch:(key,session,fingerprint,onTiming)=>write(key,{...session,fingerprint},true,null,onTiming),delete:key=>write(key,null)};

@@ -1,3 +1,4 @@
+import {mountSales53} from './sales53Boundary.mjs';
 import express from 'express';
 import compression from 'compression';
 import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
@@ -635,6 +636,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   app.disable('x-powered-by');
   app.get('/api/health',(_req,res)=>res.json({ok:true,scope:primary?'primary':'stage',release:/^[a-f0-9]{40}$/.test(stage.RENDER_GIT_COMMIT || '') ? stage.RENDER_GIT_COMMIT : null}));
   app.get(['/','/index.html','/map-phase2b-preview.html'],(_req,res)=>res.redirect(302,'/opsmap/'));
+  const sales53=mountSales53(app,{handler:primary?primaryServices?.sales53Handler:undefined,origin:stageOrigin});
   if(primary)mountOperatingReadiness(app,{operatingReady:()=>startupReader?.operatingReady()});
   app.use('/opsmap',router);
   app.use((req,res,next)=>req.path.startsWith('/api/') ? router(req,res,next) : next());
@@ -708,7 +710,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     getSnapshotMemory:()=>validation.active() ? validation.active().scheduled?.snapshot || joinedSnapshot?.snapshot || snapshot : snapshot,
     phase2bKstDate:today,phase2bDispatchDate:dispatchDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus:readDatedDelivery,
     readFreshonCurrentDetail:primaryServices?.readFreshonCurrentDetail,
-    callHub,readStoredStaffHistory:readDatedStaffHistory,isStaffHistoryCenterUnsupported,readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,cookieName:'__Host-map-staff'},
+    callHub,readStoredStaffHistory:readDatedStaffHistory,isStaffHistoryCenterUnsupported,readStageStoreDetail,secret:'',authOptions:{env:stage,sessionStore:sessions,sales53Enabled:sales53.enabled,cookieName:'__Host-map-staff'},
     sharedBaseCache:base,hybridEnabled:()=>false,roadRouteService,readRecordedRoadRoute,addressLookupService,
     externalBatchAddressApproved:primaryBatchAddressApproved,
     getShadowCoverageState:()=>validation.active() || !postalEnabled && coverageState==='ready' ? 'ready' :
@@ -718,6 +720,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     readArchivedAssignments:validation.archivedAssignments,
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
+      sales53.bind(binding);
       staffView = requireStaff;
       if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>
         res.set('Cache-Control','private, no-store').json(transferAccounting.read()));

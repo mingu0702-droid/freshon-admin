@@ -87,7 +87,7 @@ export async function verifyStaffPassword(password, hash) {
 }
 
 // The approved persistent store survives restarts; credential rotation still revokes sessions.
-export function createMapStaffAuth({ env = process.env, now = Date.now, sessionStore } = {}) {
+export function createMapStaffAuth({ env = process.env, now = Date.now, sessionStore, sales53Enabled = false } = {}) {
   const policy=staffSessionPolicy(env);
   const stageThrottle=env.OPSMAP_STAGE_VERIFY_ONLY==='1'?stageLoginThrottle(env,now):null;
   const sessions = new Map(), attempts = new Map(), renewing = new Map();
@@ -96,6 +96,43 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
   let fingerprint = '', verifying = false;
   const cookieOptions = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' };
   const noStore = (_req, res, next) => { res.set('Cache-Control', 'no-store'); res.set('Pragma', 'no-cache'); res.set('Vary', 'Cookie'); return next(); };
+  // The ordinary session fingerprint is unchanged when report accounts rotate.
+  let accountsText, accountsVersion, salesAccounts = new Map(), salesProofs = new Set();
+  function accounts(config) {
+    const raw = sales53Enabled === true ? env.OPSMAP_SALES53_ACCOUNTS_JSON : undefined;
+    if (raw === accountsText && accountsVersion === fingerprint) return salesAccounts;
+    accountsText = raw;
+    accountsVersion = fingerprint;
+    salesAccounts = new Map();
+    salesProofs = new Set();
+    if (typeof raw !== 'string' || !raw) return salesAccounts;
+    try {
+      const entries = JSON.parse(raw), unique = new Map(), hashes = new Set([config.hash]);
+      const ids = new Set([config.id.normalize('NFKC').trim().toLowerCase()]);
+      if (!Array.isArray(entries)) return salesAccounts;
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object' || Object.keys(entry).sort().join(',') !== 'id,passwordHash') return salesAccounts;
+        const {id, passwordHash} = entry;
+        if (typeof id !== 'string' || !id || id !== id.normalize('NFKC').trim() || id.length > 128 ||
+            /[\u0000-\u001f\u007f]/u.test(id) || ids.has(id.toLowerCase()) ||
+            typeof passwordHash !== 'string' || !argonHash(passwordHash) || hashes.has(passwordHash)) return salesAccounts;
+        ids.add(id.toLowerCase());
+        hashes.add(passwordHash);
+        const proof = crypto.createHmac('sha256', config.secret)
+          .update(JSON.stringify(['sales53.read-download',id,passwordHash])).digest('hex');
+        unique.set(id,{hash:passwordHash,proof});
+      }
+      salesAccounts = unique;
+      salesProofs = new Set([...unique.values()].map(entry=>entry.proof));
+    } catch { /* A broken report configuration cannot block ordinary map access. */ }
+    return salesAccounts;
+  }
+  function sessionValidForAccount(session,config) {
+    if (!Object.hasOwn(session,'sales53Proof')) return true;
+    accounts(config);
+    return salesProofs.has(session.sales53Proof);
+  }
+  const salesMenu = session => session?.sales53Proof ? {canViewSales53:true} : {};
   function storeUnavailable(res, error, code = 'STAFF_SESSION_STORE_UNAVAILABLE') {
     if (stageThrottle && error?.retryAfterMs > 0) res.set('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)));
     return res.status(503).json({ error: code });
@@ -128,7 +165,8 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     if (req.get('origin') && req.get('origin') !== config.origin) return null;
     if (req.get('sec-fetch-site') && !['same-origin', 'none'].includes(req.get('sec-fetch-site'))) return null;
     const key = sessionKey(req, config), session = sessions.get(key), time = now();
-    if (revoked.has(key) || !session || time >= session.expiresAt || time >= session.idleExpiresAt) { sessions.delete(key); return null; }
+    if (revoked.has(key) || !session || time >= session.expiresAt || time >= session.idleExpiresAt ||
+        !sessionValidForAccount(session,config)) { sessions.delete(key); return null; }
     return { key, ...session };
   }
   async function readSession(req,touch=false,parallelContents=false,onTiming){
@@ -145,6 +183,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const current=readMemorySession(req);if(!current)return null;
     if(touch){
       const updated={expiresAt:current.expiresAt,idleExpiresAt:Math.min(current.expiresAt,now()+policy.idleMs)};
+      if(current.sales53Proof)updated.sales53Proof=current.sales53Proof;
       if(revoked.has(key))return null;
       // 같은 유효기간을 확인한 동시 탭만 진행 중인 갱신을 공유한다. 완료된 응답은 남기지 않는다.
       if(sessionStore&&updated.idleExpiresAt>current.idleExpiresAt){
@@ -166,6 +205,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       }
       if(revoked.has(key)||configuration().secret!==config.secret||fingerprint!==revision||
           now()>=updated.expiresAt||now()>=updated.idleExpiresAt)return null;
+      if(!sessionValidForAccount(updated,config))return null;
       sessions.set(key,updated);return {key,...updated};
     }
     return current;
@@ -209,7 +249,12 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
   }
   const router = express.Router();
   router.use(noStore);
-  router.use(express.json({ limit: '4kb' }));
+  const parseAuth = express.json({limit:'4kb'});
+  router.use((req,res,next)=>parseAuth(req,res,error=>{
+    // Do not forward the parser's raw request or password-bearing exception.
+    if(error)return res.status(error.status===413?413:400).json({error:'INVALID_AUTH_BODY'});
+    return next();
+  }));
   router.get('/session', async (req, res) => {
     // A trusted UI activity check can renew idle time; background status cannot.
     const started = performance.now();
@@ -233,7 +278,7 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       return storeUnavailable(res,error);
     }
     addStaffTiming(res, 'session', performance.now() - started);
-    return res.json({ authenticated: Boolean(session), configured: configuration().ready,
+    return res.json({ authenticated: Boolean(session), configured: configuration().ready, ...salesMenu(session),
       expiresAt: session?.expiresAt || null, idleExpiresAt: session?.idleExpiresAt || null,
       reason: session ? null : expired ? 'SESSION_EXPIRED' : sessionKey(req, configuration()) ? 'SESSION_UNAVAILABLE' : 'SIGNED_OUT',
       policy: { ...policy, persistence: sessionStore?.kind||'PROCESS_MEMORY', processStartedAt,
@@ -241,6 +286,9 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
           storeReads:sessionStore?.stats?.()} : {}) } });
   });
   router.post('/login', async (req, res) => {
+    // Wipe the parsed request even on early throttle / origin rejection.
+    const password=req.body?.password;
+    if(req.body)delete req.body.password;
     const config = configuration();
     if (!config.ready) return res.status(503).json({ error: 'STAFF_AUTH_NOT_CONFIGURED' });
     if (!sameOrigin(req, config) || !req.is('application/json')) return res.status(403).json({ error: 'ORIGIN_REJECTED' });
@@ -250,12 +298,13 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     if (!stageThrottle && (limited(req) || verifying)) return rateLimited(60000);
     if (!stageThrottle) verifying = true;
     try {
+      const account = accounts(config).get(req.body?.id);
       const check = async () => {
-        if (typeof req.body?.id !== 'string' || req.body.id.length > 128 || typeof req.body?.password !== 'string' || Buffer.byteLength(req.body.password) > 1024) return false;
+        if (typeof req.body?.id !== 'string' || req.body.id.length > 128 || typeof password !== 'string' || Buffer.byteLength(password) > 1024) return false;
         const verifyStarted = performance.now();
-        const valid = await verifyStaffPassword(req.body.password, config.hash);
+        const valid = await verifyStaffPassword(password, account?.hash ?? config.hash);
         addStaffTiming(res, 'authVerify', performance.now() - verifyStarted);
-        return valid && equal(req.body.id, config.id);
+        return valid && (account !== undefined || equal(req.body.id, config.id));
       };
       const result = stageThrottle ? await stageThrottle.verify(admission.peer, check) : { valid: await check() };
       if (result.retry) return rateLimited(result.retry);
@@ -276,6 +325,10 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       const token = crypto.randomBytes(32).toString('base64url');
       const key = crypto.createHmac('sha256', config.secret).update(token).digest('hex');
       const session = { expiresAt: time + policy.maxMs, idleExpiresAt: time + policy.idleMs };
+      if (account) {
+        session.sales53Proof = account.proof;
+        if(!sessionValidForAccount(session,current))return res.status(401).json({error:'LOGIN_FAILED'});
+      }
       try {
         if (replace) await sessionStore.replace(previousKey, key, session, revision);
         else if (sessionStore) await sessionStore.set(key, session, revision);
@@ -285,17 +338,17 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
       if (replace && !stageThrottle) { revoked.add(previousKey); sessions.delete(previousKey); }
       const afterSave = configuration();
       if (!afterSave.ready || !equal(afterSave.hash, config.hash) || !equal(afterSave.secret, config.secret) ||
-          (stageThrottle && fingerprint !== revision)) return res.status(503).json({ error: 'LOGIN_UNAVAILABLE' });
+          fingerprint !== revision || !sessionValidForAccount(session,afterSave)) return res.status(503).json({ error: 'LOGIN_UNAVAILABLE' });
       sessions.set(key, session);
       res.cookie(STAFF_COOKIE, token, { ...cookieOptions, maxAge: policy.maxMs });
-      return res.json({ authenticated: true, ...session });
+      return res.json({ authenticated: true, expiresAt:session.expiresAt, idleExpiresAt:session.idleExpiresAt, ...salesMenu(session) });
     } catch (error) {
       if (!stageThrottle && error?.storePhase) console.warn(JSON.stringify({
         component:'staff-session-store',operation:'login',phase:error.storePhase,status:error.upstreamStatus??null
       }));
       return storeUnavailable(res,error,'LOGIN_UNAVAILABLE');
     }
-    finally { if (!stageThrottle) verifying = false; if (req.body) req.body.password = ''; }
+    finally { if (!stageThrottle) verifying = false; }
   });
   router.post('/logout', async (req, res) => {
     const started = performance.now();
@@ -314,7 +367,11 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     addStaffTiming(res, 'session', performance.now() - started);
     return res.json({ authenticated: false });
   });
-  return { router, requireStaff, isSessionCurrent: (req, expectedKey) => {
+  async function verifySales53Session(req,expectedKey){
+    const current=await readSession(req,false,true);
+    return Boolean(current?.sales53Proof && current.key===expectedKey);
+  }
+  return { router, requireStaff, verifySales53Session, isSessionCurrent: (req, expectedKey) => {
     // Do not extend idle time or write headers while rechecking a media stream.
     const current = readMemorySession(req);
     return Boolean(current && current.key === expectedKey);

@@ -56,14 +56,17 @@ fsSync.mkdirSync(chunkDir, { recursive: true });
 
 const app = express();
 app.use(enforcePilotReadScope);
-let primaryMap;
+let primaryMap, sales53Handler;
 let readFreshonCurrentDetail;
 if(opsmapArchiveSite(process.env)==='primary'){
   const {createPrimaryOperationalMap,primaryMapDispatch}=await import('./productionOpsmapPromotion.js');
   try{
     const {createFreshonCurrentDetail}=await import('./opsmap-abc/freshonCurrentDetail.js');
     readFreshonCurrentDetail=createFreshonCurrentDetail({baseUrl:config.freshonBaseUrl,getSession:ensureFreshonSession});
-    primaryMap=await createPrimaryOperationalMap({readFreshonCurrentDetail});
+    const reader = process.env.SFN_REPORT60_ENABLED === '1'
+      ? await import('./salesReader60.mjs').then(m=>m.host60()).catch(()=>undefined) : undefined;
+    primaryMap=await createPrimaryOperationalMap({readFreshonCurrentDetail,sales53Handler:reader});
+    if(primaryMap)sales53Handler=reader;
     if(primaryMap)app.use(primaryMapDispatch(primaryMap));
   }catch(error){
     console.warn(JSON.stringify({component:'opsmap-primary-cutover',state:'LEGACY_RETAINED',
@@ -97,7 +100,7 @@ const productionMap = mountProductionMapApi(app, {
   phase2bKstDate, normalizeCell, normalizeDateValue, phase2bSnapshotMeta, phase2bTodayStatus, publicDir,
   getSnapshotWorkerState: () => ({running:!!phase2bSnapshotRefreshPromise,continuation:!!phase2bSnapshotRetryTimer})
 });
-mountProductionOpsmapCandidate(app,{publicDir,readManualPinScope:primaryMap?.readManualPinScope,readFreshonCurrentDetail,refreshCustomerRegistryInBackground:!primaryMap,readManualPinCustomer:customerCode=>verifiedMapHubRead('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:Date.now()+15000}),readDriverMaster:date=>readDriverMasterFromGoogleSheet({date}),readStoredDriverRoute:(date,vehicle)=>readRouteFromGoogleRouteIndex(date,vehicle),callHub,sharedBaseCache:productionMap.baseCache,readBaseVehicleMaster:sharedFixedVehicleReader,sharedReadModel,sharedCoordinateSupplement,readPhase2bSnapshot,getSnapshotMemory:()=>phase2bSnapshotMemory,phase2bKstDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus});
+mountProductionOpsmapCandidate(app,{publicDir,sales53Handler,readManualPinScope:primaryMap?.readManualPinScope,readFreshonCurrentDetail,refreshCustomerRegistryInBackground:!primaryMap,readManualPinCustomer:customerCode=>verifiedMapHubRead('customerDetail',{customerCode},{useCache:false,privateRead:true,maxResponseBytes:65536,deadline:Date.now()+15000}),readDriverMaster:date=>readDriverMasterFromGoogleSheet({date}),readStoredDriverRoute:(date,vehicle)=>readRouteFromGoogleRouteIndex(date,vehicle),callHub,sharedBaseCache:productionMap.baseCache,readBaseVehicleMaster:sharedFixedVehicleReader,sharedReadModel,sharedCoordinateSupplement,readPhase2bSnapshot,getSnapshotMemory:()=>phase2bSnapshotMemory,phase2bKstDate,normalizeCell,normalizeDateValue,phase2bSnapshotMeta,phase2bTodayStatus});
 app.use(express.json({ limit: "10mb" }));
 // Sensitive namespaces must never inherit PUBLIC_VIEW or the SPA fallback.
 app.use('/api/collector', requireCollectorAccess);

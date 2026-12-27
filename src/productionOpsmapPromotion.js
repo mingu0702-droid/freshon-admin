@@ -101,7 +101,7 @@ export function primaryMapDispatch(operationalApp) {
       return next();
     }
     if(/^\/opsmap(?:\/|$)/.test(original)||/^\/api\/map-phase2b(?:\/|$)/.test(path)||
-        path==='/api/vehicle-driver-master'||path==='/api/health'||original===CHARTER_OWNER_PUBLISH_ROUTE||
+        /^\/api\/opsmap\/sales53(?:\/|$)/.test(path)||path==='/api/vehicle-driver-master'||path==='/api/health'||original===CHARTER_OWNER_PUBLISH_ROUTE||
         /^\/internal\/opsmap\/scheduled-sync(?:\/|$)/.test(path)){
       const originalUrl=req.url;
       if(path!==original)req.url=req.url.replace(/^\/opsmap/,'');
@@ -111,7 +111,7 @@ export function primaryMapDispatch(operationalApp) {
   };
 }
 
-export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fetch,readFreshonCurrentDetail}={}) {
+export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fetch,readFreshonCurrentDetail,sales53Handler}={}) {
   const operational=primaryOperationalEnv(env);
   if(!operational)return null;
   // Some approved deployments use the sealed baseline and independent daily ledgers.
@@ -147,5 +147,5 @@ export async function createPrimaryOperationalMap({env=process.env,fetchImpl=fet
     budget,requireDurableBudget:true,fetchImpl});
   return createStageVerificationApp({env:shadow.env,fetchImpl,syncReaders,readWmsExport,
     readShadowDirectory:shadow.configured?shadow.readDirectory:undefined,
-    primaryServices:{sessions,roadRouteService,geocodeBudget,readFreshonCurrentDetail}});
+    primaryServices:{sessions,roadRouteService,geocodeBudget,readFreshonCurrentDetail,sales53Handler}});
 }

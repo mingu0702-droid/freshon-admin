@@ -1,3 +1,4 @@
+import {mountSales53} from './sales53Boundary.mjs';
 import {mountShadowCoverage} from './shadowCoverage/routes.js';
 import {createProductionShadowRuntime} from './shadowCoverage/productionArchive.js';
 import {mountOfficialAdminBoundaries} from './officialAdminBoundaries.js';
@@ -44,7 +45,11 @@ export async function readProductionManualPinCustomer(readers,code,{env=process.
  const hub=await read(code);
  return staffStoreDetail(hub?.data,{customerCode:code,date:null});
 }
-export function mountProductionOpsmapCandidate(app,{env=process.env,publicDir,sessionStore:isolatedTestStore,refreshCustomerRegistryInBackground=true,...readers}){
+export function mountProductionOpsmapCandidate(app,{env=process.env,publicDir,sessionStore:isolatedTestStore,sales53Handler,refreshCustomerRegistryInBackground=true,...readers}){
+ const sales53=mountSales53(app,{
+  handler:env.OPSMAP_PRODUCTION_CANDIDATE_ENABLED==='1'?sales53Handler:undefined,
+  origin:env.RENDER_EXTERNAL_URL||env.OPSMAP_AUTH_ORIGIN
+ });
  const router=express.Router(),root=path.join(publicDir,'opsmap');app.get(['/','/index.html','/daily-routes.html'],(q,r,n)=>env.OPSMAP_PRODUCTION_CANDIDATE_ENABLED==='1'?r.redirect(302,'/opsmap/'):n());app.use('/opsmap',router);
  if(env.OPSMAP_PRODUCTION_CANDIDATE_ENABLED!=='1'){router.use((_q,r)=>r.status(503).json({error:'OPSMAP_DISABLED'}));return {enabled:false};}
  const credentials=resolveProductionCredentials(env);
@@ -66,7 +71,8 @@ export function mountProductionOpsmapCandidate(app,{env=process.env,publicDir,se
  const roadRouteBudget=createProductionRoadBudget({env,token:credentials.authToken});
  const shadowAppRoot=path.resolve(publicDir,'..');
  const shadow=createProductionShadowRuntime(env,{appRoot:shadowAppRoot});
- const api=mountProductionMapApi(router,{...readers,roadRouteBudget,readStoredStaffHistory,readObservedStoreAddress,readApprovedCoordinateSearch,callHub:typeof readers.callHub==='function'?createProductionDetailReader(readers.callHub,{env}):undefined,publicDir:root,previewEnabled:()=>true,requireView:(_q,_r,n)=>n(),authOptions:{env:authEnv,sessionStore:store},hybridEnabled:()=>false,getShadowCoverageState:shadow.state,getLocalDataEvidence:shadow.evidence,mountPrivateExtensions:binding=>{
+ const api=mountProductionMapApi(router,{...readers,roadRouteBudget,readStoredStaffHistory,readObservedStoreAddress,readApprovedCoordinateSearch,callHub:typeof readers.callHub==='function'?createProductionDetailReader(readers.callHub,{env}):undefined,publicDir:root,previewEnabled:()=>true,requireView:(_q,_r,n)=>n(),authOptions:{env:authEnv,sessionStore:store,sales53Enabled:sales53.enabled},hybridEnabled:()=>false,getShadowCoverageState:shadow.state,getLocalDataEvidence:shadow.evidence,mountPrivateExtensions:binding=>{
+  sales53.bind(binding);
   mountShadowCoverage({...binding,staffResponseGuarded:true,readDirectory:shadow.readDirectory,appRoot:shadowAppRoot,readPreservedMap:()=>{
    const saved=readers.getSnapshotMemory?.();
    return Array.isArray(saved?.rows)?{count:saved.rows.length,asOf:saved.latestDate||null}:null;

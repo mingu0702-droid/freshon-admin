@@ -155,7 +155,8 @@ export function mountProductionMapApi(app,{
     return mapStaff.requireStaff(req,res,()=>res.set('Cache-Control','private, no-store').json({ok:true,data:value}));
   });
   mountRoadRouteRoutes({app,requireStaff:mapStaff.requireStaff,jsonBody:express.json({limit:'16kb'}),service:roadRouteService||createRoadRouteService({env,budget:roadRouteBudget,requireDurableBudget:true}),env,readRecordedRoute:readRecordedRoadRoute});
-  mountPrivateExtensions?.({app,requireStaff:mapStaff.requireStaff,requireStageRead,isSessionCurrent:mapStaff.isSessionCurrent,previewEnabled});
+  mountPrivateExtensions?.({app,requireStaff:mapStaff.requireStaff,requireStageRead,isSessionCurrent:mapStaff.isSessionCurrent,
+    verifySales53Session:mapStaff.verifySales53Session,previewEnabled});
   app.use(publicResponse);
   if(hybridStoredIoEnabled){const stored=createRollingHubIo({callHub});hybridReadDateCatalog??=stored.readDateCatalog;hybridReadDatePage??=stored.readDatePage;}
   const hybrid=mountHybridMapReadApi(app,{enabled:hybridEnabled,requireStaff:mapStaff.requireStaff,previewEnabled,callHub,today:phase2bKstDate,readIndexedDay:hybridReadIndexedDay,readDateCatalog:hybridReadDateCatalog,readDatePage:hybridReadDatePage||(hybridReadVerifiedDayText?createPublishedDayPageReader({readVerifiedText:hybridReadVerifiedDayText}):undefined),uiReadiness:hybridUiReadiness,publicationCutover:hubPublicationCutover,legacyBusy:()=>!!getSnapshotWorkerState().running});

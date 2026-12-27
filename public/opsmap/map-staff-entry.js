@@ -5,9 +5,37 @@
   const stage = primary || location.origin === 'https://freshon-admin-stage-preview-template.onrender.com';
   const preloadedScripts = new Set([...document.querySelectorAll('link[data-map-staff-preload]')].map(link => link.getAttribute('href')));
   let session = null, epoch = 0, timer = null, booted = false, booting = null, lastActivityCheck = 0, checking = null, checkingOwner = -1, confirming = null, confirmingOwner = -1, signingOut = null, logoutRequired = false;
-  let recoveryTimer = null, initialSnapshot, loggingIn = false;
+  let recoveryTimer = null, initialSnapshot, loggingIn = false, recheckAfterLogin = false;
   const requests = new Set(), purges = new Set();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('map-staff-session') : null;
+  // Only authenticated server replies can enable this link. The report still
+  // authorizes each request separately. Never store a role or user identity.
+  let salesAllowed = false;
+  const sessionEventKey = 'opsmap.session53';
+  function salesMenu() {
+    const menu = document.querySelector('#salesReport53');
+    const usable = salesAllowed && session && !logoutRequired && !document.hidden &&
+      document.body.dataset.mapStaffState === 'authenticated' &&
+      Math.min(session.idleExpiresAt,session.expiresAt) > Date.now();
+    if (!usable) { menu?.remove(); return; }
+    if (menu) return;
+    const link = document.createElement('a');
+    link.id = 'salesReport53'; link.href = '/opsmap/sales53';
+    link.textContent = '관리자 리포트'; link.rel = 'noopener noreferrer';
+    document.querySelector('#approvedShortcuts')?.prepend(link);
+  }
+  function salesGrant(value) {
+    salesAllowed = value?.authenticated === true && value.canViewSales53 === true &&
+      Number.isSafeInteger(value.expiresAt) && Number.isSafeInteger(value.idleExpiresAt);
+    salesMenu();
+  }
+  function broadcastState(state) {
+    try {
+      if (channel) { channel.postMessage(state); return; }
+    } catch { /* Same-origin storage signal is the fallback. */ }
+    try { localStorage.setItem(sessionEventKey, state + ':' + Date.now()); }
+    catch { /* Session validation and logout must still run. */ }
+  }
   const entry = document.createElement('section'); entry.id = 'mapStaffEntry';
   entry.setAttribute('aria-label', '운영지도 직원 로그인');
   entry.innerHTML = '<form><h1>운영지도</h1><p>직원 로그인 후 지도를 사용할 수 있습니다.</p><label>공용 아이디<input name="username" autocomplete="username" maxlength="128" required></label><label>비밀번호<input name="password" type="password" autocomplete="current-password" maxlength="1024" required></label><button type="submit">로그인</button><p role="status" aria-live="polite">직원 로그인 상태를 확인하고 있습니다.</p></form>';
@@ -33,6 +61,7 @@
       || /^\/(?:vehicle-data|new-area-data|admin-features)\.js$/.test(url.pathname);
   }
   function status() {
+    salesMenu();
     const unknown = document.body.dataset.mapStaffState === 'checking';
     const button = document.querySelector('#staffLogout');
     if (button) { button.textContent = session ? '직원 로그아웃' : unknown ? '연결 재확인' : '직원 로그인'; button.onclick = session ? logout : unknown ? () => void check() : () => account.focus(); }
@@ -54,6 +83,7 @@
     if (expiresAt && idleExpiresAt) deadline({ authenticated: true, expiresAt, idleExpiresAt });
   }
   function revoke(text, unknown = false) {
+    salesGrant(null);
     epoch++; session = null; clearTimeout(timer); clearTimeout(recoveryTimer); password.value = '';
     initialSnapshot?.controller.abort(); initialSnapshot = null;
     for (const controller of requests) controller.abort(); requests.clear();
@@ -249,6 +279,7 @@
     if (value?.authenticated !== true) { await revoke('직원 로그인 후 지도를 사용할 수 있습니다.'); return false; }
     performance.mark('opsmap-staff-verified');
     session = value; lastActivityCheck = Date.now(); account.disabled = false; password.disabled = false; deadline(value);
+    salesGrant(value);
     const owner = epoch; document.body.dataset.mapStaffState = 'loading'; message.textContent = '지도 불러오는 중…';
     entryMode('loading');
     const attempt = booting = bootstrap(owner);
@@ -268,7 +299,7 @@
         const value = await confirmSession(activity);
         if (owner !== epoch || loggingIn) return null;
         if (!value.authenticated) { await revoke(value.reason === 'SESSION_UNAVAILABLE' ? '서버 재시작 또는 세션 종료로 다시 로그인이 필요합니다.' : '직원 로그인 후 지도를 사용할 수 있습니다.'); return null; }
-        if (session) { deadline(value); return session; }
+        if (session) { deadline(value); salesGrant(value); return session; }
         await accept(value); return session;
       } catch (error) {
         if (owner === epoch && !loggingIn) await unavailable(error,retryOnce);
@@ -284,11 +315,11 @@
     try { pending = revoke(text); }
     catch { session=null;epoch++;password.value='';document.body.dataset.mapStaffState='signed-out';entry.hidden=false;entryMode('signed-out');pending=Promise.resolve(); }
     const owner = epoch; submit.disabled = true;
-    try { channel?.postMessage('logout-pending'); } catch { /* Server revocation must still run if a tab channel closed. */ }
+    broadcastState('logout-pending');
     signingOut = (async () => {
       try {
         await auth('logout', { method: 'POST', body: '{}' }); await pending;
-        if (owner === epoch) { logoutRequired = false; submit.disabled = false; channel?.postMessage('session-changed'); }
+        if (owner === epoch) { logoutRequired = false; submit.disabled = false; broadcastState('session-changed'); }
       } catch {
         if (owner === epoch) { message.textContent = '화면 정보는 지웠지만 서버 로그아웃을 확인하지 못했습니다. 로그아웃을 다시 시도해 주세요.'; submit.disabled = true;
           const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '로그아웃 재시도'; retry.onclick = () => { retry.remove(); void signOut(text); }; message.append(retry); }
@@ -298,7 +329,7 @@
     return signingOut;
   }
   // An availability/source error never sends an employee logout request.
-  const expire = () => check();
+  const expire = () => { salesGrant(null); return check(); };
   const logout = () => signOut('로그아웃되었습니다.');
   window.fetch = async (input, options = {}) => {
     if (!isMapRequest(input)) return rawFetch(input, options);
@@ -317,7 +348,7 @@
         catch (error) { if(owner===epoch)await unavailable(error); }
         if(owner===epoch&&verified?.authenticated===false)await revoke(verified.reason==='SESSION_UNAVAILABLE'?'서버 재시작 또는 세션 종료로 다시 로그인이 필요합니다.':'직원 인증이 만료되었습니다. 다시 로그인해 주세요.');
         if (!verified?.authenticated || owner !== epoch || !session) { void response.body?.cancel().catch(() => {}); throw Object.assign(Error('STAFF_LOGIN_REQUIRED'), { status: 401 }); }
-        deadline(verified);
+        deadline(verified); salesGrant(verified);
         // Staff session is valid: preserve the original source/permission response.
       }
       observe(response);
@@ -351,7 +382,8 @@
     try {
       const value = await auth('login', { method: 'POST', body }); body = '';
       if (owner !== epoch) return;
-      if(await accept(value))channel?.postMessage('session-changed');
+      if (value?.authenticated === true) broadcastState('session-changed');
+      await accept(value);
     } catch (error) {
       if (owner !== epoch) return;
       message.textContent = error.status === 401 && error.code === 'LOGIN_FAILED' ? '로그인하지 못했습니다. 아이디와 비밀번호를 확인해 주세요.'
@@ -360,17 +392,43 @@
           : error.status === 403 && error.code === 'ORIGIN_REJECTED' ? '현재 접속 주소에서 로그인을 허용하지 않습니다. 직원용 지도 주소를 확인해 주세요.'
           : error.status >= 500 ? '로그인 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.'
             : '로그인 응답을 확인하지 못했습니다. 연결 상태를 확인한 후 다시 시도해 주세요.';
-    } finally { loggingIn = false; body = ''; password.value = ''; if (!session && !logoutRequired) submit.disabled = false; }
+    } finally {
+      loggingIn = false; body = ''; password.value = '';
+      if (recheckAfterLogin) {
+        recheckAfterLogin = false;
+        if (!logoutRequired) void check();
+      } else if (!session && !logoutRequired) submit.disabled = false;
+    }
   });
   for (const name of ['pointerdown', 'keydown', 'wheel', 'touchstart']) document.addEventListener(name, event => {
     if (session && event.isTrusted && Date.now()-lastActivityCheck>=ACTIVITY_THROTTLE_MS) { lastActivityCheck=Date.now();void check({activity:true}); }
   }, { passive: true, capture: true });
-  channel?.addEventListener('message', event => {
-    if (event.data === 'logout-pending') { logoutRequired=true;void revoke('다른 탭에서 로그아웃 중입니다.');submit.disabled=true;return; }
-    if (event.data === 'session-changed') { logoutRequired=false;submit.disabled=false;void check(); }
-    else if (event.data === 'logout') void check();
+  function otherTab(state) {
+    if (state === 'logout-pending') { logoutRequired=true;void revoke('다른 탭에서 로그아웃 중입니다.');submit.disabled=true;return; }
+    if (state !== 'session-changed' && state !== 'logout') return;
+    salesGrant(null);
+    if (signingOut) return;
+    logoutRequired=false;
+    if (loggingIn) {
+      // Discard the overlapping login response, including its menu grant.
+      // Recheck the settled session after the login or its bootstrap unwinds.
+      recheckAfterLogin=true;
+      void revoke('직원 로그인 상태를 확인하고 있습니다.',true);
+      return;
+    }
+    // Revoke old scope and invalidate in-flight checks before reading a new cookie.
+    if (session || checking) void revoke('직원 로그인 상태를 확인하고 있습니다.',true);
+    void check();
+  }
+  channel?.addEventListener('message', event => otherTab(event.data));
+  window.addEventListener('storage', event => {
+    if (event.key === sessionEventKey && event.newValue) otherTab(event.newValue.split(':')[0]);
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && !logoutRequired) void check(); });
+  window.addEventListener('pagehide',()=>salesGrant(null));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) salesGrant(null);
+    else if (!logoutRequired) void check();
+  });
   window.addEventListener('online', () => { if (!logoutRequired) void check(); });
   window.addEventListener('pageshow', event => { if (event.persisted) void check(); });
   window.MapStaffEntry = Object.freeze({ check, logout, expire, observe, status, takeInitialSnapshot,
