@@ -11,14 +11,17 @@ const limit=()=>Math.min(constrainedMemory()||Infinity,512*1048576)
 const pressure=()=>memoryUsage.rss()>limit()-40*1048576
 const commit='05af0895ea03bfceddfaaafea53467f2f061d4b1'
 const expected='683b9c53bc280ffb636ec68b146128e7a68ad0af8da971d0cb29292ff6722819'
-const runtime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
+const runtimeCommit='2800cf464441f7ffea02fbad824b66fd7640142c'
+const runtime='90d0e3822cfadac7df4f065300c95b944546c8c2f15d81324b5c3e396573d9a9'
+const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
 const check=x=>{if(!x)throw Error('READER_NOT_VERIFIED')}
 const moduleAt=(root,file)=>import(pathToFileURL(join(root,file)).href)
-async function unpack({root,transport,secret}){
- const url=origin+'/contents/reader60/runtime.bin?ref='+commit
- const response=await transport(url,{headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(15000)})
- check(response.status===200&&!response.redirected&&(!response.url||response.url===url))
+async function unpack({root,transport,secret,prior=false}){
+ const url=origin+'/contents/reader60/runtime.bin?ref='+runtimeCommit
+ const refUrl=prior?origin+'/contents/reader60/runtime.bin?ref='+commit:url
+ const response=await transport(refUrl,{headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(15000)})
+ check(response.status===200&&!response.redirected&&(!response.url||response.url===refUrl))
  const parts=[]
  let n=0
  for await(const chunk of response.body){n+=chunk.length;check(n<=1048576);parts.push(chunk)}
@@ -28,7 +31,7 @@ async function unpack({root,transport,secret}){
  decrypt.setAAD(Buffer.from('reader60-runtime'))
  decrypt.setAuthTag(buf.subarray(12,28))
  const code=Buffer.concat([decrypt.update(buf.subarray(28)),decrypt.final()])
- check(createHash('sha256').update(code).digest('hex')===runtime)
+ check(createHash('sha256').update(code).digest('hex')===(prior?oldRuntime:runtime))
  const entries=JSON.parse(gunzipSync(code,{maxOutputLength:4194304}))
  const dir=mkdtempSync(join(root,'runtime-'))
  for(const [name,src] of Object.entries(entries)){
@@ -39,8 +42,14 @@ async function unpack({root,transport,secret}){
  }
  return dir
 }
-export async function restore60({root,secret,transport,disableAI}){
- const dir=await unpack({root,secret,transport})
+export async function restore60({root,secret,transport,disableAI,disableEdition}){
+ // An unavailable or disabled edition falls back to the verified reader on the same ledger.
+ const args={root,secret,transport}
+ const original=()=>unpack({...args,prior:true})
+ const dir=(disableAI||disableEdition)?await original():await unpack(args).catch(()=>{
+  console.warn('REPORT_EDITION_FALLBACK')
+  return original()
+ })
  const {fetchReader60}=await moduleAt(dir,'scripts/t60/restoreFetch60.mjs')
  const {openReader60}=await moduleAt(dir,'scripts/t60/restoreReader60.mjs')
  const {archive}=await fetchReader60({transport,commit,expected,secret,destination:root})
@@ -48,13 +57,13 @@ export async function restore60({root,secret,transport,disableAI}){
  return {dir,config:opened.config,through:opened.through}
 }
 if(!isMainThread&&workerData?.readerMount60){
- const {token,root,disableAI}=workerData
+ const {token,root,disableAI,disableEdition}=workerData
  const secret=Buffer.from(workerData.secret)
  const transport=(url,o)=>{
   check(url===origin||url.startsWith(origin+'/'))
   return fetch(url,{...o,method:'GET',redirect:'error',headers:{...o.headers,Authorization:'Bearer '+token,'User-Agent':'opsmap-report-read'}})
  }
- try{parentPort.postMessage(await restore60({root,secret,transport,disableAI}))}
+ try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition}))}
  catch{parentPort.postMessage({failed:true})}
  finally{secret.fill(0);workerData.secret.fill(0)}
 }
@@ -77,7 +86,7 @@ export function host60(env=process.env,boot=boot60){
  let root,loading,blockedUntil=0,failures=0
  async function initialize(){
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
-  const {dir,config}=await boot({root,token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1'})
+  const {dir,config}=await boot({root,token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'})
   const {isolatedSales53}=await moduleAt(dir,'scripts/bind53.mjs')
   let watch,expiry
   const release=()=>{
