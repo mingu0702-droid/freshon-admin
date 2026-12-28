@@ -16,9 +16,9 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- commit:'ba28fda938581c8a2abdeb43a0c1ceed112de1f8',
- sha:'1b6f3b8c99251c3a5b156d99254bffd1d32d4e72dce8d80dc369e0b11dd1c6bb',
- front:'35e220e51392ad07467c8a6b62de2c2191a9dfa4862f30be876a47ad373a34c8',
+ commit:'09c7660083f37d25eca4a8f3381ad9f6d35571ae',
+ sha:'49d7063aaadd2723dea9c973bf28f815d3375c8afe9ec9590a147d210bcb4e45',
+ front:'111273759b7c219c2e494d92bd5712586c052f7c05223c65e725e60a026fcfc7',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -100,7 +100,7 @@ async function openFront64(transport,secret){
  check(r.status===200&&!r.redirected&&(!r.url||r.url===url))
  const chunks=[]
  let n=0
- for await(const b of r.body){check((n+=b.length)<=524288);chunks.push(b)}
+ for await(const b of r.body){check((n+=b.length)<=960000);chunks.push(b)}
  const bytes=Buffer.concat(chunks)
  check(createHash('sha256').update(bytes).digest('hex')===approved62.front)
  const key=Buffer.from(hkdfSync('sha256',secret,'reader60.1','front64',32))
@@ -109,7 +109,7 @@ async function openFront64(transport,secret){
   const c=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12))
   c.setAuthTag(bytes.subarray(12,28));c.setAAD(Buffer.from('reader60-front64'))
   compressed=Buffer.concat([c.update(bytes.subarray(28)),c.final()])
-  raw=gunzipSync(compressed,{maxOutputLength:2097152})
+  raw=gunzipSync(compressed,{maxOutputLength:4194304})
   const data=JSON.parse(raw)
   check(data.schema==='front64.1'&&data.runtime===approved62.sha&&data.supplement===approved62.supplementSha)
   check(typeof data.document==='string'&&data.document.includes('backMap64')&&data.reports.length>0)
@@ -141,7 +141,11 @@ async function frontReader64({dir,front},getReader){
   }
   for(const name of [...reportReadNames53,'weeks65'])await page.exposeFunction(name,async(...args)=>{
    const o=args[0]
-   if(name==='fetch53'&&args.length===1&&o?.phase61==='summary'){
+   if(name==='weeks65'&&args.length===1&&o?.fleet==='all'){
+     const found=front.iso?.find(item=>item.year===o.year&&matches64(item,{...o,kind:o.kind??'week'}))
+     if(found)return found.value
+    }
+    if(name==='fetch53'&&args.length===1&&['summary','analysis'].includes(o?.phase61)){
     const match=front.reports.find(item=>matches64(item,o))
     if(match)return match.value
    }
@@ -328,7 +332,7 @@ export function host60(env=process.env,boot=boot60){
     editions=editions65({settings,root,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
-    const sync=()=>{if(!pressure()){void editions.refresh('closed');if(editions.current('latest'))void editions.refresh('latest')}}
+    const sync=()=>{if(!pressure()){void editions.refresh('closed');void editions.refresh('latest')}}
     sync()
     if(!settings.disableAI)void editions.fixedBrief().then(value=>{
       if(value){settings.trial.reader65.mode='verified';settings.trial.reader65.verified=value;reader.drain65?.();reader.hasBrief65=true}
@@ -347,10 +351,8 @@ export function host60(env=process.env,boot=boot60){
   }catch{}
   return reader
  }
- return async(req,res,session)=>{
-  if(!session.canView||!session.isLocalCurrent())return res.status(403).end()
-  const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
-  if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
+ const initializeSignal=()=>{
+  if(Date.now()<blockedUntil||pressure())return
   if(!loading){
    let notify
    const first=new Promise(resolve=>{notify=resolve})
@@ -359,14 +361,26 @@ export function host60(env=process.env,boot=boot60){
     loading=undefined
     console.warn('REPORT_60_RESTORE_HELD')
     return null
-  })
+   })
    first64=Promise.race([first,loading])
   }
+  return loading
+ }
+ const entry=async(req,res,session)=>{
+  if(!session.canView||!session.isLocalCurrent())return res.status(403).end()
+  const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
+  if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
+  if(!loading)initializeSignal()
+  if(!loading)return res.status(503).end()
   const html=req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')
   const probe=html&&req.get?.('X-Report-Ready')==='1'
   let timer
   const mode=html?new URL(req.originalUrl,'https://local.invalid').searchParams.get('view'):(req.get?.('X-Sales-View')||'fixed')
   const pick=async()=>{
+   if(html&&mounted&&!probe&&!pressure()){
+    void editions?.refresh('closed')
+    void editions?.refresh('latest')
+   }
    if(!mode&&editions?.current('closed'))return editions.current('closed').reader
    if(html&&mounted&&!mode&&!probe)void editions?.refresh('closed')
    if(mode!=='latest'&&mode!=='closed'){
@@ -393,6 +407,23 @@ export function host60(env=process.env,boot=boot60){
   }
   if(!reader)return res.status(503).send('매출 자료를 확인할 수 없습니다. 잠시 후 다시 조회해 주세요.')
   if(probe)return res.status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
+  const closed=editions?.current('closed'),latest=editions?.current('latest')
+  const active=reader===latest?.reader?latest:reader===closed?.reader?closed:null
+  const key=active?active.sync+'-'+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
+  res.locals.edition65={stamp:key,closed:closed?.status.through,latest:latest?.status.through}
+  if(passive&&!pressure()){
+   void editions?.refresh('closed')
+   if(latest)void editions?.refresh('latest')
+  }
+  if(!html&&req.get?.('X-Report-Edition')&&key!==req.get('X-Report-Edition')){
+   if(!await session.isCurrent()||!session.isLocalCurrent())return res.status(403).end()
+   return res.set('Cache-Control','no-store').status(409).json({error:'EDITION_REPLACED'})
+  }
   return reader.handler(req,res,session)
  }
+ if(enabled65)entry.prepare65=async head=>{
+  check(await initializeSignal()&&editions)
+  return editions.prepared(head)
+ }
+ return entry
 }

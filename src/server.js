@@ -67,6 +67,10 @@ if(opsmapArchiveSite(process.env)==='primary'){
       ? await import('./salesReader60.mjs').then(m=>m.host60()).catch(()=>undefined) : undefined;
     primaryMap=await createPrimaryOperationalMap({readFreshonCurrentDetail,sales53Handler:reader});
     if(primaryMap)sales53Handler=reader;
+    if(primaryMap&&reader?.prepare65)try{
+      const {mountSales65}=await import('./salesSignal65.mjs');
+      mountSales65(app,express,process.env,reader);
+    }catch{console.warn('REPORT_65_NOTICE_HELD')}
     if(primaryMap)app.use(primaryMapDispatch(primaryMap));
   }catch(error){
     console.warn(JSON.stringify({component:'opsmap-primary-cutover',state:'LEGACY_RETAINED',
