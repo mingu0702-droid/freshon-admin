@@ -16,9 +16,9 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- commit:'dea064bfe44909e0896d0143cbad4af76b7ecd5a',
- sha:'7da721e2946d0a76c1c7fcba67c1cbc7a2e842b08fcee2fde9506bb831281220',
- front:'0125dc293483669d785daaffdc5e8b49d3bdefb92a8996f3112398d72fa23ffb',
+ commit:'b0d11617665c42aaf4fff877fb670c1ce70f3451',
+ sha:'04b79ce165592c1690c6e3a5c505a2dac246a2fa23d60af5a03377ae5843187e',
+ front:'57de0dc7243fbc06e40185252bb8c21e981cc49caad8833e77f34eeb7fa7564d',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -272,7 +272,13 @@ export function host60(env=process.env,boot=boot60){
  // Only a separately enabled, fully provisioned reader may consume the signed sales queue.
  // Selection happens after the report permission check. No imports or archive reads on the staff path.
  const enabled65=env.SFN_DISABLE_TOOBI61!=='1'&&env.SFN_SALES65_HOLD!=='1'
- let editions,tick65
+ let editions,tick65,freed65=0
+ // Only at a report transition under pressure. No timer and no work on staff requests.
+ const reclaim65=async()=>{
+  if(!globalThis.gc||memoryUsage.rss()<260*1048576||Date.now()-freed65<15000)return
+  freed65=Date.now()
+  await globalThis.gc({type:'major',execution:'async'})
+ }
  let root,loading,first64,blockedUntil=0,failures=0,mounted=false
  async function initialize(notify){
   const start=performance.now()
@@ -283,6 +289,7 @@ export function host60(env=process.env,boot=boot60){
      if(!mounted&&loading){console.info('REPORT_FIRST64',Math.round(performance.now()-start));notify(reader)}
     }).catch(()=>console.warn('REPORT_FRONT_BIND_HELD'))
   })
+  await reclaim65()
   const channel=env.SFN_SALES_CHANNEL62
   if(timing?.edition===62&&config.trial&&channel&&isAbsolute(channel))config.trial.channel62=channel
   const {isolatedSales53,withEditions62}=await moduleAt(dir,'scripts/bind53.mjs')
@@ -320,7 +327,7 @@ export function host60(env=process.env,boot=boot60){
     }
     editions=editions65({settings,root,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
-     secret,readAlias,pressure:()=>memoryUsage.rss()>limit()-70*1048576})
+     secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
     const sync=()=>{if(!pressure()){void editions.refresh('closed');if(editions.current('latest'))void editions.refresh('latest')}}
     sync()
     if(!settings.disableAI)void editions.fixedBrief().then(value=>{
@@ -369,7 +376,7 @@ export function host60(env=process.env,boot=boot60){
    await loading
    if(!editions)return null
    const ready=editions.current(mode)
-   if(html&&!probe){if(!ready)(await loading)?.drain65?.();void editions.refresh(mode)}
+   if(html&&!probe)void editions.refresh(mode)
    return (ready||await editions.refresh(mode))?.reader||null
   }
   const selected=pick()

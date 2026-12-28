@@ -18,4 +18,7 @@ ENV NODE_OPTIONS=--max-old-space-size=320
 
 EXPOSE 10000
 
-CMD ["node", "src/startup.js"]
+# Limit dormant allocator arenas left by short-lived report workers.
+ENV MALLOC_ARENA_MAX=2
+ENV MALLOC_TRIM_THRESHOLD_=131072
+CMD ["node", "--expose-gc", "src/startup.js"]

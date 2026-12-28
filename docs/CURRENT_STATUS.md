@@ -53,3 +53,5 @@
 
 ## 2026-12-29 · 조회 서버 선별 반영
 기존 LIVE 6e78c808 위에 검증한 관리화면 패키지와 W별 읽기 전용 요청, 판본 선택을 연결한다. 기존 승인 외 기능과 운영지도 권한은 변경하지 않는다. 추가 판본 수신은 SFN_SALES65_HOLD로 중지 가능하다. 서버 전체 원복은 기존 LIVE를 지정한다. 수집 서버의 암호화 증분은 독립 보존한다.
+
+Reader follow-up (2026-12-29 KST). Wait for the idle worker to exit before staging a verified view. Reclaim transient heap on report transitions only. Keep the existing map guard, cap glibc arenas, and isolate the weekday evidence heading. Revert the reader to its prior stable deployment independently of the journal.
