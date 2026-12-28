@@ -1,8 +1,8 @@
 // No imports of the business engine on the staff path. Pins come from this deploy, not from a response.
 import { constrainedMemory,memoryUsage } from 'node:process'
 import { Worker,workerData,isMainThread,parentPort } from 'node:worker_threads'
-import { mkdtempSync,writeFileSync,mkdirSync } from 'node:fs'
-import { join,dirname } from 'node:path'
+import { mkdtempSync,writeFileSync,mkdirSync,lstatSync } from 'node:fs'
+import { join,dirname,isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash,createDecipheriv,hkdfSync } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
@@ -14,24 +14,33 @@ const expected='683b9c53bc280ffb636ec68b146128e7a68ad0af8da971d0cb29292ff6722819
 const runtimeCommit='85aa415bebffd1888a7f0b912ea286bca4ab1e05'
 const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
+// 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
+const approved62=Object.freeze({
+ commit:'c4c3beb0f1f836faac04742bb5325b4caf84442e',
+ sha:'44d6b64fc8991f68fd10401ef25f8ad33dd334dda08479952748dd52ad92c6b4',
+ supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
+})
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
 const check=x=>{if(!x)throw Error('READER_NOT_VERIFIED')}
 const moduleAt=(root,file)=>import(pathToFileURL(join(root,file)).href)
-async function unpack({root,transport,secret,prior=false}){
+async function unpack({root,transport,secret,prior=false,edition62=false,timing}){
  const url=origin+'/contents/reader60/runtime.bin?ref='+runtimeCommit
- const refUrl=prior?origin+'/contents/reader60/runtime.bin?ref='+commit:url
- const response=await transport(refUrl,{headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(15000)})
+ const refUrl=edition62?origin+'/contents/reader60/runtime.bin?ref='+approved62.commit:prior?origin+'/contents/reader60/runtime.bin?ref='+commit:url
+ const start=performance.now()
+ const response=await transport(refUrl,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(15000)})
  check(response.status===200&&!response.redirected&&(!response.url||response.url===refUrl))
  const parts=[]
  let n=0
  for await(const chunk of response.body){n+=chunk.length;check(n<=1048576);parts.push(chunk)}
+ timing.runtimeDownloadMs=performance.now()-start
+ timing.runtimeBytes=n
  const buf=Buffer.concat(parts)
  const k=hkdfSync('sha256',secret,'reader60.1','supplement',32)
  const decrypt=createDecipheriv('aes-256-gcm',k,buf.subarray(0,12))
  decrypt.setAAD(Buffer.from('reader60-runtime'))
  decrypt.setAuthTag(buf.subarray(12,28))
  const code=Buffer.concat([decrypt.update(buf.subarray(28)),decrypt.final()])
- check(createHash('sha256').update(code).digest('hex')===(prior?oldRuntime:runtime))
+ check(createHash('sha256').update(code).digest('hex')===(edition62?approved62.sha:prior?oldRuntime:runtime))
  const entries=JSON.parse(gunzipSync(code,{maxOutputLength:4194304}))
  const dir=mkdtempSync(join(root,'runtime-'))
  for(const [name,src] of Object.entries(entries)){
@@ -40,30 +49,97 @@ async function unpack({root,transport,secret,prior=false}){
   mkdirSync(dirname(path),{mode:0o700,recursive:true})
   writeFileSync(path,src,{flag:'wx',mode:0o600})
  }
- return dir
+ timing.runtimeInstallMs=performance.now()-start-timing.runtimeDownloadMs
+ return {dir,edition62,edition:edition62?64:prior?60:61}
 }
-export async function restore60({root,secret,transport,disableAI,disableEdition}){
- // An unavailable or disabled edition falls back to the verified reader on the same ledger.
- const args={root,secret,transport}
+// 보고서 전용 코드의 설치와 저장소 메타데이터 한 건을 겹친다. 조회마다 재검증한다.
+// 최초 요청의 수명과 메모리를 제한한다. 원장 파일·참조는 기존 접근 검증을 통과한 후에만 연다.
+export function overlapCatalog62(transport,timing){
+ const start=performance.now(),controller=new AbortController()
+ const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])
+ let taken=false
+ const pending=(async()=>{
+  const r=await transport(origin,{method:'GET',redirect:'error',signal,headers:{Accept:'application/vnd.github+json'}})
+  if(r.redirected||r.url&&r.url!==origin||r.status!==200){
+   await r.body?.cancel?.().catch(()=>{})
+   return {...(r.status!==200?{status:r.status,headers:r.headers}:{status:403}),redirected:!!r.redirected}
+  }
+  try{
+   const length=r.headers?.get('content-length')
+   check(!length||Number(length)<=131072)
+   const parts=[]
+   let size=0
+   for await(const b of r.body){size+=b.length;check(size<=131072);parts.push(b)}
+   return new Response(Buffer.concat(parts))
+  }catch(e){controller.abort();throw e}
+ })().then(value=>({value}),error=>({error})).finally(()=>{timing.catalogMs=performance.now()-start})
+ return {
+  async read(url,options){
+   if(url!==origin||taken)return transport(url,options)
+   check(options.method==='GET'&&options.redirect==='error')
+   taken=true
+   const t=performance.now(),result=await pending
+   timing.catalogWaitMs=performance.now()-t
+   options.signal?.throwIfAborted()
+   if(result.error){
+    if(result.error.name==='TimeoutError')throw Object.assign(Error('READER_META_DELAY'),{safe:'TEMPORARY'})
+    throw result.error
+   }
+   return result.value
+  },
+  stop(){if(!taken)controller.abort()}
+ }
+}
+export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot}){
+ // A pin failure holds the report. Only explicit rollback may select the prior edition.
+ const timing={},args={root,secret,transport,timing}
  const original=()=>unpack({...args,prior:true})
- const dir=(disableAI||disableEdition)?await original():await unpack(args).catch(()=>{
+ const current=()=>unpack(args).catch(()=>{
   console.warn('REPORT_EDITION_FALLBACK')
   return original()
  })
+ const fixed=!!approved62&&!disableEdition
+ const chosen=fixed?unpack({...args,edition62:true}):current()
+ const catalog=fixed?overlapCatalog62(transport,timing):null
+ try{
+ const {dir,edition62,edition}=await chosen
+ const imported=performance.now()
  const {fetchReader60}=await moduleAt(dir,'scripts/t60/restoreFetch60.mjs')
  const {openReader60}=await moduleAt(dir,'scripts/t60/restoreReader60.mjs')
- const {archive}=await fetchReader60({transport,commit,expected,secret,destination:root})
- const opened=await openReader60({archive,root:join(root,'verified'),secret,disableAI,expected})
- return {dir,config:opened.config,through:opened.through}
+ const fetching=performance.now()
+ const destination=edition62&&cacheRoot?cacheRoot:root
+ const supplement=edition62?(async()=>{
+  const url=origin+'/contents/reader60/fixed64.bin?ref='+approved62.commit
+  const r=await transport(url,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(30000)})
+  check(r.status===200&&!r.redirected&&(!r.url||r.url===url))
+  let size=0
+  const parts=[]
+  for await(const part of r.body){check((size+=part.length)<=8388608);parts.push(part)}
+  timing.supplementMs=performance.now()-fetching
+  return {blob:Buffer.concat(parts),sha:approved62.supplementSha,commit:approved62.commit}
+ })():null
+ const ledger=fetchReader60({transport:catalog?.read||transport,commit,expected,secret,destination,timing}).catch(failure=>{
+  // 손상된 로컬 캐시만 별도 경로에서 다시 받는다. 원격 증빙·핀 실패는 우회하지 않는다.
+  if(failure.message!=='READER60_CACHE_CORRUPT'||!edition62||destination===root)throw failure
+  timing.cacheRejected=1
+  return fetchReader60({transport,commit,expected,secret,destination:root})
+ })
+ const [fetched,supplement64]=await Promise.all([ledger,supplement])
+ const reading=performance.now()
+ const opened=await openReader60({archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
+ Object.assign(timing,{edition,importsMs:fetching-imported,fetchMs:reading-fetching,openMs:performance.now()-reading,
+  files:opened.count,indexed:opened.config.trial?.segments62?.size||0,requests:fetched.requests,bytes:fetched.bytes,cacheHits:fetched.cacheHits})
+ return {dir,config:opened.config,through:opened.through,timing}
+ }finally{catalog?.stop()}
 }
 if(!isMainThread&&workerData?.readerMount60){
- const {token,root,disableAI,disableEdition}=workerData
+ const {token,root,disableAI,disableEdition,cacheRoot}=workerData
  const secret=Buffer.from(workerData.secret)
  const transport=(url,o)=>{
   check(url===origin||url.startsWith(origin+'/'))
   return fetch(url,{...o,method:'GET',redirect:'error',headers:{...o.headers,Authorization:'Bearer '+token,'User-Agent':'opsmap-report-read'}})
  }
- try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition}))}
+ try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot}))}
  catch{parentPort.postMessage({failed:true})}
  finally{secret.fill(0);workerData.secret.fill(0)}
 }
@@ -73,38 +149,90 @@ function boot60(options){
   const pressureWatch=setInterval(()=>{ if(pressure())worker.terminate().catch(()=>{}) },250)
   const fail=()=>reject(Error('READER_UNAVAILABLE'))
   const timer=setTimeout(()=>{worker.terminate().catch(()=>{});fail()},240000)
-  worker.once('message',x=>x?.config?resolve(x):fail())
+  // 복원 전용 힙을 반환한 뒤 조회 작업자를 기동한다.
+  let result
+  worker.once('message',x=>{result=x})
   worker.once('error',fail)
-  worker.once('exit',()=>{clearTimeout(timer);clearInterval(pressureWatch);fail()})
+  worker.once('exit',code=>{clearTimeout(timer);clearInterval(pressureWatch);if(!code&&result?.config)resolve(result);else fail()})
  })
 }
+// 같은 인스턴스의 재기동 시 밀봉 조각만 재사용한다. 실행 코드·자료 경로는 매번 새로 만들며,
+// 저장소·브랜치 증명과 색인·조각의 검증을 생략하지 않는다.
+function cache62(root){
+ if(!approved62)return root
+ const dir=join(dirname(root),'.report62-sealed')
+ try{
+  mkdirSync(dir,{recursive:true,mode:0o700})
+  const s=lstatSync(dir)
+  if(s.isDirectory()&&!s.isSymbolicLink()&&(!process.getuid||s.uid===process.getuid()&&!(s.mode&0o077)))return dir
+ }catch{}
+ return root
+}
+const waiting62=`<!doctype html><html lang="ko"><meta charset="UTF-8"><title>관리자 리포트</title>
+<a href="/opsmap/">← 지도로 돌아가기</a><p role="status">매출 자료를 확인하고 있습니다.</p><a hidden href="/opsmap/sales53">다시 열기</a>
+<script>(async()=>{
+ const path='/opsmap/sales53'
+ try{
+  for(let attempt=0;attempt<18;attempt++){
+   const r=await fetch(path,{cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Report-Ready':'1'}})
+   if(r.status===204)return location.replace(path)
+   if([401,403].includes(r.status))return location.replace('/opsmap/')
+   if(r.status!==202)break
+  }
+ }catch{}
+ document.querySelector('p').textContent='매출 자료 확인이 지연되고 있습니다.'
+ document.querySelector('a[hidden]').hidden=false
+})()</script></html>`
+// 복원에 성공한 부팅 한 번당 한 줄. URL·원장·기간·세션·오류 원문은 허용하지 않는다.
+export function bootMetrics62(timing,total){
+ if(timing?.edition!==64)return
+ const metrics={hostMs:Math.round(total)}
+ for(const key of ['runtimeDownloadMs','runtimeInstallMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','indexed']){
+  if(Number.isFinite(timing[key])&&timing[key]>=0)metrics[key]=Math.round(timing[key])
+ }
+ return metrics
+}
 export function host60(env=process.env,boot=boot60){
- if(env.SFN_REPORT60_ENABLED!=='1')return
+ if(env.SFN_REPORT60_ENABLED!=='1'||env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1')return
  const secret=Buffer.from(env.SFN_READER60_KEY||'','base64')
  const token=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN
  if(!token||secret.length!==32||!env.OPSMAP_SALES53_ACCOUNTS_JSON){console.warn('REPORT_60_NOT_CONFIGURED');return}
- let root,loading,blockedUntil=0,failures=0
+ let root,loading,blockedUntil=0,failures=0,mounted=false
  async function initialize(){
+  const start=performance.now()
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
-  const {dir,config}=await boot({root,token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'})
-  const {isolatedSales53}=await moduleAt(dir,'scripts/bind53.mjs')
+  const {dir,config,timing}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'})
+  const channel=env.SFN_SALES_CHANNEL62
+  if(timing?.edition===62&&config.trial&&channel&&isAbsolute(channel))config.trial.channel62=channel
+  const {isolatedSales53,withEditions62}=await moduleAt(dir,'scripts/bind53.mjs')
   let watch,expiry
   const release=()=>{
    clearInterval(watch);clearTimeout(expiry)
-   reader.close();loading=undefined
+   watch=undefined
+   if(reader.pause62)reader.pause62()
+   else{reader.close();loading=undefined;mounted=false}
    blockedUntil=Date.now()+30000
    console.warn('REPORT_60_MEMORY_PAUSE')
   }
-  const reader=isolatedSales53({...config,view:Buffer.from(config.view),reviewSelections:false},()=>{
-   // Stop monitoring when the idle report worker has retired.
+  function onActivity61(){
+   if(pressure()){release();throw Error('READER_BUSY')}
    watch??=setInterval(()=>{if(pressure())release()},200).unref()
-   clearTimeout(expiry);expiry=setTimeout(()=>{clearInterval(watch);watch=undefined},150000).unref()
-  })
+   clearTimeout(expiry);expiry=setTimeout(()=>{clearInterval(watch);watch=undefined},timing?.edition===64?60000:150000).unref()
+  }
+  const settings={...config,view:Buffer.from(config.view),reviewSelections:false}
+  const reader=settings.trial?.channel62?withEditions62(settings,onActivity61):isolatedSales53({...settings,onActivity61},onActivity61)
+  config.view.fill(0)
+  failures=0;mounted=true
+  try{
+   const metrics=bootMetrics62(timing,performance.now()-start)
+   if(metrics)console.info('REPORT_RESTORE64',JSON.stringify(metrics))
+  }catch{}
   return reader
  }
  return async(req,res,session)=>{
   if(!session.canView||!session.isLocalCurrent())return res.status(403).end()
-  if(Date.now()<blockedUntil||pressure())return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
+  const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
+  if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
   loading??=initialize().catch(()=>{
     failures++;blockedUntil=Date.now()+Math.min(900000,30000*2**Math.min(5,failures-1))
     loading=undefined
@@ -112,12 +240,17 @@ export function host60(env=process.env,boot=boot60){
     return null
   })
   const html=req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')
+  const probe=html&&req.get?.('X-Report-Ready')==='1'
   let timer
-  const reader=await (html?Promise.race([loading,new Promise(r=>{timer=setTimeout(()=>r('wait'),2500)})]):loading)
+  const reader=await (html?Promise.race([loading,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?15000:8500)})]):loading)
   clearTimeout(timer)
   if(!session.isLocalCurrent())return res.status(401).end()
-  if(reader==='wait')return res.status(202).type('html').send('<!doctype html><html lang="ko"><meta charset="UTF-8"><meta http-equiv="refresh" content="4"><title>관리자 리포트</title><p>검증된 매출 자료를 불러오는 중입니다. 준비되면 자동으로 열립니다.</p></html>')
+  if(reader==='wait'){
+   if(probe)return res.status(202).end()
+   return res.status(202).type('html').set('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'unsafe-inline'; connect-src 'self'").send(waiting62)
+  }
   if(!reader)return res.status(503).send('매출 자료를 확인할 수 없습니다. 잠시 후 다시 조회해 주세요.')
+  if(probe)return res.status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
   return reader.handler(req,res,session)
  }
 }
