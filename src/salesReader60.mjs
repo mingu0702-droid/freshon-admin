@@ -16,9 +16,9 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- commit:'a33c17053510ff92a6d4740cc278c653332c1d83',
- sha:'222517318c4b43f10429e9a8a51cafacfdfb675f51a688ace25002e1544a7c8c',
- front:'899f5e0870c4c8e62446eccc835b4b203dcc17bef99b4af933af0611d0582ccd',
+ commit:'dea064bfe44909e0896d0143cbad4af76b7ecd5a',
+ sha:'7da721e2946d0a76c1c7fcba67c1cbc7a2e842b08fcee2fde9506bb831281220',
+ front:'0125dc293483669d785daaffdc5e8b49d3bdefb92a8996f3112398d72fa23ffb',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -139,7 +139,7 @@ async function frontReader64({dir,front},getReader){
    await full.attach53({route(){},on(){},exposeFunction:(id,fn)=>{methods.set(id,fn)}})
    return methods
   }
-  for(const name of reportReadNames53)await page.exposeFunction(name,async(...args)=>{
+  for(const name of [...reportReadNames53,'weeks65'])await page.exposeFunction(name,async(...args)=>{
    const o=args[0]
    if(name==='fetch53'&&args.length===1&&o?.phase61==='summary'){
     const match=front.reports.find(item=>matches64(item,o))
@@ -151,7 +151,7 @@ async function frontReader64({dir,front},getReader){
    return method(...args)
   })
  }})
- return {handler:createSales53Handler({load,generation:()=>approved62.front})}
+ return {handler:createSales53Handler({load,weekAccess65:true,generation:()=>approved62.front})}
 }
 
 export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront}){
@@ -242,9 +242,10 @@ function cache62(root){
 const waiting62=`<!doctype html><html lang="ko"><meta charset="UTF-8"><title>관리자 리포트</title>
 <a href="/opsmap/">← 지도로 돌아가기</a><p role="status">매출 자료를 확인하고 있습니다.</p><a hidden href="/opsmap/sales53">다시 열기</a>
 <script>(async()=>{
- const path='/opsmap/sales53'
+ const path=location.pathname+location.search
  try{
-  for(let attempt=0;attempt<18;attempt++){
+  for(let attempt=0;attempt<28;attempt++){
+   if(attempt)await new Promise(r=>setTimeout(r,1450))
    const r=await fetch(path,{cache:'no-store',credentials:'same-origin',redirect:'error',headers:{'X-Report-Ready':'1'}})
    if(r.status===204)return location.replace(path)
    if([401,403].includes(r.status))return location.replace('/opsmap/')
@@ -268,6 +269,10 @@ export function host60(env=process.env,boot=boot60){
  const secret=Buffer.from(env.SFN_READER60_KEY||'','base64')
  const token=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN
  if(!token||secret.length!==32||!env.OPSMAP_SALES53_ACCOUNTS_JSON){console.warn('REPORT_60_NOT_CONFIGURED');return}
+ // Only a separately enabled, fully provisioned reader may consume the signed sales queue.
+ // Selection happens after the report permission check. No imports or archive reads on the staff path.
+ const enabled65=env.SFN_DISABLE_TOOBI61!=='1'&&env.SFN_SALES65_HOLD!=='1'
+ let editions,tick65
  let root,loading,first64,blockedUntil=0,failures=0,mounted=false
  async function initialize(notify){
   const start=performance.now()
@@ -285,6 +290,7 @@ export function host60(env=process.env,boot=boot60){
   const release=()=>{
    clearInterval(watch);clearTimeout(expiry)
    watch=undefined
+   editions?.pause62()
    if(reader.pause62)reader.pause62()
    else{reader.close();loading=undefined;mounted=false}
    blockedUntil=Date.now()+30000
@@ -296,7 +302,36 @@ export function host60(env=process.env,boot=boot60){
    clearTimeout(expiry);expiry=setTimeout(()=>{clearInterval(watch);watch=undefined},timing?.edition===64?60000:150000).unref()
   }
   const settings={...config,view:Buffer.from(config.view),reviewSelections:false}
+  const fixed=timing?.edition===64&&settings.trial?.fixed64&&!settings.trial.channel62
+  if(fixed)settings.trial.reader65={mode:'fixed',home:join(root,'summaries65'),hold:settings.disableAI,
+   key:Buffer.from(hkdfSync('sha256',settings.view,'sales65','prepared',32)),pins:{runtime:approved62.sha,supplement:approved62.supplementSha}}
   const reader=settings.trial?.channel62?withEditions62(settings,onActivity61):isolatedSales53({...settings,onActivity61},onActivity61)
+  if(fixed&&enabled65){
+   try{
+    const {editions65}=await moduleAt(dir,'scripts/t65/close/mount65.mjs')
+    const readAlias=async()=>{
+     const url=origin+'/contents/reader60/alias65.bin?ref='+approved62.commit
+     const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(18000),
+      headers:{'User-Agent':'opsmap-report-read',Accept:'application/vnd.github.raw+json',Authorization:'Bearer '+token}})
+     check(r.status===200&&!r.redirected&&r.url===url)
+     const parts=[];let n=0
+     for await(const b of r.body){n+=b.length;check(n<=1000000);parts.push(b)}
+     return Buffer.concat(parts)
+    }
+    editions=editions65({settings,root,create:isolatedSales53,onActivity:onActivity61,token,
+     ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
+     secret,readAlias,pressure:()=>memoryUsage.rss()>limit()-70*1048576})
+    const sync=()=>{if(!pressure()){void editions.refresh('closed');if(editions.current('latest'))void editions.refresh('latest')}}
+    sync()
+    if(!settings.disableAI)void editions.fixedBrief().then(value=>{
+      if(value){settings.trial.reader65.mode='verified';settings.trial.reader65.verified=value;reader.drain65?.();reader.hasBrief65=true}
+    }).catch(()=>console.warn('REPORT_65_BRIEF_HELD'))
+    clearInterval(tick65)
+    tick65=setInterval(()=>{const t=new Date(Date.now()+32400000),m=t.getUTCHours()*60+t.getUTCMinutes()
+     if((m>=380&&m<=470&&m%5===0)||m===515)sync()
+    },60000).unref()
+   }catch{console.warn('REPORT_65_FIXED_RETAINED')}
+  }
   config.view.fill(0)
   failures=0;mounted=true
   try{
@@ -323,12 +358,31 @@ export function host60(env=process.env,boot=boot60){
   const html=req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')
   const probe=html&&req.get?.('X-Report-Ready')==='1'
   let timer
-  const reader=await (html?Promise.race([first64,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?15000:8500)})]):first64)
+  const mode=html?new URL(req.originalUrl,'https://local.invalid').searchParams.get('view'):(req.get?.('X-Sales-View')||'fixed')
+  const pick=async()=>{
+   if(!mode&&editions?.current('closed'))return editions.current('closed').reader
+   if(html&&mounted&&!mode&&!probe)void editions?.refresh('closed')
+   if(mode!=='latest'&&mode!=='closed'){
+    if(mode==='verified'||(html&&mounted&&(await loading)?.hasBrief65))return loading
+    return first64
+   }
+   await loading
+   if(!editions)return null
+   const ready=editions.current(mode)
+   if(html&&!probe){if(!ready)(await loading)?.drain65?.();void editions.refresh(mode)}
+   return (ready||await editions.refresh(mode))?.reader||null
+  }
+  const selected=pick()
+  const reader=await (html?Promise.race([selected,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?15000:8500)})]):selected)
   clearTimeout(timer)
   if(!session.isLocalCurrent())return res.status(401).end()
   if(reader==='wait'){
    if(probe)return res.status(202).end()
    return res.status(202).type('html').set('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'unsafe-inline'; connect-src 'self'").send(waiting62)
+  }
+  if(!reader&&html&&mounted&&mode){
+   if(probe)return res.status(204).end()
+   return res.status(200).type('html').send('<!doctype html><html lang="ko"><meta charset=utf-8><title>배송 실적</title><p>새 판본의 '+(mode==='closed'?'마감 근거가 아직 확인되지 않았습니다.':'3센터 원장을 확인하지 못했습니다.')+'</p><a href="/opsmap/sales53?view=fixed">기준 실적 열기</a> · <a href="/opsmap/sales53?view=latest">잠정 포함 조회</a> · <a href="/opsmap/">지도로 돌아가기</a></html>')
   }
   if(!reader)return res.status(503).send('매출 자료를 확인할 수 없습니다. 잠시 후 다시 조회해 주세요.')
   if(probe)return res.status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
