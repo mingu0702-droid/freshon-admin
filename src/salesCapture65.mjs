@@ -18,7 +18,7 @@ function compact(src,keys){
 }
 const select=({date,center,observedAt,version,proof,payload})=>({date,center,observedAt,version,
  ...(proof?{proof}:{payload:{...compact(payload,['status','statusCode','totalCnt','totalCount','totalElements','recordsTotal']),
- data:payload.data.map(r=>compact(r,['stockDate','estCd','estName','address','logCd','baecha','confirmCarSeq','carSeq','isSum','totalCnt','maechul','baesongCnt']))}})})
+ data:payload.data.map(r=>compact(r,['stockDate','estCd','estName','address','logCd','baecha','confirmCarSeq','carSeq','isSum','totalCnt','maechul','baesongCnt','largeGbn']))}})})
 export function hook65(env){
  if(!scope(env))return {}
  const codec=codec65(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)
