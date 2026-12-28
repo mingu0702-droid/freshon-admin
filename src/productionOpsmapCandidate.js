@@ -20,7 +20,7 @@ import {createObservedStoreAddressReader} from './observedStoreAddressReader.js'
 import {createCustomerRegistry} from './customerRegistry.js';
 import {createCustomerRegistryStorage} from './customerRegistryStorage.js';
 import {mountPrivateCustomerRegistry} from './privateCustomerRegistry.js';
-import {holdReviewedLegacyPoint,prepareApprovedCoordinateSearch} from './opsmap-abc/opsmapAutoCoordinates.js';
+import {coordinateAddressHash,holdReviewedLegacyPoint,prepareApprovedCoordinateSearch} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {callHub as protectedHubRead} from './opsmap-abc/phase2bHubReadClient.js';
 import compression from 'compression';
 import {createSnapshotTransfer,sendSnapshotTransfer} from './opsmapTransferVersion.js';
@@ -34,6 +34,30 @@ export function resolveProductionCredentials(env){
  return {sessionSecret:env.OPSMAP_AUTH_SESSION_SECRET||(reuse?env.MAP_STAFF_SESSION_SECRET:undefined),authToken:env.OPSMAP_AUTH_STORE_TOKEN||(reuse?env.GITHUB_TOKEN:undefined),pinToken:env.OPSMAP_PIN_STORE_TOKEN||(reuse?env.GITHUB_TOKEN:undefined)};
 }
 export async function readProductionManualPinCustomer(readers,code,{env=process.env,protectedRead=protectedHubRead,requireFresh=false}={}){
+ // Primary map's independently verified, dispatch-bound registry is the current display source.
+ // Do not require a legacy Hub Customer row for a newly active primary-map customer.
+ if(typeof readers.readManualPinScope==='function'){
+  const scope=await readers.readManualPinScope();
+  if(!(scope?.codes instanceof Set)||!scope.codes.has(code)||
+     !scope.dispatchVersion||scope.registry?.dispatchVersion!==scope.dispatchVersion||
+     !Array.isArray(scope.registry?.rows))throw Error('MANUAL_PIN_REGISTRY_UNAVAILABLE');
+  const matches=scope.registry.rows.filter(row=>row.customerCode===code);
+  if(matches.length!==1)throw Error('MANUAL_PIN_CUSTOMER_ADDRESS_UNAVAILABLE');
+  const row=matches[0],address=row.basicAddress;
+  if(row.lifecycle!=='ACTIVE'||typeof address!=='string'||!address.trim()||
+     coordinateAddressHash(address)!==row.addressHash)throw Error('MANUAL_PIN_CUSTOMER_ADDRESS_UNAVAILABLE');
+  if(requireFresh){
+   // A write must still re-read the actual current Customer record. Never substitute the cached registry on failure.
+   if(typeof readers.readFreshonCurrentDetail!=='function')throw Error('MANUAL_PIN_CUSTOMER_ADDRESS_UNAVAILABLE');
+   const current=await readers.readFreshonCurrentDetail(code,{deadline:Date.now()+15000});
+   if(current?.customerCode!==code||current?.source!=='FRESHON_CUSTOMER'||
+      current?.sourceBasis!=='CURRENT_CUSTOMER_LOOKUP'||
+      coordinateAddressHash(current.address)!==row.addressHash)throw Error('MANUAL_PIN_ADDRESS_CHANGED');
+  }
+  const result=staffStoreDetail({customerCode:code,customerName:row.customerName,address},{customerCode:code,date:null});
+  if(!result.address)throw Error('MANUAL_PIN_CUSTOMER_ADDRESS_UNAVAILABLE');
+  return {...result,source:requireFresh?'FRESHON_CUSTOMER_VERIFIED_AGAINST_OPERATING_REGISTRY':'OPERATING_REGISTRY'};
+ }
  if(!requireFresh){
   const snapshot=await readers.readPhase2bSnapshot();
   const row=snapshot?.rows?.find(r=>r.customerCode===code);
@@ -44,6 +68,7 @@ export async function readProductionManualPinCustomer(readers,code,{env=process.
  if(!read)return null;
  const hub=await read(code);
  return staffStoreDetail(hub?.data,{customerCode:code,date:null});
+
 }
 export function mountProductionOpsmapCandidate(app,{env=process.env,publicDir,sessionStore:isolatedTestStore,sales53Handler,refreshCustomerRegistryInBackground=true,...readers}){
  const sales53=mountSales53(app,{
