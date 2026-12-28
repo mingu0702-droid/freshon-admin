@@ -269,6 +269,6 @@ export function createStageFreshonNightDispatchReader({login,fetchImpl=fetch,now
     queue=work.catch(()=>{});
     return work;
   };
-  collect.hasCapacity=()=>requestCount<centers.size*2&&!batchSignal?.aborted;
+  collect.hasCapacity=(remaining=1)=>requestCount+Math.max(1,remaining)<=centers.size*2&&!batchSignal?.aborted;
   return collect;
 }

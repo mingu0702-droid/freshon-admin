@@ -1,6 +1,6 @@
 // Only existing approved primary service and dispatch response. No sales handling in map requests.
 import {PRIMARY_ORIGIN,opsmapPrimaryCollector,opsmapArchiveWriteApproved} from './stageScope.js'
-import {codec65,remote65,ledger65,hash65,check65,day65,today65,centers65} from './salesDays65.mjs'
+import {codec65,remote65,ledger65,hash65,check65,day65,today65,centers65,closed65,validCycle65,driverDigest65} from './salesDays65.mjs'
 import {mkdirSync,readFileSync,readdirSync,writeFileSync,unlinkSync,lstatSync} from 'node:fs'
 import {join} from 'node:path'
 const home=join(process.cwd(),'.dispatch-sealed65')
@@ -34,15 +34,23 @@ function open(env){
  const codec=codec65(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)
  return {codec,ledger:ledger65(remote65({read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,write:env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN}),codec)}
 }
-async function flush({codec,ledger}){
+export async function flush65({codec,ledger}){
  mkdirSync(home,{recursive:true,mode:0o700});check65(!lstatSync(home).isSymbolicLink(),'DIRECTORY')
  const files=[],events=[]
- for(const name of readdirSync(home).filter(n=>/^s-[0-9a-f]{64}\.bin$/.test(n)).sort().slice(0,32)){
+ const names=readdirSync(home).filter(n=>/^s-[0-9a-f]{64}\.bin$/.test(n)).sort()
+ if(!names.length)return
+ // The map may also repair an earlier day in its independent 90-day window.
+ // Never let a map backfill move the approved sales start backwards.
+ const {value}=await ledger.head()
+ const first=Object.keys(value.days).sort()[0]
+ for(const name of names){
+  if(events.length>=32)break
   try{
    const file=join(home,name),stat=lstatSync(file)
    check65(!stat.isSymbolicLink()&&stat.size<980000)
    const event=codec.open(name,readFileSync(file))
    check65(name==='s-'+hash65(event)+'.bin')
+   if(first&&event.date<first){info('HISTORY_OUTSIDE_INCREMENT');continue}
    files.push(file);events.push(event)
   }catch{info('LOCAL_HOLD')}
  }
@@ -51,7 +59,8 @@ async function flush({codec,ledger}){
  for(const [i,e] of events.entries()){
   // Discard only this ephemeral spool copy after a verified durable page exists.
   const entry=next.value.days[e.date][e.center]
-  if(entry.page===hash65(e)||entry.digest===(e.payload?hash65(e.payload.data):e.version)||entry.prior===hash65(e)){
+  if(entry.page===hash65(e)||entry.prior===hash65(e)||
+     entry.digest===(e.payload?hash65(e.payload.data):e.version)&&(entry.driverDigest??null)===driverDigest65(e)){
    unlinkSync(files[i])
   }
  }
@@ -63,17 +72,57 @@ export function pending65(value,cycle){
  for(let date=keys[0];date<cycle.date;date=day65(date,1)){
   for(const [i,c] of centers65.entries()){
    const prev=value.days[date]?.[c]
-   if(prev?.cycle&&value.runs[prev.cycleDate]?.id===prev.cycle)continue
+   if(closed65(value,date,prev))continue
    out.push({date,c,name:names[i]})
   }
  }
  return out
 }
-async function confirm(env,ledger,cycle){
- const old=await ledger.head()
- check65(old.id&&cycle.date===today65(),'BASE')
+// Journal each center before the remote CAS. Only an authenticated retry of the same queue
+// can consume a sealed closing page. Ordinary map spools cannot receive a closing proof.
+export async function settle65({codec,ledger},cycle,collect){
+ check65(validCycle65(cycle)&&cycle.date===today65(),'BASE')
+ mkdirSync(home,{recursive:true,mode:0o700})
+ check65(!lstatSync(home).isSymbolicLink(),'DIRECTORY')
+ const prefix='c-'+hash65(cycle)+'-'
+ const stage=event=>{
+  check65(event.date<cycle.date&&event.observedAt>=cycle.started&&centers65.includes(event.center)&&!event.noDispatch,'DEFER')
+  const record={cycle,event},name=prefix+hash65(record)+'.bin'
+  writeFileSync(join(home,name),codec.seal(name,record),{flag:'wx',mode:0o600,flush:true})
+ }
+ const restore=async()=>{
+  const items=[]
+  for(const name of readdirSync(home).filter(n=>n.startsWith(prefix)&&/^[a-f0-9]{64}\.bin$/.test(n.slice(prefix.length))).slice(0,24)){
+   try{
+    const file=join(home,name),stat=lstatSync(file)
+    check65(!stat.isSymbolicLink()&&stat.size>28&&stat.size<980000)
+    const record=codec.open(name,readFileSync(file))
+    check65(name===prefix+hash65(record)+'.bin'&&hash65(record.cycle)===hash65(cycle),'BOUND')
+    items.push({file,event:record.event})
+   }catch{info('CLOSE_LOCAL_HOLD')}
+  }
+  if(!items.length)return ledger.head()
+  // Never use the last page as sole evidence for an older event with other contents.
+  const next=await ledger.publish(items.map(x=>x.event).sort((a,b)=>a.observedAt.localeCompare(b.observedAt)),cycle)
+  for(const {file,event} of items){
+   const ref=next.value.days[event.date]?.[event.center],page=hash65(event)
+   if(!closed65(next.value,event.date,ref)||ref.page!==page&&ref.prior!==page)continue
+   try{unlinkSync(file)}catch{info('CLOSE_LOCAL_RETAINED')}
+  }
+  info('CLOSE_READBACK',{pages:items.length})
+  return next
+ }
+ const old=await restore()
+ check65(old.id&&Object.keys(old.value.days).length,'MISSING')
  const list=pending65(old.value,cycle).slice(0,6).sort((a,b)=>Number(new Date(a.date).getUTCDay()===0)-Number(new Date(b.date).getUTCDay()===0))
  if(!list.length){info('VERIFIED_NOOP');return}
+ await collect(list,stage)
+ const updated=await restore()
+ const remaining=pending65(updated.value,cycle)
+ info(remaining.length?'PARTIAL':'CHECKED',{requested:list.length,left:remaining.length})
+ if(remaining.length)throw Error('LEDGER65_PARTIAL')
+}
+async function confirm(env,list,stage){
  const {createStageFreshonNightDispatchReader}=await import('./stageFreshonNightDispatch.js')
  const {createStageNightDispatchArchive}=await import('./stageNightDispatchArchive.js')
  const {config}=await import('./config.js')
@@ -84,27 +133,33 @@ async function confirm(env,ledger,cycle){
  let captured
  const read=createStageFreshonNightDispatchReader({login:({signal})=>loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal}),
   stageSales(event){captured={...select(event),driverProof:driverProof65(event,env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)}}})
- const verified=[]
+ const neighbors=new Map()
  for(const {date,c,name} of list){
-  if(!read.hasCapacity())break
+  if(!read.hasCapacity(new Date(date).getUTCDay()===0?2:1))break
   // A verified zero on the protected map must still be compared on the next run.
   // Reuse today's actual snapshot where it can serve as zero-check neighbour.
   captured=null
+  const startedAt=new Date().toISOString()
+  info('CENTER_STARTED',{date,center:c,startedAt})
+  const timing=()=>({date,center:c,startedAt,finishedAt:new Date().toISOString()})
   try{
    const proof=await read(date,name,{neighbor:async()=>{
     for(const n of [-1,1,-2,2,-3,3]){
      const target=day65(date,n)
      if(target>today65())continue
-     const s=(await archive.readDay(target)).find(r=>r.centerKey===name&&r.detail>0)
+     if(!neighbors.has(target))neighbors.set(target,(await archive.readDay(target))
+       .filter(x=>x.date===target&&x.state==='VERIFIED'&&x.detail>0)
+       .map(({date,centerKey,detail})=>({date,centerKey,detail})))
+     const s=neighbors.get(target).find(r=>r.centerKey===name)
      if(s)return s
     }
    }})
-   if(proof&&captured?.center===c&&captured.date===date&&proof.sourceSha256===captured.version)verified.push(captured)
-  }catch{info('CENTER_HELD')}
+   if(proof&&captured?.center===c&&captured.date===date&&proof.sourceSha256===captured.version){
+    stage(captured)
+    info('CENTER_STAGED',{...timing(),state:proof.state,rows:proof.detail})
+   }else info('CENTER_HELD',timing())
+  }catch{info('CENTER_HELD',timing())}
  }
- const updated=verified.length?await ledger.publish(verified,cycle):old
- if(pending65(updated.value,cycle).length||verified.length!==list.length)throw Error('LEDGER65_PARTIAL')
- info(verified.length===list.length?'CHECKED':'PARTIAL',{checked:verified.length,requested:list.length})
 }
 let flight,scheduled,pending,attempts=0
 export function finish65(env,receipt){
@@ -113,15 +168,7 @@ export function finish65(env,receipt){
   const cycle={date:receipt.date,started:receipt.issuedAt,id:receipt.runId,verified:true}
   if(scheduled!==cycle.id){
    scheduled=cycle.id;pending=cycle;attempts=0;failures=0
-   const at=Date.parse(cycle.date+'T07:15:00+09:00')
-   const report=async()=>{try{
-    const s=open(env)
-    try{const {id,value}=await s.ledger.head(),left=pending65(value,cycle).length
-     check65(id&&Object.keys(value.days).length,'MISSING')
-     info(left?'CHECK_REQUIRED':'LEDGER_READY',{date:cycle.date,left})
-    }finally{s.codec.close()}
-   }catch{info('READINESS_HELD')}}
-   setTimeout(report,Math.max(0,at-Date.now())).unref()
+
   }
  }
  if(flight)return
@@ -129,11 +176,20 @@ export function finish65(env,receipt){
  flight=(async()=>{
   const state=open(env)
   try{
-   await flush(state)
-   if(pending&&pending.date===today65()&&attempts<2){
-    attempts++
-    await confirm(env,state.ledger,pending)
-    pending=null
+   await flush65(state)
+   if(pending&&pending.date===today65()&&failures<=2){
+    const active=pending
+    await settle65(state,active,(list,stage)=>{
+     // Last retry may flush a CAS failure, but cannot start a third MIS session.
+     check65(attempts<2,'REVIEW')
+     attempts++
+     return confirm(env,list,stage)
+    })
+    if(pending===active){
+     pending=null
+     // The existing 07:15 clock independently retries even after a cold restart.
+     void import('./forward65.mjs').then(m=>m.notify65(env,'CLOSE_06')).catch(()=>info('NOTICE_HELD'))
+    }
    }
   }finally{state.codec.close()}
  })().then(()=>{flight=null;if(pending&&pending.date===today65()&&attempts<2)finish65(env)},()=>{

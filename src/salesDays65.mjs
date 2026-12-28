@@ -65,6 +65,19 @@ export function remote65({read,write,fetchImpl=fetch}){
 }
 export const centers65=['011','012','013']
 const hex=s=>/^[a-f0-9]{64}$/.test(s)
+const iso65=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x
+export const driverDigest65=event=>event.driverProof?hash65(event.driverProof):null
+// A matching id alone is not a closed center. Timestamps refer to the authenticated KST morning slot.
+export function validCycle65(cycle,now=Date.now()){
+ if(!cycle||cycle.verified!==true||!hex(cycle.id)||!/^20\d\d-\d\d-\d\d$/.test(cycle.date)||!iso65(cycle.started))return false
+ const start=Date.parse(cycle.date+'T06:00:00+09:00'),issued=Date.parse(cycle.started)
+ return issued>=start&&issued<start+3600000&&issued<=now
+}
+export function closed65(value,date,ref,now=Date.now()){
+ const cycle=value.runs?.[ref?.cycleDate]
+ return !!(ref&&validCycle65(cycle,now)&&cycle.date===ref.cycleDate&&cycle.id===ref.cycle&&cycle.date>date&&
+  iso65(ref.at)&&ref.at>=cycle.started&&Date.parse(ref.at)<=now&&Date.parse(ref.at)<Date.parse(cycle.date+'T15:00:00.000Z'))
+}
 export function ledger65(io,codec){
  const pointer='head.bin'
  async function read(name){
@@ -97,29 +110,38 @@ export function ledger65(io,codec){
  }
  async function publish(events,cycle){
   const r=await head(),obj=r.value,prev=hash65(obj)
+  if(cycle){
+   check65(validCycle65(cycle)&&cycle.date===today65(),'CYCLE')
+   const prior=obj.runs[cycle.date]
+   check65(!prior||!validCycle65(prior)||prior.id===cycle.id&&prior.started===cycle.started,'CYCLE_CHANGED')
+  }
+  let linked=false
   for(const event of events){
    const {date:d,center:c,version,observedAt}=event
    check65(centers65.includes(c)&&/^20\d\d-\d\d-\d\d$/.test(d)&&day65(d,0)===d&&d<=today65()&&hex(version)&&
-    new Date(observedAt).toISOString()===observedAt&&Date.parse(observedAt)<=Date.now()&&
+    iso65(observedAt)&&Date.parse(observedAt)<=Date.now()&&
     (event.payload?.data?.length>0||event.proof&&hash65(event.proof)===version||event.noDispatch?.verified===true),'SOURCE')
    const old=(obj.days[d]??={})[c]
-   if(old&&old.at>=observedAt){check65(old.at!==observedAt||old.version===version,'COLLISION');continue}
-   const closing=cycle&&cycle.date>d&&Date.parse(observedAt)>=Date.parse(cycle.started)&&cycle.date===today65()
-   const digest=event.payload?hash65(event.payload.data):version
-   const changed=old?.digest!==digest
-   if(!changed&&(!closing||old?.cycle))continue
    const pageId=hash65(event),name='p-'+pageId+'.bin'
+   const closing=cycle&&cycle.date>d&&observedAt>=cycle.started&&!event.noDispatch
+   if(cycle)check65(closing,'CYCLE_SCOPE')
+   if(old&&old.at>=observedAt){
+    check65(old.at!==observedAt||old.page===pageId,'COLLISION')
+    if(old.at>observedAt||!closing||closed65(obj,d,old))continue
+   }
+   const digest=event.payload?hash65(event.payload.data):version
+   const driverDigest=driverDigest65(event)
+   const changed=old?.digest!==digest||(old?.driverDigest??null)!==driverDigest
+   if(!changed&&(!closing||closed65(obj,d,old)))continue
    if(!await read(name))await io.put(name,codec.seal(name,event))
-   const ref={version,page:pageId,at:observedAt,digest,prior:old?.page||null,revision:(old?.revision||0)+Number(changed),
+   const ref={version,page:pageId,at:observedAt,digest,prior:(old?.page===pageId?old.prior:old?.page)||null,
+     ...(driverDigest?{driverDigest}:{}),revision:(old?.revision||0)+Number(changed),
      ...(closing?{cycle:cycle.id,cycleDate:cycle.date}:{})}
    check65(hash65(await page(d,c,ref))===pageId,'REMOTE_VERIFY')
    obj.days[d][c]=ref
+   if(closing)linked=true
   }
-  if(cycle){
-   check65(hex(cycle.id)&&cycle.date===today65()&&cycle.started>=day65(cycle.date,-1)+'T21:00:00.000Z'&&
-    cycle.started<day65(cycle.date,-1)+'T22:00:00.000Z'&&cycle.verified===true,'CYCLE')
-   obj.runs[cycle.date]=cycle
-  }
+  if(linked)obj.runs[cycle.date]=cycle
   if(hash65(obj)===prev)return r
   return save(obj,r.id)
  }

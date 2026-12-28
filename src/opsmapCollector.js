@@ -1,6 +1,7 @@
 import {createStageRecentOperationsStore,syncStageRecentOperations} from './stageRecentOperations.js';
 import {readStageDispatchRegistryWindows} from './stageDispatchRegistryWorker.js';
 import express from 'express';
+import {registerReady65} from './forward65.mjs';
 import {createOpsmapTransferAccounting} from './opsmapTransferAccounting.js';
 import {checkStageVerifiedBaseline,createOpsmapDurableGeneration,stageOpsmapDurableStorage,stageVerifiedBaselineConfig} from './opsmapDurableGeneration.js';
 import {mountOpsmapScheduledRun,opsmapScheduleConfig} from './opsmapScheduledRun.js';
@@ -82,6 +83,7 @@ export function createOpsmapCollectorApp({
     if(!officialHandoffActive)recovery.request();
   }}:null;
   app.disable('x-powered-by');
+  registerReady65(app,express,archive,clock);
   // Queue observations are already loaded by the worker. Health never reads a ledger.
   app.get('/api/health',(_req,res)=>res.set('Cache-Control','no-store')
     .json({ok:true,scope:'collector',...(dailyQueue&&{dailyQueue})}));
