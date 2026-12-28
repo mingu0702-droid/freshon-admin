@@ -16,9 +16,10 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- commit:'09c7660083f37d25eca4a8f3381ad9f6d35571ae',
- sha:'49d7063aaadd2723dea9c973bf28f815d3375c8afe9ec9590a147d210bcb4e45',
- front:'111273759b7c219c2e494d92bd5712586c052f7c05223c65e725e60a026fcfc7',
+ master:'c7cc5f26e9e0ead71c2d1725f85c946f9e741ec6915812d626fd0f369ec83365',
+ commit:'dca9e2f1b980e7cd31af2a1af3d389364585c59b',
+ sha:'e4415ec600ea753591682b03d376a13897b016934fae4b6f0244bdce640df4ee',
+ front:'bad8f6810b0972cad1a7611e293924dcdd5068667d7a3280e1370b86bb0fe19a',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -320,14 +321,19 @@ export function host60(env=process.env,boot=boot60){
   if(fixed&&enabled65){
    try{
     const {editions65}=await moduleAt(dir,'scripts/t65/close/mount65.mjs')
-    const readAlias=async()=>{
-     const url=origin+'/contents/reader60/alias65.bin?ref='+approved62.commit
+    const readPart65=async name=>{
+     const url=origin+'/contents/reader60/'+name+'.bin?ref='+approved62.commit
      const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(18000),
       headers:{'User-Agent':'opsmap-report-read',Accept:'application/vnd.github.raw+json',Authorization:'Bearer '+token}})
      check(r.status===200&&!r.redirected&&r.url===url)
      const parts=[];let n=0
      for await(const b of r.body){n+=b.length;check(n<=1000000);parts.push(b)}
      return Buffer.concat(parts)
+    }
+    const readAlias=async()=>{
+     const [alias,master]=await Promise.all(['alias65','master65'].map(readPart65))
+     check(createHash('sha256').update(master).digest('hex')===approved62.master)
+     return {alias,master}
     }
     editions=editions65({settings,root,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
