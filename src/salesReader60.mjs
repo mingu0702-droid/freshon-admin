@@ -16,8 +16,9 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- commit:'c4c3beb0f1f836faac04742bb5325b4caf84442e',
- sha:'44d6b64fc8991f68fd10401ef25f8ad33dd334dda08479952748dd52ad92c6b4',
+ commit:'a33c17053510ff92a6d4740cc278c653332c1d83',
+ sha:'222517318c4b43f10429e9a8a51cafacfdfb675f51a688ace25002e1544a7c8c',
+ front:'899f5e0870c4c8e62446eccc835b4b203dcc17bef99b4af933af0611d0582ccd',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -90,7 +91,70 @@ export function overlapCatalog62(transport,timing){
   stop(){if(!taken)controller.abort()}
  }
 }
-export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot}){
+
+// Independent authenticated snapshot. Only the exact build, source and classification
+// accepted by this release may serve a prepared response. No untrusted paths or code.
+async function openFront64(transport,secret){
+ const url=origin+'/contents/reader60/front64.bin?ref='+approved62.commit
+ const r=await transport(url,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(8000)})
+ check(r.status===200&&!r.redirected&&(!r.url||r.url===url))
+ const chunks=[]
+ let n=0
+ for await(const b of r.body){check((n+=b.length)<=524288);chunks.push(b)}
+ const bytes=Buffer.concat(chunks)
+ check(createHash('sha256').update(bytes).digest('hex')===approved62.front)
+ const key=Buffer.from(hkdfSync('sha256',secret,'reader60.1','front64',32))
+ let compressed,raw
+ try{
+  const c=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12))
+  c.setAuthTag(bytes.subarray(12,28));c.setAAD(Buffer.from('reader60-front64'))
+  compressed=Buffer.concat([c.update(bytes.subarray(28)),c.final()])
+  raw=gunzipSync(compressed,{maxOutputLength:2097152})
+  const data=JSON.parse(raw)
+  check(data.schema==='front64.1'&&data.runtime===approved62.sha&&data.supplement===approved62.supplementSha)
+  check(typeof data.document==='string'&&data.document.includes('backMap64')&&data.reports.length>0)
+  for(const item of data.reports){
+   const v=JSON.parse(item.value),s=v.status53
+   check(s.fixedRead64&&s.checked64&&!s.review62&&s.revision===data.release&&s.classification62===data.classification)
+   check(v.kind62===item.kind&&matches64(item,{...v.scope61,kind:v.kind62}))
+  }
+  return data
+ }finally{key.fill(0);raw?.fill(0);compressed?.fill(0)}
+}
+const keys64=['lo','hi','bl','bh','c','t','p','q']
+function matches64({kind,scope},o){
+ return o&&kind===o.kind&&o.confirmed===scope.confirmed&&keys64.every(k=>(o[k]??'')===(scope[k]??''))&&
+  (o.k===undefined||['day','week','month','year','cumulative'][o.k]===kind)
+}
+async function frontReader64({dir,front},getReader){
+ const {createSales53Handler,reportReadNames53}=await moduleAt(dir,'src/reportBridge53.mjs')
+ const load=async()=>({preview:false,document:front.document,revision:front.release,async attach53(page){
+  let bound
+  const open=async()=>{
+   const reader=await getReader()
+   check(reader?.fixedLoad64)
+   const full=await reader.fixedLoad64()
+   check(full.preview===false&&full.revision===front.release)
+   const methods=new Map()
+   await full.attach53({route(){},on(){},exposeFunction:(id,fn)=>{methods.set(id,fn)}})
+   return methods
+  }
+  for(const name of reportReadNames53)await page.exposeFunction(name,async(...args)=>{
+   const o=args[0]
+   if(name==='fetch53'&&args.length===1&&o?.phase61==='summary'){
+    const match=front.reports.find(item=>matches64(item,o))
+    if(match)return match.value
+   }
+   bound??=open().catch(e=>{bound=null;throw e})
+   const method=(await bound).get(name)
+   check(typeof method==='function')
+   return method(...args)
+  })
+ }})
+ return {handler:createSales53Handler({load,generation:()=>approved62.front})}
+}
+
+export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront}){
  // A pin failure holds the report. Only explicit rollback may select the prior edition.
  const timing={},args={root,secret,transport,timing}
  const original=()=>unpack({...args,prior:true})
@@ -118,13 +182,20 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
   timing.supplementMs=performance.now()-fetching
   return {blob:Buffer.concat(parts),sha:approved62.supplementSha,commit:approved62.commit}
  })():null
- const ledger=fetchReader60({transport:catalog?.read||transport,commit,expected,secret,destination,timing}).catch(failure=>{
+ let ready
+ const afterPin=()=>{
+  if(onFront&&edition62&&!disableAI&&!ready){
+   ready=openFront64(transport,secret).then(front=>onFront({dir,front})).catch(()=>console.warn('REPORT_FRONT_HELD'))
+  }
+ }
+ const ledger=fetchReader60({transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin}).catch(failure=>{
   // 손상된 로컬 캐시만 별도 경로에서 다시 받는다. 원격 증빙·핀 실패는 우회하지 않는다.
   if(failure.message!=='READER60_CACHE_CORRUPT'||!edition62||destination===root)throw failure
   timing.cacheRejected=1
   return fetchReader60({transport,commit,expected,secret,destination:root})
  })
  const [fetched,supplement64]=await Promise.all([ledger,supplement])
+ await ready
  const reading=performance.now()
  const opened=await openReader60({archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
  Object.assign(timing,{edition,importsMs:fetching-imported,fetchMs:reading-fetching,openMs:performance.now()-reading,
@@ -139,11 +210,11 @@ if(!isMainThread&&workerData?.readerMount60){
   check(url===origin||url.startsWith(origin+'/'))
   return fetch(url,{...o,method:'GET',redirect:'error',headers:{...o.headers,Authorization:'Bearer '+token,'User-Agent':'opsmap-report-read'}})
  }
- try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot}))}
+ try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront:v=>parentPort.postMessage(v)}))}
  catch{parentPort.postMessage({failed:true})}
  finally{secret.fill(0);workerData.secret.fill(0)}
 }
-function boot60(options){
+function boot60(options,onFront){
  return new Promise((resolve,reject)=>{
   const worker=new Worker(new URL(import.meta.url),{workerData:{readerMount60:true,...options},env:{},resourceLimits:{maxOldGenerationSizeMb:94,maxYoungGenerationSizeMb:8}})
   const pressureWatch=setInterval(()=>{ if(pressure())worker.terminate().catch(()=>{}) },250)
@@ -151,7 +222,7 @@ function boot60(options){
   const timer=setTimeout(()=>{worker.terminate().catch(()=>{});fail()},240000)
   // 복원 전용 힙을 반환한 뒤 조회 작업자를 기동한다.
   let result
-  worker.once('message',x=>{result=x})
+  worker.on('message',x=>{if(x.front)onFront?.(x);else result=x})
   worker.once('error',fail)
   worker.once('exit',code=>{clearTimeout(timer);clearInterval(pressureWatch);if(!code&&result?.config)resolve(result);else fail()})
  })
@@ -197,11 +268,16 @@ export function host60(env=process.env,boot=boot60){
  const secret=Buffer.from(env.SFN_READER60_KEY||'','base64')
  const token=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN
  if(!token||secret.length!==32||!env.OPSMAP_SALES53_ACCOUNTS_JSON){console.warn('REPORT_60_NOT_CONFIGURED');return}
- let root,loading,blockedUntil=0,failures=0,mounted=false
- async function initialize(){
+ let root,loading,first64,blockedUntil=0,failures=0,mounted=false
+ async function initialize(notify){
   const start=performance.now()
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
-  const {dir,config,timing}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'})
+  const {dir,config,timing}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
+    if(pressure())return
+    frontReader64(message,()=>loading).then(reader=>{
+     if(!mounted&&loading){console.info('REPORT_FIRST64',Math.round(performance.now()-start));notify(reader)}
+    }).catch(()=>console.warn('REPORT_FRONT_BIND_HELD'))
+  })
   const channel=env.SFN_SALES_CHANNEL62
   if(timing?.edition===62&&config.trial&&channel&&isAbsolute(channel))config.trial.channel62=channel
   const {isolatedSales53,withEditions62}=await moduleAt(dir,'scripts/bind53.mjs')
@@ -233,16 +309,21 @@ export function host60(env=process.env,boot=boot60){
   if(!session.canView||!session.isLocalCurrent())return res.status(403).end()
   const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
   if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
-  loading??=initialize().catch(()=>{
+  if(!loading){
+   let notify
+   const first=new Promise(resolve=>{notify=resolve})
+   loading=initialize(notify).catch(()=>{
     failures++;blockedUntil=Date.now()+Math.min(900000,30000*2**Math.min(5,failures-1))
     loading=undefined
     console.warn('REPORT_60_RESTORE_HELD')
     return null
   })
+   first64=Promise.race([first,loading])
+  }
   const html=req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')
   const probe=html&&req.get?.('X-Report-Ready')==='1'
   let timer
-  const reader=await (html?Promise.race([loading,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?15000:8500)})]):loading)
+  const reader=await (html?Promise.race([first64,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?15000:8500)})]):first64)
   clearTimeout(timer)
   if(!session.isLocalCurrent())return res.status(401).end()
   if(reader==='wait'){
