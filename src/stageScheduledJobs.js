@@ -356,7 +356,16 @@ export function createStageScheduledJobs({store,secret,now=Date.now,execute,meas
     const canRecoverPublication=allowPublicationRecovery&&!night&&namespace==='primary-jobs'&&publicationRecoveryWindow(date,now());
     const coherent=requireCoherentPublication&&!night;
     const publicationBlocked=()=>coherent&&[fixed,national].some(job=>job&&!verifiedPublication.has(job.state));
-    const done=()=>({done:true,...(publicationBlocked()&&{publicationBlocked:true})});
+    const done=()=>{
+      const result={done:true,...(publicationBlocked()&&{publicationBlocked:true})}
+      if(coherent&&namespace==='primary-jobs'&&!record.lease&&
+        ['recent','fixed','national','postal'].every(k=>record.jobs.some(j=>j.kind===k&&verifiedPublication.has(j.state)))&&
+        primaryMorning(record.receipt,now())&&record.jobs.every(j=>verifiedPublication.has(j.state)||j.state==='RECOVERY_CHECKPOINTED')){
+        const {issuedAt,runId,origin,slot,date,audience}=record.receipt
+        Object.defineProperty(result,'verifiedSalesCycle65',{value:{issuedAt,runId,origin,slot,date,audience}})
+      }
+      return result
+    };
     const needsNationalRecovery=national?.state==='FAILED'&&national.attempts===1&&national.error===fixedStorageDependency;
     let publicationRecovery;
     if(canRecoverPublication&&record.receipt.version!==2&&record.jobs.every(job=>finished.has(job.state))){

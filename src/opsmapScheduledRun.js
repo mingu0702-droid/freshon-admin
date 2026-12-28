@@ -234,6 +234,10 @@ export function mountOpsmapScheduledRun(app,{env=process.env,launch=spawn,now=Da
         const daily=await jobs.drain(undefined,{observeQueue:state=>{
           if(revision===dailyQueueRevision)observeDailyQueue?.(state);
         }});
+        if(requiredDailyJobs&&daily.done&&env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1'){
+          void import('./salesCapture65.mjs').then(m=>m.finish65(env,daily.verifiedSalesCycle65))
+            .catch(()=>log(JSON.stringify({component:'sales65',state:'HOLD'})))
+        }
         if(!nightWms||!wmsPublish||!daily.done)return daily;
         const night=await jobs.drain(undefined,{night:true});
         return daily.publicationBlocked?{...night,publicationBlocked:true}:night;

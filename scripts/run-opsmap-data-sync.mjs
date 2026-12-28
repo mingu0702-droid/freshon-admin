@@ -451,7 +451,10 @@ async function runScheduled(job,settingsFile){
               if(new URL(config.freshonBaseUrl).origin!==origin)throw Error('NIGHT_DISPATCH_AUTH_SCOPE');
               const {loginFreshonOverHttp}=await import('../src/scraper/freshonHttpSession.js');
               const {createStageFreshonNightDispatchReader}=await import('../src/stageFreshonNightDispatch.js');
-              const makeReader=()=>createStageFreshonNightDispatchReader({readWms:nightly?exportReader:null,onProof:noteNightDispatch,login:({signal})=>
+              let extra65
+              try{extra65=(await import('../src/salesCapture65.mjs')).hook65(env)}
+              catch{console.warn('SALES65_CAPTURE_HELD')}
+              const makeReader=()=>createStageFreshonNightDispatchReader({...extra65,readWms:nightly?exportReader:null,onProof:noteNightDispatch,login:({signal})=>
                 loginFreshonOverHttp({origin,userId:config.freshonId,password:config.freshonPassword,signal})});
               const archive=createStageNightDispatchArchive({env,write:true});
               if(nightly&&receipt.date>date){
