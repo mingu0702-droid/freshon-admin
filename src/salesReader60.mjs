@@ -17,10 +17,10 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'5d6eeff9c1a1afcd13836f0cabea22baf56a9a28',
+ commit:'8eb3823d3dbacb3478e1d5ba28b75b167189b75b',
  fold:'af9d2ebee09e1ad6c34cc40873b884fe10adc35561ed12ec39cb26ba3f20d49f',foldBlob:'16268fcfd97c8716577aaca789ebbdc47533b3c7',foldLength:9699867,
- sha:'9c153410b3dcb5deb1f7808368d2916d75fa40a0916c72bea3b53c6715308fda',
- front:'339da9653fe7b7193f5a73b23a3daa44e8ce381643726e80a0045f77fb6c1be8',
+ sha:'471d388c54575180173e7bdfc5a42a0686eb025596f3222b289974270b75835c',
+ front:'4cdb10448cf57471307acbe81628c2ecca2bc22e772816f55ca27eb0c8801ef0',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
