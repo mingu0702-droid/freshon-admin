@@ -59,7 +59,7 @@ def scan(q):
     names, wanted = set(q['names']), set(q['tails'])
     def number(a, b):
         return a + ('-' + b if b and b != '0' else '')
-    ids, pnus = set(), set()
+    ids, pnus, underground = set(), set(), set()
     deadline = time.monotonic() + q['seconds']
     def check(i):
         if i % 4096 == 0 and (time.monotonic() > deadline or os.getppid() != q['parent']):
@@ -81,7 +81,7 @@ def scan(q):
                     a = raw.decode(enc).rstrip('\r\n').split('|')
                     if len(a) < 24:
                         raise ValueError()
-                    if a[10] != '0':
+                    if a[10] not in ('0', '1'):
                         continue
                     road = a[8] + ' ' + number(a[11], a[12])
                     lot = (a[18] or a[17]) + ' ' + ('산' if a[20] == '1' else '') + number(a[21], a[23])
@@ -89,6 +89,16 @@ def scan(q):
                         continue
                     prefix = ' '.join(x for x in (a[1], a[3], a[5]) if x)
                     pnu = a[16] + ('2' if a[20] == '1' else '1') + a[21].zfill(4) + a[23].zfill(4)
+                    if a[10] == '1':
+                        # 전용 자료에 분리한다. 지상 도로명·지번·매장명 색인에는 절대로 넣지 않는다.
+                        if road.replace(' ', '') not in wanted:
+                            continue
+                        actual = prefix+' '+a[8]+' 지하 '+number(a[11], a[12])
+                        send(['U', actual, prefix+' '+lot, a[13], a[0], pnu])
+                        underground.add(a[13])
+                        if len(underground) > 1500:
+                            raise ValueError()
+                        continue
                     send(['L', prefix+' '+road, prefix+' '+lot, a[13], a[0], pnu])
                     ids.add(a[13])
                     pnus.add(pnu)
@@ -103,6 +113,9 @@ def scan(q):
                     check(i)
                     if len(a) != 39:
                         raise ValueError()
+                    if a[29] in underground:
+                        send(['Q', a[31], a[24], a[29], a[33], a[19], None, None, a[38], a[37],
+                              hashlib.sha256(a[0].encode('utf8')).hexdigest() if a[0].strip() else None])
                     if a[29] not in ids and a[19] not in pnus and re.sub(r'[\s._,·()\-]', '', a[1]+a[2]).lower() not in names:
                         continue
                     send(['M', a[31], a[24], a[29], a[33], a[19], a[1], a[2], a[38], a[37],

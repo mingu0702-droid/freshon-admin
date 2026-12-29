@@ -1,6 +1,7 @@
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
+import {requiresUndergroundProof} from './opsmapUndergroundNames.js';
 import {publishedRepresentative,publishedParcel,verifiedPoint,governmentProof} from './opsmapPublishedShopReview.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
 import {hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
@@ -24,6 +25,11 @@ export function unresolvedShop(target,state,manualCodes){
   const {ledger,checkpoint:cp}=state;
   const point=pointAt(ledger,code);
   const job=cp?.jobs?.[code],review=cp?.providerReviews?.candidates?.[code];
+  // 이 보완은 동일 주소의 미확보 건만 채운다. 기존 이력의 교체·승격은 금지한다.
+  if(requiresUndergroundProof(row)&&(target.undergroundEligible!==true||target.reason!=='MISSING_REGISTRY_POINT'||row.addressChanged||
+    row.reviewAddressChanged||row.historicalAddressMismatch||ledger.records[code]||review?.candidate||
+    review?.addressHash&&review.addressHash!==addressHash||
+    cp?.shopReviews?.[code]?.addressHash&&cp.shopReviews[code].addressHash!==addressHash))return false;
   if(cp?.bindings?.[code]!==addressHash||cp.archive?.allBindings?.[code]!==addressHash||
     job?.status!=='PENDING_OFFICIAL_COVERAGE'||!job.geoapifyPending||
     (review?.addressHash===addressHash&&review.candidate)||point?.addressHash===addressHash||
@@ -125,6 +131,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
         }
         continue;
       }
+      if(requiresUndergroundProof(row)){record.status='ADDRESS_LINK_REQUIRED';continue;}
       if(general>=5){
         decisions.pop();summary.reviewed--;if(!old)reserved--;continue;
       }

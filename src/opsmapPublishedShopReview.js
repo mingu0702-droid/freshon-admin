@@ -5,6 +5,7 @@ import {OFFICIAL_ADDRESS_COORDINATE_API,OFFICIAL_BUSINESS_SOURCE} from './opsmap
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint} from './fixedStoreCoordinates.js';
 import {DISPLAY_REPRESENTATIVE_POLICY,validRepresentative,representativeTypes} from './opsmapCoordinateRepresentative.js';
+import {approvedUndergroundNames,requiresUndergroundProof} from './opsmapUndergroundNames.js';
 
 const isSame=(a,b)=>Boolean(jusoComparisonKey(a))&&jusoComparisonKey(a)===jusoComparisonKey(b);
 export function verifiedPoint(result,link){
@@ -17,7 +18,7 @@ export function verifiedPoint(result,link){
 
 // 이전 승인 묶음에서 보관한 정부 응답은 상호 검색과 분리한다. 주소 변경과 건물 충돌은 허용하지 않는다.
 export function governmentProof(catalog,row,at){
-  if(!catalog.government?.length)return null;
+  if(!catalog.government?.length||requiresUndergroundProof(row))return null;
   const input=prepareShopAddress(row.basicAddress,row.postalCode);
   if(input.postalConflict||input.requiresBuildingProof||input.queries.length!==1)return null;
   const query=input.queries[0],link=catalog.addressLink?.(query,input.postcode);
@@ -61,6 +62,10 @@ export function publishedParcel(catalog,row,at){
   const a=prepareShopAddress(row.basicAddress,row.postalCode);
   if(a.postalConflict||a.requiresBuildingProof||a.queries.length!==1)return null;
   const query=a.queries[0],links=catalog.parcelLinks(query)??[],link=links[0];
+  if(requiresUndergroundProof(row)){
+    if(!data.underground||links.length||catalog.addressLink?.(query)||data.underground.blocked(query))return null;
+    return undergroundPoint(data,row,a,at,observedAt);
+  }
   if(!link||links.length>1500||!/^\d{10}[12](?!0000)\d{8}$/.test(link.pnu)||a.postcode&&a.postcode!==link.postal)return null;
   if(isSame(query,link.road)){
     const expected=new Map(links.map(l=>[l.buildingId,l.pnu]));
@@ -95,6 +100,29 @@ export function publishedParcel(catalog,row,at){
   return p?addressPoint(data,link,query,row.customerCode,coordinateAddressHash(row.basicAddress),at,observedAt,p,'PNU:'+link.pnu):null;
 }
 
+
+// 지하 표기가 생략된 상가에 한정한다. 도로명만 같거나 건물명이 없으면 적용하지 않는다.
+function undergroundPoint(data,row,input,at,observedAt){
+  const raw=row.basicAddress.normalize('NFKC').trim().replace(/\s+/g,' ');
+  const m=raw.match(/^(.+?(?:대로|로|길)) (\d+(?:-\d+)?)\s*\(([^,()]+),\s*([^,()]+지하도상가)\)$/u);
+  if(!m||input.addressKind!=='ROAD'||!isSame(input.queries[0],m[1]+' '+m[2]))return null;
+  const u=data.underground,canonical=m[1]+' 지하 '+m[2];
+  const candidates=u.links.filter(r=>isSame(canonical,r.road));
+  if(candidates.length!==1)return null;
+  const link=candidates[0];
+  if(!syncHash(u.postalHash)||!approvedUndergroundNames.has(syncDigest([u.postalHash,data.datasetSha256,link.buildingId,m[4]]))||
+     !validLot(link)||!link.buildingId.startsWith(link.pnu)||link.lot.split(' ').at(-2)!==m[3]||
+     (row.postalCode&&!input.postcode)||(input.postcode&&input.postcode!==link.postal)||
+     !postalLinkIndex([link])(canonical,link.postal))return null;
+  const pts=u.rows.filter(p=>p.buildingId===link.buildingId);
+  if(!pts.length||pts.some(p=>p.pnu!==link.pnu||p.postal!==link.postal||!isSame(p.lot,link.lot)||
+      !(isSame(p.road,link.road)||isSame(p.road,input.queries[0]))||!syncHash(p.observation)||
+      !Number.isFinite(p.lat)||!Number.isFinite(p.lng)||!hasFixedCoordinatePoint(p)))return null;
+  const p=dominantObservation(pts,new Map([[link.buildingId,jusoComparisonKey(link.road)]]),link.road,link);
+  if(!p)return null;
+  return addressPoint(data,{...link,postalHash:u.postalHash},link.road,row.customerCode,
+    coordinateAddressHash(row.basicAddress),at,observedAt,p,'BUILDING:'+link.buildingId);
+}
 
 // 등록 도로명의 대표 위치 전용. 관련 지번은 도로명 검색과 별도의 근거로 확인한다.
 function relatedRoadPoint(catalog,row,at,data,observedAt,query,links,postal){
@@ -230,6 +258,7 @@ export function createPublishedShopReview({catalog,deadline,publishJuso,reviewJu
     if(governmentProof(catalog,row,Date.now()))return true;
     if(!catalog.shopEvidence)return false;
     if(publishedParcel(catalog,row,Date.now()))return true;
+    if(requiresUndergroundProof(row))return false;
     const a=prepareShopAddress(row.basicAddress,row.postalCode);
     if(a.postalConflict||a.requiresBuildingProof||a.queries.length!==1)return false;
     const link=catalog.addressLink(a.queries[0],a.postcode);

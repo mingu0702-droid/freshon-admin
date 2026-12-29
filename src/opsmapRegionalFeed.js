@@ -81,8 +81,9 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
     ensure(args.seconds>0);
   }else for(const k of ['postal','market'])args[k]={file:await scoped(release[k].file,appRoot),sha256:release[k].sha256};
   const links=[],shops=[],points=[],blocked=new Set();
+  const underground=[],observations=[];
   const orderedAreas=[...(available??[])];
-  let processed=0,confirmed=[0,0,0];
+  let processed=0,confirmed=[0,0,0,0,0];
   const child=spawn(process.platform==='win32'?'python':'python3',['-I','-B','-X','utf8',helper],
     {windowsHide:true,stdio:['pipe','pipe','ignore'],env:{PATH:process.env.PATH,...(process.platform==='win32'?{SystemRoot:process.env.SystemRoot}:{})}});
   const done=new Promise(resolve=>{child.once('error',()=>{stats.reason??='PYTHON_START';resolve(false);});child.once('close',code=>resolve(code===0));});
@@ -102,12 +103,18 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
           if(road!=='OK'){
             stats.reason??=['PART_ENCODING','ZIP_CORRUPT','STORAGE_READ','PARSE_TIMEOUT'].includes(road)?road:'PART_FORMAT';
             available.delete(area);
-            [links.length,shops.length,points.length]=confirmed;
-          }else confirmed=[links.length,shops.length,points.length];
+            [links.length,shops.length,points.length,underground.length,observations.length]=confirmed;
+          }else confirmed=[links.length,shops.length,points.length,underground.length,observations.length];
           continue;
         }
         const row={road,lot,buildingId,postal,pnu};
-        if(kind==='L'){
+        if(kind==='U'){
+          ensure(underground.length<1500);
+          underground.push(row);
+        }else if(kind==='Q'){
+          ensure(observations.length<12000);
+          observations.push({...row,observation,lat:Number(lat),lng:Number(lng)});
+        }else if(kind==='L'){
           if(!desired.has(addressKey(road))&&!desired.has(addressKey(lot)))continue;
           ensure(links.length<12000);
           try{postalLinkIndex([row]);}catch(e){
@@ -134,7 +141,9 @@ export async function openRegionalFeed(config,appRoot,targets,at,stats,addressKe
     await source.commit();
     Object.assign(stats,{files:packs?1+2*available.size:3,bytes:size+bytes.length,regions:regions.size});
     const data={blocked,government,links,shops,points,hash,postalSha256:postal.sha256,validThrough:release.validThrough,
-      evidence:{source:market.source,date:market.date,datasetSha256:market.sha256}};
+      evidence:{source:market.source,date:market.date,datasetSha256:market.sha256,
+        ...(underground.length&&{underground:{postalHash:postal.sha256,links:underground,rows:observations,
+          blocked:query=>blocked.has(addressKey(query))}})}};
     if(packs)data.acceptsDistrict=row=>{
       const a=prepareShopAddress(row.basicAddress,row.postalCode);
       return !a.postalConflict&&a.queries.length>0&&a.queries.every(q=>available.has(district(q)));

@@ -255,6 +255,7 @@ export async function runPublishedCoordinateRecovery({
     const deliveries=dated.filter(stop=>(!operatingDates||operatingDates.has(stop.customerCode))&&missing(stop));
     for(const [date,entry] of observed)observed.set(date,{...entry,stops:entry.stops.filter(missing)});
     return {stores,deliveries,registryVersion:registry.ref.version,
+      operatingScopeVerified:syncHash(publishedScope)&&publishedScope===operating?.version&&operating.endDate>=due,
       dispatchVersion:syncDigest([...observed].map(([date,entry])=>[date,entry.version]).sort()),
       complete:true,evidenceVersion,
       archiveCheckpoint:{historyVersion,scopes:[...scopes].sort(),activity:Object.fromEntries(active),

@@ -1,3 +1,4 @@
+import {requiresUndergroundProof,protectedUndergroundPoint} from './opsmapUndergroundNames.js';
 import {compactReviews,hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {geoapifyAddressRetryMs} from './opsmapGeoapifyCoordinateReview.js';
@@ -172,9 +173,17 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   const plan = planCoordinateRecovery({...input, stores, priorBindings:old.bindings,allowCurrentAddressRecovery:expandedRecovery===true});
   const manualCodes = new Set((input.manualRows ?? []).map(row => row.customerCode));
   const jobs = {}, ready = [];
+  const uniqueFacility=stores.filter(requiresUndergroundProof).length===1;
   let newlyMissing = 0;
   const lastRecoveryAt = old.lastRecoveryAt ?? null;
   for (const [code, target] of plan.targets) {
+    const last=snapshot.ledger.records[code]?.at(-1)?.point;
+    if(target.row&&last?.representative?.kind==='ADDRESS'&&last.addressHash!==target.addressHash&&
+       syncDigest([last.sourceDatasetSha256,last.representative.identifier])===protectedUndergroundPoint){
+      // 주소가 바뀌면서 상가명이 사라진 경우도 새 좌표를 자동 대입하지 않는다.
+      target.row=null;
+      target.reason='ADDRESS_CHANGED';
+    }
     const address=target.row&&addressOf(target.row);
     const catalogRevision=address&&catalog.evidenceRevision?.(address,target.row);
     // Make exhausted jobs eligible only when new official evidence matches this address.
@@ -184,7 +193,15 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const prior = old.jobs?.[code];
     const job = prior?.key === key ? {...prior} : {key, firstSeen:date, attempts:0, nextAt:0, status:target.reason};
     if (!prior) newlyMissing++;
-    if (target.row && !manualCodes.has(code) && job.attempts < maxAttempts && job.nextAt <= at) {
+    // 지상용 색인·외부 재조회로 대체하지 않는다. 주소 변경은 다음 주기에도 기존 키에서 보류한다.
+    if(requiresUndergroundProof(target.row)){
+      const changed=target.reason!=='MISSING_REGISTRY_POINT'||job.status==='ADDRESS_CHANGED'||
+        old.archive?.allBindings?.[code]&&old.archive.allBindings[code]!==target.addressHash;
+      target.undergroundEligible=!changed&&uniqueFacility&&input.operatingScopeVerified===true&&reviewBacklog===true&&
+        old.archive?.allBindings?.[code]===target.addressHash&&old.bindings?.[code]===target.addressHash;
+      job.status=changed?'ADDRESS_CHANGED':'PENDING_OFFICIAL_COVERAGE';
+      job.nextAt=Number.MAX_SAFE_INTEGER;
+    }else if (target.row && !manualCodes.has(code) && job.attempts < maxAttempts && job.nextAt <= at) {
       if (catalog.canResolve && !catalog.canResolve(address,target.row)) {
         job.status = 'PENDING_OFFICIAL_COVERAGE';
         job.nextAt = Number.MAX_SAFE_INTEGER;
@@ -198,7 +215,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
   // 미확보 목록이나 외부 요청 대기열에는 대표좌표를 추가하지 않는다.
   const promotionChecks={}, promotions=new Map();
   for(const row of stores){
-    if(!isRepresentativePoint(row)||row.manualProtected||row.registered===false||
+    if(!isRepresentativePoint(row)||requiresUndergroundProof(row)||row.manualProtected||row.registered===false||
         row.lifecycle&&row.lifecycle!=='ACTIVE')continue;
     const code=recoveryCustomerCode(row.customerCode||row.code);
     const hash=plan.bindings[code];
@@ -306,7 +323,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     const expedited=[],held=[],official=new Map();
     const open=[...plan.targets].filter(([code,target])=>{
       const job=jobs[code];
-      if(!target.row||manualCodes.has(code)||job?.geoapifyPending!==true||
+      if(!target.row||requiresUndergroundProof(target.row)||manualCodes.has(code)||job?.geoapifyPending!==true||
           job.status!=='PENDING_OFFICIAL_COVERAGE')return false;
       const previous=old.providerReviews?.candidates?.[code];
       const priorShop=checkpoint.shopReviews?.[code];
@@ -401,6 +418,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
         const seen=new Set(official.keys());
         for(const [code,target] of targets){
           if(remaining<=0||now()>=shopReview.deadline)break;
+          if(requiresUndergroundProof(target.row))continue;
           const previous=state.checkpoint.providerReviews?.candidates?.[code];
           if(!previous||previousJobs.has(code)||previous.attemptedAt>at||
              at-previous.attemptedAt>=(previous.candidate?7*retryMs:geoapifyAddressRetryMs))continue;
