@@ -2,6 +2,7 @@ import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 import {hasFixedCoordinatePoint,reviseFixedCoordinateLedger} from './fixedStoreCoordinates.js';
 import {syncDigest,syncHash} from './opsmapSyncGeneration.js';
 import {requiresUndergroundProof} from './opsmapUndergroundNames.js';
+import {ministryConflict,recordProviderRecovery} from './opsmapCoordinateFollowup.js';
 import {publishedRepresentative,publishedParcel,verifiedPoint,governmentProof} from './opsmapPublishedShopReview.js';
 import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js';
 import {hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
@@ -32,7 +33,7 @@ export function unresolvedShop(target,state,manualCodes){
     cp?.shopReviews?.[code]?.addressHash&&cp.shopReviews[code].addressHash!==addressHash))return false;
   if(cp?.bindings?.[code]!==addressHash||cp.archive?.allBindings?.[code]!==addressHash||
     job?.status!=='PENDING_OFFICIAL_COVERAGE'||!job.geoapifyPending||
-    (review?.addressHash===addressHash&&review.candidate)||point?.addressHash===addressHash||
+    (review?.addressHash===addressHash&&(review.candidate||review.checked?.some(ministryConflict)))||point?.addressHash===addressHash||
     point?.coordinateSource==='MANUAL_PIN'||ledger.records[code]&&!point)return false;
   return true;
 }
@@ -198,7 +199,7 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
   // 공급자 예약으로 버전이 달라질 수 있어 최신 상태에만 병합한다. 커밋은 1회 CAS로 한정한다.
   const state=await store.read(),cp=state.checkpoint;
   if(!current(cp)||now()>=deadline||source.validThrough<now()||source.version!==version||source.approvedForAddressUse!==true)return {...summary,stale:true};
-  const reviews={...cp.shopReviews},jobs={...cp.jobs};
+  const reviews={...cp.shopReviews};
   const rows=[],replacements=[];
   for(const {old,target,record,point} of decisions){
     const {code}=target;
@@ -213,7 +214,6 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
       const prior=pointAt(state.ledger,code);
       if(prior)replacements.push({point,currentAddressHash:point.addressHash,expectedAddressHash:prior.addressHash});
       else rows.push(point);
-      delete jobs[code];
       record.status='SAVED';
     }
     count(record.status);
@@ -228,10 +228,9 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
     if(!m||m.missing<saved||m.reasons?.PENDING_OFFICIAL_COVERAGE<saved||
       ![m.registered,m.located,m.missing,m.unresolved,m.reasons?.PENDING_OFFICIAL_COVERAGE,cp.todayRecovered].every(Number.isSafeInteger)||
       m.located+m.missing!==m.registered||m.unresolved<saved) return {...summary,stale:true};
-    const lastRecoveryAt=new Date(now()).toISOString(),todayRecovered=cp.todayRecovered+saved;
-    Object.assign(checkpoint,{jobs,todayRecovered,lastRecoveryAt,metrics:{...m,located:m.located+saved,missing:m.missing-saved,
-      unresolved:m.unresolved-saved,lastRecoveryAt,todayRecovered,
-      reasons:{...m.reasons,PENDING_OFFICIAL_COVERAGE:m.reasons.PENDING_OFFICIAL_COVERAGE-saved}}});
+    const at=now();
+    for(const {customerCode} of rows)recordProviderRecovery(checkpoint,customerCode,at);
+    for(const {point} of replacements)recordProviderRecovery(checkpoint,point.customerCode,at);
   }
   if(decisions.some(({target,record})=>reviews[target.code]===record))
     await store.commit({version:state.version,ledger,checkpoint});

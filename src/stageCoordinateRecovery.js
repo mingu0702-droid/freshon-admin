@@ -109,7 +109,7 @@ export async function runPublishedCoordinateRecovery({
   const archives={history:0,operationsDay:0,operationsScope:0,wmsIndex:0,wmsRelease:0,registry:0,baseline:0};
   const bootstrapBatchSize=typeof catalog.canResolve==='function'?750:batchSize;
   const providerReview={};
-  // 정기 공급자 저장이 끝난 뒤 실제 미확보 대상의 시군구만 읽는다.
+  // 소수 미확보 건은 공급자 조회 전에, 대량 건은 공급자 저장 후 남은 지역만 읽는다.
   const deferred=catalog.deferDistrict&&shopReview&&reviewMissingAddress;
   if(deferred){
     archives.shopSupply=await catalog.prepareForMissing([],now(),shopReview.deadline);

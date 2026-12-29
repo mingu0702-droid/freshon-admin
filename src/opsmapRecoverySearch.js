@@ -1,4 +1,5 @@
 import {officialAddressKey} from './opsmapOfficialAddressLookup.js';
+import {ministryConflict} from './opsmapCoordinateFollowup.js';
 import {prepareRecoveryCoordinateAddress} from './coordinateLookupOutcome.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
 
@@ -118,7 +119,7 @@ export function newOfficialSearch({address,postcode,addressLink,previous,lastAtt
   if(prior?.status==='QUOTA_BLOCKED'||prior?.status==='QUOTA_UNAVAILABLE'&&!cooldown)return null;
   if(!held&&!cooldown&&!['NO_RESULT','BUILDING_UNVERIFIED','NON_UNIQUE_RESULT','COORDINATE_IDENTITY_UNVERIFIED']
     .includes(prior?.status))return null;
-  if(['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH'].includes(prior?.reason))return null;
+  if(ministryConflict(prior))return null;
   const attempts=previous.jusoAttempts??[];
   if(!Array.isArray(attempts)||attempts.some(a=>!/^[a-f0-9]{64}$/.test(a?.addressHash)))return null;
   const options=officialSearchOptions(prepareRecoveryCoordinateAddress(address),postcode,addressLink,verifiedLotAddress);

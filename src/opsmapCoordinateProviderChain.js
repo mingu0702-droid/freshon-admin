@@ -36,6 +36,10 @@ const blockedReasons = new Set(['HTTP_429','PROVIDER_BACKOFF']);
 const countReasons = new Set(['INVALID_TOTAL','MISSING_ROWS','FIRST_PAGE_ONLY','OVER_LIMIT','ROW_COUNT_MISMATCH']);
 const geoRejections = new Set(['NO_RESULT','NOT_KOREAN_BUILDING','LOW_BUILDING_CONFIDENCE',
   'POSTCODE_MISMATCH','SOURCE_UNVERIFIED','POINT_INVALID','ROAD_OR_DISTRICT_MISMATCH','MIXED_REJECTIONS']);
+const jusoRejections=new Set(['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH','DISTRICT_MISMATCH',
+  'UNDERGROUND_MISMATCH','MULTIPLE_BUILDING_MATCHES','BUILDING_NUMBER_MISMATCH','BUILDING_IDENTITY_INCOMPLETE',
+  'HISTORICAL_ADDRESS_ONLY','ADDRESS_MISMATCH']);
+const invalidReasons=new Set(['INVALID_UTF8','INVALID_UTF8_OR_JSON','ADDRESS_ENCODING']);
 
 export async function reviewCoordinateSources(input, providers) {
   const checked=[];
@@ -56,13 +60,25 @@ export async function reviewCoordinateSources(input, providers) {
       ['QUOTA_BLOCKED','REQUEST_BLOCKED'].includes(status)?blockedReasons:null;
     const buildingReason=status==='BUILDING_UNVERIFIED'&&(
       provider==='geoapify'&&geoRejections.has(result?.reason)||
-      provider==='juso'&&/^[A-Z_]{2,64}$/.test(result?.reason??''));
-    const reason=reasons?.has(result?.reason)||buildingReason?result.reason:null;
+      provider==='juso'&&jusoRejections.has(result?.reason));
+    const reason=reasons?.has(result?.reason)||buildingReason||
+      provider==='juso'&&status==='INVALID_RESPONSE'&&invalidReasons.has(result?.reason)?result.reason:null;
     const retryNotBefore=result?.retryNotBefore;
     const dated=reasons&&Number.isSafeInteger(retryNotBefore)&&retryNotBefore>0&&retryNotBefore<=8.64e15;
     const countIssue=provider==='juso'&&status==='NON_UNIQUE_RESULT'&&countReasons.has(result.countStatus)&&
       ['ADDRESS','COORDINATE'].includes(result.countStage);
-    checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore}),
+    // The detailed decision is encrypted with the checkpoint. Never retain a provider row,
+    // URL, search term or arbitrary unfiltered response in the status metadata.
+    const evidence={};
+    if(provider==='juso'&&['ADDRESS','COORDINATE'].includes(result?.countStage)){
+      for(const key of ['totalCount','returnedCount','pages']){
+        if(Number.isSafeInteger(result[key])&&result[key]>=0&&result[key]<=2_147_483_647)evidence[key]=result[key];
+      }
+      if(Object.keys(evidence).length)evidence.countStage=result.countStage;
+      if(typeof result.underground==='boolean')evidence.underground=result.underground;
+      if(typeof result.buildingId==='string'&&/^\d{25}$/.test(result.buildingId))evidence.buildingId=result.buildingId;
+    }
+    checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore}),...evidence,
       ...(countIssue&&{countStage:result.countStage,countStatus:result.countStatus})});
     if (status==='REVIEW_ONLY'&&result.candidate) return {status,candidate:result.candidate,checked};
   }

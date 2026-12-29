@@ -1,4 +1,5 @@
 import {hasReviewRoom} from './opsmapReviewCapacity.js';
+import {recordProviderRecovery,decisionHold,ministryConflict} from './opsmapCoordinateFollowup.js';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {OFFICIAL_ADDRESS_COORDINATE_API,officialAddressKey} from './opsmapOfficialAddressLookup.js';
 import {coordinateAddressHash} from './opsmap-abc/opsmapAutoCoordinates.js';
@@ -23,8 +24,9 @@ const provinceAliases = new Map(Object.entries({
 const tokenize = value => typeof value === 'string'
   ? value.normalize('NFKC').match(/[가-힣A-Za-z0-9·.-]+/gu) ?? [] : [];
 const adminToken = part => provinceAliases.get(part) ?? part;
-const roadHouse = /(?:^|\s)([가-힣0-9·.]+(?:대로|로|길))\s+(\d+(?:-\d+)?)$/u;
-const numberFirst = /^(\d+(?:-\d+)?)\s+([가-힣0-9·.]+(?:대로|로|길))$/u;
+const roadHouse = /(?:^|\s)([가-힣0-9·.]+(?:대로|로|길))\s+((?:지하\s*)?\d+(?:-\d+)?)$/u;
+const numberFirst = /^((?:지하\s*)?\d+(?:-\d+)?)\s+([가-힣0-9·.]+(?:대로|로|길))$/u;
+const normalizedHouse = value => String(value).trim().replace(/^지하\s*(?=\d)/,'지하 ');
 
 function normalizeRoadAddress(query) {
   const address = query.trim().replace(/(대로|로)\s+(\d+(?:번)?길)/gu,'$1$2');
@@ -32,21 +34,34 @@ function normalizeRoadAddress(query) {
   if (!found) return null;
   const admin = tokenize(address.slice(0,found.index)).filter(part=>/(?:도|시|군|구|읍|면)$/u.test(part) ||
     provinceAliases.has(part)).map(adminToken);
-  return admin.length ? {street:found[1], house:found[2], admin} : null;
+  return admin.length ? {street:found[1], house:normalizedHouse(found[2]), admin} : null;
 }
 
 function sameReturnedAddress(result, query) {
   const expected = normalizeRoadAddress(query);
   if (!expected || typeof result.formatted !== 'string') return false;
-  const reversed = numberFirst.exec(result.formatted.split(',')[0].trim());
-  const forward = normalizeRoadAddress(result.formatted.split(',')[0]);
+  const first = result.formatted.split(',')[0].trim();
+  const reversed = numberFirst.exec(first);
+  const forward = normalizeRoadAddress(first);
+  // 구조화 주소와 표시 주소가 서로 모순되면 보조 공급자만으로 확정하지 않는다.
+  const ordered = roadHouse.exec(first);
+  if(ordered&&(ordered[1]!==expected.street||normalizedHouse(ordered[2])!==expected.house))return false;
+  if(reversed&&(reversed[2]!==expected.street||normalizedHouse(reversed[1])!==expected.house))return false;
+  if(expected.house.startsWith('지하 ')&&(!ordered&&!reversed||!result.housenumber))return false;
   const street = result.street || reversed?.[2] || forward?.street;
-  const house = String(result.housenumber || reversed?.[1] || forward?.house || '');
+  const house = normalizedHouse(result.housenumber || reversed?.[1] || forward?.house || '');
   const returnedAdmin = new Set([result.formatted,result.state,result.county,result.city,result.district]
     .flatMap(tokenize).map(adminToken));
   if(returnedAdmin.has('전남광주통합특별시')||returnedAdmin.has('전남광주')){
     if(expected.admin.some(part=>/^(동|서|남|북|광산)구$/.test(part)))returnedAdmin.add('광주광역시');
     if(expected.admin.some(part=>/^(?!광주광역시).+[시군]$/.test(part)))returnedAdmin.add('전라남도');
+  }
+  for(const token of returnedAdmin){
+    if(['전남광주통합특별시','전남광주'].includes(token))continue;
+    const level=token.match(/(특별자치도|특별자치시|특별시|광역시|도|시|군|구|읍|면)$/)?.[1];
+    if(!level||!/^[가-힣]+$/.test(token))continue;
+    const expectedHere=expected.admin.filter(name=>name.endsWith(level));
+    if(expectedHere.length&&!expectedHere.includes(token))return false;
   }
   return street === expected.street && house === expected.house &&
     expected.admin.every(part => returnedAdmin.has(part));
@@ -191,13 +206,13 @@ export function createGeoapifyCheckpointQuota(store, {now = Date.now, source = '
   if(execution&&(source!=='geoapify'||!/^[-a-f0-9]{36}$/.test(execution.id)||!Number.isSafeInteger(execution.until)))return null;
   const canStart=()=>!execution||now()+5000<execution.until;
   return {durable:true,canStart,async blockUntil(until){
-    if(source!=='geoapify'||!Number.isSafeInteger(until)||until<=now())return;
+    if(!Number.isSafeInteger(until)||until<=now())return;
     try{
       await coordinateMutation(store,state=>{
         if(!state?.checkpoint||!state.version)return {};
-        const old=state.checkpoint.geoapify??{charges:[],lastAttempts:{}};
+        const old=state.checkpoint[source]??{charges:[],lastAttempts:{}};
         if(old.blockedUntil>=until)return {};
-        return {next:{ledger:state.ledger,checkpoint:{...state.checkpoint,geoapify:{...old,blockedUntil:until}}}};
+        return {next:{ledger:state.ledger,checkpoint:{...state.checkpoint,[source]:{...old,blockedUntil:until}}}};
       });
     }catch{
       // This worker remains blocked even if the shared stop could not be saved.
@@ -248,6 +263,12 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
   return coordinateMutation(store,state=>{
     if (state?.checkpoint?.bindings?.[customer.customerCode] !== customer.addressHash)
       return {result:noPoint('ADDRESS_CHANGED_BEFORE_REVIEW_SAVE')};
+    const boundJob=customer.binding,cp=state.checkpoint;
+    if(boundJob&&(cp.jobs?.[customer.customerCode]?.key!==boundJob.key||
+       cp.jobs?.[customer.customerCode]?.status!=='PENDING_OFFICIAL_COVERAGE'||
+       cp.registryVersion!==boundJob.registryVersion||cp.dispatchVersion!==boundJob.dispatchVersion||
+       cp.evidenceVersion!==boundJob.evidenceVersion||(cp.archive?.operating?.version??null)!==boundJob.operatingVersion))
+      return {result:noPoint('SCOPE_CHANGED_BEFORE_REVIEW_SAVE')};
     const review = state.checkpoint.providerReviews ?? {};
     const candidates = {...review.candidates};
     if (!hasReviewRoom(candidates,customer.customerCode))
@@ -263,7 +284,7 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       (link?candidate.buildingId===link.buildingId&&jusoComparisonKey(candidate.canonicalRoad)===jusoComparisonKey(link.road)&&
         jusoComparisonKey(candidate.canonicalLot)===jusoComparisonKey(link.lot):
         [candidate.canonicalRoad,candidate.canonicalLot].some(address=>jusoComparisonKey(address)===jusoComparisonKey(customer.basicAddress)));
-    const verifiedGeoapify=publishGeoapify && candidate?.source==='openstreetmap' &&
+    const verifiedGeoapify=publishGeoapify && !result.checked.some(ministryConflict) && candidate?.source==='openstreetmap' &&
       candidate.providerUrl==='https://www.geoapify.com/' && candidate.providerAttribution==='Geoapify' &&
       /^(?:ODbL|Open Database License)$/i.test(candidate.license??'') && /OpenStreetMap/i.test(candidate.attribution??'') &&
       candidate.addressKey===(link?officialAddressKey(link.road):addressKey) && /^\d{5}$/.test(normalizePostcode(customer.postcode)) &&
@@ -299,8 +320,19 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       retryNotBefore=limits.length?Math.min(...limits):at+24*3_600_000;
     }
     const prior=candidates[customer.customerCode];
-    const official=customer.officialRecheck===true&&prior?.addressHash===customer.addressHash;
-    const savedAttempts=official&&prior.jusoAttempts?.length?[...prior.jusoAttempts,...(jusoAttempts??[])]:jusoAttempts;
+    const bound=prior?.addressHash===customer.addressHash;
+    const official=customer.officialRecheck===true&&bound;
+    // Preserve active page reservations even if the next review fails in the customer reader.
+    // The shared quota ledger, not this bounded diagnostic list, authorizes actual requests.
+    const savedAttempts=[...(bound?prior.jusoAttempts??[]:[]),...(jusoAttempts??[])]
+      .filter(a=>Number.isSafeInteger(a.at)&&at-a.at<geoapifyAddressRetryMs).slice(-12);
+    const blocked=result.checked.find(x=>x.provider==='juso'&&x.status==='QUOTA_BLOCKED');
+    if(blocked&&Number.isSafeInteger(blocked.retryNotBefore)&&blocked.retryNotBefore>at)
+      retryNotBefore=Math.max(blocked.retryNotBefore,jusoAttempts?.length?at+geoapifyAddressRetryMs:at);
+    const jobKey=state.checkpoint.jobs?.[customer.customerCode]?.reviewKey;
+    const observed=!candidate&&jobKey&&jusoAttempts?.length&&decisionHold(result.checked);
+    const failureHash=observed&&syncDigest([jobKey,customer.postcode,observed,jusoAttempts.map(a=>a.addressHash)]);
+    const repeated=failureHash&&bound&&failureHash===prior.failureHash;
     if(official)retryNotBefore=Math.max(prior.retryNotBefore||0,retryNotBefore||0,at+geoapifyAddressRetryMs);
     const retain=prior?.addressHash===customer.addressHash&&prior.status==='REVIEW_SAVED'&&
       prior.candidate?.source==='openaddresses'&&status!=='AWAITING_STAFF_MAP_VERIFICATION';
@@ -310,8 +342,10 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
     candidates[customer.customerCode]=retain?{...prior,candidateRecheckedAt:at,recheck,
       ...(official&&{retryNotBefore}),...(savedAttempts?.length&&{jusoAttempts:savedAttempts})}:{addressHash:customer.addressHash,checked:result.checked,
       ...(retryNotBefore&&{retryNotBefore}),
-      ...(candidate&&{candidate}),...(savedAttempts?.length&&{jusoAttempts:savedAttempts}),status,attemptedAt:now(),lastDeliveryDate:customer.lastDeliveryDate??null};
+      ...(failureHash&&{failureHash}),...(repeated&&{awaitingEvidence:jobKey}),
+      ...(candidate&&{candidate}),...(savedAttempts?.length&&{jusoAttempts:savedAttempts}),status,attemptedAt:at,lastDeliveryDate:customer.lastDeliveryDate??null};
     const checkpoint={...state.checkpoint,providerReviews:{...review,candidates}};
+    if(status==='AWAITING_STAFF_MAP_VERIFICATION')recordProviderRecovery(checkpoint,customer.customerCode,at);
     if(jusoAttempts?.length&&!jusoAttemptsReserved){
       const previous=checkpoint.juso;
       const limitAt=now();

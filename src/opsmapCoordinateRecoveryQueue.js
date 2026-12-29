@@ -8,6 +8,7 @@ import {newOfficialSearch} from './opsmapRecoverySearch.js';
 import {completeFixedCoordinatesFromCatalog} from './fixedCoordinateCompletion.js';
 import {createFixedCoordinateResolver, hasFixedCoordinatePoint, isRepresentativePoint} from './fixedStoreCoordinates.js';
 import {syncDigest, syncHash} from './opsmapSyncGeneration.js';
+import {recoverySummary,recordProviderRecovery} from './opsmapCoordinateFollowup.js';
 
 export const definitiveJusoReview=status=>['NO_RESULT','NON_UNIQUE_RESULT','BUILDING_UNVERIFIED','COORDINATE_IDENTITY_UNVERIFIED'].includes(status);
 const maxAttempts = 3;
@@ -45,7 +46,7 @@ export function recoveryCustomerCode(value) {
 export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, allowCurrentAddressRecovery = false}) {
   if (!Array.isArray(stores) || stores.length > 30_000 ||
       !Array.isArray(deliveries) || deliveries.length > 30_000) throw Error('COORDINATE_QUEUE_SCOPE');
-  const byCode = new Map(), bindings = {}, targets = new Map(), counts = {};
+  const byCode = new Map(), bindings = {}, targets = new Map(), counts = {}, locationGaps = new Map();
   let unkeyed = 0;
   const add = (code, reason, dates = [], row = null, addressHash = null) => {
     targets.set(code, {code, reason, dates, row, addressHash});
@@ -74,6 +75,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
     }
     if (row.coordinateSource === 'MANUAL_PIN' || row.manualProtected === true || code === 'S191541') {
       if (hasFixedCoordinatePoint(row) && !row.addressChanged && !row.reviewAddressChanged) locatedStores++;
+      else locationGaps.set(code,'MANUAL_PROTECTED');
       continue;
     }
     const changed = row.historicalAddressMismatch === true || row.addressChanged === true || row.reviewAddressChanged === true ||
@@ -98,6 +100,8 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
     }
     add(code, changed ? 'ADDRESS_CHANGED' : 'MISSING_REGISTRY_POINT', [], candidate, hash);
   }
+  // WMS proof gaps need their own review, even for stores already located on the registry map.
+  for(const [code,target] of targets)locationGaps.set(code,target.reason);
   const unlocated = new Map();
   for (const stop of deliveries) {
     if (!dayPattern.test(stop.date || '') || stop.finalized !== true || stop.coordinateVerified === true) continue;
@@ -133,7 +137,7 @@ export function planCoordinateRecovery({stores, deliveries, priorBindings = {}, 
     else add(code, 'REVIEW_EXISTING_BINDING', dates, null, bindings[code] || null);
   }
   for (const target of targets.values()) counts[target.reason] = (counts[target.reason] ?? 0) + 1;
-  return {bindings, targets, counts, eligibleStores, locatedStores, unkeyed};
+  return {bindings, targets, counts, eligibleStores, locatedStores, unkeyed,locationGaps};
 }
 
 // Isolated runner. The store must compare-and-swap the ledger and checkpoint
@@ -208,6 +212,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       } else ready.push({code, target, job});
     }
     jobs[code] = {...job, deliveryReview:target.deliveryReview ?? null};
+    if(target.row)jobs[code].reviewKey=syncDigest([key,target.row.postalCode??null,target.row.sourceUpdatedAt??null]);
   }
   const picked = ready.sort((a, b) => a.job.attempts - b.job.attempts ||
     a.job.firstSeen.localeCompare(b.job.firstSeen) || a.code.localeCompare(b.code)).slice(0, limit);
@@ -311,13 +316,39 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     if(ledger.sha256!==snapshot.ledger.sha256||syncDigest(checkpoint)!==syncDigest(old))
       await store.commit({version:snapshot.version, ledger, checkpoint});
   }
-  let retryFromDistrict;
+  let retryFromDistrict,prepared,shopSummary;
+  // A later worker can win the shared CAS during an external request. An unchanged
+  // customer/code alone is insufficient when dispatch, catalog or register changed.
+  const binding=code=>({key:jobs[code].key,registryVersion:input.registryVersion,
+    dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion,
+    operatingVersion:input.archiveCheckpoint?.operating?.version??null});
+  const shopArgs={manualCodes,store,catalog,now,reviewBacklog,shopReview,
+    registryVersion:input.registryVersion,dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion};
+  // Load the verified district bundle once for a small outstanding set. Avoid downloading
+  // many district pairs before a large initial batch; reserve tail time for those misses.
+  const local=new Map();
+  if(shopReview?.prepareDistrict&&shopReview.canResolveLocally&&shopReview.publishJuso===true&&
+     shopReview.source?.permanentEvidenceApproved===true&&metrics.missing>0&&metrics.missing<=5&&now()<shopReview.deadline){
+    const {unresolvedShop}=await import('./opsmapShopReviewBatch.js');
+    const gaps=[...plan.targets].filter(([code,t])=>unresolvedShop(t,{ledger,checkpoint},manualCodes)&&
+      (reviewBacklog||jobs[code].providerNewOrChanged));
+    if(gaps.length&&gaps.every(([code,t])=>{
+      const prior=old.providerReviews?.candidates?.[code];
+      return prior?.addressHash===t.addressHash&&prior.status==='FAILURE_RECORDED';
+    })){
+      prepared=await shopReview.prepareDistrict(gaps.map(([,t])=>t.row));
+      if(prepared?.status==='READY')for(const [code,t] of gaps){
+        if(catalog.acceptsDistrict&&!catalog.acceptsDistrict(t.row))continue;
+        try{if(shopReview.canResolveLocally(t.row)===true)local.set(code,t);}catch{/* Provider fallback is independent. */}
+      }
+    }
+  }
   if (onPendingAddress && old.archive?.allBindings) {
     const priorGeoFollowup=([code,target])=>{
       const review=old.providerReviews?.candidates?.[code];
       if(expandedRecovery!==true||review?.addressHash!==target.addressHash||review.candidate)return null;
       const rows=review.checked??[];
-      if(rows.some(entry=>entry.provider==='geoapify'&&!['NOT_ELIGIBLE','NOT_CONFIGURED'].includes(entry.status)))return null;
+      if(rows.some(entry=>entry.provider==='geoapify'))return null;
       return rows.find(entry=>entry.provider==='juso'&&definitiveJusoReview(entry.status))??null;
     };
     const expedited=[],held=[],official=new Map();
@@ -361,6 +392,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       }
       // A durable reservation hold also applies to expanded-mode followups.
       if(Number.isSafeInteger(previous.retryNotBefore)&&previous.retryNotBefore>at)return false;
+      if(previous.awaitingEvidence&&previous.awaitingEvidence===job.reviewKey)return false;
       if(priorGeoFollowup([code,target]))return true;
       // A rejected reservation did not send a ministry request. Recheck the
       // next quota window; the durable address cooldown still guards real calls.
@@ -431,7 +463,7 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
           if(!search||seen.has(search.scopeHash))continue;
           seen.add(search.scopeHash);
           remaining--;
-          const result=await onPendingAddress({...target,officialSearch:search,candidateRecheck:Boolean(previous.candidate),
+          const result=await onPendingAddress({...target,binding:binding(code),officialSearch:search,candidateRecheck:Boolean(previous.candidate),
             newOrChanged:jobs[code].providerNewOrChanged===true,previousReview:true,priorJuso:null});
           await afterProviderGroup?.({hasNext:false});
           if(result===false)break;
@@ -440,10 +472,26 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     }
     // Consume the one-shot allowance before I/O, using the existing CAS.
     await commitCheckpoint();
+    if(local.size){
+      const {recoverUnlocatedShops}=await import('./opsmapShopReviewBatch.js');
+      // Only authenticated local evidence. Do not charge an external provider on this path.
+      const {metrics:updated,...summary}=await recoverUnlocatedShops({...shopArgs,targets:local,
+        shopReview:{...shopReview,reviewJuso:null,jusoBudgetProtected:false}});
+      if(updated)metrics=updated;
+      shopSummary=summary;
+      if(summary.stale)return {...metrics,shopReview:summary};
+      if(summary.saved){
+        const current=await store.read();
+        for(let i=batch.length-1;i>=0;i--){
+          const [code,t]=batch[i];
+          if(local.has(code)&&current.ledger.records[code]?.at(-1)?.point?.addressHash===t.addressHash)batch.splice(i,1);
+        }
+      }
+    }
     for(let start=0; start<batch.length; start+=providerConcurrency){
       const results=await Promise.all(batch.slice(start,start+providerConcurrency).map(item=>{
         const [code,target]=item;
-        return onPendingAddress({...target,newOrChanged:jobs[code].providerNewOrChanged===true,
+        return onPendingAddress({...target,binding:binding(code),newOrChanged:jobs[code].providerNewOrChanged===true,
           previousReview:previousReview(item),priorJuso:target.officialSearch?null:priorGeoFollowup(item)});
       }));
       const stopped=results.includes(false);
@@ -460,34 +508,39 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
          cp.evidenceVersion!==input.evidenceVersion)return {...metrics,shopReview:{stale:true}};
       targets=new Map([...targets].filter(([code,target])=>unresolvedShop(target,current,manualCodes)&&
         (reviewBacklog||cp.jobs[code].providerNewOrChanged)));
-      // 공급자가 이미 저장한 현재 주소의 새 좌표만 최종 표시용 집계에 포함한다.
-      // 원장 체크포인트는 다음 정규 계산 전까지 공급자 처리 전 증빙으로 유지한다.
-      const verified=new Set();
-      for(const [code,t] of plan.targets){
-        if(!t.row||!t.addressHash||manualCodes.has(code)||!['MISSING_REGISTRY_POINT','ADDRESS_CHANGED'].includes(t.reason))continue;
-        const prior=ledger.records[code]?.at(-1),actual=current.ledger.records[code]?.at(-1);
-        if(actual?.revision>ledger.revision&&actual.rollbackOf===null&&actual.point?.addressHash===t.addressHash&&
-           prior?.point?.addressHash!==t.addressHash&&actual.point.coordinateSource==='BUILDING_VERIFIED')verified.add(code);
-      }
-      if(verified.size&&verified.size<=metrics.missing){
-        metrics={...metrics,located:metrics.located+verified.size,missing:metrics.missing-verified.size,
-          todayRecovered:metrics.todayRecovered+verified.size};
-      }
-      if(!targets.size)return metrics;
-      const status=await shopReview.prepareDistrict([...targets.values()].map(t=>t.row));
-      if(status.status==='STALE')return metrics;
-      if(catalog.acceptsDistrict){
+      if(targets.size)prepared??=await shopReview.prepareDistrict([...targets.values()].map(t=>t.row));
+      if(prepared?.status==='STALE')return {...metrics,shopReview:{stale:true}};
+      if(targets.size&&catalog.acceptsDistrict){
         for(const [code,t] of targets)if(!catalog.acceptsDistrict(t.row))targets.delete(code);
         await retryFromDistrict?.(targets,current);
       }
     }
-    const shops=await recoverUnlocatedShops({targets,manualCodes,store,catalog,now,reviewBacklog,shopReview,
-      registryVersion:input.registryVersion,dispatchVersion:input.dispatchVersion,evidenceVersion:input.evidenceVersion});
-    const {metrics:updated,...summary}=shops;
-    if(updated&&shopReview.prepareDistrict&&summary.saved<=metrics.missing)
-      return {...updated,located:metrics.located+summary.saved,missing:metrics.missing-summary.saved,
-        todayRecovered:metrics.todayRecovered+summary.saved,shopReview:summary};
-    return {...(updated??metrics),shopReview:summary};
+    if(targets.size){
+      const {metrics:updated,...summary}=await recoverUnlocatedShops({...shopArgs,targets});
+      if(updated)metrics=updated;
+      if(shopSummary){
+        for(const k of ['reviewed','saved','indexSearches','governmentChecks'])summary[k]+=shopSummary[k];
+        for(const [k,n] of Object.entries(shopSummary.reasons))summary.reasons[k]=(summary.reasons[k]??0)+n;
+      }
+      shopSummary=summary;
+    }
   }
-  return metrics;
+  // Include deferred saves even after a provider deadline. Verify current scope, address and
+  // revision; a queued review or a successful request by itself never increments located.
+  const current=await store.read(),cp=current.checkpoint;
+  if(!cp||cp.registryVersion!==input.registryVersion||cp.dispatchVersion!==input.dispatchVersion||
+     cp.evidenceVersion!==input.evidenceVersion||cp.archive?.operating?.version!==input.archiveCheckpoint?.operating?.version||
+     shopSummary?.stale)return {...metrics,shopReview:{...shopSummary,stale:true}};
+  const reconciled={...cp};
+  for(const [code] of plan.locationGaps){
+    if(cp.jobs[code]?.status!=='PENDING_OFFICIAL_COVERAGE'||manualCodes.has(code))continue;
+    const last=current.ledger.records[code]?.at(-1);
+    if(last?.revision>ledger.revision&&last.rollbackOf===null&&last.point?.coordinateSource==='BUILDING_VERIFIED'&&
+       last.point.addressHash===plan.bindings[code]&&last.point.addressHash===cp.bindings[code])
+      recordProviderRecovery(reconciled,code,now());
+  }
+  if(reconciled.metrics!==cp.metrics)await store.commit({version:current.version,ledger:current.ledger,checkpoint:reconciled});
+  const latest=reconciled.metrics===cp.metrics?current:await store.read();
+  const recovery=recoverySummary({plan,initial:snapshot,latest,at:now()});
+  return {...latest.checkpoint.metrics,...(shopSummary&&{shopReview:shopSummary}),recovery};
 }

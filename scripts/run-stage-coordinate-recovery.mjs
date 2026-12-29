@@ -13,6 +13,7 @@ import {createStageNationalRegistryReader,createStageNationalRegistryStorage,cre
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
 import {createJusoCoordinateReview,createRelatedParcelEvidence} from '../src/opsmapJusoCoordinateReview.js';
 import {definitiveJusoReview} from '../src/opsmapCoordinateRecoveryQueue.js';
+import {ministryConflict} from '../src/opsmapCoordinateFollowup.js';
 import {reviewCoordinateSources,recoveryCustomerFetch,recoveryCustomerFailure} from '../src/opsmapCoordinateProviderChain.js';
 import {createStageRecentOperationsStore} from '../src/stageRecentOperations.js';
 import {createStageWmsDispatchExportReader} from '../src/opsmapWmsDispatchExport.js';
@@ -90,7 +91,8 @@ async function main(){
   const jusoReviewMemo=new Map();
   const attemptsByCode=new Map();
   const relatedParcels=createRelatedParcelEvidence();
-  const juso=await createJusoCoordinateReview({env,relatedParcels,async allowRequest(request,onDenied){
+  const juso=await createJusoCoordinateReview({env,relatedParcels,collectEvidence:true,
+    canContinue:()=>Date.now()<reviewDeadline,async allowRequest(request,onDenied){
     const {addressHash}=request;
     const at=Date.now();
     const until=(lastJuso.get(addressHash)??-Infinity)+geoapifyAddressRetryMs;
@@ -112,7 +114,9 @@ async function main(){
     }}).catch(()=>null);
   const fullRecovery=!!juso&&useProviderLimit;
   const providerBatchSize=fullRecovery?250:juso&&Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?50:5;
-  const providerStartDeadline=started+(providerBatchSize>5?380_000:50_000);
+  const reviewDeadline=started+(providerBatchSize>5?380_000:50_000);
+  // Keep time for an in-flight group, one bounded district read and verified persistence.
+  const providerStartDeadline=reviewDeadline-(fullRecovery&&catalog.deferDistrict?100_000:0);
   const providerConcurrency=fullRecovery?(env.OPSMAP_COORDINATE_WORKER_RETRY==='1'?2:4):1;
   let pendingResults=[], resultFlushes=[];
   function saveReview(customer,result,approvals){
@@ -192,7 +196,7 @@ async function main(){
   const providers=[['juso',reviewJuso],['geoapify',reviewGeoapify],['kakao',kakaoReview],['delivery',readDelivery]];
   const readCustomerLogistics=(juso||geoapify||kakao)&&createStageNationalRegistrationSource({env,fetchImpl:recoveryCustomerFetch(fetch)})?.readCustomerLogistics;
   const reviewMissingAddress=readCustomerLogistics ? async target=>{
-    if(Date.now()>=providerStartDeadline){deadlineReached=true;return false;}
+    if(Date.now()>=(target.officialSearch?reviewDeadline:providerStartDeadline)){deadlineReached=true;return false;}
     setupMs??=Date.now()-started;
     providerReviewed[target.previousReview?'retry':'first']++;
     // Scope comes from the active registry and the verified 90-day dispatch population.
@@ -205,10 +209,11 @@ async function main(){
     }
     const fail=status=>saveReview({
       customerCode:target.row.customerCode,addressHash:target.addressHash,lastDeliveryDate:target.row.lastDeliveryDate,
-      officialRecheck:Boolean(target.officialSearch)
+      binding:target.binding,officialRecheck:Boolean(target.officialSearch)
     },{checked:[{provider:'freshon',status}]});
     if (failure) return fail(failure);
-    if (!customer||target.row.lifecycle!=='ACTIVE'||customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
+    if (!customer||customer.customerCode!==target.row.customerCode||target.row.lifecycle!=='ACTIVE'||
+        customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
     const validateStarted=performance.now();
     const fresh=prepareFreshonLogisticsAddress(customer.basicAddress,customer.postalCode,customer.detailAddress);
     const registered=prepareFreshonLogisticsAddress(target.row.basicAddress);
@@ -231,8 +236,7 @@ async function main(){
         addressLink?.buildingId===officialSearch.buildingId&&coordinateAddressHash(addressLink.road)===officialSearch.hash){
       officialProviders.push(['geoapify',(input,context)=>{
         const decision=context.checked[0];
-        if(!definitiveJusoReview(decision?.status)||
-            ['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH'].includes(decision.reason))return {status:'NOT_ELIGIBLE'};
+        if(!definitiveJusoReview(decision?.status)||ministryConflict(decision))return {status:'NOT_ELIGIBLE'};
         return reviewGeoapify(input,context);
       }]);
     }
@@ -248,7 +252,7 @@ async function main(){
         providerHolds[label]=(providerHolds[label]??0)+1;
       }
     }
-    return saveReview({customerCode:customer.customerCode,
+    return saveReview({customerCode:customer.customerCode,binding:target.binding,
       addressLink,lifecycle:target.row.lifecycle,basicAddress:fresh.queries[0],postcode:fresh.postcode,addressHash:target.addressHash,
       officialRecheck:Boolean(officialSearch),
       lastDeliveryDate:target.row.lastDeliveryDate},result,{
@@ -261,12 +265,14 @@ async function main(){
   } : null;
   const readOperating=()=>createNightDispatchOperatingReader({archive:dispatchArchive})();
   const {createPublishedShopReview}=await import('../src/opsmapPublishedShopReview.js');
-  const shopReview=createPublishedShopReview({catalog,relatedParcels,deadline:providerStartDeadline,reviewJuso,
+  const shopReview=createPublishedShopReview({catalog,relatedParcels,deadline:reviewDeadline,reviewJuso,
     publishJuso:env.OPSMAP_JUSO_COORDINATE_PUBLISH_APPROVED==='1'&&env.OPSMAP_COORDINATE_PROVIDER_READER_CONFIRMED==='1'});
   const result=await runPublishedCoordinateRecovery({...config,catalog,expandedRecovery:fullRecovery,shopReview,reviewMissingAddress,readOperating,providerBatchSize,providerConcurrency,flushProviderResults:fullRecovery?flushProviderResults:null,
     reviewBacklog:env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1',evidenceVersion:syncDigest(baseSource),
     baselineVersion:syncDigest(approved.ref),readBaselinePoints:()=>baselinePoints(approved)});
-  console.log(JSON.stringify({state:'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
+  if(result.result.shopReview?.stale)throw Error('COORDINATE_RECOVERY_STALE');
+  if(result.result.missing>0&&Date.now()>=providerStartDeadline)deadlineReached=true;
+  console.log(JSON.stringify({state:result.result.missing>0?'PARTIAL':'VERIFIED',...result,geoapifyEnabled:!!geoapify,geoapifyCalls,
     jusoEnabled:!!juso,jusoCalls,jusoResults,providerHolds,providerReviewed,setupMs,deadlineReached,timing}));
 }
 main().catch(error=>{

@@ -191,6 +191,25 @@ test('수집기 출력은 허용한 사유의 숫자만 전달하고 원문과 �
     },log:value=>events.emit('report',JSON.parse(value))}).request();
   assert.deepEqual((await done)[0].providerHolds,{juso_SAME_ADDRESS_COOLDOWN:1,geoapify_HTTP_429:2});
 });
+test('정규 작업은 그대로 두고 미확보 수와 재검증 허용 시각을 집계만 남긴다',async()=>{
+  const events=new EventEmitter(),done=once(events,'report');
+  const recovery={initialMissing:6,newlyMissing:5,addressChanged:1,carried:0,firstSuccess:2,retrySuccess:0,
+    primarySuccess:1,auxiliarySuccess:1,localSuccess:0,finalMissing:4,awaitingEvidence:0,nextEligibleAt:at,
+    failureReasons:{FIRST_PAGE_ONLY:3,SAME_ADDRESS_COOLDOWN:1,INTERNAL_CUSTOMER:1},customerName:'internal'};
+  createCoordinateRecoveryPriority({env,measureMemory:async()=>({bytes:150*1024**2,limit:512*1024**2,measured:'cgroup'}),
+    launch(){
+      const p=new EventEmitter();p.stdout=new PassThrough();
+      queueMicrotask(()=>{
+        p.stdout.write(JSON.stringify({state:'PARTIAL',result:{registered:6,located:2,missing:4,recovery}}));
+        p.emit('close',0);
+      });return p;
+    },log:value=>events.emit('report',JSON.parse(value))}).request();
+  const [r]=await done;
+  assert.deepEqual([r.state,r.coordinateState,r.metrics.missing],['PARTIAL','INCOMPLETE',4]);
+  assert.deepEqual(r.recovery.failureReasons,{FIRST_PAGE_ONLY:3,SAME_ADDRESS_COOLDOWN:1});
+  assert.equal(r.recovery.nextEligibleAt,new Date(at).toISOString());
+  assert.ok(!JSON.stringify(r).includes('internal'));
+});
 test('coordinate worker is preempted for official work and guarded by measured cgroup headroom',async()=>{
   const make=used=>({bytes:used*1024*1024,limit:512*1024*1024,measured:'cgroup'});
   const events=new EventEmitter();

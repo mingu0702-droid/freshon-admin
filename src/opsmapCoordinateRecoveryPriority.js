@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {opsmapPrimaryCollector} from './stageScope.js';
 import {readMemoryWithin,stageSyncHeadroom,stageSyncMemory} from './stageScheduledJobs.js';
 import {githubArchiveStorageDiagnostic} from './githubArchiveWriteLease.js';
+import {publicRecoverySummary} from './opsmapCoordinateFollowup.js';
 
 const worker=fileURLToPath(new URL('../scripts/run-stage-coordinate-recovery.mjs',import.meta.url));
 const MiB=1024*1024;
@@ -53,7 +54,7 @@ export function createCoordinateRecoveryPriority({
     handle.stdout.on('data',chunk=>{
       if(overflow)return;
       output+=String(chunk);
-      if(output.length>4096){output='';overflow=true;}
+      if(output.length>12288){output='';overflow=true;}
     });
     const completion=new Promise(resolve=>{
       handle.once('close',(code,signal)=>resolve({code,signal}));
@@ -90,13 +91,17 @@ export function createCoordinateRecoveryPriority({
     const safeMetrics=['registered','located','missing','unresolved','todayNew','todayRecovered'];
     const archiveKeys=['history','operationsDay','operationsScope','wmsIndex','wmsRelease','registry','baseline'];
     const common={elapsedMs:Math.max(0,now()-started),cgroupPeakBytes:peak};
-    if(exit===0&&result?.state==='VERIFIED'&&!interruption){
+    if(exit===0&&['VERIFIED','PARTIAL'].includes(result?.state)&&!interruption){
+      const missing=count(result.result?.missing);
+      const partial=result.state==='PARTIAL'||missing>0;
       if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&result.deadlineReached===true&&generation===version&&
-          !result.jusoResults?.QUOTA_BLOCKED&&!result.providerHolds?.juso_HTTP_429&&result.providerReviewed?.first>0){
+          missing!==0&&!result.jusoResults?.QUOTA_BLOCKED&&!result.providerHolds?.juso_HTTP_429&&
+          (result.providerReviewed?.first>0||result.providerReviewed?.retry>0)){
         continued=true;
         requested=true;
       }
-      report({state:'VERIFIED',...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
+      report({state:partial?'PARTIAL':'VERIFIED',coordinateState:partial?'INCOMPLETE':missing===0?'COMPLETE':'UNKNOWN',
+        recovery:publicRecoverySummary(result.result?.recovery),...common,workerPeakRss:count(result.peakRss),providerCalls:count(result.providerCalls),
         ...(result.providerReviewed&&{providerReviewed:{first:count(result.providerReviewed.first),retry:count(result.providerReviewed.retry)}}),
         ...(result.timing&&{setupMs:count(result.setupMs),deadlineReached:result.deadlineReached===true,
           timing:Object.fromEntries(['freshon','addressValidation','quota','search','coordinates','resultStore']
@@ -131,7 +136,7 @@ export function createCoordinateRecoveryPriority({
       report({state:'DEFERRED',...common,reason,exitCode:count(exit),
         signal:/^SIG[A-Z]{2,8}$/.test(signal??'')?signal:null});
       if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&generation===version&&
-          ['WORKER_EXIT','HEAP_BUDGET'].includes(reason)){
+          ['WORKER_EXIT','HEAP_BUDGET','TIME_BUDGET'].includes(reason)){
         continued=true;
         smallerBatch=true;
         requested=true;

@@ -34,30 +34,42 @@ export function validateReady65(doc,head,date){
 }
 export async function deliverReady65({env,doc,codec,active,http=fetch}){
  const writer=env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN,read=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN
- check65(writer&&writer!==read,'ACCESS')
+ check65(writer&&read&&writer!==read,'ACCESS')
+ // Optional existing report-specific writer. Do not install a key to select the exchange.
+ const dedicated=env.SFN_SALES65_BRIEF_WRITE_TOKEN
+ check65(!dedicated||dedicated!==read,'ACCESS')
+ const reportsWriter=dedicated||writer
  const job=hash65([doc.inputSha,doc.supplementSha,doc.closureSha])
- async function api(repo,path,body,optional=false,stage='REPOSITORY'){
+ async function api(channel,repo,path,body,optional=false,stage='REPOSITORY'){
   const url='https://api.github.com/repos/'+repo+path
   const r=await http(url,{redirect:'error',signal:AbortSignal.timeout(18000),method:body?'PUT':'GET',
-   headers:{'User-Agent':'opsmap-management-ready',Authorization:'Bearer '+(repo===reports||body?writer:read),Accept:'application/vnd.github+json',...(body?{'Content-Type':'application/json'}:{})},
+   headers:{'User-Agent':'opsmap-management-ready',Authorization:'Bearer '+(repo===reports?reportsWriter:body?writer:read),Accept:'application/vnd.github+json',...(body?{'Content-Type':'application/json'}:{})},
    ...(body?{body:JSON.stringify(body)}:{})})
   check65(!r.redirected&&(!r.url||r.url===url),'LOCATION')
   // 경로·응답 본문·계정은 남기지 않는다. 파일 사전 확인과 저장 후 확인 실패를 구별한다.
-  if(!r.ok)say('BRIEF_GITHUB_STAGE',{channel:repo===reports?'REPORTS_PRIVATE':path.includes('/manager-history/')?'ARCHIVE_SEALED':'PRIVATE_EXCHANGE',
-   stage:body?'CREATE':stage,status:r.status,missingBeforeCreate:stage==='PROBE'&&r.status===404})
-  if(optional&&r.status===404)return null
-  check65(r.ok,'GITHUB_'+r.status)
+  if(!r.ok){
+   await r.body?.cancel?.().catch(()=>{})
+   if(optional&&stage==='PROBE'&&r.status===404)return null
+   say('BRIEF_GITHUB_STAGE',{channel,stage:body?'CREATE':stage,status:r.status,missingBeforeCreate:false})
+   // Do not duplicate an acknowledged write, retry a rate limit elsewhere, or interpret a
+   // provenance failure or the active-ledger callback's errors as route unavailability.
+   const denied=[401,403,404].includes(r.status)&&stage!=='READBACK'&&
+    !r.headers?.get?.('retry-after')&&r.headers?.get?.('x-ratelimit-remaining')!=='0'
+   throw Object.assign(Error('LEDGER65_GITHUB_'+r.status),{routeUnavailable70:denied})
+  }
   let n=0
   const chunks=[]
   for await(const b of r.body){n+=b.length;check65(n<=1550000,'LIMIT');chunks.push(b)}
   return JSON.parse(Buffer.concat(chunks))
  }
  const store=async(repo,branch,name,sealed)=>{
-  const meta=await api(repo,'')
-  check65(meta.private===true&&meta.full_name===repo&&!meta.archived&&meta.default_branch!==branch,'PRIVATE')
+  const channel=sealed?'ARCHIVE_SEALED':repo===reports?'REPORTS_PRIVATE':'PRIVATE_EXCHANGE'
+  const call=(...args)=>api(channel,repo,...args)
+  const meta=await call('')
+  check65(meta.private===true&&meta.full_name===repo&&!meta.archived&&meta.default_branch&&meta.default_branch!==branch,'PRIVATE')
   const path='/contents/'+name
   const readBack=async(stage='PROBE')=>{
-   const item=await api(repo,path+'?ref='+encodeURIComponent(branch),null,true,stage)
+   const item=await call(path+'?ref='+encodeURIComponent(branch),null,true,stage)
    if(!item)return false
    check65(item.path===name&&item.encoding==='base64'&&item.type==='file','FILE')
    const bytes=Buffer.from(item.content,'base64')
@@ -66,25 +78,28 @@ export async function deliverReady65({env,doc,codec,active,http=fetch}){
   }
   const exists=await readBack()
   if(!exists){
+   // Contents 404 may also mean an absent branch. Never create or change branches.
+   const ref=await call('/git/ref/heads/'+branch,null,false,'BRANCH')
+   check65(ref.ref==='refs/heads/'+branch&&ref.object?.type==='commit'&&/^[0-9a-f]{40}$/.test(ref.object.sha),'BRANCH')
    await active()
    const bytes=sealed?codec.seal(name,doc):Buffer.from(JSON.stringify(doc))
-   await api(repo,path,{message:'Queue verified management brief '+doc.through,branch,content:bytes.toString('base64')})
+   await call(path,{message:'Queue verified management brief '+doc.through,branch,content:bytes.toString('base64')})
    check65(await readBack('READBACK'),'MISSING')
   }
   await active()
-  return {job,existing:exists,channel:sealed?'ARCHIVE_SEALED':repo===reports?'REPORTS_PRIVATE':'PRIVATE_EXCHANGE'}
+  return {job,existing:exists,channel}
  }
- try{return await store(reports,'review/integrated65','integrated65/ready/'+doc.through+'/'+job+'.json',false)}
- catch(e){
-  if(!/^LEDGER65_GITHUB_(403|404|401)$/.test(e.message))throw e
-  say('BRIEF_WRITE_UNAVAILABLE',{reason:e.message})
-  try{
-   return await store(repo65,'review/toobi-integrated65','integrated65/ready/'+doc.through+'/'+job+'.json',false)
-  }catch(err){
-   if(!/^LEDGER65_GITHUB_(403|404|401)$/.test(err.message))throw err
-   return store(repo65,ref65,prefix65+'ready/'+job+'.bin',true)
+ const name='integrated65/ready/'+doc.through+'/'+job+'.json'
+ const report=()=>store(reports,'review/integrated65',name,false)
+ const exchange=()=>store(repo65,'review/toobi-integrated65',name,false)
+ for(const send of dedicated&&dedicated!==writer?[report,exchange]:[exchange,report]){
+  try{return await send()}
+  catch(error){
+   if(error?.routeUnavailable70!==true)throw error
+   say('BRIEF_WRITE_UNAVAILABLE',{reason:error.message})
   }
  }
+ return store(repo65,ref65,prefix65+'ready/'+job+'.bin',true)
 }
 let inflight
 export function notify65(env,source){
