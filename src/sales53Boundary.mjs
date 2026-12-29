@@ -37,7 +37,9 @@ export function mountSales53(app,{handler,origin}={}) {
     denyCache(res);
     if(!enabled || !staff) return res.status(404).end();
     if(externalEntry69(req,res)) return;
+    const enter70=performance.now();
     return staff.requireStaff(req,res,()=>{
+      res.locals.admission61=performance.now()-enter70;
       if(!res.locals.sensitiveAuthenticated || !res.locals.staffSession?.sales53Proof)
         return res.status(403).json({error:'REPORT_ACCESS_DENIED'});
       if(req.method==='GET'&&['fixed','closed','latest'].some(mode=>req.originalUrl===page+'?view='+mode))return next();
@@ -54,7 +56,16 @@ export function mountSales53(app,{handler,origin}={}) {
       canView:true,canDownload:true,canApprove:false,sessionKey,
       expiresAt:Math.min(expiresAt,idleExpiresAt),
       isLocalCurrent:()=>!res.destroyed && staff.isSessionCurrent(req,sessionKey),
-      isCurrent:async()=>!res.destroyed && await staff.verifySales53Session(req,sessionKey)
+      isCurrent:async()=>{
+        const start70=performance.now();
+        const valid70=!res.destroyed && await staff.verifySales53Session(req,sessionKey);
+        if(valid70&&!res.destroyed&&!res.headersSent){
+          const end70=performance.now();
+          res.locals.finalAuth61=end70-start70;
+          res.set('Server-Timing','admission;dur='+res.locals.admission61.toFixed(2)+', finalAuth;dur='+res.locals.finalAuth61.toFixed(2));
+        }
+        return valid70;
+      }
     });
     try {
       if(!staff.isSessionCurrent(req,sessionKey)) return res.status(401).end();
