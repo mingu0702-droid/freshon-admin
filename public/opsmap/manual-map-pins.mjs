@@ -114,15 +114,68 @@ function bindTouchPin(map){
  touchClose=()=>{finish();for(const [name,fn]of [['touchstart',start],['touchmove',move],['touchend',end],['touchcancel',end]])area.removeEventListener(name,fn,true);};
 }
 const pointKey=(lat,lng)=>lat.toFixed(6)+':'+lng.toFixed(6);
-function selectPoint(lat,lng,{pan=false,preview=false}={}){
+// Keep the existing preview exclusion across re-opening this editor in the
+// same staff page. Never persist, prefill or send preview coordinates.
+const previewKeys=new Set();
+const correctedKind='CORRECTED_ADDRESS_CONFIRMED';
+function revokePublicPoint(){
+ if(!edit?.publicPoint)return;
+ edit.publicPoint=null;edit.requestBody=null;edit.pointReady=false;
+ $('#manualPinSave').disabled=true;
+ $('#manualPinMessage').textContent='보정 주소와 공공자료 좌표를 다시 확인해 주세요.';
+}
+function mountPublicPoint(owner,address,kind){
+ if(!edit.data.canWrite)return;
+ const section=node('details',undefined,panel);section.id='manualPinPublic';section.hidden=true;
+ node('summary','공공자료 대표 좌표 입력',section);
+ node('p','별도로 검증하고 저장이 허용된 공공자료만 사용하세요. 주소 검색 미리보기는 저장할 수 없습니다.',section);
+ node('label','위도, 경도 (WGS84)',section).htmlFor='manualPinPublicPoint';
+ const input=node('input',undefined,section);input.id='manualPinPublicPoint';input.autocomplete='off';
+ input.placeholder='위도, 경도';input.maxLength=60;
+ const confirm=button('주소와 대표 좌표 확인',section,()=>{
+  if(owner!==generation||!edit?.data.canWrite||kind.value!==correctedKind||edit.searching||!edit.mapReady)return;
+  revokePublicPoint();
+  const query=address.value.trim(),status=$('#manualPinMessage');
+  if(!query||query===edit.data.originalAddress||query.length>500){
+   status.textContent='공공자료와 대조한 보정 주소를 입력해 주세요.';return;
+  }
+  const pair=input.value.trim().match(/^(\d{2}\.\d+)\s*,\s*(\d{3}\.\d+)$/);
+  const lat=Number(pair?.[1]),lng=Number(pair?.[2]);
+  if(!pair||!(lat>=33&&lat<=39.5&&lng>=124&&lng<=132)){
+   status.textContent='국내 위도와 경도를 소수로 입력하고 쉼표로 구분해 주세요.';return;
+  }
+  if(previewKeys.has(pointKey(lat,lng))){
+   status.textContent='주소 검색 미리보기와 같은 위치는 저장할 수 없습니다.';return;
+  }
+  selectPoint(lat,lng,{pan:true,fromPublic:true});
+  edit.publicPoint={query,value:input.value,lat,lng};
+  status.textContent='주소 대표 위치입니다. 지도와 대조한 뒤 저장해 주세요.';
+ });
+ confirm.id='manualPinPublicConfirm';
+ input.oninput=()=>{
+  if(owner!==generation)return;
+  revokePublicPoint();edit.pointReady=false;edit.requestBody=null;$('#manualPinSave').disabled=true;
+ };
+ address.addEventListener('input',()=>{if(owner===generation)revokePublicPoint();});
+ kind.addEventListener('change',()=>{
+  if(owner!==generation)return;
+  revokePublicPoint();section.hidden=kind.value!==correctedKind;
+ });
+}
+function selectPoint(lat,lng,{pan=false,preview=false,fromPublic=false}={}){
  if(!edit||!Number.isFinite(lat)||!Number.isFinite(lng)||lat<33||lat>39.5||lng<124||lng>132)return;
+ if(!fromPublic){
+  edit.publicPoint=null;
+  const input=$('#manualPinPublicPoint');if(input)input.value='';
+ }
  edit.point={latitude:lat,longitude:lng};edit.requestBody=null;
- edit.pointReady=!preview&&!edit.previewPoints.has(pointKey(lat,lng));
+ edit.pointReady=!preview&&!previewKeys.has(pointKey(lat,lng));
  const map=bridge.state.map,position=new kakao.maps.LatLng(lat,lng);if(!marker){marker=new kakao.maps.Marker({map,position,draggable:true,clickable:true,zIndex:99});kakao.maps.event.addListener(marker,'dragend',()=>{const p=marker.getPosition();selectPoint(p.getLat(),p.getLng());});}else marker.setPosition(position);
  if(pan){map.setLevel(Math.min(map.getLevel(),4));map.panTo(position);}$('#manualPinCoordinates').textContent=`선택 좌표: ${lat.toFixed(7)}, ${lng.toFixed(7)} · 공유계정 수정`;$('#manualPinSave').disabled=!edit.data.canWrite||!edit.pointReady;
 }
 async function search(){
  if(!edit)return;const owner=generation,query=$('#manualPinSearchAddress').value.trim();if(!query)return;
+ revokePublicPoint();edit.searching=true;$('#manualPinSave').disabled=true;
  $('#manualPinMessage').textContent='주소 검색 중…';$('#manualPinSearch').disabled=true;
  try{
   let results=(await request(base+'/'+edit.code+'/search',{headers:{'x-map-search-address':encodeURIComponent(query)},signal:pending.signal})).data;
@@ -135,14 +188,19 @@ async function search(){
     geocoder.addressSearch(query,(docs,status)=>{if(finished)return;finished=true;clearTimeout(timer);if(status!=='OK'){resolve([]);return;}resolve((Array.isArray(docs)?docs:[]).filter(d=>Number.isFinite(Number(d.y))&&Number.isFinite(Number(d.x))).slice(0,5).map(d=>({latitude:Number(d.y),longitude:Number(d.x),label:d.road_address?.address_name||d.address_name})));},{page:1,size:5,analyze_type:kakao.maps.services.AnalyzeType.EXACT});});
   }
   if(owner!==generation)return;const area=$('#manualPinSearchResults');area.replaceChildren();
-  for(const r of results){edit.previewPoints.add(pointKey(r.latitude,r.longitude));button(r.label||'주소 검색 위치',area,()=>{selectPoint(r.latitude,r.longitude,{pan:true,preview:true});$('#manualPinMessage').textContent='실제 위치를 확인한 뒤 지도에서 위치를 지정해 주세요.';});}
-  if(edit.point&&edit.previewPoints.has(pointKey(edit.point.latitude,edit.point.longitude))){edit.pointReady=false;$('#manualPinSave').disabled=true;}
+  for(const r of results){previewKeys.add(pointKey(r.latitude,r.longitude));button(r.label||'주소 검색 위치',area,()=>{selectPoint(r.latitude,r.longitude,{pan:true,preview:true});$('#manualPinMessage').textContent='실제 위치를 확인한 뒤 지도에서 위치를 지정해 주세요.';});}
+  if(edit.point&&previewKeys.has(pointKey(edit.point.latitude,edit.point.longitude))){edit.pointReady=false;$('#manualPinSave').disabled=true;}
   if(results.length===1){selectPoint(results[0].latitude,results[0].longitude,{pan:true,preview:true});$('#manualPinMessage').textContent='주소 검색 위치를 표시했습니다. 실제 위치를 확인한 뒤 핀을 지정해 주세요.';}
   else $('#manualPinMessage').textContent=results.length?'주소 후보를 선택해 주세요.':'주소 검색 결과가 없습니다. 지도에서 직접 위치를 지정할 수 있습니다.';
- }catch(e){if(owner===generation)$('#manualPinMessage').textContent=e.message;}finally{if(owner===generation)$('#manualPinSearch').disabled=false;}
+ }catch(e){if(owner===generation)$('#manualPinMessage').textContent=e.message;}finally{if(owner===generation){edit.searching=false;$('#manualPinSearch').disabled=false;$('#manualPinSave').disabled=!edit.data.canWrite||!edit.pointReady;}}
 }
 async function save(action='save',targetRevision){
- if(!edit||!edit.data.canWrite||action==='save'&&!edit.pointReady)return;const owner=generation,code=edit.code;$('#manualPinSave').disabled=true;$('#manualPinMessage').textContent='저장·재조회 확인 중…';
+ if(!edit||!edit.data.canWrite||action==='save'&&(!edit.pointReady||edit.searching||previewKeys.has(pointKey(edit.point.latitude,edit.point.longitude))))return;
+ const checked=edit.publicPoint;
+ if(action==='save'&&checked&&($('#manualPinVerification').value!==correctedKind||
+    $('#manualPinSearchAddress').value.trim()!==checked.query||$('#manualPinPublicPoint').value!==checked.value||
+    edit.point.latitude!==checked.lat||edit.point.longitude!==checked.lng)){revokePublicPoint();return;}
+ const owner=generation,code=edit.code;$('#manualPinSave').disabled=true;$('#manualPinMessage').textContent='저장·재조회 확인 중…';
  try{
   const query=$('#manualPinSearchAddress').value.trim();edit.requestBody??={originalAddressHash:edit.data.originalAddressHash,expectedRevision:edit.data.revision,requestId:crypto.randomUUID(),...(action==='save'?{...edit.point,verificationKind:$('#manualPinVerification').value,correctedSearchAddress:query!==edit.data.originalAddress?query:''}:{targetRevision})};
   await request(base+'/'+code+'/'+action,{method:'POST',headers:{'content-type':'application/json','x-map-pin-csrf':edit.csrf},body:JSON.stringify(edit.requestBody),signal:pending.signal});
@@ -152,7 +210,7 @@ async function save(action='save',targetRevision){
 }
 async function open(code,{searchNow=false}={}){
  close();const owner=generation;pending=new AbortController();panel.hidden=false;document.body.classList.add('manualPinEditing');node('h2','배송지 핀 위치 수정',panel);button('닫기',panel,close);const status=node('p','선택 매장 정보를 조회합니다…',panel);status.id='manualPinMessage';
- try{const value=await request(base+'/'+code,{signal:pending.signal});if(owner!==generation)return;const data=value.data;edit={code,data,csrf:value.csrfToken,point:null,pointReady:false,previewPoints:new Set(),requestBody:null};
+ try{const value=await request(base+'/'+code,{signal:pending.signal});if(owner!==generation)return;const data=value.data;edit={code,data,csrf:value.csrfToken,point:null,pointReady:false,requestBody:null};
   node('p',code+' · '+data.customerName,panel).id='manualPinIdentity';node('p','Customer 기본주소 (원문 보존)',panel);node('p',data.originalAddress,panel).id='manualPinOriginalAddress';
   if(data.addressChanged)node('p','원본 주소가 변경됐습니다. 이전 주소 해시와 비교해 다시 확인해 주세요.',panel);
   node('label','보정·검색용 주소',panel).htmlFor='manualPinSearchAddress';const input=node('input',undefined,panel);input.id='manualPinSearchAddress';input.autocomplete='off';input.value=data.correctedSearchAddress||data.originalAddress;input.oninput=()=>{if(edit)edit.requestBody=null;};
@@ -160,12 +218,14 @@ async function open(code,{searchNow=false}={}){
   node('label','위치 확인 근거',panel).htmlFor='manualPinVerification';const verification=node('select',undefined,panel);verification.id='manualPinVerification';
   for(const [value,label] of [['BUILDING_LOCATION','건물 위치 확인'],['DIRECT_SITE_MEASUREMENT','매장 직접 확인'],['CORRECTED_ADDRESS_CONFIRMED','보정 주소 확인']])node('option',label,verification).value=value;
   verification.onchange=()=>{if(edit)edit.requestBody=null;};
+  mountPublicPoint(owner,input,verification);
   const confirm=button('이 위치로 저장',panel,()=>save());confirm.id='manualPinSave';confirm.disabled=true;
   const history=node('details',undefined,panel);node('summary','수정 이력·이전 위치로 되돌리기',history);const h=node('div',undefined,history);h.id='manualPinHistory';
   if(data.revision&&data.canWrite){button('처음 위치로 되돌리기',h,()=>{edit.requestBody=null;void save('revert',0);}).id='manualPinRestoreOriginal';}
   for(const event of data.history){const entry=node('div',undefined,h);node('p',`#${event.revision} · ${event.updatedAt} · 공유계정 수정`,entry);if(event.after)node('p',event.after.latitude+', '+event.after.longitude,entry);if(data.canWrite&&event.revision<data.revision)button('이전 위치 #'+event.revision+'로 되돌리기',entry,()=>{edit.requestBody=null;void save('revert',event.revision);});}
   status.textContent=data.canWrite?'원본 Customer 주소는 수정하지 않습니다.':'저장 권한이 비활성화되어 있습니다. 관리자에게 전용 저장소·수정 권한 연결을 요청해 주세요.';
   await bridge.initMap();if(owner!==generation)return;
+  edit.mapReady=true;
   mapClick=e=>{if(Date.now()>=ignoreClickUntil)selectPoint(e.latLng.getLat(),e.latLng.getLng());};kakao.maps.event.addListener(bridge.state.map,'click',mapClick);bindTouchPin(bridge.state.map);
   const initial=data.current&&!data.addressChanged?data.current:data.previousCoordinate;if(initial&&Number.isFinite(initial.latitude)&&Number.isFinite(initial.longitude))selectPoint(initial.latitude,initial.longitude,{pan:true,preview:true});
   if(searchNow)void search();
@@ -183,8 +243,9 @@ function renderTargets(){
 }
 function attach(){const code=bridge.state.selected?.customerCode;if(!code||!$('#detail .detailBody')||$('#manualPinEdit'))return;const b=button('핀 위치 수정',$('#detail .storeTools .mobileActions')||$('#detail .detailBody'),()=>open(code));b.id='manualPinEdit';if(records.get(code)?.resolutionStatus==='MANUAL_CONFIRMED')b.textContent='핀 위치 수정';}
 window.MapManualPins=Object.freeze({apply,open,refresh,verified:()=>projectionVerified});
-window.addEventListener('map-store-selected',e=>{if(edit&&e.detail?.customerCode&&edit.code!==e.detail.customerCode)close();queueMicrotask(attach);});
-window.addEventListener('map-stores-replaced',()=>{renderTargets();if(!projectionRead)void refresh().catch(()=>{});});
+window.addEventListener('map-store-selected',e=>{revokePublicPoint();if(edit&&e.detail?.customerCode&&edit.code!==e.detail.customerCode)close();queueMicrotask(attach);});
+window.addEventListener('map-stores-replaced',()=>{revokePublicPoint();renderTargets();if(!projectionRead)void refresh().catch(()=>{});});
+window.addEventListener('map-staff-signed-out',()=>previewKeys.clear());
 window.addEventListener('map-coordinate-updated',()=>{window.MapNavigation?.sync();renderTargets();});
 window.addEventListener('map-staff-authenticated',()=>void refresh().catch(()=>{}));
 window.addEventListener('map-staff-signed-out',()=>{projectionRead?.controller.abort();projectionRead=null;projectionVerified=false;projectionStatus.hidden=true;projectionStatus.textContent='';close();records.clear();bases=new WeakMap();list?.querySelector('.manualPinPending').replaceChildren();list?.querySelector('.manualPinResolved').replaceChildren();});

@@ -3881,7 +3881,12 @@
 
   function coordinateEvidenceLabel(row) {
     if (numberOrNull(row.lat) === null || numberOrNull(row.lng) === null) return '';
-    if (row.coordinateSource === 'MANUAL_PIN') return '사용자 수동 확정 위치 · 원본 주소 보존';
+    if (row.coordinateSource === 'MANUAL_PIN') {
+      if (row.coordinateEvidence === 'CORRECTED_ADDRESS_CONFIRMED') return '보정 주소 대표 위치 · 실제 매장과 배송 접근점은 미확인';
+      if (row.coordinateEvidence === 'BUILDING_LOCATION') return '건물 위치 확인 · 매장과 배송 접근점은 별도 확인';
+      if (row.coordinateEvidence === 'DIRECT_SITE_MEASUREMENT') return '매장 직접 확인 위치 · 원본 주소 보존';
+      return '사용자 수동 확정 위치 · 원본 주소 보존';
+    }
     if (row.coordinateSource === 'STAGE_REGISTERED_OFFICIAL') {
       if (row.coordinateAccuracy==='CAMPUS') return '단지 기준 위치';
       if (row.coordinateAccuracy==='PARCEL') return '지번 기준 위치';
