@@ -17,10 +17,10 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'ac6b9763c7f485e05e71fe192911b647551772eb',
- fold:'9d6891b8a097195d9d8e5d05512399c6deeab51dfed5e86e2c92260711ac52c4',foldBlob:'b77aabafdf309d09960ad4f6f7913fcf9911d1de',foldLength:8889442,
- sha:'3b20dc20802a55482dda5f6b60629ed3d86c43a1eeb3d12bb92c1a0f5bbd5efd',
- front:'00f010fa566aad32e86d55aa4e1430cc58aa91c184ceb16fe34c8ae8dfa487df',
+ commit:'5d6eeff9c1a1afcd13836f0cabea22baf56a9a28',
+ fold:'af9d2ebee09e1ad6c34cc40873b884fe10adc35561ed12ec39cb26ba3f20d49f',foldBlob:'16268fcfd97c8716577aaca789ebbdc47533b3c7',foldLength:9699867,
+ sha:'9c153410b3dcb5deb1f7808368d2916d75fa40a0916c72bea3b53c6715308fda',
+ front:'339da9653fe7b7193f5a73b23a3daa44e8ce381643726e80a0045f77fb6c1be8',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -57,7 +57,8 @@ async function unpack({root,transport,secret,prior=false,edition62=false,timing}
 }
 // 보고서 전용 코드의 설치와 저장소 메타데이터 한 건을 겹친다. 조회마다 재검증한다.
 // 최초 요청의 수명과 메모리를 제한한다. 원장 파일·참조는 기존 접근 검증을 통과한 후에만 연다.
-export function overlapCatalog62(transport,timing){
+function earlyGet67(transport,timing,target,onMeta){
+ const origin=target
  const start=performance.now(),controller=new AbortController()
  const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])
  let taken=false
@@ -73,7 +74,9 @@ export function overlapCatalog62(transport,timing){
    const parts=[]
    let size=0
    for await(const b of r.body){size+=b.length;check(size<=131072);parts.push(b)}
-   return new Response(Buffer.concat(parts))
+   const body=Buffer.concat(parts)
+   try{onMeta?.(JSON.parse(body))}catch{}
+   return new Response(body)
   }catch(e){controller.abort();throw e}
  })().then(value=>({value}),error=>({error})).finally(()=>{timing.catalogMs=performance.now()-start})
  return {
@@ -91,6 +94,22 @@ export function overlapCatalog62(transport,timing){
    return result.value
   },
   stop(){if(!taken)controller.abort()}
+ }
+}
+
+// Start the existing ref read during installation only after private repository
+// identity is known. restoreFetch60 still checks both responses and the exact SHA.
+export function overlapCatalog62(transport,timing){
+ const branch='review/reader60',ref=origin+'/git/ref/heads/'+branch
+ let ready,closed=false
+ const meta=earlyGet67(transport,timing,origin,v=>{
+  if(!closed&&v.private===true&&!v.archived&&v.full_name==='mingu0702-droid/freshon-cache'&&v.default_branch&&v.default_branch!==branch){
+   ready=earlyGet67(transport,{},ref)
+  }
+ })
+ return {
+  read:(url,o)=>url===ref&&ready?ready.read(url,o):meta.read(url,o),
+  stop(){closed=true;meta.stop();ready?.stop()}
  }
 }
 
