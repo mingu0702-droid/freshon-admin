@@ -219,7 +219,9 @@ export function createMapStaffAuth({ env = process.env, now = Date.now, sessionS
     const readPath=req.baseUrl?.endsWith(base)?base+req.path:req.path;
     // Charter rates are mounted on the /opsmap router. Keep both full
     // write barriers, but read the signed file alongside the repository proof.
-    const parallelContents=req.method==='GET'&&['/api/charter-rates','/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
+    const reportRead=(req.baseUrl==='/opsmap/sales53'&&req.method==='GET'||
+      req.baseUrl==='/api/opsmap/sales53'&&(req.method==='POST'||req.method==='GET'&&req.path==='/session'));
+    const parallelContents=reportRead||req.method==='GET'&&['/api/charter-rates','/api/map-phase2b/private/map-startup','/api/map-phase2b/private/store-name-index',
       '/api/map-phase2b/private/dispatch-reference-day','/api/map-phase2b/private/dispatch-reference-overlaps',
       '/api/map-phase2b/private/customer-detail','/api/map-phase2b/private/customer-current-detail',
       '/api/map-phase2b/private/driver-history'].includes(readPath);

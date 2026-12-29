@@ -17,12 +17,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
  quickBlob:'7484d28c33124915a7bc7c50cfa16a70c3d1ba98',
- runtimeBlob:'70226470c63eb59630406847ce89106b25dae0ff',frontBlob:'b521434856c77b35c954f6494394993533567b28',
+ runtimeBlob:'d0a3d6c4fb61d5889e0b445ad501edad0f2b67a5',frontBlob:'3c93f3a34a06e542e336eb2647276b1d6af1ea0a',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'717e57d4a398a4ed1e76b178e1837aa73a629ccf',
+ commit:'8dd6f4fcf8b62fc718994f314b870e0ab0090b9c',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'38b1d57a3e38667eee4268fc2e74d442bb6af6fa8bc72a76a1a5fc438b222d26',
- front:'98c538814a5174abba411a4715e706d704c3099874b8cf82a9137ec42354db2e',
+ sha:'14ea67891d3bc1e13e1d3afa26270f8c3b544953fcb273e75980215cea3cc0a2',
+ front:'95da9749c0447ad112eb6ab3126861ba375b907b575a382891f854644bd434dc',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -403,30 +403,39 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base}){
   return parts.get(name)
  }
  // The exact version and AEAD must still be checked by the regular journal.
- const take=name=>queue.get(name)
+ let allowed,initial
+ const take=name=>{
+  if(queue.has(name))return queue.get(name)
+  if(allowed?.has(name)&&safe()&&total<2097152)return loadOne(name)
+ }
+ const loadOne=name=>{
+  if(queue.has(name))return queue.get(name)
+  const task=remote.get(name).then(page=>{
+   if(!page||!safe()||total+page.data.length>3145728){queue.delete(name);return}
+   total+=page.data.length
+   return page
+  },()=>{queue.delete(name)})
+  queue.set(name,task)
+  return task
+ }
  async function run(){
   if(!safe())return
   const key=codec65(ledgerKey)
   try{
    const db=ledger65(remote,key)
-   const head=await db.head()
+   const head=await (initial=db.head())
    if(!head.id||!safe())return
    const pages=[]
    for(let d=day65(base,1);centers65.every(c=>head.value.days[d]?.[c]);d=day65(d,1)){
     for(const c of centers65)pages.push('p-'+head.value.days[d][c].page+'.bin')
     if(pages.length>=12)break
    }
+   allowed=new Set(pages)
    const load=async()=>{
     while(safe()&&pages.length&&total<2097152){
      const name=pages.shift()
      if(queue.has(name))continue
-     const task=remote.get(name).then(page=>{
-      if(!page||!safe()||total+page.data.length>3145728){queue.delete(name);return}
-      total+=page.data.length
-      return page
-     },()=>{queue.delete(name)})
-     queue.set(name,task)
-     await task
+     await loadOne(name)
     }
    }
    await Promise.all([load(),load()])
@@ -434,7 +443,11 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base}){
  }
  const ready=Promise.allSettled([run(),asset('alias65'),asset('master65')])
  const close=()=>{closed=true;queue.clear();parts.clear()}
- return {asset,take,ready,close,origin:{get:remote.get}}
+ return {asset,take,ready,close,origin:{get:remote.get},quickRead:{get:async name=>{
+   if(name!=='head.bin')throw Error('SCOPE')
+   if(initial)await initial.catch(()=>{})
+   return remote.get(name)
+  }}}
 }
 export function host60(env=process.env,boot=boot60){
  if(env.SFN_REPORT60_ENABLED!=='1'||env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1')return
@@ -489,7 +502,7 @@ export function host60(env=process.env,boot=boot60){
     const valid=()=>!!loading&&!mounted&&ready68===generation&&!pressure()
     if(!meta||!valid())return
     const {quick68}=await moduleAt(meta.dir,'scripts/t68/early.mjs')
-    const x=await quick68({secret,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readAsset:preload69?.asset||readPart65,valid,base:meta.base})
+    const x=await quick68({secret,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readAsset:preload69?.asset||readPart65,io:preload69?.quickRead,valid,base:meta.base})
     if(!x)return
     if(!valid()){x.reader.close();return}
     quickSlot=x
