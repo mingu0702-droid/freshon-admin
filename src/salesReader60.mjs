@@ -1,7 +1,7 @@
 // No imports of the business engine on the staff path. Pins come from this deploy, not from a response.
 import { constrainedMemory,memoryUsage } from 'node:process'
 import { Worker,workerData,isMainThread,parentPort } from 'node:worker_threads'
-import { mkdtempSync,writeFileSync,mkdirSync,lstatSync } from 'node:fs'
+import { openSync,closeSync,writeSync,renameSync,mkdtempSync,writeFileSync,mkdirSync,lstatSync } from 'node:fs'
 import { join,dirname,isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash,createDecipheriv,hkdfSync } from 'node:crypto'
@@ -17,9 +17,10 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'d5b13c8d5902f93f335c73a02922d5f546ca257b',
- sha:'9125388ca114e7d5e39f2ebbc2ceb5131f3728bc2960f628c63c4f679141db81',
- front:'3a92a5e085f3a158ff1c0d56140d1b81252e3ee58e47f5466c18f8bab6cbe9c6',
+ commit:'ac6b9763c7f485e05e71fe192911b647551772eb',
+ fold:'9d6891b8a097195d9d8e5d05512399c6deeab51dfed5e86e2c92260711ac52c4',foldBlob:'b77aabafdf309d09960ad4f6f7913fcf9911d1de',foldLength:8889442,
+ sha:'3b20dc20802a55482dda5f6b60629ed3d86c43a1eeb3d12bb92c1a0f5bbd5efd',
+ front:'00f010fa566aad32e86d55aa4e1430cc58aa91c184ceb16fe34c8ae8dfa487df',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -159,6 +160,33 @@ async function frontReader64({dir,front},getReader){
  return {handler:createSales53Handler({load,weekAccess65:true,generation:()=>approved62.front})}
 }
 
+// Optional immutable index. Validate the complete encrypted file before exposing it.
+// A missing index falls back to the verified monthly ledger. No network reads on ordinary map views.
+async function installIndex67(dir,transport,timing){
+ const start=performance.now()
+ const url=origin+'/git/blobs/'+approved62.foldBlob
+ const r=await transport(url,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(24000)})
+ check(r.status===200&&!r.redirected&&(!r.url||r.url===url)&&r.body)
+ const file=join(dir,'scripts/t67/fold67.bin')
+ const fd=openSync(file+'.staged','wx',0o600)
+ const hash=createHash('sha256')
+ let n=0
+ try{
+  for await(const b of r.body){
+   n+=b.length
+   check(n<=approved62.foldLength)
+   hash.update(b)
+   for(let offset=0;offset<b.length;){
+    const written=writeSync(fd,b,offset,b.length-offset)
+    check(written>0)
+    offset+=written
+   }
+  }
+  check(n===approved62.foldLength&&hash.digest('hex')===approved62.fold)
+ }finally{closeSync(fd)}
+ renameSync(file+'.staged',file)
+ timing.indexMs=performance.now()-start
+}
 export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront}){
  // A pin failure holds the report. Only explicit rollback may select the prior edition.
  const timing={},args={root,secret,transport,timing}
@@ -168,6 +196,8 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
   return original()
  })
  const fixed=!!approved62&&!disableEdition
+ // Only stage the encrypted snapshot in parallel. Both repository and edition checks precede visibility.
+ const early=fixed&&onFront&&!disableAI?openFront64(transport,secret).catch(()=>null):null
  const chosen=fixed?unpack({...args,edition62:true}):current()
  const catalog=fixed?overlapCatalog62(transport,timing):null
  try{
@@ -190,17 +220,19 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
  let ready
  const afterPin=()=>{
   if(onFront&&edition62&&!disableAI&&!ready){
-   ready=openFront64(transport,secret).then(front=>onFront({dir,front})).catch(()=>console.warn('REPORT_FRONT_HELD'))
+   ready=early.then(front=>{check(front);return onFront({dir,front})}).catch(()=>console.warn('REPORT_FRONT_HELD'))
   }
  }
- const ledger=fetchReader60({transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin}).catch(failure=>{
+ let prepared
+ const pinned=()=>{afterPin();if(edition62&&!prepared)prepared=installIndex67(dir,transport,timing).catch(()=>{console.warn('REPORT_67 INDEX_UNAVAILABLE')})}
+ const ledger=fetchReader60({transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin:pinned}).catch(failure=>{
   // 손상된 로컬 캐시만 별도 경로에서 다시 받는다. 원격 증빙·핀 실패는 우회하지 않는다.
   if(failure.message!=='READER60_CACHE_CORRUPT'||!edition62||destination===root)throw failure
   timing.cacheRejected=1
   return fetchReader60({transport,commit,expected,secret,destination:root})
  })
  const [fetched,supplement64]=await Promise.all([ledger,supplement])
- await ready
+ await Promise.all([ready,prepared])
  const reading=performance.now()
  const opened=await openReader60({archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
  Object.assign(timing,{edition,importsMs:fetching-imported,fetchMs:reading-fetching,openMs:performance.now()-reading,
@@ -264,7 +296,7 @@ const waiting62=`<!doctype html><html lang="ko"><meta charset="UTF-8"><title>관
 export function bootMetrics62(timing,total){
  if(timing?.edition!==64)return
  const metrics={hostMs:Math.round(total)}
- for(const key of ['runtimeDownloadMs','runtimeInstallMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','indexed']){
+ for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','indexed']){
   if(Number.isFinite(timing[key])&&timing[key]>=0)metrics[key]=Math.round(timing[key])
  }
  return metrics
@@ -338,7 +370,7 @@ export function host60(env=process.env,boot=boot60){
     editions=editions65({settings,root,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
-    const sync=()=>{if(!pressure()){void editions.refresh('closed');void editions.refresh('latest')}}
+    const sync=()=>{if(!pressure()){void editions.refresh('latest');void editions.refresh('closed')}}
     sync()
     if(!settings.disableAI)void editions.fixedBrief().then(value=>{
       if(value){settings.trial.reader65.mode='verified';settings.trial.reader65.verified=value;reader.drain65?.();reader.hasBrief65=true}
