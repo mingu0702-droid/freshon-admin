@@ -16,13 +16,13 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- quickBlob:'cd64e5fe9c46e1752ff873aeb3f7ce3753e0e949',
- runtimeBlob:'7a6f887eba4b99223e935be17db67713e50c4eea',frontBlob:'cf2a44e47a612c81da889843b66e26a18a34a47e',
+ quickBlob:'7484d28c33124915a7bc7c50cfa16a70c3d1ba98',
+ runtimeBlob:'70226470c63eb59630406847ce89106b25dae0ff',frontBlob:'b521434856c77b35c954f6494394993533567b28',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'e081d4f2c562cfd4aaedd5728966d691e9117316',
- fold:'3be837485852602a595323078abf02a8d790f2da497edff71fb9bf2a6b6e92fd',foldBlob:'c4f62b1e3a5d3f11139a6a0c179bc06a89378889',foldLength:10457096,
- sha:'00916a7397befc8012c8130a3543ea7a50f497a21c4a8833368b3bfdd24c1848',
- front:'3408a3507e639144c577d6fb5442bdff71c5ba85acd83a809d301d8e83968f67',
+ commit:'717e57d4a398a4ed1e76b178e1837aa73a629ccf',
+ fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
+ sha:'38b1d57a3e38667eee4268fc2e74d442bb6af6fa8bc72a76a1a5fc438b222d26',
+ front:'98c538814a5174abba411a4715e706d704c3099874b8cf82a9137ec42354db2e',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -208,9 +208,79 @@ async function installIndex67(dir,transport,timing){
  renameSync(file+'.staged',file)
  timing.indexMs=performance.now()-start
 }
+function archive69({root,api,pins,transport,timing,fs,crypto}){
+ const fixed=new Map([
+  [api+'/git/blobs/'+pins.runtimeBlob,['runtime','sha1',pins.runtimeBlob,1048576]],
+  [api+'/git/blobs/'+pins.frontBlob,['front','sha256',pins.front,960000]],
+  [api+'/git/blobs/'+pins.foldBlob,['fold','sha256',pins.fold,16777216]],
+  [api+'/contents/reader60/fixed64.bin?ref='+pins.commit,['fixed','sha256',pins.supplementSha,8388608]]
+ ])
+ const trusted=s=>s&&!s.isSymbolicLink()&&(!process.getuid||s.uid===process.getuid()&&!(s.mode&0o077))
+ const sized=(n,cap)=>Number.isSafeInteger(n)&&n>28&&n<=cap
+ const make=(alg,n)=>alg==='sha1'?crypto.createHash('sha1').update('blob '+n+'\0'):crypto.createHash('sha256')
+ const count=(k,n=1)=>{timing[k]=(timing[k]||0)+n}
+ return async (url,options)=>{
+  const found=fixed.get(url)
+  if(!found||!root||options.method!=='GET'||options.redirect!=='error'||options.headers?.Accept!=='application/vnd.github.raw+json')return transport(url,options)
+  const [slot,alg,expected,cap]=found
+  if(!/^[0-9a-f]+$/.test(expected)||expected.length!==(alg==='sha1'?40:64))return transport(url,options)
+  const file=root+'/immutable69-'+slot+'.sealed'
+  let ok=false
+  try{const s=await fs.promises.lstat(root);ok=trusted(s)&&s.isDirectory()}catch{}
+  if(!ok)return transport(url,options)
+  // Verify the encrypted object before returning it. The original receiving code
+  // still validates content, size, edition and its expected authentication tag.
+  try{
+   const s=await fs.promises.lstat(file)
+   if(trusted(s)&&s.isFile()&&sized(s.size,cap)){
+    const digest=make(alg,s.size)
+    for await(const b of fs.createReadStream(file,{signal:options.signal}))digest.update(b)
+    if(digest.digest('hex')===expected){
+     count('sealedHits69');count('sealedBytes69',s.size)
+     return {url,status:200,redirected:false,body:fs.createReadStream(file,{signal:options.signal})}
+    }
+    count('badSealed69')
+   }
+  }catch{}
+  options.signal?.throwIfAborted()
+  const remote=await transport(url,options)
+  if(remote.redirected||remote.status!==200||remote.url&&remote.url!==url||!remote.body)return remote
+  const dir=root+'/immutable69-'+slot+'-'+crypto.randomUUID()+'.tmp'
+  async function* tee(){
+   let fd,owns=false,n=0,good=true
+   const digest=make('sha256')
+   try{
+    try{fd=await fs.promises.open(dir,'wx',0o600);owns=true}catch{good=false}
+    for await(const bytes of remote.body){
+     n+=bytes.length
+     if(good&&n<=cap)try{
+      digest.update(bytes)
+      await fd.writeFile(bytes)
+     }catch{good=false}
+     yield bytes
+    }
+    if(good&&sized(n,cap))try{
+     await fd.close();fd=null
+     const h=alg==='sha1'?make(alg,n).update(await fs.promises.readFile(dir)):digest
+     if(h.digest('hex')===expected){
+      await fs.promises.rename(dir,file);owns=false
+      count('sealedStored69')
+     }
+    }catch{count('writeMiss69')}
+   }finally{
+    if(fd)await fd.close().catch(()=>{})
+    if(owns)await fs.promises.unlink(dir).catch(()=>{})
+   }
+  }
+  return {url,status:200,redirected:false,body:tee()}
+ }
+}
 export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront}){
  // A pin failure holds the report. Only explicit rollback may select the prior edition.
- const timing={},args={root,secret,transport,timing}
+ const timing={}
+ if(approved62&&!disableEdition&&cacheRoot&&cacheRoot!==root)
+  transport=archive69({root:cacheRoot,api:origin,pins:approved62,transport,timing,fs:await import('node:fs'),crypto:await import('node:crypto')})
+ const args={root,secret,transport,timing}
  const original=()=>unpack({...args,prior:true})
  const current=()=>unpack(args).catch(()=>{
   console.warn('REPORT_EDITION_FALLBACK')
@@ -317,10 +387,54 @@ const waiting62=`<!doctype html><html lang="ko"><meta charset="UTF-8"><title>관
 export function bootMetrics62(timing,total){
  if(timing?.edition!==64)return
  const metrics={hostMs:Math.round(total)}
- for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','indexed']){
+ for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','indexed','sealedHits69','sealedBytes69','badSealed69','sealedStored69']){
   if(Number.isFinite(timing[key])&&timing[key]>=0)metrics[key]=Math.round(timing[key])
  }
  return metrics
+}
+function prefetch69({api,ledgerKey,read,readAsset,valid,base}){
+ const {ledger65,codec65,remote65,centers65,day65}=api
+ const remote=remote65({read}),queue=new Map(),parts=new Map()
+ let total=0,closed=false
+ const safe=()=>!closed&&valid()
+ const asset=async name=>{
+  if(!safe()||!['alias65','master65'].includes(name))return readAsset(name)
+  if(!parts.has(name))parts.set(name,readAsset(name).catch(e=>{parts.delete(name);throw e}))
+  return parts.get(name)
+ }
+ // The exact version and AEAD must still be checked by the regular journal.
+ const take=name=>queue.get(name)
+ async function run(){
+  if(!safe())return
+  const key=codec65(ledgerKey)
+  try{
+   const db=ledger65(remote,key)
+   const head=await db.head()
+   if(!head.id||!safe())return
+   const pages=[]
+   for(let d=day65(base,1);centers65.every(c=>head.value.days[d]?.[c]);d=day65(d,1)){
+    for(const c of centers65)pages.push('p-'+head.value.days[d][c].page+'.bin')
+    if(pages.length>=12)break
+   }
+   const load=async()=>{
+    while(safe()&&pages.length&&total<2097152){
+     const name=pages.shift()
+     if(queue.has(name))continue
+     const task=remote.get(name).then(page=>{
+      if(!page||!safe()||total+page.data.length>3145728){queue.delete(name);return}
+      total+=page.data.length
+      return page
+     },()=>{queue.delete(name)})
+     queue.set(name,task)
+     await task
+    }
+   }
+   await Promise.all([load(),load()])
+  }finally{key.close()}
+ }
+ const ready=Promise.allSettled([run(),asset('alias65'),asset('master65')])
+ const close=()=>{closed=true;queue.clear();parts.clear()}
+ return {asset,take,ready,close,origin:{get:remote.get}}
 }
 export function host60(env=process.env,boot=boot60){
  if(env.SFN_REPORT60_ENABLED!=='1'||env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1')return
@@ -350,8 +464,20 @@ export function host60(env=process.env,boot=boot60){
  // The provisional head may be read before full restoration only for the same
  // authenticated edition. Hand it to the regular loader without changing tickets.
  const fastReaders=new WeakSet()
+ let preload69
+ const preloadAt69=(dir,base)=>{
+  const gen=ready68
+  const valid=()=>!!loading&&!mounted&&gen===ready68&&!pressure()
+  if(preload69||!valid())return
+  void moduleAt(dir,'scripts/t65/close/salesDays65.mjs').then(api=>{
+   if(!valid()||preload69)return
+   preload69=prefetch69({api,base,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,
+    valid:()=>!!loading&&!pressure(),readAsset:readPart65})
+  }).catch(()=>{})
+ }
  let quickSlot,ready68,wake68,early68
  const reset68=()=>{
+  preload69?.close();preload69=undefined
   wake68?.(null);wake68=undefined;ready68=undefined;early68=undefined
   quickSlot?.reader.close();quickSlot=undefined
  }
@@ -363,7 +489,7 @@ export function host60(env=process.env,boot=boot60){
     const valid=()=>!!loading&&!mounted&&ready68===generation&&!pressure()
     if(!meta||!valid())return
     const {quick68}=await moduleAt(meta.dir,'scripts/t68/early.mjs')
-    const x=await quick68({secret,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readAsset:readPart65,valid,base:meta.base})
+    const x=await quick68({secret,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readAsset:preload69?.asset||readPart65,valid,base:meta.base})
     if(!x)return
     if(!valid()){x.reader.close();return}
     quickSlot=x
@@ -390,7 +516,11 @@ export function host60(env=process.env,boot=boot60){
   const {dir,config,timing}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
     if(pressure())return
     frontReader64(message,()=>loading).then(reader=>{
-     if(!mounted&&loading){if(enabled65&&!env.SFN_SALES_CHANNEL62&&!message.front.reports.some(x=>x.scope.hi!==message.front.reports[0].scope.hi))wake68?.({dir:message.dir,base:message.front.reports[0].scope.hi});console.info('REPORT_FIRST64',Math.round(performance.now()-start));notify(reader)}
+     if(!mounted&&loading){if(enabled65&&!env.SFN_SALES_CHANNEL62&&!message.front.reports.some(x=>x.scope.hi!==message.front.reports[0].scope.hi)){
+     const base=message.front.reports[0].scope.hi
+     preloadAt69(message.dir,base)
+     wake68?.({dir:message.dir,base})
+    }console.info('REPORT_FIRST64',Math.round(performance.now()-start));notify(reader)}
     }).catch(()=>console.warn('REPORT_FRONT_BIND_HELD'))
   })
   await reclaim65()
@@ -421,11 +551,11 @@ export function host60(env=process.env,boot=boot60){
    try{
     const {editions65}=await moduleAt(dir,'scripts/t65/close/mount65.mjs')
     const readAlias=async()=>{
-     const [alias,master]=await Promise.all(['alias65','master65'].map(readPart65))
+     const [alias,master]=await Promise.all(['alias65','master65'].map(preload69?.asset||readPart65))
      check(createHash('sha256').update(master).digest('hex')===approved62.master)
      return {alias,master}
     }
-    editions=editions65({settings,root,take68,create:isolatedSales53,onActivity:onActivity61,token,
+    editions=editions65({settings,root,take68,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
     const sync=()=>{if(!pressure()){void editions.refresh('latest');void editions.refresh('closed')}}
@@ -439,6 +569,8 @@ export function host60(env=process.env,boot=boot60){
     },60000).unref()
    }catch{console.warn('REPORT_65_FIXED_RETAINED')}
   }
+  const transfer69=preload69
+  if(transfer69)setTimeout(()=>{transfer69.close();if(preload69===transfer69)preload69=undefined},30000).unref()
   config.view.fill(0)
   failures=0;mounted=true
   try{

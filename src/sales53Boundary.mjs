@@ -1,3 +1,4 @@
+import {externalEntry69} from './externalEntry69.mjs';
 import express from 'express';
 import {posix} from 'node:path';
 import {reportReadNames53} from './reportBridge53.mjs';
@@ -35,6 +36,7 @@ export function mountSales53(app,{handler,origin}={}) {
   function ingress(req,res,next) {
     denyCache(res);
     if(!enabled || !staff) return res.status(404).end();
+    if(externalEntry69(req,res)) return;
     return staff.requireStaff(req,res,()=>{
       if(!res.locals.sensitiveAuthenticated || !res.locals.staffSession?.sales53Proof)
         return res.status(403).json({error:'REPORT_ACCESS_DENIED'});
