@@ -16,11 +16,12 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
+ runtimeBlob:'e5361e9207c559c42a8b8644cb6303c93d1ef73e',frontBlob:'26f0f7367978aed9f9a8721308cffbd4155df09b',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'8eb3823d3dbacb3478e1d5ba28b75b167189b75b',
- fold:'af9d2ebee09e1ad6c34cc40873b884fe10adc35561ed12ec39cb26ba3f20d49f',foldBlob:'16268fcfd97c8716577aaca789ebbdc47533b3c7',foldLength:9699867,
- sha:'471d388c54575180173e7bdfc5a42a0686eb025596f3222b289974270b75835c',
- front:'4cdb10448cf57471307acbe81628c2ecca2bc22e772816f55ca27eb0c8801ef0',
+ commit:'56967dd2414910b7f55f506d5fcd5eb5d366f37e',
+ fold:'326ca32140c277044086c25f032536b3f1a110e527c89b8f66c11b98d59b4d69',foldBlob:'4eeca50bafb2650997355d569d14361efccd379c',foldLength:10457115,
+ sha:'3e043128ec6eaf297c0b0f261b3e4083cb99814b3d1e27f1552505ac8982d32e',
+ front:'3dd60b896214426f57283daaeacb8641dbe8256772eef13430e86b86aa9be0f6',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -28,7 +29,7 @@ const check=x=>{if(!x)throw Error('READER_NOT_VERIFIED')}
 const moduleAt=(root,file)=>import(pathToFileURL(join(root,file)).href)
 async function unpack({root,transport,secret,prior=false,edition62=false,timing}){
  const url=origin+'/contents/reader60/runtime.bin?ref='+runtimeCommit
- const refUrl=edition62?origin+'/contents/reader60/runtime.bin?ref='+approved62.commit:prior?origin+'/contents/reader60/runtime.bin?ref='+commit:url
+ const refUrl=edition62?origin+'/git/blobs/'+approved62.runtimeBlob:prior?origin+'/contents/reader60/runtime.bin?ref='+commit:url
  const start=performance.now()
  const response=await transport(refUrl,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(15000)})
  check(response.status===200&&!response.redirected&&(!response.url||response.url===refUrl))
@@ -116,7 +117,7 @@ export function overlapCatalog62(transport,timing){
 // Independent authenticated snapshot. Only the exact build, source and classification
 // accepted by this release may serve a prepared response. No untrusted paths or code.
 async function openFront64(transport,secret){
- const url=origin+'/contents/reader60/front64.bin?ref='+approved62.commit
+ const url=origin+'/git/blobs/'+approved62.frontBlob
  const r=await transport(url,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(8000)})
  check(r.status===200&&!r.redirected&&(!r.url||r.url===url))
  const chunks=[]
@@ -448,7 +449,7 @@ export function host60(env=process.env,boot=boot60){
    if(!editions)return null
    const ready=editions.current(mode)
    if(html&&!probe)void editions.refresh(mode)
-   return (ready||await editions.refresh(mode))?.reader||null
+   return (ready||await (editions.initial68?.(mode)??editions.refresh(mode)))?.reader||null
   }
   const selected=pick()
   const reader=await (html?Promise.race([selected,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?15000:8500)})]):selected)
@@ -466,7 +467,7 @@ export function host60(env=process.env,boot=boot60){
   if(probe)return res.status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
   const closed=editions?.current('closed'),latest=editions?.current('latest')
   const active=reader===latest?.reader?latest:reader===closed?.reader?closed:null
-  const key=active?active.sync+'-'+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
+  const key=active?active.sync+'-'+approved62.sha+'-'+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
   res.locals.edition65={stamp:key,closed:closed?.status.through,latest:latest?.status.through}
   if(passive&&!pressure()){
    void editions?.refresh('closed')
