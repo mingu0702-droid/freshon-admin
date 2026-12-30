@@ -22,13 +22,29 @@ export function allowClock65(x,clock,now=Date.now()){
  return !!(x&&Object.keys(x).length===2&&recent(x.at,now,'07:15')&&clock.secret?.length>=32&&clock.scheduleId&&clock.executorHash&&
  matching(x.mac,clock.secret,['sales65-ready-v1',clock.scheduleId,clock.executorHash,x.at,collector65+route65]))
 }
-const request=x=>['sales65-stage-v1',x.at,x.head,x.nonce,reader65+route65]
+// Separate, expiring commissioning check. The normal scheduler contract stays unchanged.
+export const pinned73='af889af484be05418ee56a9e5c9b3fcff47940813f8b0855a58362b18fbe638d'
+const deadline73=Date.parse('2026-12-31T06:00:00+09:00')
+export const window73=(t=Date.now())=>Number.isSafeInteger(t)&&t>=deadline73-21600000&&t<deadline73
+export const initialStart73=()=>window73()&&Date.now()+300000<deadline73
+export function makeInitial73(env,head){
+ demand65(initialStart73())
+ const x={at:Date.now(),head,nonce:randomBytes(16).toString('hex'),trigger:'INITIAL_CHECK',inputSha:pinned73}
+ x.mac=sign(derive(env,'initial-73'),request(x)).toString('hex')
+ return x
+}
+const request=x=>x.trigger==='INITIAL_CHECK'?['sales73-initial-v1',x.at,x.head,x.nonce,reader65+route65,x.trigger,x.inputSha]:['sales65-stage-v1',x.at,x.head,x.nonce,reader65+route65]
 export function makeCall65(env,head,at=Date.now()){
  const x={at,head,nonce:randomBytes(16).toString('hex')}
  x.mac=sign(derive(env,'notify'),request(x)).toString('hex')
  return x
 }
 export function openCall65(x,env,now=Date.now()){
+ if(x?.trigger==='INITIAL_CHECK'){
+  demand65(Object.keys(x).length===6&&x.inputSha===pinned73&&window73(now)&&window73(x.at)&&Math.abs(now-x.at)<=150000&&
+   typeof x.head==='string'&&/^[a-f0-9]{40}$/.test(x.head)&&typeof x.nonce==='string'&&/^[a-f0-9]{32}$/.test(x.nonce)&&matching(x.mac,derive(env,'initial-73'),request(x)))
+  return x.head
+ }
  demand65(x&&Object.keys(x).length===4&&recent(x.at,now,'06:00')&&/^[a-f0-9]{40}$/.test(x.head)&&/^[a-f0-9]{32}$/.test(x.nonce)&&matching(x.mac,derive(env,'notify'),request(x)))
  return x.head
 }
@@ -59,7 +75,12 @@ export function mountSales65(app,express,env,reader){
   if(seen.size>=64)seen.delete(seen.values().next().value)
   seen.add(x.nonce);running=true;last=Date.now()
   try{
-   const data=await reader.prepare65(x.head)
+   let data=await reader.prepare65(x.head)
+   if(x.trigger==='INITIAL_CHECK')demand65(window73()&&data?.ready===true&&data.head===x.head&&data.inputSha===pinned73&&data.through==='2026-12-29')
+   if(data?.expert73&&Buffer.byteLength(JSON.stringify(data))>=940000){
+    const {expert73,...original}=data;data=original
+    console.warn('REPORT_73 EXPERT_SIZE_HELD')
+   }
    return res.status(200).type('application/octet-stream').send(reply65(env,x,data))
   }catch{console.warn('REPORT_65 PREPARE_HELD');return res.status(503).end()}
   finally{running=false}

@@ -18,12 +18,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'cfec27c60e979e077b69dd51b317792d7a476ce9',frontBlob:'90ab100d019b8c094dafce01b7b5286fd28b519f',
+ runtimeBlob:'548ed005ae60719b53d452e57eba981cec5876f6',frontBlob:'a8d4e6b76b50d4aafb71e17584b18018bafec0dd',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'3d2ff40287ef47139444b3c839de2df8d3ca83ce',
+ commit:'ca68c25a030eba7a8a5712780ca00335ffc20037',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'07d8b2fafb74574fd796b575efb9a8a38a92a40b39774c04a83a22f7f125342d',
- front:'c3ac3d6af8a76118dadf50c120dd596e216e51f091754f1690be23f62415ffc8',
+ sha:'44f58ec5dbef35244aeb833f7af75e26ecb40551cde8f6403726ade6f6845f3a',
+ front:'22e4b80e11aa9fb3f17dc06a9d2788d7388e606bf39751203f61df9daa1fa726',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -285,7 +285,7 @@ function archive69({root,api,pins,transport,timing,fs,crypto}){
   return {url,status:200,redirected:false,body:tee()}
  }
 }
-export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront}){
+export async function restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront,deferBrands73=false}){
  // A pin failure holds the report. Only explicit rollback may select the prior edition.
  const timing={}
  if(approved62&&!disableEdition&&cacheRoot&&cacheRoot!==root)
@@ -326,19 +326,19 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
  }
  let prepared
  const pinned=()=>{afterPin();if(edition62&&!prepared)prepared=installIndex67(dir,transport,timing).catch(()=>{console.warn('REPORT_67 INDEX_UNAVAILABLE')})}
- const ledger=fetchReader60({defer72:edition62,transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin:pinned}).catch(failure=>{
+ const ledger=fetchReader60({defer72:edition62,deferBrands73:edition62&&deferBrands73,transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin:pinned}).catch(failure=>{
   // 손상된 로컬 캐시만 별도 경로에서 다시 받는다. 원격 증빙·핀 실패는 우회하지 않는다.
   if(failure.message!=='READER60_CACHE_CORRUPT'||!edition62||destination===root)throw failure
   timing.cacheRejected=1
-  return fetchReader60({defer72:edition62,transport,commit,expected,secret,destination:root})
+  return fetchReader60({defer72:edition62,deferBrands73:edition62&&deferBrands73,transport,commit,expected,secret,destination:root})
  })
  const [fetched,supplement64]=await Promise.all([ledger,supplement])
  await Promise.all([ready,prepared])
  const reading=performance.now()
- const opened=await openReader60({skipped72:fetched.skipped72,archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
+ const opened=await openReader60({brands73:fetched.brands73,skipped72:fetched.skipped72,archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
  Object.assign(timing,{edition,importsMs:fetching-imported,fetchMs:reading-fetching,openMs:performance.now()-reading,
   files:opened.count,indexed:opened.config.trial?.segments62?.size||0,requests:fetched.requests,bytes:fetched.bytes,cacheHits:fetched.cacheHits})
- return {late72:opened.months72?{months72:opened.months72,destination:dirname(fetched.archive)}:undefined,dir,config:opened.config,through:opened.through,timing}
+ return {late72:(opened.months72||fetched.brands73?.length)?{brands73:fetched.brands73,months72:opened.months72||[],destination:dirname(fetched.archive)}:undefined,dir,config:opened.config,through:opened.through,timing}
  }finally{catalog?.stop()}
 }
 if(!isMainThread&&workerData?.readerMount60){
@@ -348,7 +348,7 @@ if(!isMainThread&&workerData?.readerMount60){
   check(url===origin||url.startsWith(origin+'/'))
   return fetch(url,{...o,method:'GET',redirect:'error',headers:{...o.headers,Authorization:'Bearer '+token,'User-Agent':'opsmap-report-read'}})
  }
- try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront:({dir,front,identity71})=>{
+ try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,deferBrands73:workerData.deferBrands73===true,onFront:({dir,front,identity71})=>{
   // The fixed front, approved runtime and private repository branch+commit
   // have all been authenticated. Start I/O while this worker clones the front.
   if(identity71&&front.reports?.length&&front.reports.every(x=>x.scope.hi===front.reports[0].scope.hi)){
@@ -499,6 +499,20 @@ function loader72({months72,fetchReader60,transport,secret,destination,expected,
   })
   tail=p.catch(()=>{})
   return p
+ }
+}
+function fixed73({brands73,fetchReader60,transport,secret,destination,expected,commit,pressure}){
+ let pending,done=false
+ const onlyBrands73=brands73.map(([id])=>id)
+ return async function ensure(){
+  if(done)return
+  if(!pending)pending=(async()=>{
+   if(pressure())throw Error('READER_BUSY')
+   const received=await fetchReader60({transport,commit,expected,secret,destination,onlyBrands73})
+   if(received.parts!==onlyBrands73.length||pressure())throw Error('BRANDS_NOT_READY')
+   done=true
+  })().finally(()=>pending=undefined)
+  await pending
  }
 }
 export function host60(env=process.env,boot=boot60){
@@ -654,7 +668,7 @@ export function host60(env=process.env,boot=boot60){
  async function initialize(notify){
   const start=performance.now()
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
-  const {dir,config,timing,late72}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
+  const {dir,config,timing,late72}=await boot({root,cacheRoot:cache62(root),token,secret,deferBrands73:enabled65&&!env.SFN_SALES_CHANNEL62,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
     if(pressure())return
     if(message.preload71){
      if(enabled65&&!env.SFN_SALES_CHANNEL62&&!mounted&&loading)preloadAt69(message.dir,message.base,message.identity71)
@@ -670,6 +684,7 @@ export function host60(env=process.env,boot=boot60){
     }).catch(()=>console.warn('REPORT_FRONT_BIND_HELD'))
   })
   await reclaim65()
+  let ensureFixed73
   detail72=undefined
   if(late72){
    const {fetchReader60}=await moduleAt(dir,'scripts/t60/restoreFetch60.mjs')
@@ -677,7 +692,9 @@ export function host60(env=process.env,boot=boot60){
     check(url===origin||url.startsWith(origin+"/"))
     return fetch(url,{...o,method:"GET",redirect:"error",headers:{...o.headers,Authorization:"Bearer "+token,"User-Agent":"opsmap-report-read"}})
    }
-   detail72=loader72({...late72,fetchReader60,transport,secret,commit,expected,pressure})
+   const context73={...late72,fetchReader60,transport,secret,commit,expected,pressure}
+   detail72=loader72(context73)
+   if(late72.brands73?.length)ensureFixed73=fixed73(context73)
   }
   const channel=env.SFN_SALES_CHANNEL62
   if(timing?.edition===62&&config.trial&&channel&&isAbsolute(channel))config.trial.channel62=channel
@@ -701,7 +718,8 @@ export function host60(env=process.env,boot=boot60){
   const fixed=timing?.edition===64&&settings.trial?.fixed64&&!settings.trial.channel62
   if(fixed)settings.trial.reader65={mode:'fixed',home:join(root,'summaries65'),hold:settings.disableAI,
    key:Buffer.from(hkdfSync('sha256',settings.view,'sales65','prepared',32)),pins:{runtime:approved62.sha,supplement:approved62.supplementSha}}
-  const reader=settings.trial?.channel62?withEditions62(settings,onActivity61):isolatedSales53({...settings,onActivity61},onActivity61)
+  check(!ensureFixed73||fixed&&enabled65)
+  const reader=settings.trial?.channel62?withEditions62(settings,onActivity61):isolatedSales53({...settings,onActivity61},onActivity61,undefined,ensureFixed73)
   if(fixed&&enabled65){
    try{
     const {editions65}=await moduleAt(dir,'scripts/t65/close/mount65.mjs')
@@ -816,7 +834,7 @@ export function host60(env=process.env,boot=boot60){
   if(closedFast72.has(reader)&&(reader!==closed?.reader||pressure()))return res.status(409).end()
   if(fastReaders.has(reader)&&reader!==latest?.reader)return res.status(409).end()
   const active=reader===latest?.reader?latest:reader===closed?.reader?closed:null
-  const key=active?active.sync+'-'+approved62.sha+'-'+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
+  const key=active?active.sync+'-'+approved62.sha+'-'+(active.gpt73?.digest?active.gpt73.digest+'-':'')+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
   res.locals.fixedAllowed72=!!active&&!active.verified&&env.SFN_REPORT60_AI_DISABLED!=='1'&&env.SFN_DISABLE_TOOBI61!=='1'
   res.locals.edition65={stamp:key,...(pending72?{pending72}:{}),closed:closed?.status.through,latest:latest?.status.through}
   if(passive&&!pressure()){
