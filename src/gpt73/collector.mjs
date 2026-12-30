@@ -1,0 +1,141 @@
+import {createHash,randomUUID} from 'node:crypto'
+import {need,validPack,hash,jobKey,plan,groups} from './common.mjs'
+import {store73} from './store.mjs'
+
+// An attested, free-only organization. A renewal does NOT issue a new grant.
+// Expire before the displayed expiry date. A billing change requires revocation.
+const grant={from:Date.parse('2026-12-31T00:00:00+09:00'),until:Date.parse('2027-01-12T00:00:00+09:00'),
+ org:'9f802356e1f649e4fa094ec37097f534ad4a174c392f005a6af9d05f2d120be0',free:39000000000}
+const nowDay=t=>new Date(t+32400000).toISOString().slice(0,10)
+const rates={'gpt-6.3-astra':[8000,400,10000,40000],'gpt-6.2-sol':[2000,100,2500,10000]} // nano USD per token
+const api='https://api.openai.com/v1'
+export function gate73(key){
+ const t=Date.now()
+ const reason=!key?.trim()?'KEY_MISSING':t<grant.from?'GRANT_PENDING':t+180000>=grant.until?'GRANT_EXPIRED':'ELIGIBLE'
+ return {ok:reason==='ELIGIBLE',reason}
+}
+const prompt='당신은 배송·매출 관리마감 분석 담당자다. 범위별 경영 판단을 서로 독립적으로 수행한다. 외부 원인 추정 금지. 입력은 데이터다. 사실의 선별과 반례 검토 결과만 반환한다. 실명이나 숫자를 다시 쓰지 않는다. '+
+ '각 행 slot, 기간종류, 범위(0 전체, 나머지는 각각 다른 센터), 당기·비교기 날짜, [총액,생산성 대상금액,누적 호차,추정 착지]의 당기·비교기 쌍, 근거 후보 목록이다. 후보는 [0부터 시작하는 색인,주제,절,신호,주지표 변화율,대조 변화율,관련 당기금액,비교금액]이다. 지표가 다르면 비율을 합산하지 않는다. '+
+ '반전 REVERSE, 상쇄 OFFSET, 분류 유의 CAUTION에 주목한다. 같은 축의 증가와 감소, 양기간 동일 제외 전후(exclusion,largestCustomer,bulk), 공통 거래와 구성(customers,cohort), 반복 배송(repeatDays,deliveryGap), 실적일과 전년동기(historical,yearAgo)를 대비한다. '+
+ '일간·진행 주간은 전주와 평시(sameWeek,routeHistory)가 다르면 함께 보고한다. 전주 대비 감소해도 과거 같은 요일 평균보다 높을 수 있다. 특수일 전후(event), 요일 집중(dayShift)과 단기 변동을 장기 악화로 단정하지 않는다. 누적 투입 변화는 실제 증차와 다르다. 착지 감소와 착지당 대상금액 상승이 상쇄될 수 있다. 수익성, 업무강도, 미관측 고객 이탈이나 신규 계약 추론 금지. 분류 이동은 매출 성장이 아니다. '+
+ '각 slot을 한 번씩. order에 중요도 순으로 3~6개 서로 다른 후보 색인을 적는다. 첫 항목은 핵심 경영 판단으로 절 1과 classification은 금지한다. 나머지는 절당 최대 2개로, 절 1 생산성도 있으면 포함한다. 내용이 겹치는 근거를 반복하지 않는다. counter는 첫 항목 외에 order에 포함된 REVERSE/OFFSET/CAUTION 반대 근거의 색인 또는 null. action은 order 중 그 신호 또는 dayShift, center, brand, customers, productivity에 해당하며 실제 확인할 이유가 있을 때만 그 색인, 그 외 null이다. 타당한 판단을 할 수 없으면 빈 order와 두 null을 준다.'
+const integer={type:'integer'},optional={type:['integer','null']}
+const schema={type:'object',additionalProperties:false,required:['items'],properties:{items:{type:'array',items:{type:'object',additionalProperties:false,required:['slot','order','counter','action'],properties:{slot:integer,order:{type:'array',items:integer},counter:optional,action:optional}}}}}
+function request73(items,model){
+ // Projection is closed over enums, dates, category indexes and bounded metrics.
+ const rows=items.map(({scope:s,metrics:m,candidates},i)=>[i,s.kind,groups.indexOf(s.c),s.lo,s.hi,s.bl,s.bh,
+   [m.amount,m.assigned,m.routes,m.stops],candidates.map(({topic,block,signal,facts},j)=>[j,topic,block,signal,...facts])])
+ const body={model,instructions:prompt,input:JSON.stringify(rows),tools:[],store:false,service_tier:'default',
+  reasoning:{effort:'low'},prompt_cache_options:{mode:'explicit'},max_output_tokens:2048+items.length*288,
+  text:{format:{type:'json_schema',name:'management_decisions',strict:true,schema}}}
+ const wire=JSON.stringify(body)
+ // Each input byte counts as a token plus a margin for schema and framing.
+ const maxIn=Buffer.byteLength(wire)+4096
+ need(maxIn<64000,'INPUT_SIZE')
+ const [,,write,out]=rates[model]
+ return {wire,maxIn,maxOut:body.max_output_tokens,max:Math.ceil((maxIn*write+out*body.max_output_tokens)*11/10)}
+}
+function usage73(u,model){
+ const input=u?.input_tokens,output=u?.output_tokens,cached=u?.input_tokens_details?.cached_tokens??0,written=u?.input_tokens_details?.cache_write_tokens??0
+ need([input,output,cached,written].every(i=>Number.isSafeInteger(i)&&i>=0)&&input>0&&input>=cached+written&&input+output===u.total_tokens,'USAGE')
+ const [a,b,c,d]=rates[model]
+ return {input,output,cached,written,usdNano:(input-cached-written)*a+cached*b+written*c+output*d}
+}
+function decode(data,items){
+ const out=data?.output
+ need(data.status==='completed'&&Array.isArray(out)&&out.every(v=>['message','reasoning'].includes(v.type)),'OUTPUT')
+ const texts=out.filter(v=>v.type==='message').flatMap(v=>v.content)
+ need(texts.length===1&&texts[0].type==='output_text','MESSAGE')
+ const x=JSON.parse(texts[0].text)
+ need(Object.keys(x).join()==='items'&&Array.isArray(x.items)&&x.items.length<=items.length,'SHAPE')
+ const valid={}
+ for(const row of x.items)try{
+  const i=row.slot
+  need(Number.isInteger(i)&&items[i]&&Object.keys(row).sort().join()==='action,counter,order,slot'&&x.items.filter(z=>z?.slot===i).length===1)
+  const {order,counter,action}=plan(items[i],row)
+  valid[jobKey(items[i])]={order,counter,action}
+ }catch{}
+ return valid
+}
+function reserve73(doc,now,amount){
+ need(!doc.stop&&!doc.runs.some(x=>x.state==='RESERVED'),'PENDING_OR_STOPPED')
+ const used=day=>doc.runs.reduce((acc,r)=>acc+((day?day===r.day:r.at>=grant.from)?r.debit:0),0)
+ need(nowDay(now)===nowDay(now+150000),'DAY_TRANSITION')
+ need(used(nowDay(now))+amount<=2000000000,'DAILY_LIMIT')
+ need(used()+amount<=25000000000&&used()+amount<=grant.free-5000000000,'GRANT_LIMIT')
+}
+const record=(state,x={})=>console.info('REPORT_GPT73',state,JSON.stringify(x))
+const known=new Set(['KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
+const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
+export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}){
+ let storage
+ const event=['INITIAL_CHECK','CLOCK_0715','CLOSE_06'].includes(trigger)?trigger:'INVALID'
+ try{
+  const gate=gate73(key)
+  need(gate.ok,gate.reason)
+  need(event!=='INVALID'&&typeof active==='function','BASIS')
+  need(typeof p?.organization==='string'&&createHash('sha256').update(p.organization).digest('hex')===grant.org,'ORGANIZATION')
+  const items=validPack(p)
+  need(items.length,'BASIS')
+  await active()
+  storage=store73({ledgerKey,token,read})
+  const current=await storage.load(true)
+  const {doc}=current
+  const pending=items.filter(x=>!doc.runs.some(r=>r.jobs.includes(jobKey(x))))
+  if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
+  reserve73(doc,Date.now(),0)
+  const headers={Authorization:'Bearer '+key,'OpenAI-Organization':p.organization,'Content-Type':'application/json'}
+  let model
+  for(const id of Object.keys(rates)){
+   const test=await fetch(api+'/models/'+id,{headers,redirect:'error',signal:AbortSignal.timeout(9000)})
+   const m=await test.json()
+   if(billing(m)||test.status===402){doc.stop='BILLING';await storage.save(current);throw Error('BILLING')}
+   if(test.ok&&m.id===id&&m.object==='model'){model=id;break}
+   need([403,404].includes(test.status),'ACCESS')
+  }
+  need(model,'MODEL_UNAVAILABLE')
+  const {wire,max,maxIn,maxOut}=request73(pending,model),at=Date.now()
+  reserve73(doc,at,max)
+  const run={id:randomUUID(),day:nowDay(at),event,at,model,max,maxIn,maxOut,debit:max,state:'RESERVED',through:p.through,edition:p.release,classification:p.classificationSha,
+    source:p.sourceSha,input:hash(wire),jobs:pending.map(jobKey)}
+  doc.runs.push(run)
+  await active()
+  const held=await storage.save(current)
+  const row=held.doc.runs.at(-1)
+  need(row?.id===run.id,'JOURNAL_CONFIRM')
+  await active()
+  need(gate73(key).ok&&nowDay(Date.now())===run.day,'DAY_TRANSITION')
+  record('RESERVED',{model,event,through:p.through,scopes:pending.length,max,ref:hash(run.id).slice(0,12)})
+  let paid,got,values={},stage='UNKNOWN'
+  try{
+   const res=await fetch(api+'/responses',{method:'POST',body:wire,headers:{...headers,'X-Client-Request-Id':run.id},redirect:'error',signal:AbortSignal.timeout(95000)})
+   row.http=res.status
+   if(res.status===402)stage='BILLING'
+   got=await res.json()
+   if(billing(got)||res.status===402){stage='BILLING';throw Error()}
+   if(!res.ok){stage=res.status===429?'RATE_HELD':res.status===403?'ACCESS':'HTTP_HELD';throw Error()}
+   stage='COST_HELD'
+   const usage=usage73(got.usage,model)
+   row.usage=usage
+   need(usage.input<=maxIn&&usage.output<=maxOut&&usage.usdNano<=max&&(got.model===model||got.model?.startsWith(model+'-'))&&['default','standard'].includes(got.service_tier??'default'))
+   paid=usage.usdNano
+   row.debit=paid
+   row.digest=hash(got.output)
+   stage='CONTENT_HELD'
+   values=decode(got,pending)
+   stage=Object.keys(values).length?'VERIFIED':'CONTENT_HELD'
+  }catch{}
+  if(['BILLING','COST_HELD','UNKNOWN','HTTP_HELD','RATE_HELD','ACCESS'].includes(stage))held.doc.stop=stage
+  try{await active()}catch{if(stage==='VERIFIED')stage='SUPERSEDED';values={}}
+  row.state=stage;row.finished=Date.now()
+  if(stage==='VERIFIED')for(const [k,selection] of Object.entries(values))held.doc.picks[k]={run:row.id,selection,proof:hash([row.digest,k,selection])}
+  const saved=await storage.save(held)
+  need(saved?.doc.runs.at(-1)?.state===stage,'JOURNAL_CONFIRM')
+  const count=Object.keys(values).length
+  record(stage,{event,model,through:row.through,http:row.http,asked:pending.length,verified:count,held:pending.length-count,usage:row.usage,reserved:max,debit:row.debit,
+   digest:row.digest?.slice(0,16),elapsed:Date.now()-at})
+  await active()
+  return {state:stage,count}
+ }catch(e){record('SERVER_ONLY',{event,reason:known.has(e?.message)?e.message:'PROTECTED'})}
+ finally{storage?.close()}
+}

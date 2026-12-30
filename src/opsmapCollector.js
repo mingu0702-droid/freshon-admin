@@ -64,7 +64,8 @@ export function createOpsmapCollectorApp({
   if(!opsmapPrimaryCollector(env))throw Error('OPSMAP_COLLECTOR_IDENTITY_REQUIRED');
   if(env===process.env && env.OPSMAP_GITHUB_WRITE_COORDINATION_REF!=='stage/opsmap-write-coordination')
     throw Error('OPSMAP_COLLECTOR_WRITE_COORDINATION_REQUIRED');
-  const archive={...env,...primaryScheduledArchiveEnv(env,true)};
+  const {OPENAI_API_KEY:apiKey73,...sharedEnv73}=env;
+  const archive={...sharedEnv73,...primaryScheduledArchiveEnv(sharedEnv73,true)};
   const clock=opsmapScheduleConfig(archive);
   if(typeof clock.secret!=='string'||clock.secret.length<32||clock.secret.length>512||
       !/^\d{1,30}$/.test(clock.scheduleId||'')||!/^[a-f0-9]{64}$/.test(clock.executorHash||'')||
@@ -83,7 +84,7 @@ export function createOpsmapCollectorApp({
     if(!officialHandoffActive)recovery.request();
   }}:null;
   app.disable('x-powered-by');
-  registerReady65(app,express,archive,clock);
+  registerReady65(app,express,archive,clock,apiKey73);
   // Queue observations are already loaded by the worker. Health never reads a ledger.
   app.get('/api/health',(_req,res)=>res.set('Cache-Control','no-store')
     .json({ok:true,scope:'collector',...(dailyQueue&&{dailyQueue})}));

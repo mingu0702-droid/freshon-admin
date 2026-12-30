@@ -1,5 +1,5 @@
 // The scheduler never consumes source payloads or credentials supplied by a remote request.
-import {makeCall65,route65,reader65,unpack65,allowClock65} from './salesSignal65.mjs'
+import {makeInitial73,initialStart73,window73,pinned73,makeCall65,route65,reader65,unpack65,allowClock65} from './salesSignal65.mjs'
 import {today65,day65,closed65,codec65,ledger65,remote65,centers65,hash65,check65,repo65,ref65,prefix65} from './salesDays65.mjs'
 import {opsmapPrimaryCollector,opsmapArchiveWriteApproved} from './stageScope.js'
 const reports='mingu0702-droid/freshon-sales-reports'
@@ -103,6 +103,11 @@ export async function deliverReady65({env,doc,codec,active,http=fetch}){
 }
 let inflight
 export function notify65(env,source){
+ if(source==='INITIAL_CHECK'){
+  if(!keys73.has(env)||initials73.has(env)||!initialStart73()||inflight)return Promise.resolve(false)
+  initials73.add(env)
+  return asyncNotice65(env,source).catch(()=>{say('GPT73_INITIAL_HELD',{autoRuns:0});return false})
+ }
  if(inflight)return inflight
  inflight=asyncNotice65(env,source).catch(e=>{
   say('READY_HOLD',{source,reason:/^LEDGER65_[A-Z_0-9]+$/.test(e.message)?e.message:'SERVICE'})
@@ -112,13 +117,13 @@ export function notify65(env,source){
 }
 async function asyncNotice65(env,source){
  check65(opsmapPrimaryCollector(env)&&opsmapArchiveWriteApproved(env)&&env.SFN_SALES65_PAUSE!=='1','SCOPE')
- const codec=codec65(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64),date=today65(),at=Date.now()
+ const codec=codec65(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64),initial=source==='INITIAL_CHECK',date=initial?'2026-12-30':today65(),at=Date.now()
  try{
   const ledger=ledger65(remote65({read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN}),codec)
   const head=await ledger.head(),day=day65(date,-1)
   const left=centers65.filter(c=>!closed65(head.value,day,head.value.days[day]?.[c]))
   if(!head.id||left.length){say('CLOSE_INCOMPLETE',{date,source,left:left.length});return false}
-  const x=makeCall65(env,head.id)
+  const x=initial?makeInitial73(env,head.id):makeCall65(env,head.id)
   const r=await fetch(reader65+route65,{method:'POST',body:JSON.stringify(x),redirect:'error',signal:AbortSignal.timeout(144000),
    headers:{'Content-Type':'application/json','User-Agent':'opsmap-sales65'}})
   check65(r.status===200&&r.url===reader65+route65&&!r.redirected,'PREPARE_'+r.status)
@@ -127,13 +132,19 @@ async function asyncNotice65(env,source){
   const verified=unpack65(env,x,Buffer.concat(parts))
   const active=async()=>check65((await ledger.head()).id===head.id,'HEAD_CHANGED')
   const doc=validateReady65(verified,head,date)
+  if(initial){
+   check65(window73()&&doc.inputSha===pinned73&&doc.through==='2026-12-29','INITIAL_MISMATCH')
+   return await afterClosed73(env,source,head.id,doc,verified.expert73)
+  }
+  void afterClosed73(env,source,head.id,doc,verified.expert73).catch(()=>say('GPT73_HELD'))
   const trace=await deliverReady65({env,doc,codec,active})
   say('READY_READBACK',{source,day,conditions:doc.conditions,inputSha:doc.inputSha,extra:!!doc.supplementSha,...trace,ms:Date.now()-at,autoRuns:0})
   return true
  }finally{codec.close()}
 }
-export function registerReady65(app,express,env,clock){
+export function registerReady65(app,express,env,clock,key73){
  if(!opsmapPrimaryCollector(env)||!opsmapArchiveWriteApproved(env))return
+ attach73(env,key73)
  let last=0
  app.post(route65,express.json({limit:'1kb',inflate:false}),async(req,res)=>{
   res.set('Cache-Control','no-store')
@@ -143,4 +154,70 @@ export function registerReady65(app,express,env,clock){
   const saved=await notify65(env,'CLOCK_0715')
   return res.status(saved?204:503).end()
  })
+}
+
+// Only an approved collector creates this association. The shared environment passed to
+// capture, map, transport and worker processes never contains the API credential.
+const keys73=new WeakMap(),initials73=new WeakSet()
+const gateReasons73=new Set(['KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ELIGIBLE'])
+function attach73(env,key){
+ if(keys73.has(env))return
+ const configured=typeof key==='string'&&Boolean(key.trim())
+ keys73.set(env,configured?key:undefined)
+ void import('./gpt73/collector.mjs').then(async ({gate73})=>{
+  const {ok,reason}=await gate73(keys73.get(env))
+  say('GPT73_GATE',{configured,eligible:configured&&ok===true,reason:gateReasons73.has(reason)?reason:'HELD'})
+  if(configured&&ok===true&&initialStart73())setTimeout(()=>{void notify65(env,'INITIAL_CHECK')},2000).unref()
+ }).catch(()=>say('GPT73_GATE',{configured,eligible:false,reason:'MODULE_UNAVAILABLE'}))
+}
+function checkedExpert73(packet,doc){
+ const same=['through','release','sourceSha','classificationSha']
+ if(packet?.version!==1||!same.every(k=>packet[k]===doc[k])||!Array.isArray(packet.items)||!packet.items.length||packet.items.length>16)return
+ const {jobs,basis}=JSON.parse(doc.input)
+ if(basis.status!=='MANAGEMENT_CLOSED'||!same.every(k=>basis[k]===doc[k])||jobs.length!==doc.conditions||jobs.length>16)return
+ const dates=['kind','lo','hi','bl','bh','c','t','p','q','confirmed']
+ const match=(x,y)=>dates.every(k=>x?.[k]===y?.[k])
+ const items=[]
+ for(const item of packet.items){
+  const s=item?.scope
+  if(!s||!['day','week','month','year'].includes(s.kind)||s.hi!==doc.through||!['','오산','영남','호남'].includes(s.c)||
+   s.t!==''||s.p!==''||s.q!==''||s.confirmed!==false||s.fleet&&s.fleet!=='all'||packet.items.filter(i=>match(i?.scope,s)).length!==1)continue
+  const matches=jobs.filter(j=>match(j.scope,s))
+  if(matches.length!==1||matches[0].scope.fleet!=='all')continue
+  const job=matches[0],m=item.metrics
+  const {stamp,proof,stable73,candidates}=item
+  if(![stamp,proof,stable73].every(v=>typeof v==='string'&&hex(v))||!Array.isArray(candidates)||!candidates.length||candidates.length>40)continue
+  const metrics={},rows=['amount','assigned','routes','stops']
+  if(!rows.every(k=>{
+   const src=k==='stops'?'drops':k,pair=m?.[k]
+   if(!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isSafeInteger)||pair[0]!==job.current?.[src]||pair[1]!==job.previous?.[src])return false
+   metrics[k]=pair
+   return true
+  }))continue
+  if(!candidates.every((entry,i)=>entry?.id===hash65([stamp,proof,stable73,i])))continue
+  // Only comparison dimensions and verified fields. No READY input, token or raw rows.
+  const scope=Object.fromEntries(dates.map(k=>[k,s[k]]))
+  items.push({scope,stamp,proof,stable73,metrics,candidates:candidates.map(({id,topic,block,signal,rank,facts})=>({id,topic,block,signal,rank,facts}))})
+ }
+ if(items.length)return {version:1,through:doc.through,release:doc.release,classificationSha:doc.classificationSha,sourceSha:doc.sourceSha,items,
+  ...(packet.organization===undefined?{}:{organization:packet.organization})}
+}
+async function afterClosed73(env,source,head,doc,packet){
+ if(!keys73.has(env)||!['CLOSE_06','CLOCK_0715','INITIAL_CHECK'].includes(source))return false
+ let codec
+ try{
+  const expert73=checkedExpert73(packet,doc)
+  if(!expert73){say('GPT73_NO_MATCH');return false}
+  const {gate73,run73}=await import('./gpt73/collector.mjs')
+  const key=keys73.get(env)
+  if(!key||(await gate73(key)).ok!==true){say('GPT73_SERVER_ONLY',{conditions:expert73.items.length});return false}
+  const ledgerKey=env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64
+  codec=codec65(ledgerKey)
+  const ledger=ledger65(remote65({read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN}),codec)
+  const active=async()=>check65((await ledger.head()).id===head&&(source!=='INITIAL_CHECK'||window73()),'HEAD_CHANGED')
+  await active()
+  await run73({expert73,active,ledgerKey,key,token:env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN,read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,trigger:source})
+  return true
+ }catch{say('GPT73_HELD');return false}
+ finally{codec?.close()}
 }
