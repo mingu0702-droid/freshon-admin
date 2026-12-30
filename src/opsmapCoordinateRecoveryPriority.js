@@ -13,7 +13,7 @@ export function createCoordinateRecoveryPriority({
   intervalMs=2_000,deadlineMs=env.OPSMAP_JUSO_DAILY_LIMIT==='provider'||Number(env.OPSMAP_JUSO_DAILY_LIMIT)>10?420_000:90_000
 }={}){
   if(!opsmapPrimaryCollector(env)||env.OPSMAP_PRIMARY_COORDINATE_RECOVERY_APPROVED!=='1')return null;
-  let requested=false,running,child,interruption,generation=0,continued=false,smallerBatch=false;
+  let requested=false,running,child,interruption,generation=0,failureRetried=false,partialContinued=false,smallerBatch=false;
   const report=payload=>log(JSON.stringify({component:'opsmap-coordinate-recovery',...payload}));
   const abort=reason=>{
     if(!child)return;
@@ -94,10 +94,10 @@ export function createCoordinateRecoveryPriority({
     if(exit===0&&['VERIFIED','PARTIAL'].includes(result?.state)&&!interruption){
       const missing=count(result.result?.missing);
       const partial=result.state==='PARTIAL'||missing>0;
-      if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&result.deadlineReached===true&&generation===version&&
-          missing!==0&&!result.jusoResults?.QUOTA_BLOCKED&&!result.providerHolds?.juso_HTTP_429&&
+      if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!partialContinued&&result.deadlineReached===true&&generation===version&&
+          missing>0&&!result.jusoResults?.QUOTA_BLOCKED&&!result.providerHolds?.juso_HTTP_429&&
           (result.providerReviewed?.first>0||result.providerReviewed?.retry>0)){
-        continued=true;
+        partialContinued=true;
         requested=true;
       }
       report({state:partial?'PARTIAL':'VERIFIED',coordinateState:partial?'INCOMPLETE':missing===0?'COMPLETE':'UNKNOWN',
@@ -135,9 +135,9 @@ export function createCoordinateRecoveryPriority({
           result.code:'WORKER_EXIT');
       report({state:'DEFERRED',...common,reason,exitCode:count(exit),
         signal:/^SIG[A-Z]{2,8}$/.test(signal??'')?signal:null});
-      if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!continued&&generation===version&&
+      if(env.OPSMAP_JUSO_DAILY_LIMIT==='provider'&&!failureRetried&&generation===version&&
           ['WORKER_EXIT','HEAP_BUDGET','TIME_BUDGET'].includes(reason)){
-        continued=true;
+        failureRetried=true;
         smallerBatch=true;
         requested=true;
       }
@@ -152,5 +152,5 @@ export function createCoordinateRecoveryPriority({
         if(requested)start();
       });
   }
-  return {request(){if(!running){continued=false;smallerBatch=false;}requested=true;start();},pause(){generation++;requested=false;continued=false;smallerBatch=false;abort('OFFICIAL_WORK');}};
+  return {request(){if(!running){failureRetried=false;partialContinued=false;smallerBatch=false;}requested=true;start();},pause(){generation++;requested=false;failureRetried=false;partialContinued=false;smallerBatch=false;abort('OFFICIAL_WORK');}};
 }
