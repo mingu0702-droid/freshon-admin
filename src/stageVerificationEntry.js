@@ -720,7 +720,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     readArchivedAssignments:validation.archivedAssignments,
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
-      sales53.bind({...binding,readMap73:primary?async({fixed73=false,history73=false}={})=>{
+      sales53.bind({...binding,readMap73:primary?async({fixed73=false,history73=false,routes73}={})=>{
         const scope=await operatingRegistry?.read();
         if(!scope)return null;
         const dispatch=await readNightOperating();
@@ -729,7 +729,8 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         const opening=first?.version===dispatch.version?first.batches.filter(b=>Date.parse(dispatch.endDate)-Date.parse(b.date)>=30*86400000):[];
         const master=fixed73?await fixed.get([...scope.codes]):null;
         if(operatingRegistry.lastVerified()!==scope.registry)return null;
-        return {registry:scope.registry,dispatch,opening,master,snapshot:operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope)};
+        const selection=routes73===undefined?{}:{territory73:readNightOperating.confirmedRoutes73(dispatch.version,routes73)};
+        return {registry:scope.registry,dispatch,opening,master,...selection,snapshot:operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope)};
       }:undefined});
       staffView = requireStaff;
       if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>

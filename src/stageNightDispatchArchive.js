@@ -249,6 +249,52 @@ export function createStageNightDispatchArchive({env=process.env,fetchImpl=fetch
   }:{})};
 }
 
+function routeIndex73(rows,sourceSha256){
+  const codes=[],labels=[],ids=new Map(),extra=[];
+  const primary=rows.length<=2184?new Uint16Array(rows.length):new Uint32Array(rows.length);
+  for(const [code,vehicles] of rows){
+    let assigned=false;
+    for(const raw of vehicles){
+      if(raw==='미배정')continue;
+      let id=ids.get(raw);
+      if(id===undefined){
+        const key=raw.normalize('NFKC').replace(/\s/g,'').toUpperCase().replace(/호(?:차)?$/,'').replace(/^0+(?=\d)/,'');
+        id=labels.push(key)-1;
+        ids.set(raw,id);
+      }
+      if(!assigned){
+        primary[codes.length]=id;
+        codes.push(code);
+        assigned=true;
+      }else extra.push([codes.length-1,id]);
+    }
+  }
+  return {sourceSha256,codes,labels,primary,extra};
+}
+
+function projectRoutes73(saved,scopes,version,requested){
+  if(!saved?.complete||saved.version!==version||saved.verifiedScopes!==270||
+     !Array.isArray(requested)||!requested.length||requested.length>2||
+     !requested.every(v=>typeof v==='string'&&/^(?:[1-9]\d{0,4}|[용척]\d{1,5})$/.test(v)))return null;
+  const {startDate,endDate,verifiedScopes}=saved;
+  const signatures=[],batches=[];
+  for(const date of datesFor(endDate,90))for(const centerKey of nightDispatchCenters){
+    const scope=scopes.get(date)?.get(centerKey);
+    if(!scope)return null;
+    signatures.push([date,centerKey,scope.sourceSha256]);
+    const {labels,codes,primary,extra}=scope;
+    for(const vehicle of requested){
+      if(!labels.includes(vehicle))continue;
+      const matched=new Set();
+      for(let i=0;i<codes.length;i++)if(labels[primary[i]]===vehicle)matched.add(codes[i]);
+      for(const [i,id] of extra)if(labels[id]===vehicle)matched.add(codes[i]);
+      if(matched.size)batches.push({date,centerKey,vehicle,codes:[...matched]});
+    }
+  }
+  if(signatures.length!==verifiedScopes||digest(JSON.stringify([endDate,signatures]))!==version)return null;
+  return {version,startDate,endDate,verifiedScopes,batches};
+}
+
 // Only the sealed FreshOn night-dispatch archive can establish membership or verified zero.
 export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   if(!archive)return null;
@@ -258,8 +304,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
   const remember=({date,centerKey,rows,sourceSha256})=>{
     const centers=scopes.get(date)??new Map();
     if(centers.get(centerKey)?.sourceSha256===sourceSha256)return false;
-    centers.set(centerKey,{sourceSha256,codes:rows.filter(([,vehicles])=>
-      vehicles.some(vehicle=>vehicle!=='미배정')).map(([code])=>code)});
+    centers.set(centerKey,routeIndex73(rows,sourceSha256));
     scopes.set(date,centers);
     return true;
   };
@@ -363,6 +408,7 @@ export function createNightDispatchOperatingReader({archive,now=Date.now}={}){
     const day=scopes.get(date);
     return day?.size===nightDispatchCenters.length?new Set([...day.values()].flatMap(s=>s.codes)):null;
   };
+  read.confirmedRoutes73=(version,requested)=>projectRoutes73(saved,scopes,version,requested);
   read.confirmedWindow=async()=>{
     const {version,endDate}=await read();
     const batches=[];

@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'ae51301e8badcd8c72efc7ad8c233a60873b50be',frontBlob:'acc16882cadff243a442f8ee1805fa3807f23d7c',
+ runtimeBlob:'e8cab67f82694affaa705a26018be00acbfba47e',frontBlob:'fc542e2bf31953ebaf156e1c815499053ae18634',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'d679cc7e3266c91a1e68844b89a7c7914310aea5',
+ commit:'51af2ddd9bea74618c1262f308a7a3b6f307b10a',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'dd22dbbb3b34fffa8484b586a2f71adb0113ab3c64f29842f117ca9f61d91e96',
- front:'f02140815d815ac5d49740b07fc6a77f0ade85248ccc77b57bf86efee91e38ce',
+ sha:'1da5bf310d379cb240451d243efdb8c708f7965d5d4133edbe4d3e22719132d7',
+ front:'13a2f724b15d437bc7045c3ee564e6818d12dc4e9b119a8da58ad7a363354e4c',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -979,7 +979,7 @@ export function host60(env=process.env,boot=boot60){
      if(!view?.data73)return wait()
      if(!valid()||view.revision!==x.status.release)return stale()
      if(!local())return denied()
-     if(q.intent==='storeRank'){
+     if(q.intent==='storeRank'||q.intent==='query73'){
       const rank=await owner.rank73(mode,x)
       const request=rank.bind(q)
       if(!local()||!valid())return stale()
@@ -991,7 +991,7 @@ export function host60(env=process.env,boot=boot60){
     if(!await allowed())return denied()
     if(!valid())return stale()
     if(!result?.answer||!Array.isArray(result.evidence))return wait()
-    if(!result.unavailable&&session.sessionKey&&JSON.stringify(result).length<12000){
+    if(!result.unavailable&&session.sessionKey&&!(q.intent==='query73'&&(q.pins||q.axis==='store'))&&JSON.stringify(result).length<12000){
      if(cache73.size>=24)cache73.delete(cache73.keys().next().value)
      cache73.set(key,{result,until:Math.min(session.expiresAt,now+180000)})
     }
