@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'e8cab67f82694affaa705a26018be00acbfba47e',frontBlob:'fc542e2bf31953ebaf156e1c815499053ae18634',
+ runtimeBlob:'d83548817cc523d3f017fe5a6a88fddd3037642a',frontBlob:'11f543a3ff2555e8a93bb0a7d5f7638d32aa4710',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'51af2ddd9bea74618c1262f308a7a3b6f307b10a',
+ commit:'f851e6591279ba34ba8f0a6fd017891f135b7d7e',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'1da5bf310d379cb240451d243efdb8c708f7965d5d4133edbe4d3e22719132d7',
- front:'13a2f724b15d437bc7045c3ee564e6818d12dc4e9b119a8da58ad7a363354e4c',
+ sha:'5703cd750a409cea1bda7bedfbab0a1cad37be305f63db7da06ba9ac7f8dfd67',
+ front:'92bfc64c31221ef68f7d590c05968a2be698d02c2b025868979e336a59bbf17e',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -832,6 +832,9 @@ export function host60(env=process.env,boot=boot60){
    if(env.SFN_ASSISTANT73_DISABLED==='1'||env.SFN_DISABLE_TOOBI61==='1'||env.SFN_SALES_CHANNEL62)return res.status(404).end()
    if(pressure())return res.status(503).end()
    const {serve73}=await getAssistant73()
+   if(req.method==='GET'&&req.originalUrl.endsWith('.js')&&!loading&&!mounted&&enabled65&&session.isLocalCurrent()&&session.expiresAt>Date.now()&&await session.isCurrent()&&!pressure()&&memoryUsage.rss()<260*1048576){
+    try{const loading73=initializeSignal();if(loading73)void Promise.resolve(loading73).catch(()=>{})}catch{}
+   }
    return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),
     ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1',pressure})
   }
