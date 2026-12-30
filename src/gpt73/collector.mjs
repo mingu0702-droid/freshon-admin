@@ -106,7 +106,7 @@ const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|pa
 // No raw response, grant identifier, user data or API key is shipped.
 const first73=Object.freeze({ref:'f4746ec8a493',start:1798653600000,sha:'82795e68210dc7d1efb251ead2f3a9890a0c24b765292aaa7badba3110886acf',
  model:'gpt-6.3-astra',through:'2026-12-29',max:529144000,usage:{input:6463,output:424,cached:0,written:0,usdNano:68664000}})
-const restoreFirst73=false
+const restoreFirst73=true
 function sameInput73(r,p,items){
  return r.through===p.through&&r.edition===p.release&&r.classification===p.classificationSha&&r.source===p.sourceSha&&
   items.length===16&&Array.isArray(r.jobs)&&r.jobs.length===16&&items.every((x,i)=>jobKey(x)===r.jobs[i])&&hash(request73(items,r.model).wire)===r.input
@@ -170,6 +170,11 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   const current=await settleFirst73(storage,await storage.load(true),p,items)
   const {doc}=current
   const repair=recoveryFirst73(doc,event,p,items)
+  if(event==='INITIAL_CHECK'&&(!repair||Date.now()+300000>=Date.parse('2026-12-31T06:00:00+09:00')||
+    doc.runs[0].grantStart!==grant.from||doc.runs[0].event!=='INITIAL_CHECK'||doc.runs[0].http!==200||
+    doc.runs[0].max!==first73.max||doc.runs[0].reconciliation?.priorState!=='COST_HELD'||doc.runs[0].reconciliation?.count!==1)){
+    record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return
+  }
   const pending=repair?items:items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
   if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
   reserve73(doc,Date.now(),0,'REPORT')
@@ -220,6 +225,10 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   const saved=await storage.save(held)
   need(saved?.doc.runs.at(-1)?.state===stage,'JOURNAL_CONFIRM')
   const count=Object.keys(values).length
+  if(repair)record('RECOVERY_READBACK',{ref:hash(row.id).slice(0,12),journal:saved.doc.runs.at(-1)?.state,
+   flags:pending.map(x=>Object.hasOwn(row.quarantine||values,jobKey(x))?1:0).join(''),
+   candidateCount:Object.keys(row.quarantine||values).length,planned:items.length,
+   decisionCount:Object.values(row.quarantine||values).reduce((a,v)=>a+v.order.length,0)})
   record(stage,{event:row.event,audit:row.audit,scopes:pending.map(x=>Object.hasOwn(values,jobKey(x))?1:0).join(''),model,through:row.through,http:row.http,asked:pending.length,verified:count,held:pending.length-count,usage:row.usage,reserved:max,debit:row.debit,
    digest:row.digest?.slice(0,16),elapsed:Date.now()-at})
   await active()
