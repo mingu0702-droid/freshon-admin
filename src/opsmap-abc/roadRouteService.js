@@ -121,14 +121,16 @@ export function createRoadRouteService({env=process.env,fetchImpl=fetch,now=Date
     if(!config.keyConfigured)blocked.push('KEY_MISSING');
     if(config.remaining===0)blocked.push('QUOTA_EXCEEDED');
     if(requireDurableBudget&&!config.persistentBudgetConfigured)blocked.push('PERSISTENT_BUDGET_REQUIRED');
-    let approvedRemaining=null,budgetVerified=false,budgetError=null,apiRemaining=null;
+    let approvedRemaining=null,budgetVerified=false,budgetError=null,apiRemaining=null,calendar={};
     // Configuration inspection is read-only and never reserves or calls Kakao.
     if(budget&&(!blocked.length||budget.inspectWhenDisabled===true&&config.persistentBudgetConfigured)){
       if(typeof budget.status!=='function')blocked.push('ROAD_BUDGET_UNVERIFIED');
-      else try{const status=await budget.status();if(status.durable!==true||status.scope!=='CUMULATIVE_APPROVED_ACCOUNT'||!Number.isSafeInteger(status.remaining)||status.remaining<0)throw Error('INVALID_BUDGET');approvedRemaining=status.remaining;apiRemaining=status.apiRemaining||null;budgetVerified=true;if(!approvedRemaining)blocked.push('QUOTA_EXCEEDED');}
+      else try{const status=await budget.status();if(status.durable!==true||status.scope!=='CUMULATIVE_APPROVED_ACCOUNT'||!Number.isSafeInteger(status.remaining)||status.remaining<0)throw Error('INVALID_BUDGET');approvedRemaining=status.remaining;apiRemaining=status.apiRemaining||null;budgetVerified=true;
+        if(status.quotaSource==='PROVIDER_ENFORCED_LOCAL_CAPS')calendar={roadBudgetPeriod:status.period,quotaSource:status.quotaSource,providerBalanceVerified:false};
+        if(!approvedRemaining)blocked.push('QUOTA_EXCEEDED');}
       catch(e){blocked.push('ROAD_BUDGET_UNVERIFIED');budgetError=/^ROAD_BUDGET_[A-Z_]+$/.test(e?.code||'')?e.code:'ROAD_BUDGET_UNVERIFIED';}
     }
-    return {...config,canRequest:blocked.length===0,blockedReasons:blocked,approvedRemaining,apiRemaining,budgetVerified,budgetError};
+    return {...config,canRequest:blocked.length===0,blockedReasons:blocked,approvedRemaining,apiRemaining,budgetVerified,budgetError,...calendar};
   }
   async function load(clean,plan){
     if(active>=3)throw error('PROVIDER_UNAVAILABLE',503);
