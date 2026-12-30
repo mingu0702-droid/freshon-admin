@@ -720,7 +720,17 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     readArchivedAssignments:validation.archivedAssignments,
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
-      sales53.bind(binding);
+      sales53.bind({...binding,readMap73:primary?async({fixed73=false,history73=false}={})=>{
+        const scope=await operatingRegistry?.read();
+        if(!scope)return null;
+        const dispatch=await readNightOperating();
+        if(scope.dispatchVersion!==dispatch?.version || !dispatch.complete || dispatch.verifiedScopes!==270)return null;
+        const first=history73&&await readNightOperating.confirmedWindow();
+        const opening=first?.version===dispatch.version?first.batches.filter(b=>Date.parse(dispatch.endDate)-Date.parse(b.date)>=30*86400000):[];
+        const master=fixed73?await fixed.get([...scope.codes]):null;
+        if(operatingRegistry.lastVerified()!==scope.registry)return null;
+        return {registry:scope.registry,dispatch,opening,master,snapshot:operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope)};
+      }:undefined});
       staffView = requireStaff;
       if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>
         res.set('Cache-Control','private, no-store').json(transferAccounting.read()));

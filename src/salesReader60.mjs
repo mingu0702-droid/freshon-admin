@@ -1,3 +1,4 @@
+import {brotliDecompressSync} from 'node:zlib'
 // No imports of the business engine on the staff path. Pins come from this deploy, not from a response.
 import { constrainedMemory,memoryUsage } from 'node:process'
 import { Worker,workerData,isMainThread,parentPort } from 'node:worker_threads'
@@ -18,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'548ed005ae60719b53d452e57eba981cec5876f6',frontBlob:'a8d4e6b76b50d4aafb71e17584b18018bafec0dd',
+ runtimeBlob:'1f7b8dc9fd34a648570f5a3303654581d42b121d',frontBlob:'a0ab96f1a3c4e56849777e2172849282e5d2614a',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'ca68c25a030eba7a8a5712780ca00335ffc20037',
+ commit:'c4f0ca770fcb06db1bef550621933f12df952f33',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'44f58ec5dbef35244aeb833f7af75e26ecb40551cde8f6403726ade6f6845f3a',
- front:'22e4b80e11aa9fb3f17dc06a9d2788d7388e606bf39751203f61df9daa1fa726',
+ sha:'3416d3ce38b2aa20e68f7dec455e4445461c703d46dcbb90d8d5882c5db98ee2',
+ front:'e7f836fe6793348b11e345ac0197c081e6d4a8f44921a48b44f7da2baffa904c',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -47,7 +48,7 @@ async function unpack({root,transport,secret,prior=false,edition62=false,timing}
  decrypt.setAuthTag(buf.subarray(12,28))
  const code=Buffer.concat([decrypt.update(buf.subarray(28)),decrypt.final()])
  check(createHash('sha256').update(code).digest('hex')===(edition62?approved62.sha:prior?oldRuntime:runtime))
- const entries=JSON.parse(gunzipSync(code,{maxOutputLength:4194304}))
+ const entries=JSON.parse((edition62?brotliDecompressSync:gunzipSync)(code,{maxOutputLength:4194304}))
  const dir=mkdtempSync(join(root,'runtime-'))
  for(const [name,src] of Object.entries(entries)){
   check((name==='package.json'||/^(?:src|public\/opsmap\/sales|scripts)\/[a-zA-Z0-9_./-]+\.(?:mjs|js|json|css)$/.test(name))&&!name.includes('..'))
@@ -670,6 +671,7 @@ export function host60(env=process.env,boot=boot60){
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
   const {dir,config,timing,late72}=await boot({root,cacheRoot:cache62(root),token,secret,deferBrands73:enabled65&&!env.SFN_SALES_CHANNEL62,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
     if(pressure())return
+    if(message.dir)assistantRoot73=message.dir
     if(message.preload71){
      if(enabled65&&!env.SFN_SALES_CHANNEL62&&!mounted&&loading)preloadAt69(message.dir,message.base,message.identity71)
      return
@@ -771,8 +773,32 @@ export function host60(env=process.env,boot=boot60){
   }
   return loading
  }
+ let assistantRoot73,assistantModule73,assistantRetry73=0
+ async function getAssistant73(){
+  if(Date.now()<assistantRetry73)throw Error('ASSISTANT_HELD')
+  if(!assistantModule73)assistantModule73=(async()=>{
+   if(!assistantRoot73){
+    root??=mkdtempSync(join(process.cwd(),'.report60-'))
+    const transport=(url,opts)=>{
+     check(url===origin+'/git/blobs/'+approved62.runtimeBlob)
+     return fetch(url,{...opts,method:'GET',redirect:'error',headers:{...opts.headers,Authorization:'Bearer '+token,'User-Agent':'opsmap-report-read'}})
+    }
+    const {dir}=await unpack({root,secret,edition62:true,transport,timing:{}})
+    assistantRoot73??=dir
+   }
+   return moduleAt(assistantRoot73,'scripts/t73/assistant/host.mjs')
+  })().catch(()=>{assistantModule73=undefined;assistantRetry73=Date.now()+30000;throw Error('ASSISTANT_HELD')})
+  return assistantModule73
+ }
  const entry=async(req,res,session)=>{
   if(!session.canView||!session.isLocalCurrent())return res.status(403).end()
+  if(req.originalUrl==='/api/opsmap/sales53/assistant73.js'||req.originalUrl==='/api/opsmap/sales53/assistant73'){
+   if(env.SFN_ASSISTANT73_DISABLED==='1'||env.SFN_DISABLE_TOOBI61==='1'||env.SFN_SALES_CHANNEL62)return res.status(404).end()
+   if(pressure())return res.status(503).end()
+   const {serve73}=await getAssistant73()
+   return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||''}),
+    ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1'&&!!editions?.current('closed')?.gpt73?.digest,pressure})
+  }
   const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
   if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
   if(!loading)initializeSignal()
@@ -864,6 +890,54 @@ export function host60(env=process.env,boot=boot60){
   }
   return reader.handler(req,res,session)
  }
+ // Internal-only capability. Never register a second HTTP endpoint on the report reader.
+ let dataBusy73=false
+ const cache73=new Map()
+ if(enabled65)entry.data73=async(q,session,{stamp=''}={})=>{
+  const no=(code,answer)=>({code,answer,evidence:[],unavailable:true})
+  const denied=()=>no('FORBIDDEN','매출 열람 권한을 확인할 수 없습니다.')
+  const busy=()=>no('BUSY','지도와 실적 조회 보호를 위해 계산을 보류했습니다. 잠시 후 다시 요청해 주세요.')
+  const wait=()=>no('NOT_READY','요청한 판본의 원장 검증이 끝나지 않았습니다.')
+  const stale=()=>no('EDITION_REPLACED','실적 판본이 바뀌었습니다. 새 대화에서 조회 조건을 다시 선택해 주세요.')
+  const allowed=async()=>!!session?.canView&&session.isLocalCurrent()&&await session.isCurrent()&&session.isLocalCurrent()&&!!session.canView
+  try{
+   if(!await allowed())return denied()
+   const mode=q?.view
+   if(!['latest','closed'].includes(mode)||typeof stamp!=='string'||stamp&&!/^[a-f0-9]{64}$/.test(stamp))return no('INVALID','마감 또는 잠정 실적을 선택해 주세요.')
+   for(let i=0;i<80&&dataBusy73;i++)await new Promise(resolve=>setTimeout(resolve,40))
+   if(dataBusy73||Date.now()<blockedUntil||pressure())return busy()
+   dataBusy73=true
+   try{
+    const generation=initializeSignal()
+    if(!generation||!await generation||!editions)return wait()
+    const owner=editions
+    const x=owner.current(mode)||await owner.initial68(mode)
+    if(!x?.reader?.prepared68||!x.sync||!x.status?.release||!x.status.classificationSha||mode==='closed'&&
+      (x.status.state!=='MANAGEMENT'||x.status.confirmed!==x.status.through)||mode==='latest'&&x.status.state!=='PROVISIONAL')return wait()
+    const id=createHash('sha256').update(JSON.stringify([approved62.sha,mode,x.sync,x.status.release,x.status.through,x.status.classificationSha])).digest('hex')
+    const valid=()=>owner===editions&&generation===loading&&owner.current(mode)===x
+    if(stamp&&id!==stamp||!valid())return stale()
+    if(!await allowed())return denied()
+    if(pressure()||memoryUsage.rss()>365*1048576)return busy()
+    const view=await x.reader.prepared68()
+    if(!view?.data73)return wait()
+    if(!valid()||view.revision!==x.status.release)return stale()
+    const key=createHash('sha256').update(JSON.stringify([session.sessionKey,id,q])).digest('hex')
+    const now=Date.now()
+    for(const [k,x]of cache73)if(x.until<now)cache73.delete(k)
+    const result=cache73.get(key)?.result||await view.data73(q)
+    if(!await allowed())return denied()
+    if(!valid())return stale()
+    if(!result?.answer||!Array.isArray(result.evidence))return wait()
+    if(!result.unavailable&&session.sessionKey&&JSON.stringify(result).length<12000){
+     if(cache73.size>=24)cache73.delete(cache73.keys().next().value)
+     cache73.set(key,{result,until:now+60000})
+    }
+    return {...result,edition:id,report:'/opsmap/sales53?view='+mode,source:(mode==='closed'?'관리마감':'잠정')+' · '+x.status.through}
+   }finally{dataBusy73=false}
+  }catch{return session?.canView?no('UNAVAILABLE','원장과 조회 조건을 대조하지 못해 계산을 중단했습니다.'):denied()}
+ }
+
  if(enabled65)entry.prepare65=async head=>{
   check(await initializeSignal()&&editions)
   return editions.prepared(head)

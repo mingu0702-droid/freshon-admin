@@ -6,7 +6,7 @@ import {reportReadNames53} from './reportBridge53.mjs';
 const page = '/opsmap/sales53';
 const api = '/api/opsmap/sales53';
 // Keep report transport and staff ingress on a single explicit, immutable read-only contract.
-const allowedRead = new Set([...reportReadNames53,'print53','weeks65'].map(name => '/'+name));
+const allowedRead = new Set([...reportReadNames53,'print53','weeks65','assistant73'].map(name => '/'+name));
 const parse = express.json({limit:'32kb', inflate:false});
 function denyCache(res) {
   res.set({'Cache-Control':'private, no-store, max-age=0','Pragma':'no-cache','Vary':'Cookie',
@@ -44,7 +44,7 @@ export function mountSales53(app,{handler,origin}={}) {
         return res.status(403).json({error:'REPORT_ACCESS_DENIED'});
       if(req.method==='GET'&&['fixed','closed','latest'].some(mode=>req.originalUrl===page+'?view='+mode))return next();
       if(req.originalUrl.includes('?'))return res.status(400).end();
-      if(req.method==='GET' && (req.originalUrl===page || req.originalUrl===page+'/' || req.originalUrl===api+'/session'))return next();
+      if(req.method==='GET' && (req.originalUrl===page || req.originalUrl===page+'/' || req.originalUrl===api+'/session' || req.originalUrl===api+'/assistant73.js'))return next();
       if(req.method!=='POST'|| !allowedRead.has(req.path)||req.originalUrl!==api+req.path)return res.status(404).end();
       if(!origin || req.get('origin')!==origin||!req.is('application/json'))return res.status(403).end();
       return parse(req,res,error=>error ? res.status(error.status===413?413:400).end() : next());
@@ -54,6 +54,7 @@ export function mountSales53(app,{handler,origin}={}) {
     const {key:sessionKey,expiresAt,idleExpiresAt}=res.locals.staffSession;
     const context=Object.freeze({
       canView:true,canDownload:true,canApprove:false,sessionKey,
+      ...(req.originalUrl===api+'/assistant73'?{readMap73:staff.readMap73}:{}),
       expiresAt:Math.min(expiresAt,idleExpiresAt),
       isLocalCurrent:()=>!res.destroyed && staff.isSessionCurrent(req,sessionKey),
       isCurrent:async()=>{

@@ -12,11 +12,58 @@
   // authorizes each request separately. Never store a role or user identity.
   let salesAllowed = false;
   const sessionEventKey = 'opsmap.session53';
+  let assistant73;
+  function stopAssistant73(){
+    const item=assistant73; assistant73=undefined;
+    item?.controller.abort();
+  }
+  function assistantMenu73(usable){
+    const current=document.querySelector('#logisticsAssistant73');
+    if(!usable){current?.remove();stopAssistant73();return;}
+    if(current)return;
+    const button=document.createElement('a');
+    button.setAttribute('role','button');button.tabIndex=0;button.id='logisticsAssistant73';button.textContent='AI 비서';
+    button.style.cursor='pointer';
+    button.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();button.click();}};
+    button.onclick=async e=>{
+      e.preventDefault();
+      const owner=epoch,item=assistant73??={controller:new AbortController()};
+      const signal=item.controller.signal;
+      const alive=()=>assistant73===item&&!signal.aborted&&epoch===owner&&session&&salesAllowed&&!logoutRequired&&
+        !document.hidden&&document.body.dataset.mapStaffState==='authenticated'&&Math.min(session.expiresAt,session.idleExpiresAt)>Date.now();
+      if(!alive())return stopAssistant73();
+      if(item.panel)return item.panel.show();
+      if(item.opening)return;
+      item.opening=true;
+      button.setAttribute('aria-busy','true');button.removeAttribute('title');button.textContent='AI 비서';
+      const ask=async body=>{
+        if(!alive())throw Error('SESSION_OVER');
+        const reply=await rawFetch('/api/opsmap/sales53/assistant73',{method:'POST',credentials:'same-origin',mode:'same-origin',
+          redirect:'error',cache:'no-store',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        if(!alive())throw Error('SESSION_OVER');
+        if([401,403].includes(reply.status)){stopAssistant73();void expire();throw Error('SESSION_OVER');}
+        if(!reply.ok)throw Error('ANSWER_UNAVAILABLE');
+        const result=await reply.json();
+        if(!alive())throw Error('SESSION_OVER');
+        observe(reply);
+        return result;
+      };
+      try {
+        const {open73}=await import('/api/opsmap/sales53/assistant73.js');
+        if(alive())item.panel=await open73({ask,signal,map:window.MapStaffEntry});
+        if(!alive())item.panel?.destroy?.();
+      } catch {
+        if(alive()){button.title='연결할 수 없습니다. 잠시 후 다시 시도해 주세요.';button.textContent='AI 비서 재시도';stopAssistant73();}
+      } finally {button.removeAttribute('aria-busy');item.opening=false;}
+    };
+    document.querySelector('#approvedShortcuts')?.prepend(button);
+  }
   function salesMenu() {
     const menu = document.querySelector('#salesReport53');
     const usable = salesAllowed && session && !logoutRequired && !document.hidden &&
       document.body.dataset.mapStaffState === 'authenticated' &&
       Math.min(session.idleExpiresAt,session.expiresAt) > Date.now();
+    assistantMenu73(usable);
     if (!usable) { menu?.remove(); return; }
     if (menu) return;
     const link = document.createElement('a');
