@@ -23,7 +23,9 @@ export function reserve73(doc,now,maximum,project='REPORT',active=current73(now)
  must(active&&now>=active.from&&now+180000<active.until,'GRANT_EXPIRED')
  must(today73(now)===today73(now+150000),'DAY_TRANSITION')
  must(!doc.stop&&Array.isArray(doc.runs)&&!doc.runs.some(r=>['RESERVED','UNKNOWN','COST_HELD','BILLING','HTTP_HELD'].includes(r.state)),'PENDING_OR_STOPPED')
- const [daily,cycle]=budgets[project]
+ const [standardDaily,cycle]=budgets[project]
+ // User-approved one-day evaluation allowance; resets at KST midnight. All other safeguards remain.
+ const daily=project==='LOGISTICS'&&today73(now)==='2026-12-31'?12:standardDaily
  let projectDay=0,projectCycle=0,organization=0,afterCheck=0,reportCycle=0
  for(const r of doc.runs){
   const kind=r.project??'REPORT'
