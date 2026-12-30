@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto'
-import {need,validPack,hash,jobKey,plan,groups} from './common.mjs'
+import {need,validPack,hash,jobKey,plan,groups,select73} from './common.mjs'
 import {store73} from './store.mjs'
 
 import {grant,current73,reserve73} from './caps.mjs'
@@ -100,39 +100,15 @@ const reportAccess73=(res,obj)=>{
  const write=/responses?\.write/i.test(m)
  record('MODEL_CHECK',{http:res.status,category,field,request,write,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
 }
-const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','CLOSE_PRIORITY','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
+const known=new Set(['RECEIPT_TIME','RECEIPT_AUDIT','RECEIPT_COST','RECEIPT_SCOPE','RECEIPT_DECISION','RECEIPT_BINDING','CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','CLOSE_PRIORITY','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
 // Operator-observed, provider dashboard activity export. Single report, UTC hour.
 // No raw response, grant identifier, user data or API key is shipped.
 const first73=Object.freeze({ref:'f4746ec8a493',start:1798653600000,sha:'82795e68210dc7d1efb251ead2f3a9890a0c24b765292aaa7badba3110886acf',
  model:'gpt-6.3-astra',through:'2026-12-29',max:529144000,usage:{input:6463,output:424,cached:0,written:0,usdNano:68664000}})
-const restoreFirst73=true
 function sameInput73(r,p,items){
  return r.through===p.through&&r.edition===p.release&&r.classification===p.classificationSha&&r.source===p.sourceSha&&
   items.length===16&&Array.isArray(r.jobs)&&r.jobs.length===16&&items.every((x,i)=>jobKey(x)===r.jobs[i])&&hash(request73(items,r.model).wire)===r.input
-}
-async function settleFirst73(storage,loaded,p,items){
- const a=loaded.doc,only=a.runs[0],x=first73
- if(a.stop!=='COST_HELD'||a.runs.length!==1||!only||hash(only.id).slice(0,12)!==x.ref)return loaded
- if(only.state!=='COST_HELD'||only.project!=='REPORT'||only.grantStart!==grant.from||only.event!=='INITIAL_CHECK'||only.http!==200||
-   only.at<x.start+14*60000||only.at>=x.start+15*60000||only.finished<only.at||only.finished>=x.start+16*60000||
-   only.model!==x.model||only.max!==x.max||only.debit!==x.max||only.through!==x.through||only.usage||only.digest||Object.keys(a.picks).length||
-   !sameInput73(only,p,items))return loaded
- const u=usage73({input_tokens:x.usage.input,output_tokens:x.usage.output,total_tokens:6887,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}},x.model)
- need(u.usdNano===x.usage.usdNano&&u.usdNano<only.max,'JOURNAL_CONFIRM')
- only.reconciliation={priorState:only.state,priorDebit:only.debit,via:'OPENAI_ACTIVITY_CSV',sha:x.sha,at:Date.now(),start:x.start,count:1,tier:'default'}
- only.usage=u;only.debit=u.usdNano;only.state='RECONCILED_NO_CONTENT'
- delete a.stop
- const fixed=await storage.save(loaded)
- need(fixed.doc.runs[0].reconciliation.sha===x.sha&&fixed.doc.runs[0].state==='RECONCILED_NO_CONTENT','JOURNAL_CONFIRM')
- record('RECONCILED_NO_CONTENT',{ref:x.ref,debit:u.usdNano,input:u.input,output:u.output})
- return fixed
-}
-function recoveryFirst73(a,event,p,items){
- if(!restoreFirst73||event!=='INITIAL_CHECK'||a.stop||a.runs.length!==1||Object.keys(a.picks).length)return false
- const x=first73,r=a.runs[0]
- return r.state==='RECONCILED_NO_CONTENT'&&r.project==='REPORT'&&hash(r.id).slice(0,12)===x.ref&&r.reconciliation?.sha===x.sha&&
-   r.model===x.model&&r.debit===x.usage.usdNano&&r.through===x.through&&sameInput73(r,p,items)
 }
 function observe73(row,got,res,model){
  const safe=v=>Number.isSafeInteger(v)&&v>=0?v:null
@@ -147,11 +123,63 @@ function observe73(row,got,res,model){
  row.responseRef=hash(got?.id||row.id)
  row.digest=hash(got?.output??[])
 }
-function safeUsage73(row,got,model,maxIn,maxOut,max){
+// This binding is for one observed provider export, not permission to retry.
+// An unknown label or a different organization ID never authenticates itself.
+const observed73=Object.freeze({ref:(0x1a15_a022_7525).toString(16),output:'95d5a642aa0fe95a',minute:Date.parse('2026-12-30T18:27:00Z'),
+ evidence:'89ad12480321ba0a6ccc4a8526a3006ab9ba48728558596d7bd57a7cfd2e0513',count:16,choices:93})
+const hex73=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)
+function boundHeader73(doc,row){
+ const r=doc.runs[1],v=r?.reconciliation,x=observed73
+ return row.audit?.organization==='LABEL_UNCHECKED'&&hex73(row.organizationRef)&&
+  r?.state==='VERIFIED'&&r.event==='OPERATOR_RECOVERY'&&hash(r.id).slice(0,12)===x.ref&&r.repairOf===doc.runs[0]?.id&&
+  v?.evidence===x.evidence&&v.minute===x.minute&&v.org===grant.org&&v.priorState==='COST_HELD'&&
+  r.organizationRef===row.organizationRef&&v.binding===hash([grant.org,r.organizationRef,r.responseRef,r.input,r.digest,x.evidence])
+}
+async function settleRecovery73(storage,loaded,p,items,active){
+ const a=loaded?.doc, x=observed73, f=first73
+ if(!a||a.stop!=='COST_HELD'||a.runs.length!==2||Object.keys(a.picks).length!==0)return
+ const [first,r]=a.runs
+ if(hash(r.id).slice(0,12)!==x.ref)return
+ need(first.state==='RECONCILED_NO_CONTENT'&&first.reconciliation?.sha===f.sha&&first.debit===f.usage.usdNano&&first.event==='INITIAL_CHECK'&&
+  hash(first.id).slice(0,12)===f.ref&&r.repairOf===first.id&&r.event==='OPERATOR_RECOVERY'&&r.state==='COST_HELD'&&r.project==='REPORT'&&
+  r.http===200&&r.model===f.model&&r.grantStart===grant.from&&r.day==='2026-12-31'&&r.at>=x.minute-15000&&r.at<x.minute&&
+  r.finished>=x.minute&&r.finished<x.minute+15000&&r.max===f.max&&r.debit===r.max&&r.through===f.through,'RECEIPT_TIME')
+ need(hex73(r.responseRef)&&hex73(r.organizationRef)&&hex73(r.digest)&&r.digest.startsWith(x.output)&&r.audit?.organization==='LABEL_UNCHECKED'&&
+  r.audit.completed===true&&r.audit.model===true&&r.audit.tier===true&&r.audit.in===6463&&r.audit.out===424&&r.audit.total===6887&&
+  r.audit.read===0&&r.audit.writes===0&&!r.audit.long,'RECEIPT_AUDIT')
+ const u=usage73({input_tokens:6463,output_tokens:424,total_tokens:6887,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}},f.model)
+ need(Object.keys(u).every(k=>r.usage?.[k]===u[k])&&u.usdNano===68664000&&u.usdNano<=r.max,'RECEIPT_COST')
+ need(sameInput73(first,p,items)&&sameInput73(r,p,items)&&items.length===x.count&&Object.keys(r.quarantine||{}).length===x.count,'RECEIPT_SCOPE')
+ let count=0
+ const accepted={}
+ for(const item of items){
+  const k=jobKey(item),pick=r.quarantine[k]
+  need(pick&&Object.keys(pick).sort().join()==='action,counter,order','RECEIPT_DECISION')
+  const {order,counter,action}=plan(item,pick),selection={order,counter,action}
+  count+=order.length
+  accepted[k]={run:r.id,selection,proof:hash([r.digest,k,selection])}
+ }
+ need(count===x.choices&&Object.keys(accepted).length===x.count,'RECEIPT_DECISION')
+ await active()
+ r.reconciliation={priorState:r.state,priorDebit:r.debit,at:Date.now(),via:'OPENAI_ORG_MINUTE_ACTIVITY',evidence:x.evidence,minute:x.minute,org:grant.org,
+  binding:hash([grant.org,r.organizationRef,r.responseRef,r.input,r.digest,x.evidence])}
+ r.debit=u.usdNano;r.state='VERIFIED'
+ a.picks=accepted;delete a.stop
+ need(boundHeader73(a,r)&&select73(p,a)?.items.length===x.count,'RECEIPT_BINDING')
+ const saved=await storage.save(loaded)
+ const actual=select73(p,saved.doc)
+ need(actual?.items.length===x.count&&boundHeader73(saved.doc,saved.doc.runs[1]),'JOURNAL_CONFIRM')
+ await active()
+ record('RECOVERY_VERIFIED',{event:r.event,through:p.through,scopes:actual.items.length,choices:count,usage:u,debit:r.debit,
+  triggerCalls:0,ref:x.ref,digest:actual.digest.slice(0,16)})
+ return actual
+}
+
+function safeUsage73(row,got,model,maxIn,maxOut,max,doc){
  const u=usage73(got?.usage,model)
  row.usage=u
  need(row.audit.tier&&row.audit.model&&!row.audit.long&&u.input<=maxIn&&u.output<=maxOut&&u.usdNano<=max,'COST_HELD')
- need(row.audit.organization==='MATCH'||row.audit.organization==='OMITTED','ORGANIZATION')
+ need(row.audit.organization==='MATCH'||row.audit.organization==='OMITTED'||boundHeader73(doc,row),'ORGANIZATION')
  return u
 }
 
@@ -167,15 +195,10 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   need(items.length,'BASIS')
   await active()
   storage=store73({ledgerKey,token,read})
-  const current=await settleFirst73(storage,await storage.load(true),p,items)
+  if(event==='INITIAL_CHECK')return await settleRecovery73(storage,await storage.load(false),p,items,active)
+  const current=await storage.load(true)
   const {doc}=current
-  const repair=recoveryFirst73(doc,event,p,items)
-  if(event==='INITIAL_CHECK'&&(!repair||Date.now()+300000>=Date.parse('2026-12-31T06:00:00+09:00')||
-    doc.runs[0].grantStart!==grant.from||doc.runs[0].event!=='INITIAL_CHECK'||doc.runs[0].http!==200||
-    doc.runs[0].max!==first73.max||doc.runs[0].reconciliation?.priorState!=='COST_HELD'||doc.runs[0].reconciliation?.count!==1)){
-    record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return
-  }
-  const pending=repair?items:items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
+  const pending=items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
   if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
   reserve73(doc,Date.now(),0,'REPORT')
   key=normalizeCredential(key)
@@ -189,7 +212,6 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   const budget=reserve73(doc,at,max,'REPORT')
   const run={project:'REPORT',grantStart:budget.grantStart,id:randomUUID(),day:nowDay(at),event,at,model,max,maxIn,maxOut,debit:max,state:'RESERVED',through:p.through,edition:p.release,classification:p.classificationSha,
     source:p.sourceSha,input:hash(wire),jobs:pending.map(jobKey)}
-  if(repair){need(max<=first73.max,'GRANT_LIMIT');run.repairOf=doc.runs[0].id;run.event='OPERATOR_RECOVERY'}
   doc.runs.push(run)
   await active()
   const held=await storage.save(current)
@@ -212,7 +234,7 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
    let decision={}
    try{decision=decode(got,pending)}catch{}
    row.quarantine=decision
-   paid=safeUsage73(row,got,model,maxIn,maxOut,max).usdNano
+   paid=safeUsage73(row,got,model,maxIn,maxOut,max,held.doc).usdNano
    row.debit=paid
    values=decision
    delete row.quarantine
@@ -225,10 +247,6 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   const saved=await storage.save(held)
   need(saved?.doc.runs.at(-1)?.state===stage,'JOURNAL_CONFIRM')
   const count=Object.keys(values).length
-  if(repair)record('RECOVERY_READBACK',{ref:hash(row.id).slice(0,12),journal:saved.doc.runs.at(-1)?.state,
-   flags:pending.map(x=>Object.hasOwn(row.quarantine||values,jobKey(x))?1:0).join(''),
-   candidateCount:Object.keys(row.quarantine||values).length,planned:items.length,
-   decisionCount:Object.values(row.quarantine||values).reduce((a,v)=>a+v.order.length,0)})
   record(stage,{event:row.event,audit:row.audit,scopes:pending.map(x=>Object.hasOwn(values,jobKey(x))?1:0).join(''),model,through:row.through,http:row.http,asked:pending.length,verified:count,held:pending.length-count,usage:row.usage,reserved:max,debit:row.debit,
    digest:row.digest?.slice(0,16),elapsed:Date.now()-at})
   await active()
@@ -297,7 +315,7 @@ async function advice73({id,intent,kind,values,options,org,env,key}){
    if(billing(value)||response.status===402)stage='BILLING'
    need(response.ok)
    observe73(r,value,response,model)
-   const u=safeUsage73(r,value,model,maxIn,maxOut,max)
+   const u=safeUsage73(r,value,model,maxIn,maxOut,max,hold.doc)
    r.debit=u.usdNano;stage='CONTENT_HELD'
    need(value.output.every(v=>['message','reasoning'].includes(v.type)))
    const message=value.output.filter(x=>x.type==='message')
