@@ -11,6 +11,28 @@ const attrs=Object.keys(checks);
 const buildingId=/^(?!0{25})\d{25}$/;
 const zip=value=>String(value??'').replace(/^(\d{3})-(\d{2})$/,'$1$2');
 
+// Compare only explicit building labels, never a store/tenant, floor or unit.
+// Neither the label nor its digest is put in a request, a checkpoint or a log.
+function buildingKey(value){
+  if(typeof value!=='string'||value.length>100)return null;
+  const s=value.normalize('NFKC').replace(/\s+/gu,'').toUpperCase();
+  return /^[가-힣A-Z0-9·.-]{2,48}(?:빌딩|타워|플라자|프라자|아파트|오피스텔|지하도상가|지하상가|상가동)$/u.test(s)
+    ?coordinateAddressHash(s):null;
+}
+export function explicitBuildingKeys(...addresses){
+  const labels=new Set();
+  for(const raw of addresses){
+    if(typeof raw!=='string'||raw.length>600)continue;
+    for(const [,part] of raw.normalize('NFKC').matchAll(/\(([^()]{1,120})\)/gu)){
+      for(const token of part.split(',')){
+        const key=buildingKey(token);
+        if(key)labels.add(key);
+      }
+    }
+  }
+  return [...labels].sort();
+}
+
 import {jusoComparisonKey,recoverySearchPlan,officialSearchOptions} from './opsmapRecoverySearch.js';
 export {jusoComparisonKey};
 
@@ -134,7 +156,8 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
     }
     return response;
   };
-  return async function review({address,postcode,verifiedLotAddress,addressLink,officialSearch,signal,onAttempt,onStage}) {
+  return async function review({address,postcode,verifiedLotAddress,addressLink,officialSearch,signal,onAttempt,onStage,
+      buildingKeys=explicitBuildingKeys(address)}) {
     if(blockedUntil>now())return {status:'QUOTA_BLOCKED',reason:'PROVIDER_BACKOFF',retryNotBefore:blockedUntil};
     // 원문 전체의 비공개 표시 검사도 유지한다. 숫자 사이 부번 구분자와 우편번호 괄호만 표준화한다.
     const original=prepareRecoveryCoordinateAddress(typeof address==='string'?address.normalize('NFKC')
@@ -262,6 +285,14 @@ export async function createJusoCoordinateReview({env=process.env,quota,allowReq
       }
       const [found]=matched;
       evidence={...evidence,buildingId:found.bdMgtSn,underground:String(found.udrtYn)==='1'};
+      // A name cannot turn an ambiguous building into an approved point. It can
+      // veto a contradictory result after address, postcode and lot verification.
+      const labels=[buildingKey(found.bdNm),...explicitBuildingKeys(found.roadAddrPart2)].filter(Boolean);
+      if(buildingKeys.length&&labels.length){
+        evidence.buildingNameCompared=true;
+        if(!buildingKeys.every(k=>labels.includes(k)))
+          return finish({status:'BUILDING_UNVERIFIED',reason:'BUILDING_NAME_MISMATCH'});
+      }
       if(link&&(found.bdMgtSn!==link.buildingId||jusoComparisonKey(found.roadAddrPart1)!==jusoComparisonKey(link.road)||
           jusoComparisonKey(found.jibunAddr)!==jusoComparisonKey(link.lot)))
         return finish({status:'BUILDING_UNVERIFIED',reason:'PUBLIC_LINK_MISMATCH'});

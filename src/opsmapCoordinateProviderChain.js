@@ -38,7 +38,7 @@ const geoRejections = new Set(['NO_RESULT','NOT_KOREAN_BUILDING','LOW_BUILDING_C
   'POSTCODE_MISMATCH','SOURCE_UNVERIFIED','POINT_INVALID','ROAD_OR_DISTRICT_MISMATCH','MIXED_REJECTIONS']);
 const jusoRejections=new Set(['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH','DISTRICT_MISMATCH',
   'UNDERGROUND_MISMATCH','MULTIPLE_BUILDING_MATCHES','BUILDING_NUMBER_MISMATCH','BUILDING_IDENTITY_INCOMPLETE',
-  'HISTORICAL_ADDRESS_ONLY','ADDRESS_MISMATCH']);
+  'HISTORICAL_ADDRESS_ONLY','ADDRESS_MISMATCH','BUILDING_NAME_MISMATCH']);
 const invalidReasons=new Set(['INVALID_UTF8','INVALID_UTF8_OR_JSON','ADDRESS_ENCODING']);
 
 export async function reviewCoordinateSources(input, providers) {
@@ -76,6 +76,7 @@ export async function reviewCoordinateSources(input, providers) {
       }
       if(Object.keys(evidence).length)evidence.countStage=result.countStage;
       if(typeof result.underground==='boolean')evidence.underground=result.underground;
+      if(result.buildingNameCompared===true)evidence.buildingNameCompared=true;
       if(typeof result.buildingId==='string'&&/^\d{25}$/.test(result.buildingId))evidence.buildingId=result.buildingId;
     }
     checked.push({provider,status,...(reason&&{reason}),...(dated&&{retryNotBefore}),...evidence,

@@ -10,7 +10,7 @@ const diagnosticKeys=new Set([
   'WAITING_FOR_PROVIDER','AWAITING_STAFF_MAP_VERIFICATION','MANUAL_EVIDENCE_REQUIRED','ADDRESS_UNVERIFIED',
   'FIRST_PAGE_ONLY','OVER_LIMIT','ROW_COUNT_MISMATCH','INVALID_TOTAL','MISSING_ROWS','NON_UNIQUE_RESULT',
   'POSTCODE_MISMATCH','PARCEL_MISMATCH','PUBLIC_LINK_MISMATCH','DISTRICT_MISMATCH','UNDERGROUND_MISMATCH',
-  'MULTIPLE_BUILDING_MATCHES','BUILDING_IDENTITY_INCOMPLETE','BUILDING_NUMBER_MISMATCH','HISTORICAL_ADDRESS_ONLY','ADDRESS_MISMATCH',
+  'MULTIPLE_BUILDING_MATCHES','BUILDING_IDENTITY_INCOMPLETE','BUILDING_NUMBER_MISMATCH','BUILDING_NAME_MISMATCH','HISTORICAL_ADDRESS_ONLY','ADDRESS_MISMATCH',
   'SAME_ADDRESS_COOLDOWN','INTERNAL_DAILY_LIMIT','RESERVED_ADDRESS_LIMIT','RESERVATION_CONFLICT',
   'RESERVATION_FAILED','PROVIDER_BACKOFF','EXECUTION_BUSY','RESERVATION_INVALID','HTTP_429',
   'SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_AUTH_REQUIRED','PROVIDER_UNAVAILABLE',
@@ -21,7 +21,7 @@ const diagnosticKeys=new Set([
 ]);
 const stamp=t=>Number.isSafeInteger(t)&&t>0&&t<=8.64e15;
 const conflictingReasons=new Set(['PARCEL_MISMATCH','POSTCODE_MISMATCH','PUBLIC_LINK_MISMATCH',
-  'MULTIPLE_BUILDING_MATCHES','UNDERGROUND_MISMATCH','DISTRICT_MISMATCH','BUILDING_NUMBER_MISMATCH']);
+  'MULTIPLE_BUILDING_MATCHES','UNDERGROUND_MISMATCH','DISTRICT_MISMATCH','BUILDING_NUMBER_MISMATCH','BUILDING_NAME_MISMATCH']);
 export const ministryConflict=entry=>entry?.provider==='juso'&&conflictingReasons.has(entry.reason);
 const counts=['initialMissing','newlyMissing','addressChanged','carried','firstSuccess','retrySuccess',
   'primarySuccess','auxiliarySuccess','localSuccess','finalMissing','awaitingEvidence'];
@@ -79,7 +79,10 @@ function waiting(review,job,cp,now){
     return Math.max(due,review.retryNotBefore||0,cp.juso?.blockedUntil||0);
   }
   if(review.awaitingEvidence&&review.awaitingEvidence===job?.reviewKey)return null;
-  if(stamp(review.retryNotBefore))return review.retryNotBefore;
+  if(stamp(review.retryNotBefore)){
+    const quota=checked.some(x=>x.provider==='juso'&&['QUOTA_BLOCKED','QUOTA_UNAVAILABLE'].includes(x.status));
+    return Math.max(review.retryNotBefore,quota?cp.juso?.blockedUntil||0:0);
+  }
   if(!stamp(review.attemptedAt))return null;
   if(first?.provider==='freshon'&&transientSource.has(first.status)&&!job?.sourceRetryUsed&&!review.jusoAttempts?.length)
     return review.attemptedAt+day;
