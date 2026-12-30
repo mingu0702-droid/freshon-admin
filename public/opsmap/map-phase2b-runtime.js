@@ -9295,6 +9295,30 @@
     refreshFixedTerritoryMaster:()=>loadBaseVehicles(),
     fixedTerritoryMasterState:()=>baseVehicleMeta?{version:baseVehicleMeta.version,checkedAt:baseVehicleMeta.checkedAt,stale:baseVehicleMeta.stale}:null,
     printCoordinateStores:()=>latestSnapshotRows.slice(),
+    nearbyOperating73(lat,lng,meters) {
+      if(document.body.dataset.mapStaffState!=='authenticated'||!document.getElementById('assistant73')||
+         !usesNightDispatchOperating()||!decisionWindowReady()||!baseVehicleMeta?.version||baseVehicleMeta.stale!==false||
+         !Number.isInteger(meters)||meters<1||meters>10000||!Number.isFinite(lat)||!Number.isFinite(lng)||
+         lat<33||lat>39.5||lng<124||lng>132)return null;
+      const {locationIndex,locationCoverageComplete}=newAreaLocations();
+      if(!locationIndex?.valid?.length)return null;
+      const anchor={lat,lng},rows=[];
+      for(const row of locationIndex.valid){
+        const code=row.customerCode;
+        if(!code||!recentOperationsReport.latest.has(code)||row.searchTemporary||row.virtual||
+           row.addressChanged||row.searchAddressConflict||row.coordinateStatus==='CONFLICT'||
+           row.resolutionStatus==='ADDRESS_CHANGED_REVIEW_REQUIRED'||row.lifecycle==='INACTIVE'||
+           ['DELETED','INACTIVE','CLOSED'].includes(row.customerRegistryStatus))continue;
+        if(Math.abs(row.lat-lat)>meters/108000||Math.abs(row.lng-lng)>meters/82000)continue;
+        const d=Phase2bUi.distanceKm(anchor,row)*1000;
+        if(!Number.isFinite(d)||d<0||d>meters)continue;
+        const fixed=baseVehicles.get(code)||row,s=storeDeliveryWeekdays(row);
+        const schedule=fixed.baseVehicleSource==='FIXED_DISPATCH_PRIMARY'&&fixed.baseVehicleState==='VERIFIED_MASTER'&&
+          !fixed.baseVehicleStale&&s&&!s.stale?{vehicle:fixed.baseVehicle,days:s.days,status:s.status}:null;
+        rows.push({code,label:row.customerName,d,schedule});
+      }
+      return {rows,complete:locationCoverageComplete,version:baseVehicleMeta.version};
+    },
     fixedTerritoryStores:()=>window.MapUiLocalBridge.navigationStores('BASE_60D').map(row=>({...row,...fixedVehicleFor(row.customerCode,row)})),
     dispatchReferencePin(row,{color,label,title,pick}) {
       const button=markerElement(row,null,'store');
