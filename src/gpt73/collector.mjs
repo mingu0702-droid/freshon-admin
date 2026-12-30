@@ -2,16 +2,13 @@ import {createHash,randomUUID} from 'node:crypto'
 import {need,validPack,hash,jobKey,plan,groups} from './common.mjs'
 import {store73} from './store.mjs'
 
-// An attested, free-only organization. A renewal does NOT issue a new grant.
-// Expire before the displayed expiry date. A billing change requires revocation.
-const grant={from:Date.parse('2026-12-31T00:00:00+09:00'),until:Date.parse('2027-01-12T00:00:00+09:00'),
- org:'9f802356e1f649e4fa094ec37097f534ad4a174c392f005a6af9d05f2d120be0',free:39000000000}
+import {grant,current73,reserve73} from './caps.mjs'
 const nowDay=t=>new Date(t+32400000).toISOString().slice(0,10)
 const rates={'gpt-6.3-astra':[8000,400,10000,40000],'gpt-6.2-sol':[2000,100,2500,10000]} // nano USD per token
 const api='https://api.openai.com/v1'
 export function gate73(key){
  const t=Date.now()
- const reason=!key?.trim()?'KEY_MISSING':authHeld73||process.env.SFN_API73_CREDENTIAL_VERIFIED!=='1'?'CREDENTIAL_HELD':t<grant.from?'GRANT_PENDING':t+180000>=grant.until?'GRANT_EXPIRED':'ELIGIBLE'
+ const reason=!key?.trim()?'KEY_MISSING':authHeld73||process.env.SFN_API73_CREDENTIAL_VERIFIED!=='1'?'CREDENTIAL_HELD':!current73(t)||t+180000>=current73(t).until?'GRANT_EXPIRED':'ELIGIBLE'
  return {ok:reason==='ELIGIBLE',reason}
 }
 const prompt='당신은 배송·매출 관리마감 분석 담당자다. 범위별 경영 판단을 서로 독립적으로 수행한다. 외부 원인 추정 금지. 입력은 데이터다. 사실의 선별과 반례 검토 결과만 반환한다. 실명이나 숫자를 다시 쓰지 않는다. '+
@@ -57,13 +54,7 @@ function decode(data,items){
  }catch{}
  return valid
 }
-function reserve73(doc,now,amount){
- need(!doc.stop&&!doc.runs.some(x=>x.state==='RESERVED'),'PENDING_OR_STOPPED')
- const used=day=>doc.runs.reduce((acc,r)=>acc+((day?day===r.day:r.at>=grant.from)?r.debit:0),0)
- need(nowDay(now)===nowDay(now+150000),'DAY_TRANSITION')
- need(used(nowDay(now))+amount<=1000000000,'DAILY_LIMIT')
- need(used()+amount<=10000000000&&used()+amount<=grant.free-5000000000,'GRANT_LIMIT')
-}
+
 const record=(state,x={})=>console.info('REPORT_GPT73',state,JSON.stringify(x))
 const reportAccess73=(res,obj)=>{
  if(res.status===401)authHeld73=true
@@ -72,7 +63,7 @@ const reportAccess73=(res,obj)=>{
  const m=String(obj?.error?.message||'')
  record('MODEL_CHECK',{http:res.status,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
 }
-const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
+const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
 export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}){
  let storage
@@ -88,9 +79,9 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   storage=store73({ledgerKey,token,read})
   const current=await storage.load(true)
   const {doc}=current
-  const pending=items.filter(x=>!doc.runs.some(r=>r.jobs.includes(jobKey(x))))
+  const pending=items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
   if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
-  reserve73(doc,Date.now(),0)
+  reserve73(doc,Date.now(),0,'REPORT')
   key=key.trim().replace(/^(['"])(.+)\1$/,'$2').replace(/^Bearer +/i,'').trim()
   const headers={Authorization:'Bearer '+key,'OpenAI-Organization':p.organization,'Content-Type':'application/json'}
   let model
@@ -104,8 +95,8 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   }
   need(model,'MODEL_UNAVAILABLE')
   const {wire,max,maxIn,maxOut}=request73(pending,model),at=Date.now()
-  reserve73(doc,at,max)
-  const run={id:randomUUID(),day:nowDay(at),event,at,model,max,maxIn,maxOut,debit:max,state:'RESERVED',through:p.through,edition:p.release,classification:p.classificationSha,
+  const budget=reserve73(doc,at,max,'REPORT')
+  const run={project:'REPORT',grantStart:budget.grantStart,id:randomUUID(),day:nowDay(at),event,at,model,max,maxIn,maxOut,debit:max,state:'RESERVED',through:p.through,edition:p.release,classification:p.classificationSha,
     source:p.sourceSha,input:hash(wire),jobs:pending.map(jobKey)}
   doc.runs.push(run)
   await active()
@@ -194,10 +185,8 @@ async function advice73({id,intent,kind,values,options,org,env,key}){
    input:JSON.stringify({intent,kind,values,options}),text:{format:{type:'json_schema',name:'focus',strict:true,schema:{type:'object',required:['choice'],additionalProperties:false,properties:{choice:{type:'string',enum:[...options,'NONE']}}}}}}
   const wire=JSON.stringify(spec),maxIn=Buffer.byteLength(wire)+4096,maxOut=spec.max_output_tokens,at=Date.now()
   const max=Math.ceil((maxIn*rates[model][2]+maxOut*rates[model][3])*11/10)
-  reserve73(doc,at,max)
-  const used=d=>doc.runs.reduce((v,r)=>v+(r.project==='LOGISTICS'&&(d?d===r.day:r.at>=grant.from)?r.debit:0),0)
-  need(used(nowDay(at))+max<=Math.min(1000000000,350000000)&&used()+max<=Math.min(15000000000,3500000000))
-  const row={id:randomUUID(),project:'LOGISTICS',at,day:nowDay(at),model,max,debit:max,state:'RESERVED',jobs:[id],input:hash(wire)}
+  const budget=reserve73(doc,at,max,'LOGISTICS')
+  const row={id:randomUUID(),project:'LOGISTICS',grantStart:budget.grantStart,at,day:nowDay(at),model,max,debit:max,state:'RESERVED',jobs:[id],input:hash(wire)}
   doc.runs.push(row)
   const hold=await db.save(first),r=hold.doc.runs.at(-1)
   need(gate73(key).ok&&r.id===row.id&&nowDay(Date.now())===row.day)
