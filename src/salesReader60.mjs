@@ -103,13 +103,17 @@ function earlyGet67(transport,timing,target,onMeta){
 // identity is known. restoreFetch60 still checks both responses and the exact SHA.
 export function overlapCatalog62(transport,timing){
  const branch='review/reader60',ref=origin+'/git/ref/heads/'+branch
- let ready,closed=false
+ let ready,closed=false,identity71
  const meta=earlyGet67(transport,timing,origin,v=>{
   if(!closed&&v.private===true&&!v.archived&&v.full_name==='mingu0702-droid/freshon-cache'&&v.default_branch&&v.default_branch!==branch){
+   // Keep only the repository attributes actually received in this boot.
+   const {full_name,archived,default_branch}=v
+   identity71={full_name,archived,default_branch,private:v.private}
    ready=earlyGet67(transport,{},ref)
   }
  })
  return {
+  identity71:()=>identity71,
   read:(url,o)=>url===ref&&ready?ready.read(url,o):meta.read(url,o),
   stop(){closed=true;meta.stop();ready?.stop()}
  }
@@ -311,7 +315,7 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
  let ready
  const afterPin=()=>{
   if(onFront&&edition62&&!disableAI&&!ready){
-   ready=early.then(front=>{check(front);return onFront({dir,front})}).catch(()=>console.warn('REPORT_FRONT_HELD'))
+   ready=early.then(front=>{check(front);return onFront({dir,front,identity71:catalog?.identity71()})}).catch(()=>console.warn('REPORT_FRONT_HELD'))
   }
  }
  let prepared
@@ -338,7 +342,14 @@ if(!isMainThread&&workerData?.readerMount60){
   check(url===origin||url.startsWith(origin+'/'))
   return fetch(url,{...o,method:'GET',redirect:'error',headers:{...o.headers,Authorization:'Bearer '+token,'User-Agent':'opsmap-report-read'}})
  }
- try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront:v=>parentPort.postMessage(v)}))}
+ try{parentPort.postMessage(await restore60({root,secret,transport,disableAI,disableEdition,cacheRoot,onFront:({dir,front,identity71})=>{
+  // The fixed front, approved runtime and private repository branch+commit
+  // have all been authenticated. Start I/O while this worker clones the front.
+  if(identity71&&front.reports?.length&&front.reports.every(x=>x.scope.hi===front.reports[0].scope.hi)){
+   parentPort.postMessage({preload71:true,dir,identity71,base:front.reports[0].scope.hi})
+  }
+  parentPort.postMessage({dir,front})
+ }}))}
  catch{parentPort.postMessage({failed:true})}
  finally{secret.fill(0);workerData.secret.fill(0)}
 }
@@ -350,7 +361,7 @@ function boot60(options,onFront){
   const timer=setTimeout(()=>{worker.terminate().catch(()=>{});fail()},240000)
   // 복원 전용 힙을 반환한 뒤 조회 작업자를 기동한다.
   let result
-  worker.on('message',x=>{if(x.front)onFront?.(x);else result=x})
+  worker.on('message',x=>{if(x.front||x.preload71)onFront?.(x);else result=x})
   worker.once('error',fail)
   worker.once('exit',code=>{clearTimeout(timer);clearInterval(pressureWatch);if(!code&&result?.config)resolve(result);else fail()})
  })
@@ -392,9 +403,25 @@ export function bootMetrics62(timing,total){
  }
  return metrics
 }
-function prefetch69({api,ledgerKey,read,readAsset,valid,base}){
+function prefetch69({api,ledgerKey,read,readAsset,valid,base,identity71}){
  const {ledger65,codec65,remote65,centers65,day65}=api
- const remote=remote65({read}),queue=new Map(),parts=new Map()
+ // Share the validated same-token repository identity once. Never cache a
+ // mutable head or coalesce its independent before/after confirmation reads.
+ const trusted=identity71?.private===true&&!identity71.archived&&
+  identity71.full_name===api.repo65&&origin==='https://api.github.com/repos/'+api.repo65&&
+  identity71.default_branch&&identity71.default_branch!=='review/reader60'
+ let once71=trusted,arrive71
+ const requested71=new Promise(ok=>{arrive71=ok})
+ const fetchImpl=(url,o)=>{
+  if(once71&&url===origin&&o.method==='GET'&&o.redirect==='error'){
+   once71=false
+   o.signal?.throwIfAborted()
+   return Promise.resolve(Response.json(identity71))
+  }
+  if(url!==origin)arrive71()
+  return fetch(url,o)
+ }
+ const remote=remote65({read,fetchImpl}),queue=new Map(),parts=new Map()
  let total=0,closed=false
  const safe=()=>!closed&&valid()
  const asset=async name=>{
@@ -441,11 +468,26 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base}){
    await Promise.all([load(),load()])
   }finally{key.close()}
  }
+ let first71=true
  const ready=Promise.allSettled([run(),asset('alias65'),asset('master65')])
  const close=()=>{closed=true;queue.clear();parts.clear()}
  return {asset,take,ready,close,origin:{get:remote.get},quickRead:{get:async name=>{
    if(name!=='head.bin')throw Error('SCOPE')
-   if(initial)await initial.catch(()=>{})
+   if(!trusted||!initial){
+    if(initial)await initial.catch(()=>{})
+    return remote.get(name)
+   }
+   // Only the first quick read overlaps the authenticated prefetch. A changed
+   // id can never trigger the immutable quick payload. The post-decrypt
+   // confirmation below is still a separate remote request.
+   if(first71){
+    first71=false
+    await Promise.race([requested71,initial.then(()=>{},()=>{})])
+    if(!safe())throw Error('RETIRED')
+    const [first,second]=await Promise.all([initial,remote.get(name)])
+    if(!safe()||first?.id!==second?.id)throw Error('HEAD_CHANGED')
+    return second
+   }
    return remote.get(name)
   }}}
 }
@@ -477,20 +519,20 @@ export function host60(env=process.env,boot=boot60){
  // The provisional head may be read before full restoration only for the same
  // authenticated edition. Hand it to the regular loader without changing tickets.
  const fastReaders=new WeakSet()
- let preload69
- const preloadAt69=(dir,base)=>{
+ let preload69,loading71
+ const preloadAt69=(dir,base,identity71)=>{
   const gen=ready68
   const valid=()=>!!loading&&!mounted&&gen===ready68&&!pressure()
-  if(preload69||!valid())return
-  void moduleAt(dir,'scripts/t65/close/salesDays65.mjs').then(api=>{
+  if(preload69||loading71||!valid())return
+  loading71=moduleAt(dir,'scripts/t65/close/salesDays65.mjs').then(api=>{
    if(!valid()||preload69)return
-   preload69=prefetch69({api,base,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,
+   preload69=prefetch69({api,base,identity71,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,
     valid:()=>!!loading&&!pressure(),readAsset:readPart65})
   }).catch(()=>{})
  }
  let quickSlot,ready68,wake68,early68
  const reset68=()=>{
-  preload69?.close();preload69=undefined
+  preload69?.close();preload69=undefined;loading71=undefined
   wake68?.(null);wake68=undefined;ready68=undefined;early68=undefined
   quickSlot?.reader.close();quickSlot=undefined
  }
@@ -502,6 +544,8 @@ export function host60(env=process.env,boot=boot60){
     const valid=()=>!!loading&&!mounted&&ready68===generation&&!pressure()
     if(!meta||!valid())return
     const {quick68}=await moduleAt(meta.dir,'scripts/t68/early.mjs')
+    if(loading71)await loading71
+    if(!valid())return
     const x=await quick68({secret,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readAsset:preload69?.asset||readPart65,io:preload69?.quickRead,valid,base:meta.base})
     if(!x)return
     if(!valid()){x.reader.close();return}
@@ -528,6 +572,10 @@ export function host60(env=process.env,boot=boot60){
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
   const {dir,config,timing}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
     if(pressure())return
+    if(message.preload71){
+     if(enabled65&&!env.SFN_SALES_CHANNEL62&&!mounted&&loading)preloadAt69(message.dir,message.base,message.identity71)
+     return
+    }
     frontReader64(message,()=>loading).then(reader=>{
      if(!mounted&&loading){if(enabled65&&!env.SFN_SALES_CHANNEL62&&!message.front.reports.some(x=>x.scope.hi!==message.front.reports[0].scope.hi)){
      const base=message.front.reports[0].scope.hi
