@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'cc0beb00bdba5d168f82c294d115969b0714ab5a',frontBlob:'c8e01bb4827b21908e57f3688405dd987faa01f0',
+ runtimeBlob:'f27ba947615f4afc02d0963112011b3dab74c85c',frontBlob:'b29ad86d86c0362d350d7d75d2a2b5b53b4b7389',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'445607dabce50e32dfbc22faa3efc0e24f145f50',
+ commit:'ca977ca3e9932c79e218c3fac4c660f38d52a5a4',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'66efbd06522e9b8ebd34a23a39c6924859af4f9b6c417ece13f334739790a033',
- front:'cf478bb7a4a7e1ceb8370bcd69b142bb0e902fcf4997523e77f8468f729360ee',
+ sha:'b416a4e025c9be7fd48596b7b8f021a39d3f6a7e21f812342f9fa862f0217110',
+ front:'b1988c146c3eb72ac30c7a1bc5da14772bbc9313708b954114a474f688e5147b',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -103,7 +103,7 @@ function earlyGet67(transport,timing,target,onMeta){
 
 // Start the existing ref read during installation only after private repository
 // identity is known. restoreFetch60 still checks both responses and the exact SHA.
-export function overlapCatalog62(transport,timing){
+export function overlapCatalog62(transport,timing,onPinned73){
  const branch='review/reader60',ref=origin+'/git/ref/heads/'+branch
  let ready,closed=false,identity71
  const meta=earlyGet67(transport,timing,origin,v=>{
@@ -111,7 +111,9 @@ export function overlapCatalog62(transport,timing){
    // Keep only the repository attributes actually received in this boot.
    const {full_name,archived,default_branch}=v
    identity71={full_name,archived,default_branch,private:v.private}
-   ready=earlyGet67(transport,{},ref)
+   ready=earlyGet67(transport,{},ref,v=>{
+    if(!closed&&v.ref==='refs/heads/'+branch&&v.object?.type==='commit'&&v.object.sha===commit)onPinned73?.()
+   })
   }
  })
  return {
@@ -195,22 +197,33 @@ async function installIndex67(dir,transport,timing){
  const r=await transport(url,{method:'GET',redirect:'error',headers:{Accept:'application/vnd.github.raw+json'},signal:AbortSignal.timeout(24000)})
  check(r.status===200&&!r.redirected&&(!r.url||r.url===url)&&r.body)
  const file=join(dir,'scripts/t67/fold67.bin')
+ const slab73=Buffer.allocUnsafe(131072)
  const fd=openSync(file+'.staged','wx',0o600)
  const hash=createHash('sha256')
- let n=0
+ let n=0,used73=0,writes73=0
+ const flush73=()=>{
+  for(let i=0;i<used73;){
+   const step=writeSync(fd,slab73,i,used73-i)
+   check(step>0&&step<=used73-i);i+=step;writes73++
+  }
+  used73=0
+ }
  try{
   for await(const b of r.body){
    n+=b.length
    check(n<=approved62.foldLength)
    hash.update(b)
    for(let offset=0;offset<b.length;){
-    const written=writeSync(fd,b,offset,b.length-offset)
-    check(written>0)
-    offset+=written
+    const length=Math.min(slab73.length-used73,b.length-offset)
+    slab73.set(b.subarray(offset,offset+length),used73)
+    used73+=length;offset+=length
+    if(used73===slab73.length)flush73()
    }
   }
   check(n===approved62.foldLength&&hash.digest('hex')===approved62.fold)
- }finally{closeSync(fd)}
+  flush73()
+  timing.indexWrites73=writes73
+ }finally{slab73.fill(0);closeSync(fd)}
  renameSync(file+'.staged',file)
  timing.indexMs=performance.now()-start
 }
@@ -301,7 +314,13 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
  // Only stage the encrypted snapshot in parallel. Both repository and edition checks precede visibility.
  const early=fixed&&onFront&&!disableAI?openFront64(transport,secret).catch(()=>null):null
  const chosen=fixed?unpack({...args,edition62:true}):current()
- const catalog=fixed?overlapCatalog62(transport,timing):null
+ let prepared,retired73=false
+ const install73=dir=>{if(!prepared)prepared=installIndex67(dir,transport,timing).catch(()=>{console.warn('REPORT_67 INDEX_UNAVAILABLE')})}
+ const catalog=fixed?overlapCatalog62(transport,timing,()=>{
+  void chosen.then(x=>{
+   if(!retired73&&x.edition62&&!pressure()&&memoryUsage.rss()<Math.min(292*1048576,limit()-96*1048576))install73(x.dir)
+  },()=>{})
+ }):null
  try{
  const {dir,edition62,edition}=await chosen
  const imported=performance.now()
@@ -325,8 +344,7 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
    ready=early.then(front=>{check(front);return onFront({dir,front,identity71:catalog?.identity71()})}).catch(()=>console.warn('REPORT_FRONT_HELD'))
   }
  }
- let prepared
- const pinned=()=>{afterPin();if(edition62&&!prepared)prepared=installIndex67(dir,transport,timing).catch(()=>{console.warn('REPORT_67 INDEX_UNAVAILABLE')})}
+ const pinned=()=>{afterPin();if(edition62)install73(dir)}
  const ledger=fetchReader60({defer72:edition62,deferBrands73:edition62&&deferBrands73,transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin:pinned}).catch(failure=>{
   // 손상된 로컬 캐시만 별도 경로에서 다시 받는다. 원격 증빙·핀 실패는 우회하지 않는다.
   if(failure.message!=='READER60_CACHE_CORRUPT'||!edition62||destination===root)throw failure
@@ -340,7 +358,7 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
  Object.assign(timing,{edition,importsMs:fetching-imported,fetchMs:reading-fetching,openMs:performance.now()-reading,
   files:opened.count,indexed:opened.config.trial?.segments62?.size||0,requests:fetched.requests,bytes:fetched.bytes,cacheHits:fetched.cacheHits})
  return {late72:(opened.months72||fetched.brands73?.length)?{brands73:fetched.brands73,months72:opened.months72||[],destination:dirname(fetched.archive)}:undefined,dir,config:opened.config,through:opened.through,timing}
- }finally{catalog?.stop()}
+ }finally{retired73=true;catalog?.stop()}
 }
 if(!isMainThread&&workerData?.readerMount60){
  const {token,root,disableAI,disableEdition,cacheRoot}=workerData
@@ -389,7 +407,7 @@ function cache62(root){
 export function bootMetrics62(timing,total){
  if(timing?.edition!==64)return
  const metrics={hostMs:Math.round(total)}
- for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','deferredBytes72','deferredParts72','indexed','sealedHits69','sealedBytes69','badSealed69','sealedStored69']){
+ for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','indexWrites73','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','deferredBytes72','deferredParts72','indexed','sealedHits69','sealedBytes69','badSealed69','sealedStored69']){
   if(Number.isFinite(timing[key])&&timing[key]>=0)metrics[key]=Math.round(timing[key])
  }
  return metrics
@@ -422,14 +440,31 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base,identity71}){
  }
  // The exact version and AEAD must still be checked by the regular journal.
  let allowed,initial
+ const claimed73=new Set(),active73=new Map()
  const take=name=>{
-  if(queue.has(name))return queue.get(name)
-  if(allowed?.has(name)&&safe()&&total<2097152)return loadOne(name)
+  if(active73.has(name))return active73.get(name)
+  const value=queue.get(name)??(allowed?.has(name)&&safe()&&total<2097152?loadOne(name):null)
+  if(!value)return
+  claimed73.add(name)
+  const claimed=value.then(page=>{
+   if(queue.get(name)===value){
+    queue.delete(name)
+    if(page)total-=page.data.length
+   }
+   return page
+  }).finally(()=>active73.delete(name))
+  active73.set(name,claimed)
+  return claimed
  }
  const loadOne=name=>{
   if(queue.has(name))return queue.get(name)
   const task=remote.get(name).then(page=>{
-   if(!page||!safe()||total+page.data.length>3145728){queue.delete(name);return}
+   if(!page||!safe()){queue.delete(name);return}
+   if(total+page.data.length>3145728){
+    queue.delete(name)
+    if(claimed73.has(name))return page
+    return
+   }
    total+=page.data.length
    return page
   },()=>{queue.delete(name)})
@@ -447,22 +482,23 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base,identity71}){
    const pages=[]
    for(let d=day65(base,1);centers65.every(c=>head.value.days[d]?.[c]);d=day65(d,1)){
     for(const c of centers65)pages.push('p-'+head.value.days[d][c].page+'.bin')
-    if(pages.length>=12)break
+    if(pages.length>=24)break
    }
    allowed=new Set(pages)
    const load=async()=>{
     while(safe()&&pages.length&&total<2097152){
      const name=pages.shift()
-     if(queue.has(name))continue
+     if(queue.has(name)||claimed73.has(name))continue
      await loadOne(name)
     }
    }
-   await Promise.all([load(),load()])
+   const extra73=memoryUsage.rss()<Math.min(270*1048576,limit()-128*1048576)
+   await Promise.all([load(),load(),extra73?load():undefined])
   }finally{key.close()}
  }
  let first71=true
  const ready=Promise.allSettled([run(),asset('alias65'),asset('master65')])
- const close=()=>{closed=true;queue.clear();parts.clear()}
+ const close=()=>{closed=true;queue.clear();parts.clear();claimed73.clear();active73.clear()}
  return {asset,take,ready,close,origin:{get:remote.get},quickRead:{get:async name=>{
    if(name!=='head.bin')throw Error('SCOPE')
    if(!trusted||!initial){
@@ -797,7 +833,7 @@ export function host60(env=process.env,boot=boot60){
    if(pressure())return res.status(503).end()
    const {serve73}=await getAssistant73()
    return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),
-    ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1'&&!!editions?.current('closed')?.gpt73?.digest,pressure})
+    ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1',pressure})
   }
   const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
   if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
@@ -863,6 +899,16 @@ export function host60(env=process.env,boot=boot60){
   const key=active?active.sync+'-'+approved62.sha+'-'+(active.gpt73?.digest?active.gpt73.digest+'-':'')+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
   res.locals.fixedAllowed72=!!active&&!active.verified&&env.SFN_REPORT60_AI_DISABLED!=='1'&&env.SFN_DISABLE_TOOBI61!=='1'
   res.locals.edition65={stamp:key,...(pending72?{pending72}:{}),closed:closed?.status.through,latest:latest?.status.through}
+
+  if(active?.status&&active.sync){
+   const mode73=active===closed?'closed':'latest',s73=active.status
+   if(s73.release&&s73.classificationSha&&s73.through&&s73.state){
+    const starting=!editions?.current(mode73)||!!active.link
+    res.locals.edition65.gathering73=starting
+    if(html)res.locals.view73={mode:mode73,keys:[approved62.sha,active.sync,s73.release,s73.classificationSha,s73.state,s73.through],starting}
+   }
+  }
+
   if(passive&&!pressure()){
    void editions?.refresh('closed')
    if(latest)void editions?.refresh('latest')
@@ -933,7 +979,14 @@ export function host60(env=process.env,boot=boot60){
      if(!view?.data73)return wait()
      if(!valid()||view.revision!==x.status.release)return stale()
      if(!local())return denied()
-     result=await view.data73(q)
+     if(q.intent==='storeRank'){
+      const rank=await owner.rank73(mode,x)
+      const request=rank.bind(q)
+      if(!local()||!valid())return stale()
+      const raw=await view.data73(request)
+      if(!local()||!valid())return stale()
+      result=await rank.resolve(raw,()=>session.readMap73?.({fixed73:false,history73:false}))
+     }else result=await view.data73(q)
     }
     if(!await allowed())return denied()
     if(!valid())return stale()
