@@ -17,12 +17,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'624e4107b9c95e031b68f16b2903beb7ae443c2b',frontBlob:'321910d384fd98c9d9f132dd889ae393fdb1c27b',
+ runtimeBlob:'523a19649f870dc4beabd7e51528b390b6f8514c',frontBlob:'2d342c5c183b8a44acd44d28f5ff73b631ba74ee',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'b6ab79651fecaec1c94cbfe0fe0ea5a4f77e9686',
+ commit:'b908d072d20fc4d9b4709df822e3dadfb19f07ad',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'eff2cb65c4979c6a71f3cac4f73ace37013454638f5f5e466d17186d1b869528',
- front:'7527c2498c42e11e9107ea137582ff31a6798da305abb1668d5f3f604daf930f',
+ sha:'ada322d69e78b9ca152df2dfdb49b942a5a374ce462537da7988eff2d7e87cd7',
+ front:'403da60dacd56ab9177e953c3fe75cadbb6e4d0299b56e5a093d72e63ff5d14c',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -214,6 +214,9 @@ async function installIndex67(dir,transport,timing){
 }
 function archive69({root,api,pins,transport,timing,fs,crypto}){
  const fixed=new Map([
+  [api+'/contents/reader60/alias65.bin?ref='+pins.commit,['alias65','sha256','261f19af37e0a663c16fbc86a6e03f870161951614367453f0453235b7d7fef3',1000000]],
+  [api+'/contents/reader60/master65.bin?ref='+pins.commit,['master65','sha256',pins.master,1000000]],
+  [api+'/git/blobs/'+pins.quickBlob,['latest68','sha1',pins.quickBlob,1000000]],
   [api+'/git/blobs/'+pins.runtimeBlob,['runtime','sha1',pins.runtimeBlob,1048576]],
   [api+'/git/blobs/'+pins.frontBlob,['front','sha256',pins.front,960000]],
   [api+'/git/blobs/'+pins.foldBlob,['fold','sha256',pins.fold,16777216]],
@@ -249,6 +252,7 @@ function archive69({root,api,pins,transport,timing,fs,crypto}){
   options.signal?.throwIfAborted()
   const remote=await transport(url,options)
   if(remote.redirected||remote.status!==200||remote.url&&remote.url!==url||!remote.body)return remote
+  if((slot==='alias65'||slot==='master65'||slot==='latest68')&&remote.url!==url)return remote
   const dir=root+'/immutable69-'+slot+'-'+crypto.randomUUID()+'.tmp'
   async function* tee(){
    let fd,owns=false,n=0,good=true
@@ -507,9 +511,26 @@ export function host60(env=process.env,boot=boot60){
   await globalThis.gc({type:'major',execution:'async'})
  }
  let root,loading,first64,blockedUntil=0,failures=0,mounted=false
+ // Only sealed, content-pinned inputs. A flight never owns a session, a
+ // report, an AI response or head.bin. Every mount revalidates those.
+ const flights72=new Map()
+ let archive72
  const readPart65=async name=>{
+  check(name==='latest68'||name==='alias65'||name==='master65')
+  if(flights72.has(name))return flights72.get(name)
+  const flight=receive72(name).finally(()=>{flights72.delete(name)})
+  flights72.set(name,flight)
+  return flight
+ }
+ const receive72=async name=>{
+  archive72??=(async()=>{
+   const folder=root&&cache62(root)
+   if(!folder||folder===root)return fetch
+   return archive69({root:folder,api:origin,pins:approved62,transport:fetch,timing:{},fs:await import('node:fs'),crypto:await import('node:crypto')})
+  })()
+  const transport=await archive72
   const url=name==='latest68'?origin+'/git/blobs/'+approved62.quickBlob:origin+'/contents/reader60/'+name+'.bin?ref='+approved62.commit
-  const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(name==='latest68'?5500:18000),
+  const r=await transport(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(name==='latest68'?5500:18000),
    headers:{'User-Agent':'opsmap-report-read',Accept:'application/vnd.github.raw+json',Authorization:'Bearer '+token}})
   check(r.status===200&&!r.redirected&&r.url===url)
   const parts=[];let n=0
@@ -707,6 +728,7 @@ export function host60(env=process.env,boot=boot60){
   if(fastReaders.has(reader)&&reader!==latest?.reader)return res.status(409).end()
   const active=reader===latest?.reader?latest:reader===closed?.reader?closed:null
   const key=active?active.sync+'-'+approved62.sha+'-'+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
+  res.locals.fixedAllowed72=!!active&&!active.verified&&env.SFN_REPORT60_AI_DISABLED!=='1'&&env.SFN_DISABLE_TOOBI61!=='1'
   res.locals.edition65={stamp:key,closed:closed?.status.through,latest:latest?.status.through}
   if(passive&&!pressure()){
    void editions?.refresh('closed')
