@@ -720,7 +720,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
     readArchivedAssignments:validation.archivedAssignments,
     mountPrivateExtensions:binding=>{
       const {requireStaff,requireStageRead,isSessionCurrent}=binding;
-      sales53.bind({...binding,readMap73:primary?async({fixed73=false,history73=false,routes73}={})=>{
+      sales53.bind({...binding,readMap73:primary?async({fixed73=false,history73=false,routes73,includePast73=false}={})=>{
         const scope=await operatingRegistry?.read();
         if(!scope)return null;
         const dispatch=await readNightOperating();
@@ -730,7 +730,13 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
         const master=fixed73?await fixed.get([...scope.codes]):null;
         if(operatingRegistry.lastVerified()!==scope.registry)return null;
         const selection=routes73===undefined?{}:{territory73:readNightOperating.confirmedRoutes73(dispatch.version,routes73)};
-        return {registry:scope.registry,dispatch,opening,master,...selection,snapshot:operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope)};
+        // Only the authenticated sales assistant requests this private, non-serializable lookup.
+        // Map snapshots and the 90-day registry sent to the browser remain unchanged.
+        const other=includePast73===true&&scope.source?.ref?.version?{pastRegistered73:()=>{
+          if(operatingRegistry.lastVerified()!==scope.registry)return null;
+          return scope.source.rows;
+        }}:{};
+        return {registry:scope.registry,dispatch,opening,master,...selection,...other,snapshot:operatingRegistry.filterSnapshot(selectSnapshot(snapshot),scope)};
       }:undefined});
       staffView = requireStaff;
       if(transferAccounting)router.get('/api/map-phase2b/private/transfer-usage',requireStaff,(_req,res)=>

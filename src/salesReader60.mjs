@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'46f175b1b8242d136c177f49b023caffceebc53c',frontBlob:'7c04456478595ea99360ac1f33f30b6a46872dfc',
+ runtimeBlob:'89959eae8436098aa496ffa501aeb1d423bb7462',frontBlob:'903c39c726d9ec83b077da99b2765bde4dd4c89d',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'a4a431f3e62e3950f5e974fff3c7606738d6125c',
+ commit:'fcd24abb80844623472a966154744bc0f8fecbf3',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'a7727ae6900237495cf484ade0862e4ab99c4e91458a4c79378c76d9b384826c',
- front:'aad2b75e7d9a227b1f6bec6a170d917994653b2480fb359295b7c1b0be351e20',
+ sha:'d9f1ea8892a36133612ad4ddb827531428bb2b3fa7500bc740849e6b41c37627',
+ front:'104b0a950ed95f28dc32576d5d846bf0a560800b62d607bf135b42fa2b281a90',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -832,9 +832,7 @@ export function host60(env=process.env,boot=boot60){
    if(env.SFN_ASSISTANT73_DISABLED==='1'||env.SFN_DISABLE_TOOBI61==='1'||env.SFN_SALES_CHANNEL62)return res.status(404).end()
    if(pressure())return res.status(503).end()
    const {serve73}=await getAssistant73()
-   if(req.method==='GET'&&req.originalUrl.endsWith('.js')&&!loading&&!mounted&&enabled65&&session.isLocalCurrent()&&session.expiresAt>Date.now()&&await session.isCurrent()&&!pressure()&&memoryUsage.rss()<260*1048576){
-    try{const loading73=initializeSignal();if(loading73)void Promise.resolve(loading73).catch(()=>{})}catch{}
-   }
+   // Opening the map assistant must not load all report editions. Authenticated data73 opens the verified sales reader on demand.
    return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),
     ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1',pressure})
   }
