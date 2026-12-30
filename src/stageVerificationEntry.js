@@ -14,7 +14,7 @@ import {createFixedVehicleFileStore} from './opsmap-abc/fixedVehicleStore.js';
 import {canonicalFixedMasterVehicle} from './fixedMasterVehicle.js';
 import {createManualMapPins} from './opsmap-abc/manualMapPins.js';
 import {createRoadRouteService,isRoadRouteRequest} from './opsmap-abc/roadRouteService.js';
-import {createStageRoadBudget,createStageSharedRoadFreeOnly,createStageSharedRoadTrial} from './opsmap-abc/productionRoadBudget.js';
+import {createStageRoadBudget,createStageSharedRoadFreeOnly,createStageSharedRoadTrial,sharedRoadGrantBlob} from './opsmap-abc/productionRoadBudget.js';
 import {createRecordedRoadRouteReader} from './opsmap-abc/recordedRoadRoute.js';
 import {staffStoreDetail} from './opsmap-abc/mapStaffDetail.js';
 import {addStaffTiming} from './opsmap-abc/staffLatency.js';
@@ -116,14 +116,15 @@ function stageHubUrl(value) {
   } catch {return false;}
 }
 
-function stageGithub(fetchImpl, {files, branch, writable, allowBlob = false, directory = 'opsmap-stage'}) {
+function stageGithub(fetchImpl, {files, branch, writable, allowBlob = false, formalRoad = false, directory = 'opsmap-stage'}) {
   return (input, options = {}) => {
     const url = new URL(input), method = options.method || 'GET';
     const endpoint = `${url.origin}${url.pathname}`;
     const file = files.find(name => endpoint === `${github}/contents/${directory}/${name}`);
     const query = url.searchParams;
     const read = method === 'GET' && (file && query.size === 1 && query.get('ref') === branch || !url.search &&
-      (endpoint === github || allowBlob && endpoint.startsWith(`${github}/git/blobs/`) && /^[a-f0-9]{40}$/.test(endpoint.split('/').at(-1))));
+      (endpoint === github || formalRoad && endpoint === `${github}/git/blobs/${sharedRoadGrantBlob}` ||
+       allowBlob && endpoint.startsWith(`${github}/git/blobs/`) && /^[a-f0-9]{40}$/.test(endpoint.split('/').at(-1))));
     const write = method === 'PUT' && file && file === writable && !url.search && JSON.parse(options.body).branch === branch;
     if ((!read && !write) || url.username || url.password || url.hash) throw new Error('STAGE_STORE_SCOPE_REJECTED');
     return fetchImpl(input, {...options, redirect:'error'});
@@ -174,7 +175,7 @@ export function createStageVerificationApp({env = process.env, fetchImpl = fetch
   const roadBudgetFile = 'road-budget-v1.json';
   const roadRouteBudget = !stageRoadApproved ? null : sharedRoad ? (sharedRoadFormal?createStageSharedRoadFreeOnly:createStageSharedRoadTrial)({
     key:stageRoadKey,token:stageRoadBudgetToken,grant:sharedRoadFormal?env.OPSMAP_STAGE_ROAD_SHARED_FREE_ONLY:env.OPSMAP_STAGE_ROAD_SHARED_TRIAL,now,
-    fetchImpl:stageGithub(fetchImpl,{directory:'opsmap-production',files:[roadBudgetFile],branch:'production/opsmap-auth',writable:roadBudgetFile})
+    fetchImpl:stageGithub(fetchImpl,{directory:'opsmap-production',files:[roadBudgetFile],branch:'production/opsmap-auth',writable:roadBudgetFile,formalRoad:sharedRoadFormal})
   }) : createStageRoadBudget({
     key:stageRoadKey,token:stageRoadBudgetToken,now,
     fetchImpl:stageGithub(fetchImpl,{files:[roadBudgetFile],branch:pinsBranch,writable:roadBudgetFile})
