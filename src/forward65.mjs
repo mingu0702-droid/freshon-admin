@@ -145,6 +145,7 @@ async function asyncNotice65(env,source){
 export function registerReady65(app,express,env,clock,key73){
  if(!opsmapPrimaryCollector(env)||!opsmapArchiveWriteApproved(env))return
  attach73(env,key73)
+ void import('./gpt73/collector.mjs').then(m=>m.mountAdvice73(app,express,env,key73)).catch(()=>say('ASSISTANT73_HELD'))
  let last=0
  app.post(route65,express.json({limit:'1kb',inflate:false}),async(req,res)=>{
   res.set('Cache-Control','no-store')

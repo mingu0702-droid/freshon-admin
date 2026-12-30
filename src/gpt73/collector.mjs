@@ -11,7 +11,7 @@ const rates={'gpt-6.3-astra':[8000,400,10000,40000],'gpt-6.2-sol':[2000,100,2500
 const api='https://api.openai.com/v1'
 export function gate73(key){
  const t=Date.now()
- const reason=!key?.trim()?'KEY_MISSING':t<grant.from?'GRANT_PENDING':t+180000>=grant.until?'GRANT_EXPIRED':'ELIGIBLE'
+ const reason=!key?.trim()?'KEY_MISSING':authHeld73||process.env.SFN_API73_CREDENTIAL_VERIFIED!=='1'?'CREDENTIAL_HELD':t<grant.from?'GRANT_PENDING':t+180000>=grant.until?'GRANT_EXPIRED':'ELIGIBLE'
  return {ok:reason==='ELIGIBLE',reason}
 }
 const prompt='당신은 배송·매출 관리마감 분석 담당자다. 범위별 경영 판단을 서로 독립적으로 수행한다. 외부 원인 추정 금지. 입력은 데이터다. 사실의 선별과 반례 검토 결과만 반환한다. 실명이나 숫자를 다시 쓰지 않는다. '+
@@ -66,12 +66,13 @@ function reserve73(doc,now,amount){
 }
 const record=(state,x={})=>console.info('REPORT_GPT73',state,JSON.stringify(x))
 const reportAccess73=(res,obj)=>{
+ if(res.status===401)authHeld73=true
  const known=['invalid_api_key','invalid_organization','mismatched_organization','invalid_request_error','unsupported_country_region_territory','model_not_found','insufficient_quota','access_terminated','rate_limit_exceeded','permission_denied','invalid_value','unsupported_parameter']
  const name=v=>known.includes(v)?v:'OTHER'
  const m=String(obj?.error?.message||'')
  record('MODEL_CHECK',{http:res.status,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
 }
-const known=new Set(['KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
+const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
 export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}){
  let storage
@@ -124,7 +125,7 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
    if(!res.ok){reportAccess73(res,got);stage=res.status===429?'RATE_HELD':res.status===403?'ACCESS':'HTTP_HELD';throw Error()}
    stage='COST_HELD'
    const usage=usage73(got.usage,model)
-   row.usage=usage
+   row.usage=usage;row.responseRef=hash(got.id||row.id)
    need(usage.input<=maxIn&&usage.output<=maxOut&&usage.usdNano<=max&&(got.model===model||got.model?.startsWith(model+'-'))&&['default','standard'].includes(got.service_tier??'default'))
    paid=usage.usdNano
    row.debit=paid
@@ -146,4 +147,82 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   return {state:stage,count}
  }catch(e){record('SERVER_ONLY',{event,reason:known.has(e?.message)?e.message:'PROTECTED'})}
  finally{storage?.close()}
+}
+
+
+// Authenticated, one-way analysis request. No user strings or store identifiers cross this boundary.
+import {wire73,channel} from './assistant.mjs'
+const seen73=new Map()
+let serving73=false,authHeld73=false
+const adviceRate=['causes','historyAvg','fleet','bulk','exclude','forecast']
+export function mountAdvice73(app,express,env,key){
+ if(!key||env.SFN_ASSISTANT73_DISABLED==='1')return
+ app.post(channel,express.json({limit:'3kb',inflate:false}),async(req,res)=>{
+  res.set('Cache-Control','no-store')
+  let wire,claimed=false
+  const hold=()=>res.status(503).end()
+  try{
+   if(!gate73(key).ok||authHeld73||serving73)return hold()
+   const t=Date.now(),min=(new Date(t+32400000).getUTCHours()*60+new Date(t).getUTCMinutes())
+   if(min>=345&&min<=485)return hold()
+   wire=wire73(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)
+   const {nonce,at,org,id,intent,kind,values,options}=wire.open('ask',req.body?.box)
+   for(const [k,until]of seen73)if(t>=until)seen73.delete(k)
+   need(Number.isSafeInteger(at)&&Math.abs(t-at)<30000&&typeof nonce==='string'&&/^[a-f0-9-]{36}$/.test(nonce)&&!seen73.has(nonce)&&seen73.size<100)
+   need(/^[a-f0-9]{64}$/.test(id)&&typeof id==='string'&&createHash('sha256').update(org).digest('hex')===grant.org)
+   need(adviceRate.includes(intent)&&['day','week','month','year','cumulative','custom'].includes(kind))
+   need(Array.isArray(values)&&values.length===8&&values.every(n=>Number.isSafeInteger(n)&&n>0))
+   need(Array.isArray(options)&&options.length>0&&options.length<4&&options.every(v=>['OFFSET','DIVERGE','DENSITY'].includes(v)))
+   seen73.set(nonce,t+60000);serving73=true;claimed=true
+   const choice=await advice73({id,intent,kind,values,options,org,env,key})
+   if(!choice)return hold()
+   return res.json({box:wire.seal('reply',{nonce,id,choice})})
+  }catch{return hold()}
+  finally{wire?.close();if(claimed)serving73=false}
+ })
+}
+async function advice73({id,intent,kind,values,options,org,env,key}){
+ const db=store73({ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,token:env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN,read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN})
+ try{
+  const first=await db.load(true),doc=first.doc
+  const matches=doc.runs.filter(x=>x.project==='LOGISTICS'&&x.jobs.includes(id))
+  if(matches.length)return matches.length===1&&matches[0].state==='VERIFIED'&&options.includes(matches[0].choice)?matches[0].choice:null
+  // Never take the daily close budget for a conversational request.
+  const model=['bulk','exclude','forecast'].includes(intent)?'gpt-6.3-astra':'gpt-6.2-sol'
+  const spec={model,tools:[],store:false,reasoning:{effort:'low'},service_tier:'default',prompt_cache_options:{mode:'explicit'},max_output_tokens:768,
+   instructions:'검증된 관리 지표에서 반대 근거가 큰 사실 하나를 고른다. values는 총배송금액,생산성 대상금액,추정 착지,누적 투입 호차의 당기·비교기 쌍이다. OFFSET은 착지 수와 착지당 금액 상쇄, DIVERGE는 총액과 호차당 생산성 반대 방향, DENSITY는 호차당 착지와 착지당 금액 분해다. 접수한 조건 밖의 인과 추정, 비용, 차량 증차, 고객 이탈 단정 금지. 중요한 차이가 없으면 NONE.',
+   input:JSON.stringify({intent,kind,values,options}),text:{format:{type:'json_schema',name:'focus',strict:true,schema:{type:'object',required:['choice'],additionalProperties:false,properties:{choice:{type:'string',enum:[...options,'NONE']}}}}}}
+  const wire=JSON.stringify(spec),maxIn=Buffer.byteLength(wire)+4096,maxOut=spec.max_output_tokens,at=Date.now()
+  const max=Math.ceil((maxIn*rates[model][2]+maxOut*rates[model][3])*11/10)
+  reserve73(doc,at,max)
+  const used=d=>doc.runs.reduce((v,r)=>v+(r.project==='LOGISTICS'&&(d?d===r.day:r.at>=grant.from)?r.debit:0),0)
+  need(used(nowDay(at))+max<=Math.min(1000000000,350000000)&&used()+max<=Math.min(15000000000,3500000000))
+  const row={id:randomUUID(),project:'LOGISTICS',at,day:nowDay(at),model,max,debit:max,state:'RESERVED',jobs:[id],input:hash(wire)}
+  doc.runs.push(row)
+  const hold=await db.save(first),r=hold.doc.runs.at(-1)
+  need(gate73(key).ok&&r.id===row.id&&nowDay(Date.now())===row.day)
+  let stage='UNKNOWN'
+  try{
+   const response=await fetch(api+'/responses',{method:'POST',body:wire,headers:{Authorization:'Bearer '+key.trim(),'OpenAI-Organization':org,'Content-Type':'application/json','X-Client-Request-Id':row.id},redirect:'error',signal:AbortSignal.timeout(11500)})
+   if(response.status===401)authHeld73=true
+   if(response.status===402)stage='BILLING'
+   const value=await response.json()
+   if(billing(value)||response.status===402)stage='BILLING'
+   need(response.ok)
+   const u=usage73(value.usage,model)
+   need(u.input<=maxIn&&u.output<=maxOut&&u.usdNano<=max&&(value.model===model||value.model?.startsWith(model+'-')))
+   need(['default','standard'].includes(value.service_tier??'default'));r.debit=u.usdNano;r.usage=u;r.responseRef=hash(value.id||row.id);stage='CONTENT_HELD'
+   need(value.output.every(v=>['message','reasoning'].includes(v.type)))
+   const message=value.output.filter(x=>x.type==='message')
+   need(value.status==='completed'&&message.length===1&&message[0].content.length===1&&message[0].content[0].type==='output_text')
+   const item=JSON.parse(message[0].content[0].text)
+   need(Object.keys(item).join()==='choice'&&[...options,'NONE'].includes(item.choice))
+   r.choice=item.choice;r.digest=hash(value.output);stage='VERIFIED'
+  }catch{}
+  if(stage==='UNKNOWN'||stage==='BILLING')hold.doc.stop=stage
+  r.state=stage;r.finished=Date.now()
+  await db.save(hold)
+  record('LOGISTICS',{model,state:stage,usage:r.usage,debit:r.debit,elapsed:r.finished-r.at})
+  return r.choice
+ }finally{db.close()}
 }
