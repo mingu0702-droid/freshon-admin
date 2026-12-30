@@ -198,7 +198,7 @@ function checkedExpert73(packet,doc){
   if(!candidates.every((entry,i)=>entry?.id===hash65([stamp,proof,stable73,i])))continue
   // Only comparison dimensions and verified fields. No READY input, token or raw rows.
   const scope=Object.fromEntries(dates.map(k=>[k,s[k]]))
-  items.push({scope,stamp,proof,stable73,metrics,candidates:candidates.map(({id,topic,block,signal,rank,facts})=>({id,topic,block,signal,rank,facts}))})
+  items.push({scope,stamp,proof,stable73,metrics,...(item.years?{years:item.years}:{}),candidates:candidates.map(({id,topic,block,signal,rank,facts})=>({id,topic,block,signal,rank,facts}))})
  }
  if(items.length)return {version:1,through:doc.through,release:doc.release,classificationSha:doc.classificationSha,sourceSha:doc.sourceSha,items,
   ...(packet.organization===undefined?{}:{organization:packet.organization})}

@@ -1,5 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto'
-import {need,validPack,hash,jobKey,plan,groups,select73} from './common.mjs'
+import {commentary73,need,validPack,hash,jobKey,plan,groups,select73} from './common.mjs'
 import {store73} from './store.mjs'
 
 import {grant,current73,reserve73} from './caps.mjs'
@@ -47,6 +47,25 @@ function request73(items,model){
  const [,,write,out]=rates[model]
  return {wire,maxIn,maxOut:body.max_output_tokens,max:Math.ceil((maxIn*write+out*body.max_output_tokens)*11/10)}
 }
+
+const insightInstruction73='한국어로 물류 운영 관리마감을 분석한다. 수치와 영업정보는 계산 근거로만 쓰고 한국어 문장은 직접 작성한다. 원인이나 외부 사정, 증차·이탈·수익성은 추정하지 않는다. 비교대상과 반례를 검토해 보고, 입력에 미리 주어지지 않은 지표 사이 관계의 실무적 의미와 검증할 가설을 찾는다. 각 slot은 독립이다. '+
+'행은 [slot,기간종류,범위,시작,끝,비교시작,비교끝,[배송금액,생산성대상금액,누적호차,추정착지]의 각각 [당기,비교기],근거목록,동기간 연도별 요약]이다. 범위 0 전체, 나머지 개별 센터. 연도별 자료는 [연도,실적일,배송금액,대상금액,호차,착지]이며 양력 같은 기간으로 일수·요일 차이 유의. 근거는 [번호,topic,절,주의신호,두 변화율,관련 당기금액,비교금액] 마지막 네 값은 숫자다. '+
+'sameWeek는 전주와 과거 동일 요일 평균 대비, routeHistory는 과거 호차당 비교, historical은 일평균과 총액, yearAgo는 전년과 전월 일평균, productivity는 착지 수와 착지당 금액, routeEffect는 호차당 착지와 착지당 금액, exclusion·largestCustomer·bulk는 주요 브랜드·최대 거래처·대량발주 각각 양 기간 동일 제외 전후, customers는 공통 거래처 성장률과 구성 유입·공백 차이, cohort는 거래처 수와 금액, repeatDays와 deliveryGap은 반복 배송일·간격 변화와 전체 금액, event는 특수일 전후, brand·center·type·dayShift는 주요 항목과 반대 항목 또는 전체 증감률이다. 해당 축 첫 항목 금액 차이를 전체 순증감으로 나눠 기여도를 검산할 수 있다. 분류 주의시 성장으로 해석하지 않는다. '+
+'각 slot은 한 번. order는 3~6개 근거 번호로 절별 최대 두 개, 첫 번호는 핵심이며 절 1과 classification 금지. 생산성, 기저나 제외 전후의 반례를 다양하게 고려한다. counter는 첫 항목 이외 order 중 REVERSE/OFFSET/CAUTION인 번호 또는 null. action은 null. '+
+'narrative.refs에는 첫 항목과 복합 판단에 쓴 order의 번호 2~5개. insight에는 그 근거들을 연결해야 비로소 드러나는 경영 판단 한 문장, contrast에는 기존 해석을 바꾸거나 한정할 반대 근거의 의미 한 문장, check에는 가설을 확인할 구체적인 대조 방법 한 문장을 직접 쓴다. 관점마다 다른 판단을 쓴다. 의미 없는 설명은 빈 문자열. 각 문장에는 한글과 띄어쓰기, 쉼표만 쓰고 존댓말과 마침표로 끝낸다. 수치·날짜·실명·브랜드 고유명·부호 및 증감 방향은 서버가 붙인다. 다시 쓰지 말고 해석과 업무상 우선순위만 쓴다. 과거 사실이나 인과를 단정하지 않는다. 문장당 25~80자. 선택한 근거에 없는 항목을 언급하지 않는다.'
+const storyType73={type:'object',additionalProperties:false,required:['refs','insight','contrast','check'],properties:{refs:{type:'array',items:integer},insight:{type:'string'},contrast:{type:'string'},check:{type:'string'}}}
+function high73(items,model){
+ const base=request73(items,model),req=JSON.parse(base.wire),rows=JSON.parse(req.input)
+ for(let i=0;i<items.length;i++)rows[i].push(items[i].years||[])
+ req.input=JSON.stringify(rows);req.instructions=insightInstruction73;req.reasoning={effort:'high'}
+ req.max_output_tokens=items.length===1?4800:4608+items.length*640
+ const obj=req.text.format.schema.properties.items.items
+ obj.required.push('narrative');obj.properties.narrative=storyType73
+ const wire=JSON.stringify(req),maxIn=Buffer.byteLength(wire)+4096,maxOut=req.max_output_tokens
+ need(maxIn<=64000,'INPUT_SIZE')
+ return {wire,maxIn,maxOut,max:Math.ceil((maxIn*rates[model][2]+maxOut*rates[model][3])*11/10)}
+}
+
 function usage73(u,model){
  const input=u?.input_tokens,output=u?.output_tokens,cached=u?.input_tokens_details?.cached_tokens??0,written=u?.input_tokens_details?.cache_write_tokens??0
  need([input,output,cached,written].every(i=>Number.isSafeInteger(i)&&i>=0)&&input>0&&input>=cached+written&&input+output===u.total_tokens,'USAGE')
@@ -63,9 +82,9 @@ function decode(data,items){
  const valid={}
  for(const row of x.items)try{
   const i=row.slot
-  need(Number.isInteger(i)&&items[i]&&Object.keys(row).sort().join()==='action,counter,order,slot'&&x.items.filter(z=>z?.slot===i).length===1)
-  const {order,counter,action}=plan(items[i],row)
-  valid[jobKey(items[i])]={order,counter,action}
+  need(Number.isInteger(i)&&items[i]&&['action,counter,order,slot','action,counter,narrative,order,slot'].includes(Object.keys(row).sort().join())&&x.items.filter(z=>z?.slot===i).length===1)
+  const {order,counter,action,narrative}=plan(items[i],row)
+  valid[jobKey(items[i])]={order,counter,action,...(narrative?{narrative}:{})}
  }catch{}
  return valid
 }
@@ -195,10 +214,19 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   need(items.length,'BASIS')
   await active()
   storage=store73({ledgerKey,token,read})
-  if(event==='INITIAL_CHECK')return await settleRecovery73(storage,await storage.load(false),p,items,active)
+  if(event==='INITIAL_CHECK'){
+   const first=await storage.load(false)
+   if(first?.doc?.stop)return await settleRecovery73(storage,first,p,items,active)
+   if(p.through!=='2026-12-29'||items.length!==16||!sameInput73(first.doc.runs[1],p,items)||
+    first.doc.runs[1].event!=='OPERATOR_RECOVERY'||first.doc.runs[1].state!=='VERIFIED'||first.doc.runs.some(z=>z.event==='HIGH_COMPARISON'))return
+  }
   const current=await storage.load(true)
   const {doc}=current
-  const pending=items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
+  const compare=event==='INITIAL_CHECK'
+  const pending=compare?items.filter(x=>x.scope.kind==='week'&&x.scope.c===''):items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
+  if(compare){
+   need(pending.length===1&&!doc.runs.some(z=>z.event==='HIGH_COMPARISON')&&doc.picks[jobKey(pending[0])]?.run===doc.runs[1].id,'BASIS')
+  }
   if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
   reserve73(doc,Date.now(),0,'REPORT')
   key=normalizeCredential(key)
@@ -208,10 +236,13 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   // explicit organization routing, the approved price table and durable CAS.
   const model='gpt-6.3-astra'
   need(headers['OpenAI-Organization']===p.organization&&Object.hasOwn(rates,model),'ORGANIZATION')
-  const {wire,max,maxIn,maxOut}=request73(pending,model),at=Date.now()
+  const {wire,max,maxIn,maxOut}=high73(pending,model),at=Date.now()
   const budget=reserve73(doc,at,max,'REPORT')
   const run={project:'REPORT',grantStart:budget.grantStart,id:randomUUID(),day:nowDay(at),event,at,model,max,maxIn,maxOut,debit:max,state:'RESERVED',through:p.through,edition:p.release,classification:p.classificationSha,
     source:p.sourceSha,input:hash(wire),jobs:pending.map(jobKey)}
+  run.effort='high'
+  if(compare){need(max<=450000000,'PROJECT_LIMIT');run.event='HIGH_COMPARISON'}
+  run.context=Object.fromEntries(pending.map(x=>[jobKey(x),hash(x.years||[])]))
   doc.runs.push(run)
   await active()
   const held=await storage.save(current)
@@ -220,7 +251,7 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   record('RESERVED',{model,event:row.event,through:p.through,scopes:pending.length,max,ref:hash(run.id).slice(0,12)})
   let paid,got,values={},stage='UNKNOWN'
   try{
-   const res=await fetch(api+'/responses',{method:'POST',body:wire,headers:{...headers,'X-Client-Request-Id':run.id},redirect:'error',signal:AbortSignal.timeout(95000)})
+   const res=await fetch(api+'/responses',{method:'POST',body:wire,headers:{...headers,'X-Client-Request-Id':run.id},redirect:'error',signal:AbortSignal.timeout(165000)})
    row.http=res.status
    if([401,403].includes(res.status))authHeld73=true
    if(res.status===402)stage='BILLING'
@@ -233,21 +264,29 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
    // settlement cannot finish. Do not expose them through picks until trusted.
    let decision={}
    try{decision=decode(got,pending)}catch{}
+   if(got.reasoning?.effort&&got.reasoning.effort!=='high')decision={}
+   row.confirmedEffort=got.reasoning?.effort==='high';row.audit.reasoning=got.usage?.output_tokens_details?.reasoning_tokens??null
    row.quarantine=decision
    paid=safeUsage73(row,got,model,maxIn,maxOut,max,held.doc).usdNano
    row.debit=paid
-   values=decision
+   values=Object.fromEntries(Object.entries(decision).filter(([,z])=>!!z.narrative?.insight))
    delete row.quarantine
    stage=Object.keys(values).length?'VERIFIED':'CONTENT_HELD'
   }catch{}
   if(['BILLING','COST_HELD','UNKNOWN','HTTP_HELD','RATE_HELD','ACCESS'].includes(stage))held.doc.stop=stage
   try{await active()}catch{if(stage==='VERIFIED')stage='SUPERSEDED';values={}}
   row.state=stage;row.finished=Date.now()
-  if(stage==='VERIFIED')for(const [k,selection] of Object.entries(values))held.doc.picks[k]={run:row.id,selection,proof:hash([row.digest,k,selection])}
+  if(stage==='VERIFIED')for(const [k,selection] of Object.entries(values)){
+   if(compare){
+    if(!selection.narrative?.insight)continue
+    row.previous=held.doc.picks[k]
+   }
+   held.doc.picks[k]={run:row.id,selection,proof:hash([row.digest,k,selection])}
+  }
   const saved=await storage.save(held)
   need(saved?.doc.runs.at(-1)?.state===stage,'JOURNAL_CONFIRM')
   const count=Object.keys(values).length
-  record(stage,{event:row.event,audit:row.audit,scopes:pending.map(x=>Object.hasOwn(values,jobKey(x))?1:0).join(''),model,through:row.through,http:row.http,asked:pending.length,verified:count,held:pending.length-count,usage:row.usage,reserved:max,debit:row.debit,
+  record(stage,{event:row.event,effort:row.effort,effortReturned:row.confirmedEffort,history:pending.map(z=>z.years?.length||0),direct:Object.values(values).reduce((n,z)=>n+['insight','contrast','check'].filter(w=>z.narrative?.[w]).length,0),audit:row.audit,scopes:pending.map(x=>Object.hasOwn(values,jobKey(x))?1:0).join(''),model,through:row.through,http:row.http,asked:pending.length,verified:count,held:pending.length-count,usage:row.usage,reserved:max,debit:row.debit,
    digest:row.digest?.slice(0,16),elapsed:Date.now()-at})
   await active()
   return {state:stage,count}
@@ -258,6 +297,70 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
 
 // Authenticated, one-way analysis request. No user strings or store identifiers cross this boundary.
 import {wire73,channel} from './assistant.mjs'
+const language73='매장 매출 어디 점포 실적 제일 가장 젤 높 큰 많 적 낮 최소 최고 최다 최대 최대치 꼴찌 꼴등 일등 최저 상위 하위 순위 등수 랭킹 순서 거래처 배송처 가게 사업장 매상 돈 금액 일간 주간 월간 연간 누적 누계 전월 전주 전년 대비 금일 어제 오늘 이번 최근 마지막 주 동일 요일 변동 평균 추세 분석 원인 처리 하락 감소 상승 증가 기여 기여도 생산성 착지 호차당 차량 배차 정규 용차 차이 비교 기준 그중 그럼 그곳 거기 여기 그 매장 담당 누구 기사 주변 가까운 인근 거리 시간 길찾기 이동 지도 표시 강조 검색 조회 상세 주소 전화 도로 길 경로 출발 도착 경유 에서 까지 거쳐 들러 지역 시도 지역별 권역 센터 센터별 브랜드 브랜드별 사업별 판매유형 일자 날짜 노선 호차 호차별 차 호점 지점 위치 고객 고객코드 담당자 제외 하면 빼면 빼고 모두 포함 흐름 배송 신규 중단 반복 주차 찾아 보여 알려 설명 현황 떨어 하락 대량 주문 착지수 집계 다시 아까 이전 어느 무슨 어떤 원장 상호 거점 소요 얼마나 누가 곳 곳은 한번 보고 얼마 다량 집중 평소 성장 악화 상쇄 보완 확인 역 평균 단가 새로 거래 관리 마감 잠정 수치 총액 전체 실적일 가장작은 단위 첫 마지막 목록 이거 저기 지역명 점 마다 인가 맞아 찍어 담당하는 다른 매장명 주위 여기서 걸려 왜 추이 달라 비중 어디냐고 했던 같아 어떻게 이었 누적 합계 순증 개별 다시 중 같은 지점명 정렬 비교해 옵션 회사 이전 주소지 기존 지금 타는 해당 배송금액 매출액 줄어 늘어 떨어진 갈때 계정 한달 기간 나머지 가르쳐 줄었 금액이 한곳 모두 증감 줄었나 연속 자료 요약 도움 자세히 부탁 수량 물동량 했어 알려줘 검색해줘 까지 얼마나걸려 안내 점검 가는 가려면 최상 바닥 뒤 순 현재 가장많았던'.split(' ')
+const tools73='storeRank groupRank placeSearch routePlan followSite routeSites previous weekly73 weekLoss73 weekWithout73 weekArea73 weekPins73 weekRoute73 sales productivity causes historyAvg routeDrop fleet monthly exclude bulk newArea nplusArea nearby recommend overlap unobserved routeRange charterWeekday routeTrend compareRoutes transfer holiday forecast yearend brandRegion declineRegions regionRouteDrop clarify'.split(' ')
+const symbols73=['대상','상호','코드','기간','센터조건','호차번호','수량','지점조건',...new Set(language73)]
+const axes73=['store','route','center','brand','type','region','day','total','none']
+
+// No arbitrary string, site code, scope id, name or geo value is permitted in the projection.
+function toolArgs73(values,options,kind){
+ need(kind==='day'&&Array.isArray(values)&&values.length>0&&values.length<=56&&Array.isArray(options)&&options.length===3)
+ const [prev,level,mode]=options
+ need((tools73.includes(prev)||prev==='start')&&['general','complex'].includes(level)&&['plan','interpret'].includes(mode))
+ if(mode==='plan')need(values.every(n=>Number.isInteger(n)&&n>=0&&n<symbols73.length))
+ else need(level==='complex'&&['weekly73','weekLoss73','weekWithout73','weekRoute73','causes','historyAvg','exclude','fleet','bulk','forecast'].includes(prev)&&values.length%4===0&&values.length>=8&&values.every((n,i)=>Number.isSafeInteger(n)&&n>=0&&n<(i%4>=2?20000000:1e14)))
+ return {values,options}
+}
+async function reason73({env,key,org,id,args}){
+ const [prev,level,mode]=args.options
+ const insight=mode==='interpret',model=level==='complex'?'gpt-6.3-astra':'gpt-6.2-sol'
+ const fn=insight?'interpret_verified_metrics':'choose_logistics_query'
+ const props=insight?{text:{type:'string'}}:{task:{type:'string',enum:tools73},axis:{type:'string',enum:axes73},direction:{type:'string',enum:['high','low','none']}}
+ const schema={type:'object',properties:props,additionalProperties:false,required:Object.keys(props)}
+ const masked=insight?args.values:args.values.map(i=>symbols73[i])
+ const spec={model,store:false,prompt_cache_options:{mode:'explicit'},service_tier:'default',reasoning:{effort:level==='complex'?'high':'low'},max_output_tokens:insight?2100:level==='complex'?1450:650,
+  input:JSON.stringify({previous:prev,ordered:masked}),parallel_tool_calls:false,tools:[{type:'function',name:fn,description:insight?'검증된 지표 사이 관계의 업무적 해석':'사용자가 의도한 읽기 전용 업무 조회와 집계 단위 선택',strict:true,parameters:schema}],tool_choice:{type:'function',name:fn},
+  instructions:insight?'각 네 값은 배송금액, 생산성 대상금액, 추정 착지, 누적 투입 호차다. weekly 및 week 계열은 과거부터 최근 순, 나머지는 당기와 비교기 순이다. 호차당 착지와 착지당 금액, 총액을 대조해서 이 실적을 어떻게 해석해야 하는지 직접 한 문장으로 작성한다. 수치·방향은 서버가 따로 적는다. 원인 추정, 지명, 업체명, 수치와 기호를 사용하지 않는다. 한국어와 공백, 쉼표만 쓰고 존댓말 마침표로 마친다. 중복 없이 25~90자. 판단이 어려우면 빈 문자열.':
+  '사내 물류 자연어 도구 선택기다. 개인정보는 상호, 대상 등으로 치환된 발화 순서가 주어진다. 직전 의도를 이어가되 새 질문 우선. 특정 매장의 최고 최저 순위·금액은 storeRank와 store, 전체는 sales, 그 외 집단별 순위는 groupRank와 해당 축, 매장 검색은 placeSearch, 앞선 장소는 followSite, 길찾기 및 경유지는 routePlan, 호차별 매장은 routeSites. 최근 여러 주 흐름은 weekly73, 가장 하락한 주차 weekLoss73, 그 주 브랜드 제외 weekWithout73, 지역 감소 지도 weekArea73, 해당 지역 호차 매장 weekPins73, 그 호차 추이 weekRoute73. 그 외에는 의도에 가장 잘 맞는 도구. 매장 질문을 총액으로 답하지 않는다. 불명확하면 clarify. 오름차순 low, 내림차순 high, 그 외 none.'}
+ const wire=JSON.stringify(spec),maxIn=Buffer.byteLength(wire)+4096,maxOut=spec.max_output_tokens,at=Date.now()
+ const max=Math.ceil((maxIn*rates[model][2]+maxOut*rates[model][3])*11/10)
+ const db=store73({ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,token:env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN,read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN})
+ try{
+  const first=await db.load(true),doc=first.doc
+  const matches=doc.runs.filter(x=>x.project==='LOGISTICS'&&x.jobs.includes(id))
+  if(matches.length)return matches.length===1&&matches[0].state==='VERIFIED'&&matches[0].input===hash(wire)&&matches[0].tool?{...matches[0].tool,cost:0,cached:true,model}:null
+  const budget=reserve73(doc,at,max,'LOGISTICS')
+  const row={id:randomUUID(),project:'LOGISTICS',grantStart:budget.grantStart,at,day:nowDay(at),model,effort:spec.reasoning.effort,max,debit:max,state:'RESERVED',jobs:[id],input:hash(wire)}
+  doc.runs.push(row)
+  const hold=await db.save(first),r=hold.doc.runs.at(-1)
+  await confirmBeforeSend(db,hold,row.id,()=>need(gate73(key).ok,'CREDENTIAL_HELD'))
+  let stage='UNKNOWN'
+  try{
+   const res=await fetch(api+'/responses',{method:'POST',body:wire,headers:{Authorization:'Bearer '+normalizeCredential(key),'OpenAI-Organization':org,'Content-Type':'application/json','X-Client-Request-Id':row.id},redirect:'error',signal:AbortSignal.timeout(26000)})
+   r.http=res.status
+   if([401,403].includes(res.status))authHeld73=true
+   const got=await res.json()
+   if(!res.ok)reportAccess73(res,got)
+   if(billing(got)||res.status===402){stage='BILLING';throw Error()}
+   need(res.ok);stage='COST_HELD';observe73(r,got,res,model)
+   const u=safeUsage73(r,got,model,maxIn,maxOut,max,hold.doc)
+   r.debit=u.usdNano;stage='CONTENT_HELD'
+   const calls=got.output.filter(t=>t.type!=='reasoning')
+   need(got.status==='completed'&&calls.length===1&&calls[0].type==='function_call'&&calls[0].name===fn)
+   const pick=JSON.parse(calls[0].arguments)
+   need(Object.keys(pick).sort().join()===Object.keys(props).sort().join())
+   if(insight)need(commentary73(pick.text,['routeEffect','productivity']))
+   else need(tools73.includes(pick.task)&&axes73.includes(pick.axis)&&props.direction.enum.includes(pick.direction))
+   r.tool=pick;stage='VERIFIED'
+  }catch{}
+  if(['UNKNOWN','BILLING','COST_HELD'].includes(stage))hold.doc.stop=stage
+  r.state=stage;r.finished=Date.now()
+  await db.save(hold)
+  record('LOGISTICS',{model,effort:r.effort,mode,state:stage,task:r.tool?.task||null,usage:r.usage,debit:r.debit,elapsed:r.finished-r.at})
+  return r.tool?{...r.tool,cost:r.debit,cached:false,model}:null
+ }finally{db.close()}
+}
+
 const seen73=new Map()
 let serving73=false,authHeld73=false
 const adviceRate=['causes','historyAvg','fleet','bulk','exclude','forecast']
@@ -276,6 +379,14 @@ export function mountAdvice73(app,express,env,key){
    for(const [k,until]of seen73)if(t>=until)seen73.delete(k)
    need(Number.isSafeInteger(at)&&Math.abs(t-at)<30000&&typeof nonce==='string'&&/^[a-f0-9-]{36}$/.test(nonce)&&!seen73.has(nonce)&&seen73.size<100)
    need(/^[a-f0-9]{64}$/.test(id)&&typeof id==='string'&&createHash('sha256').update(org).digest('hex')===grant.org)
+   if(intent==='tools'){
+    const args=toolArgs73(values,options,kind)
+    need(id===hash(['intent-v2',args]),'TOOL_DIGEST')
+    seen73.set(nonce,t+60000);serving73=true;claimed=true
+    const tool=await reason73({env,key,org,id,args})
+    if(!tool)return hold()
+    return res.json({box:wire.seal('reply',{nonce,id,tool})})
+   }
    need(adviceRate.includes(intent)&&['day','week','month','year','cumulative','custom'].includes(kind))
    need(Array.isArray(values)&&values.length===8&&values.every(n=>Number.isSafeInteger(n)&&n>0))
    need(Array.isArray(options)&&options.length>0&&options.length<4&&options.every(v=>['OFFSET','DIVERGE','DENSITY'].includes(v)))
