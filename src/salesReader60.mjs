@@ -16,13 +16,13 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- quickBlob:'7484d28c33124915a7bc7c50cfa16a70c3d1ba98',
- runtimeBlob:'45b902f4a4228d646d3c59f5f5ff7b03ebfc2bbe',frontBlob:'0b11ccd4f6c53fdd42dc06602b50ec23543dd2f0',
+ quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
+ runtimeBlob:'624e4107b9c95e031b68f16b2903beb7ae443c2b',frontBlob:'321910d384fd98c9d9f132dd889ae393fdb1c27b',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'488356bd74818993609590f4a3c612f20134aab5',
+ commit:'b6ab79651fecaec1c94cbfe0fe0ea5a4f77e9686',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'2ce96932ef0e7ff5068c7a5926439440ddbc678b0ea376ac877d0acbb8a859a0',
- front:'b69831902f76da0e8ec8acc7c835f331d5e0cd3b233b45cb2a7b493758c55f27',
+ sha:'eff2cb65c4979c6a71f3cac4f73ace37013454638f5f5e466d17186d1b869528',
+ front:'7527c2498c42e11e9107ea137582ff31a6798da305abb1668d5f3f604daf930f',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
