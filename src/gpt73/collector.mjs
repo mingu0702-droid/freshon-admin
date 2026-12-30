@@ -74,7 +74,7 @@ const record=(state,x={})=>console.info('REPORT_GPT73',state,JSON.stringify(x))
 function accessHint73(raw){
  const text=raw.slice(0,16000)
  for(const [category,re] of [
-  ['MODEL_READ',/api\.model\.read|models?:read/i],
+  ['RESPONSE_WRITE',/api\.responses?\.write|responses?\.write/i],['MODEL_REQUEST',/model\.request/i],['MODEL_READ',/api\.model\.read|models?:read/i],
   ['IP_POLICY',/IP (?:address|allow|not)|ip_not_authorized|ip_allowlist/i],
   ['REGION',/region|territory|country|geograph/i],
   ['VERIFY',/verif|identity|identity_check/i],
@@ -94,7 +94,11 @@ const reportAccess73=(res,obj)=>{
  const name=v=>known.includes(v)?v:'OTHER'
  const m=String(obj?.error?.message||'')
  const category=accessHint73(JSON.stringify(obj||{}))
- record('MODEL_CHECK',{http:res.status,category,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
+ const m0=String(obj?.error?.param||'').split(/[.[]/)[0]
+ const field=['prompt_cache_options','max_output_tokens','reasoning','text','input','model','tools','store','service_tier'].includes(m0)?m0:'OTHER'
+ const request=/api\.model\.request|model\.request/i.test(m)
+ const write=/responses?\.write/i.test(m)
+ record('MODEL_CHECK',{http:res.status,category,field,request,write,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
 }
 const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','CLOSE_PRIORITY','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
@@ -117,26 +121,11 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   reserve73(doc,Date.now(),0,'REPORT')
   key=normalizeCredential(key)
   const headers={Authorization:'Bearer '+key,'OpenAI-Organization':p.organization,'Content-Type':'application/json'}
-  // Both model identifiers are in the approved price table. Read the catalog
-  // once without sending a prompt or exposing any model inventory in logs.
-  const test=await fetch(api+'/models',{headers,redirect:'error',signal:AbortSignal.timeout(11000)})
-  const json=(test.headers.get('content-type')||'').toLowerCase().includes('json')
-  const raw=await test.text()
-  let m
-  if(json)try{m=JSON.parse(raw)}catch{}
-  const upstream=test.headers.get('openai-organization')
-  const orgMatch=upstream?createHash('sha256').update(upstream).digest('hex')===grant.org:null
-  const names=test.ok&&m?.object==='list'&&Array.isArray(m.data)?new Set(m.data.filter(v=>v?.object==='model').map(v=>v.id)):new Set()
-  const model=Object.keys(rates).find(n=>names.has(n))
-  const hint=test.ok?'CATALOG':accessHint73(raw)
-  const denied=!test.ok||!model||orgMatch===false
-  record('CATALOG',{http:test.status,format:json?'json':/^\s*(?:<!doctype|<html)/i.test(raw)?'html':'other',
-   requestId:!!test.headers.get('x-request-id'),orgMatch,hint,astra:names.has('gpt-6.3-astra'),sol:names.has('gpt-6.2-sol'),more:!!m?.has_more})
-  if(denied&&[401,403].includes(test.status)||orgMatch===false||test.ok&&!model)authHeld73=true
-  if(billing(m)||test.status===402){doc.stop='BILLING';await storage.save(current);throw Error('BILLING')}
-  need(orgMatch!==false,'ORGANIZATION')
-  need(test.ok,'ACCESS')
-  need(model,'MODEL_UNAVAILABLE')
+  // A project key can be scoped to Responses only. No inventory request
+  // or privilege change. POST remains subject to platform authorization,
+  // explicit organization routing, the approved price table and durable CAS.
+  const model='gpt-6.3-astra'
+  need(headers['OpenAI-Organization']===p.organization&&Object.hasOwn(rates,model),'ORGANIZATION')
   const {wire,max,maxIn,maxOut}=request73(pending,model),at=Date.now()
   const budget=reserve73(doc,at,max,'REPORT')
   const run={project:'REPORT',grantStart:budget.grantStart,id:randomUUID(),day:nowDay(at),event,at,model,max,maxIn,maxOut,debit:max,state:'RESERVED',through:p.through,edition:p.release,classification:p.classificationSha,
@@ -151,8 +140,11 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   try{
    const res=await fetch(api+'/responses',{method:'POST',body:wire,headers:{...headers,'X-Client-Request-Id':run.id},redirect:'error',signal:AbortSignal.timeout(95000)})
    row.http=res.status
+   if([401,403].includes(res.status))authHeld73=true
    if(res.status===402)stage='BILLING'
    got=await res.json()
+   const organization=res.headers.get('openai-organization')
+   if(organization&&createHash('sha256').update(organization).digest('hex')!==grant.org){stage='COST_HELD';throw Error('ORGANIZATION')}
    if(billing(got)||res.status===402){stage='BILLING';throw Error()}
    if(!res.ok){reportAccess73(res,got);stage=res.status===429?'RATE_HELD':res.status===403?'ACCESS':'HTTP_HELD';throw Error()}
    stage='COST_HELD'
@@ -234,9 +226,10 @@ async function advice73({id,intent,kind,values,options,org,env,key}){
   let stage='UNKNOWN'
   try{
    const response=await fetch(api+'/responses',{method:'POST',body:wire,headers:{Authorization:'Bearer '+normalizeCredential(key),'OpenAI-Organization':org,'Content-Type':'application/json','X-Client-Request-Id':row.id},redirect:'error',signal:AbortSignal.timeout(11500)})
-   if(response.status===401)authHeld73=true
+   if([401,403].includes(response.status))authHeld73=true
    if(response.status===402)stage='BILLING'
    const value=await response.json()
+   if(!response.ok)reportAccess73(response,value)
    if(billing(value)||response.status===402)stage='BILLING'
    need(response.ok)
    const u=usage73(value.usage,model)
