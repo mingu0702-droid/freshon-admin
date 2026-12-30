@@ -796,7 +796,7 @@ export function host60(env=process.env,boot=boot60){
    if(env.SFN_ASSISTANT73_DISABLED==='1'||env.SFN_DISABLE_TOOBI61==='1'||env.SFN_SALES_CHANNEL62)return res.status(404).end()
    if(pressure())return res.status(503).end()
    const {serve73}=await getAssistant73()
-   return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||''}),
+   return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),
     ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1'&&!!editions?.current('closed')?.gpt73?.digest,pressure})
   }
   const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
@@ -892,14 +892,19 @@ export function host60(env=process.env,boot=boot60){
  }
  // Internal-only capability. Never register a second HTTP endpoint on the report reader.
  let dataBusy73=false
- const cache73=new Map()
- if(enabled65)entry.data73=async(q,session,{stamp=''}={})=>{
+ const cache73=new Map(),inner73=Symbol('authorized in serve73')
+ if(enabled65)entry.data73=async(q,session,{stamp='',checked}={})=>{
   const no=(code,answer)=>({code,answer,evidence:[],unavailable:true})
   const denied=()=>no('FORBIDDEN','매출 열람 권한을 확인할 수 없습니다.')
   const busy=()=>no('BUSY','지도와 실적 조회 보호를 위해 계산을 보류했습니다. 잠시 후 다시 요청해 주세요.')
   const wait=()=>no('NOT_READY','요청한 판본의 원장 검증이 끝나지 않았습니다.')
   const stale=()=>no('EDITION_REPLACED','실적 판본이 바뀌었습니다. 새 대화에서 조회 조건을 다시 선택해 주세요.')
-  const allowed=async()=>!!session?.canView&&session.isLocalCurrent()&&await session.isCurrent()&&session.isLocalCurrent()&&!!session.canView
+  // serve73 performs fresh authoritative checks at ingress, before AI and at final delivery.
+  // Direct invocations still require the authority on every boundary. Recheck a queued
+  // request if waiting for the report could have taken it beyond the initial admission.
+  const started73=Date.now()
+  const local=()=>!!session?.canView&&session.isLocalCurrent()&&session.expiresAt>Date.now()
+  const allowed=async()=>local()&&(checked===inner73&&Date.now()-started73<1500||await session.isCurrent())&&local()
   try{
    if(!await allowed())return denied()
    const mode=q?.view
@@ -919,19 +924,23 @@ export function host60(env=process.env,boot=boot60){
     if(stamp&&id!==stamp||!valid())return stale()
     if(!await allowed())return denied()
     if(pressure()||memoryUsage.rss()>365*1048576)return busy()
-    const view=await x.reader.prepared68()
-    if(!view?.data73)return wait()
-    if(!valid()||view.revision!==x.status.release)return stale()
-    const key=createHash('sha256').update(JSON.stringify([session.sessionKey,id,q])).digest('hex')
+    const key=createHash('sha256').update(JSON.stringify([session.sessionKey,id,{...q,epoch:''}])).digest('hex')
     const now=Date.now()
-    for(const [k,x]of cache73)if(x.until<now)cache73.delete(k)
-    const result=cache73.get(key)?.result||await view.data73(q)
+    for(const [k,x]of cache73)if(x.until<=now)cache73.delete(k)
+    let result=cache73.get(key)?.result
+    if(!result){
+     const view=await x.reader.prepared68()
+     if(!view?.data73)return wait()
+     if(!valid()||view.revision!==x.status.release)return stale()
+     if(!local())return denied()
+     result=await view.data73(q)
+    }
     if(!await allowed())return denied()
     if(!valid())return stale()
     if(!result?.answer||!Array.isArray(result.evidence))return wait()
     if(!result.unavailable&&session.sessionKey&&JSON.stringify(result).length<12000){
      if(cache73.size>=24)cache73.delete(cache73.keys().next().value)
-     cache73.set(key,{result,until:now+60000})
+     cache73.set(key,{result,until:Math.min(session.expiresAt,now+180000)})
     }
     return {...result,edition:id,report:'/opsmap/sales53?view='+mode,source:(mode==='closed'?'관리마감':'잠정')+' · '+x.status.through}
    }finally{dataBusy73=false}
