@@ -17,12 +17,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'523a19649f870dc4beabd7e51528b390b6f8514c',frontBlob:'2d342c5c183b8a44acd44d28f5ff73b631ba74ee',
+ runtimeBlob:'c932120680f5b7ffa2324cb1f50c6b018e30d955',frontBlob:'ea7488b85e1e840f35bdbd4e6f23d0468c9a5aef',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'b908d072d20fc4d9b4709df822e3dadfb19f07ad',
+ commit:'b254191a53bd353ee7d95b06694fd93482f1b4e7',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'ada322d69e78b9ca152df2dfdb49b942a5a374ce462537da7988eff2d7e87cd7',
- front:'403da60dacd56ab9177e953c3fe75cadbb6e4d0299b56e5a093d72e63ff5d14c',
+ sha:'2589fb0cd5cb3a7997266ed00a677aef163c3f79ff837f36803a1849ece6063a',
+ front:'e8241109205806bb5c7fe9f37d40b9a08d54146d06dd4f5e7187693d0effeb75',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -624,7 +624,7 @@ export function host60(env=process.env,boot=boot60){
    watch??=setInterval(()=>{if(pressure())release()},200).unref()
    clearTimeout(expiry);expiry=setTimeout(()=>{clearInterval(watch);watch=undefined},timing?.edition===64?60000:150000).unref()
   }
-  const settings={...config,view:Buffer.from(config.view),reviewSelections:false}
+  const settings={...config,allowFixed72:env.SFN_REPORT60_AI_DISABLED!=='1'&&env.SFN_DISABLE_TOOBI61!=='1',view:Buffer.from(config.view),reviewSelections:false}
   const fixed=timing?.edition===64&&settings.trial?.fixed64&&!settings.trial.channel62
   if(fixed)settings.trial.reader65={mode:'fixed',home:join(root,'summaries65'),hold:settings.disableAI,
    key:Buffer.from(hkdfSync('sha256',settings.view,'sales65','prepared',32)),pins:{runtime:approved62.sha,supplement:approved62.supplementSha}}
@@ -737,6 +737,15 @@ export function host60(env=process.env,boot=boot60){
   if(!html&&req.get?.('X-Report-Edition')&&key!==req.get('X-Report-Edition')){
    if(!await session.isCurrent()||!session.isLocalCurrent())return res.status(403).end()
    return res.set('Cache-Control','no-store').status(409).json({error:'EDITION_REPLACED'})
+  }
+  if(html&&!probe&&(!mode||mode==='fixed')&&!mounted&&ready68&&!early68&&enabled65&&
+     env.SFN_REPORT60_AI_DISABLED!=='1'&&!env.SFN_SALES_CHANNEL62){
+   const generation=ready68
+   res.once?.('finish',()=>{
+    if(res.statusCode!==200||mounted||!loading||early68||ready68!==generation||pressure())return
+    if(!session.canView||!session.isLocalCurrent())return
+    void opening68()
+   })
   }
   return reader.handler(req,res,session)
  }
