@@ -61,10 +61,16 @@ function reserve73(doc,now,amount){
  need(!doc.stop&&!doc.runs.some(x=>x.state==='RESERVED'),'PENDING_OR_STOPPED')
  const used=day=>doc.runs.reduce((acc,r)=>acc+((day?day===r.day:r.at>=grant.from)?r.debit:0),0)
  need(nowDay(now)===nowDay(now+150000),'DAY_TRANSITION')
- need(used(nowDay(now))+amount<=2000000000,'DAILY_LIMIT')
- need(used()+amount<=25000000000&&used()+amount<=grant.free-5000000000,'GRANT_LIMIT')
+ need(used(nowDay(now))+amount<=1000000000,'DAILY_LIMIT')
+ need(used()+amount<=10000000000&&used()+amount<=grant.free-5000000000,'GRANT_LIMIT')
 }
 const record=(state,x={})=>console.info('REPORT_GPT73',state,JSON.stringify(x))
+const reportAccess73=(res,obj)=>{
+ const known=['invalid_api_key','invalid_organization','mismatched_organization','invalid_request_error','unsupported_country_region_territory','model_not_found','insufficient_quota','access_terminated','rate_limit_exceeded','permission_denied','invalid_value','unsupported_parameter']
+ const name=v=>known.includes(v)?v:'OTHER'
+ const m=String(obj?.error?.message||'')
+ record('MODEL_CHECK',{http:res.status,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
+}
 const known=new Set(['KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
 export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}){
@@ -84,13 +90,15 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   const pending=items.filter(x=>!doc.runs.some(r=>r.jobs.includes(jobKey(x))))
   if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
   reserve73(doc,Date.now(),0)
+  key=key.trim().replace(/^(['"])(.+)\1$/,'$2').replace(/^Bearer +/i,'').trim()
   const headers={Authorization:'Bearer '+key,'OpenAI-Organization':p.organization,'Content-Type':'application/json'}
   let model
   for(const id of Object.keys(rates)){
    const test=await fetch(api+'/models/'+id,{headers,redirect:'error',signal:AbortSignal.timeout(9000)})
-   const m=await test.json()
+   const m=await test.json().catch(()=>null)
+   if(!test.ok||m?.id!==id)reportAccess73(test,m)
    if(billing(m)||test.status===402){doc.stop='BILLING';await storage.save(current);throw Error('BILLING')}
-   if(test.ok&&m.id===id&&m.object==='model'){model=id;break}
+   if(test.ok&&m?.id===id&&m.object==='model'){model=id;break}
    need([403,404].includes(test.status),'ACCESS')
   }
   need(model,'MODEL_UNAVAILABLE')
@@ -113,7 +121,7 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
    if(res.status===402)stage='BILLING'
    got=await res.json()
    if(billing(got)||res.status===402){stage='BILLING';throw Error()}
-   if(!res.ok){stage=res.status===429?'RATE_HELD':res.status===403?'ACCESS':'HTTP_HELD';throw Error()}
+   if(!res.ok){reportAccess73(res,got);stage=res.status===429?'RATE_HELD':res.status===403?'ACCESS':'HTTP_HELD';throw Error()}
    stage='COST_HELD'
    const usage=usage73(got.usage,model)
    row.usage=usage
