@@ -344,6 +344,15 @@ export async function storeCoordinateReviewDecision(store, customer, result, {pu
       ...(retryNotBefore&&{retryNotBefore}),
       ...(failureHash&&{failureHash}),...(repeated&&{awaitingEvidence:jobKey}),
       ...(candidate&&{candidate}),...(savedAttempts?.length&&{jusoAttempts:savedAttempts}),status,attemptedAt:at,lastDeliveryDate:customer.lastDeliveryDate??null};
+    // Count committed review rounds separately from provider charges or pages.
+    // For a legacy entry the retained round is only a known minimum, never
+    // claim its pruned history was reconstructed. Rebinding starts a new series.
+    const current=candidates[customer.customerCode];
+    const previousCount=bound&&Number.isSafeInteger(prior.reviewCount)&&prior.reviewCount>0?prior.reviewCount:0;
+    const legacy=bound&&!previousCount&&Number.isSafeInteger(prior.attemptedAt);
+    current.reviewCount=Math.min(Number.MAX_SAFE_INTEGER,1+previousCount+(legacy?1:0));
+    if(legacy||bound&&prior.reviewCountIsMinimum===true)current.reviewCountIsMinimum=true;
+    current.lastCheckedAt=at;
     const checkpoint={...state.checkpoint,providerReviews:{...review,candidates}};
     if(status==='AWAITING_STAFF_MAP_VERIFICATION')recordProviderRecovery(checkpoint,customer.customerCode,at);
     if(jusoAttempts?.length&&!jusoAttemptsReserved){

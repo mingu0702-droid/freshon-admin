@@ -214,8 +214,8 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
     jobs[code] = {...job, deliveryReview:target.deliveryReview ?? null};
     if(target.row)jobs[code].reviewKey=syncDigest([key,target.row.postalCode??null,target.row.sourceUpdatedAt??null]);
   }
-  const picked = ready.sort((a, b) => a.job.attempts - b.job.attempts ||
-    a.job.firstSeen.localeCompare(b.job.firstSeen) || a.code.localeCompare(b.code)).slice(0, limit);
+  const picked = ready.sort((a, b) => a.job.firstSeen.localeCompare(b.job.firstSeen) ||
+    b.job.attempts - a.job.attempts || a.code.localeCompare(b.code)).slice(0, limit);
   // 일반 누락 복구 후 빈 슬롯에서만 기존 로컬 색인을 확인한다.
   // 미확보 목록이나 외부 요청 대기열에는 대표좌표를 추가하지 않는다.
   const promotionChecks={}, promotions=new Map();
@@ -394,6 +394,16 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       if(Number.isSafeInteger(previous.retryNotBefore)&&previous.retryNotBefore>at)return false;
       if(previous.awaitingEvidence&&previous.awaitingEvidence===job.reviewKey)return false;
       if(priorGeoFollowup([code,target]))return true;
+      // A durable backoff can expire before the ordinary three-day recheck.
+      // Only a refusal before dispatch is eligible for that shorter interval.
+      // Real calls stay bound by the per-address reservation in both stores.
+      const ministry=previous.checked?.find(entry=>entry.provider==='juso');
+      const blocked=old.juso?.blockedUntil>at;
+      if(blocked&&['QUOTA_UNAVAILABLE','QUOTA_BLOCKED'].includes(ministry?.status))return false;
+      if(ministry?.status==='QUOTA_BLOCKED'&&ministry.reason==='PROVIDER_BACKOFF'&&
+         Number.isSafeInteger(previous.retryNotBefore)&&previous.retryNotBefore>0&&
+         !previous.jusoAttempts?.length&&previous.checked.every(entry=>entry.provider!=='geoapify'||
+           ['NOT_CONFIGURED','NOT_ELIGIBLE','REQUEST_BLOCKED','QUOTA_UNAVAILABLE'].includes(entry.status)))return true;
       // A rejected reservation did not send a ministry request. Recheck the
       // next quota window; the durable address cooldown still guards real calls.
       const quotaBlocked=previous.checked?.some(entry=>entry.provider==='juso'&&entry.status==='QUOTA_UNAVAILABLE');
@@ -423,7 +433,9 @@ export async function runCoordinateRecoveryBatch({store, readInputs, catalog, no
       return false;
     });
     const previousReview=([code,target])=>old.providerReviews?.candidates?.[code]?.addressHash===target.addressHash;
-    open.sort((a,b)=>Number(previousReview(a))-Number(previousReview(b))||
+    // First serve carried, eligible cases. Reservations, manual evidence holds,
+    // source-only early retries and batch limits still apply independently.
+    open.sort((a,b)=>Number(previousReview(b))-Number(previousReview(a))||
       (jobs[a[0]].firstSeen||'').localeCompare(jobs[b[0]].firstSeen||'')||
       Number(jobs[b[0]].providerNewOrChanged===true)-Number(jobs[a[0]].providerNewOrChanged===true)||
       (open.length>providerBatchSize?(old.providerReviews?.candidates?.[a[0]]?.attemptedAt??0)-(old.providerReviews?.candidates?.[b[0]]?.attemptedAt??0):0));

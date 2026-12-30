@@ -11,7 +11,7 @@ import {createProductionGeocodeBudgetGithubStore} from '../src/opsmap-abc/manual
 import {opsmapPrimaryCollector} from '../src/stageScope.js';
 import {createStageNationalRegistryReader,createStageNationalRegistryStorage,createStageNationalRegistrationSource} from '../src/stageNationalRegistry.js';
 import {createStageNightDispatchArchive,createNightDispatchOperatingReader} from '../src/stageNightDispatchArchive.js';
-import {createJusoCoordinateReview,createRelatedParcelEvidence} from '../src/opsmapJusoCoordinateReview.js';
+import {createJusoCoordinateReview,createRelatedParcelEvidence,explicitBuildingKeys} from '../src/opsmapJusoCoordinateReview.js';
 import {definitiveJusoReview} from '../src/opsmapCoordinateRecoveryQueue.js';
 import {ministryConflict} from '../src/opsmapCoordinateFollowup.js';
 import {reviewCoordinateSources,recoveryCustomerFetch,recoveryCustomerFailure} from '../src/opsmapCoordinateProviderChain.js';
@@ -144,7 +144,7 @@ async function main(){
   const reviewJuso=juso&&(async input=>{
     if(input.priorJuso)return input.priorJuso;
     const key=JSON.stringify([officialAddressKey(input.address),input.postcode,officialAddressKey(input.verifiedLotAddress),
-      input.officialSearch?.hash,input.addressLink?.buildingId]);
+      input.officialSearch?.hash,input.addressLink?.buildingId,input.buildingKeys]);
     let lookup=fullRecovery?jusoReviewMemo.get(key):null;
     if(!lookup){
       lookup=juso({...input,onAttempt(addressHash,credits){
@@ -182,14 +182,16 @@ async function main(){
     const confirmed=(await deliveryDays.get(date)).has(input.customerCode);
     return {status:confirmed?'DELIVERY_ACTIVITY_CONFIRMED_NO_COORDINATE':'DELIVERY_EVIDENCE_UNAVAILABLE'};
   };
-  const kakaoReview=kakao?async ({address})=>{
+  const kakaoReview=kakao?async ({address},{checked})=>{
+    if(checked.some(ministryConflict))return {status:'NOT_ELIGIBLE'};
     const access=await kakao.status();
     const input=prepareRecoveryCoordinateAddress(address);
     if(!access.enabled||!input.query) return {status:'KAKAO_BUDGET_UNAVAILABLE'};
     const outcome=await kakao.lookup(input.query);
     return {status:outcome.data?.exact?'KAKAO_REQUEST_ONLY_MATCH':'NO_VERIFIED_BUILDING'};
   }:null;
-  const reviewGeoapify=geoapify&&((input,{checked})=>geoapify({...input,reviewedBacklog:fullRecovery&&
+  const reviewGeoapify=geoapify&&((input,{checked})=>checked.some(x=>x.provider==='juso'&&x.reason==='BUILDING_NAME_MISMATCH')?
+    {status:'NOT_ELIGIBLE'}:geoapify({...input,reviewedBacklog:fullRecovery&&
     env.OPSMAP_COORDINATE_EXISTING_BACKLOG_APPROVED==='1'&&checked.some(entry=>entry.provider==='juso'&&
       definitiveJusoReview(entry.status))}));
   const providerHolds={};
@@ -216,14 +218,16 @@ async function main(){
         customer.centerGroup!==target.row.centerGroup) return fail('ADDRESS_UNVERIFIED');
     const validateStarted=performance.now();
     const fresh=prepareFreshonLogisticsAddress(customer.basicAddress,customer.postalCode,customer.detailAddress);
-    const registered=prepareFreshonLogisticsAddress(target.row.basicAddress);
+    const registered=prepareFreshonLogisticsAddress(target.row.basicAddress,target.row.postalCode);
     const addressKey=officialAddressKey(fresh.queries[0]);
     const sameRegistration=!registered.requiresBuildingProof&&registered.queries.some(query=>officialAddressKey(query)===addressKey);
     const sameOriginalAddress=coordinateAddressHash(customer.basicAddress)===target.addressHash;
     const stats=timing.addressValidation??={count:0,ms:0};
     stats.count++;
     stats.ms+=Math.round(performance.now()-validateStarted);
-    if (fresh.postalConflict||!fresh.postcode||fresh.requiresBuildingProof||fresh.queries.length!==1||!addressKey||
+    if (fresh.postalConflict||registered.postalConflict||registered.postcode&&fresh.postcode&&registered.postcode!==fresh.postcode)
+      return fail('POSTCODE_MISMATCH');
+    if (!fresh.postcode||fresh.requiresBuildingProof||fresh.queries.length!==1||!addressKey||
         !(sameRegistration||sameOriginalAddress))
       return fail('ADDRESS_UNVERIFIED');
     const alternate=prepareFreshonLogisticsAddress(customer.detailAddress);
@@ -241,6 +245,7 @@ async function main(){
       }]);
     }
     const result=await reviewCoordinateSources({addressLink,address:fresh.queries[0],postcode:fresh.postcode,verifiedLotAddress,officialSearch,
+      buildingKeys:explicitBuildingKeys(customer.basicAddress,target.row.basicAddress),
       customerCode:customer.customerCode,centerGroup:customer.centerGroup,lastDeliveryDate:target.row.lastDeliveryDate,
       priorJuso:target.priorJuso,
       newOrChanged:target.newOrChanged===true},target.candidateRecheck||officialSearch?officialProviders:providers);

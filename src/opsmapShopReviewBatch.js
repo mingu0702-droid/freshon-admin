@@ -8,6 +8,7 @@ import {OFFICIAL_ADDRESS_COORDINATE_API} from './opsmapOfficialAddressLookup.js'
 import {hasReviewRoom,reviewWriteBudget} from './opsmapReviewCapacity.js';
 import {jusoComparisonKey,postalLinkIndex} from './opsmapRecoverySearch.js';
 import {matchShop,shopSearchTerms,prepareShopAddress} from './opsmapShopRecovery.js';
+import {explicitBuildingKeys} from './opsmapJusoCoordinateReview.js';
 
 const day=86400000;
 const isSame=(a,b)=>Boolean(jusoComparisonKey(a))&&jusoComparisonKey(a)===jusoComparisonKey(b);
@@ -33,7 +34,8 @@ export function unresolvedShop(target,state,manualCodes){
     cp?.shopReviews?.[code]?.addressHash&&cp.shopReviews[code].addressHash!==addressHash))return false;
   if(cp?.bindings?.[code]!==addressHash||cp.archive?.allBindings?.[code]!==addressHash||
     job?.status!=='PENDING_OFFICIAL_COVERAGE'||!job.geoapifyPending||
-    (review?.addressHash===addressHash&&(review.candidate||review.checked?.some(ministryConflict)))||point?.addressHash===addressHash||
+    (review?.addressHash===addressHash&&(review.candidate||review.checked?.some(entry=>ministryConflict(entry)||
+      entry.provider==='freshon'&&entry.status==='POSTCODE_MISMATCH')))||point?.addressHash===addressHash||
     point?.coordinateSource==='MANUAL_PIN'||ledger.records[code]&&!point)return false;
   return true;
 }
@@ -167,15 +169,17 @@ export async function recoverUnlocatedShops({targets,manualCodes,store,catalog,r
       if(!ext){record.status='LOCAL_EVIDENCE_MISSING';continue;}
       if(options.publishJuso!==true||source.permanentEvidenceApproved!==true){record.status='PUBLISH_DISABLED';continue;}
       if(options.jusoBudgetProtected!==true||typeof reviewJuso!=='function'){record.status='QUOTA_UNAVAILABLE';continue;}
-      const binding=syncDigest(link);
+      const buildingKeys=explicitBuildingKeys(row.basicAddress);
+      const binding=syncDigest([link,buildingKeys]);
       if(!proofs.has(binding)){
         summary.governmentChecks++;
-        proofs.set(binding,Promise.resolve().then(()=>reviewJuso({customerCode:code,address:link.road,postcode:link.postal,
+        proofs.set(binding,Promise.resolve().then(()=>reviewJuso({customerCode:code,address:link.road,postcode:link.postal,buildingKeys,
           verifiedLotAddress:link.lot,addressLink:link,signal:AbortSignal.timeout(Math.min(15000,Math.max(1,deadline-now())))})));
       }
       const result=await proofs.get(binding);
       if(!verifiedPoint(result,link)){
-        record.status=governmentStatus.has(result?.status)?result.status:'OFFICIAL_MISMATCH';
+        record.status=result?.reason==='BUILDING_NAME_MISMATCH'?'BUILDING_NAME_MISMATCH':
+          governmentStatus.has(result?.status)?result.status:'OFFICIAL_MISMATCH';
         if(Number.isSafeInteger(result?.retryNotBefore))record.nextAt=result.retryNotBefore;
         continue;
       }
