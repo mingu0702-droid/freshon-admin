@@ -71,12 +71,30 @@ function decode(data,items){
 }
 
 const record=(state,x={})=>console.info('REPORT_GPT73',state,JSON.stringify(x))
+function accessHint73(raw){
+ const text=raw.slice(0,16000)
+ for(const [category,re] of [
+  ['MODEL_READ',/api\.model\.read|models?:read/i],
+  ['IP_POLICY',/IP (?:address|allow|not)|ip_not_authorized|ip_allowlist/i],
+  ['REGION',/region|territory|country|geograph/i],
+  ['VERIFY',/verif|identity|identity_check/i],
+  ['CREDENTIAL',/invalid_api_key|incorrect api key|invalid key/i],
+  ['ORGANIZATION',/organi[sz]ation|org_mismatch/i],
+  ['PROJECT',/project/i],['SCOPE',/permission|scope|forbidden_access|not authorized/i],
+  ['SUBSCRIPTION',/subscription|codex|chatgpt/i],
+  ['BILLING',/quota|balance|payment|billing/i],
+  ['MODEL_POLICY',/model/i],
+  ['EDGE',/cloudflare|challenge|blocked|captcha/i]
+ ])if(re.test(text))return category
+ return 'OTHER'
+}
 const reportAccess73=(res,obj)=>{
  if(res.status===401)authHeld73=true
  const known=['invalid_api_key','invalid_organization','mismatched_organization','invalid_request_error','unsupported_country_region_territory','model_not_found','insufficient_quota','access_terminated','rate_limit_exceeded','permission_denied','invalid_value','unsupported_parameter']
  const name=v=>known.includes(v)?v:'OTHER'
  const m=String(obj?.error?.message||'')
- record('MODEL_CHECK',{http:res.status,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
+ const category=accessHint73(JSON.stringify(obj||{}))
+ record('MODEL_CHECK',{http:res.status,category,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
 }
 const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','CLOSE_PRIORITY','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
@@ -99,15 +117,25 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   reserve73(doc,Date.now(),0,'REPORT')
   key=normalizeCredential(key)
   const headers={Authorization:'Bearer '+key,'OpenAI-Organization':p.organization,'Content-Type':'application/json'}
-  let model
-  for(const id of Object.keys(rates)){
-   const test=await fetch(api+'/models/'+id,{headers,redirect:'error',signal:AbortSignal.timeout(9000)})
-   const m=await test.json().catch(()=>null)
-   if(!test.ok||m?.id!==id)reportAccess73(test,m)
-   if(billing(m)||test.status===402){doc.stop='BILLING';await storage.save(current);throw Error('BILLING')}
-   if(test.ok&&m?.id===id&&m.object==='model'){model=id;break}
-   need([403,404].includes(test.status),'ACCESS')
-  }
+  // Both model identifiers are in the approved price table. Read the catalog
+  // once without sending a prompt or exposing any model inventory in logs.
+  const test=await fetch(api+'/models',{headers,redirect:'error',signal:AbortSignal.timeout(11000)})
+  const json=(test.headers.get('content-type')||'').toLowerCase().includes('json')
+  const raw=await test.text()
+  let m
+  if(json)try{m=JSON.parse(raw)}catch{}
+  const upstream=test.headers.get('openai-organization')
+  const orgMatch=upstream?createHash('sha256').update(upstream).digest('hex')===grant.org:null
+  const names=test.ok&&m?.object==='list'&&Array.isArray(m.data)?new Set(m.data.filter(v=>v?.object==='model').map(v=>v.id)):new Set()
+  const model=Object.keys(rates).find(n=>names.has(n))
+  const hint=test.ok?'CATALOG':accessHint73(raw)
+  const denied=!test.ok||!model||orgMatch===false
+  record('CATALOG',{http:test.status,format:json?'json':/^\s*(?:<!doctype|<html)/i.test(raw)?'html':'other',
+   requestId:!!test.headers.get('x-request-id'),orgMatch,hint,astra:names.has('gpt-6.3-astra'),sol:names.has('gpt-6.2-sol'),more:!!m?.has_more})
+  if(denied&&[401,403].includes(test.status)||orgMatch===false||test.ok&&!model)authHeld73=true
+  if(billing(m)||test.status===402){doc.stop='BILLING';await storage.save(current);throw Error('BILLING')}
+  need(orgMatch!==false,'ORGANIZATION')
+  need(test.ok,'ACCESS')
   need(model,'MODEL_UNAVAILABLE')
   const {wire,max,maxIn,maxOut}=request73(pending,model),at=Date.now()
   const budget=reserve73(doc,at,max,'REPORT')
