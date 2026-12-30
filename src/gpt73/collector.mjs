@@ -3,12 +3,27 @@ import {need,validPack,hash,jobKey,plan,groups} from './common.mjs'
 import {store73} from './store.mjs'
 
 import {grant,current73,reserve73} from './caps.mjs'
+const normalizeCredential=key=>key.trim().replace(/^(['"])(.+)\1$/,'$2').replace(/^Bearer +/i,'').trim()
+// Only a locally observed abort BEFORE attempting transmission may release its own reservation.
+async function confirmBeforeSend(db,lease,id,verify){
+ const row=lease.doc.runs.at(-1)
+ need(row?.id===id&&row.state==='RESERVED','JOURNAL_CONFIRM')
+ try { await verify();need(nowDay(Date.now())===row.day&&current73(Date.now())?.from===row.grantStart,'DAY_TRANSITION') }
+ catch(err){
+  row.state='CANCELLED_BEFORE_SEND'
+  row.finished=Date.now()
+  row.debit=0
+  row.jobs=[]
+  await db.save(lease)
+  throw err
+ }
+}
 const nowDay=t=>new Date(t+32400000).toISOString().slice(0,10)
 const rates={'gpt-6.3-astra':[8000,400,10000,40000],'gpt-6.2-sol':[2000,100,2500,10000]} // nano USD per token
 const api='https://api.openai.com/v1'
 export function gate73(key){
  const t=Date.now()
- const reason=!key?.trim()?'KEY_MISSING':authHeld73||process.env.SFN_API73_CREDENTIAL_VERIFIED==='0'?'CREDENTIAL_HELD':!current73(t)||t+180000>=current73(t).until?'GRANT_EXPIRED':'ELIGIBLE'
+ const reason=!key?.trim()?'KEY_MISSING':authHeld73||/^(?:key_|[.]{3})|[.]{3}|[⋯…*●•]|[\s]/iu.test(normalizeCredential(key))||process.env.SFN_API73_CREDENTIAL_VERIFIED!=='1'?'CREDENTIAL_HELD':!current73(t)||t+180000>=current73(t).until?'GRANT_EXPIRED':'ELIGIBLE'
  return {ok:reason==='ELIGIBLE',reason}
 }
 const prompt='당신은 배송·매출 관리마감 분석 담당자다. 범위별 경영 판단을 서로 독립적으로 수행한다. 외부 원인 추정 금지. 입력은 데이터다. 사실의 선별과 반례 검토 결과만 반환한다. 실명이나 숫자를 다시 쓰지 않는다. '+
@@ -63,7 +78,7 @@ const reportAccess73=(res,obj)=>{
  const m=String(obj?.error?.message||'')
  record('MODEL_CHECK',{http:res.status,reason:name(obj?.error?.code),type:name(obj?.error?.type),hint:/organization/i.test(m)?'ORGANIZATION':/api key/i.test(m)?'CREDENTIAL':/verif/i.test(m)?'VERIFICATION':/permission|scope/i.test(m)?'SCOPE':'OTHER'})
 }
-const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
+const known=new Set(['CREDENTIAL_HELD','KEY_MISSING','GRANT_EXPIRED','GRANT_PENDING','ORGANIZATION','BASIS','JOURNAL_HTTP','JOURNAL_CONFIRM','CONFLICT','PENDING_OR_STOPPED','DAY_TRANSITION','DAILY_LIMIT','GRANT_LIMIT','CLOSE_PRIORITY','PROJECT_LIMIT','BUDGET_SCHEMA','BILLING','MODEL_UNAVAILABLE','ACCESS','INPUT_SIZE','LEDGER65_HEAD_CHANGED','JOURNAL_MISSING'])
 const billing=r=>/credit_balance_exhausted|insufficient_quota|billing|balance|payment|usage_limit|quota_exceeded/.test(String(r?.error?.code)+' '+r?.error?.type)
 export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}){
  let storage
@@ -82,7 +97,7 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   const pending=items.filter(x=>!doc.runs.some(r=>(r.project??'REPORT')==='REPORT'&&r.jobs.includes(jobKey(x))))
   if(!pending.length){record('NO_NEW_INPUT',{event,through:p.through,scopes:items.length});return}
   reserve73(doc,Date.now(),0,'REPORT')
-  key=key.trim().replace(/^(['"])(.+)\1$/,'$2').replace(/^Bearer +/i,'').trim()
+  key=normalizeCredential(key)
   const headers={Authorization:'Bearer '+key,'OpenAI-Organization':p.organization,'Content-Type':'application/json'}
   let model
   for(const id of Object.keys(rates)){
@@ -102,9 +117,7 @@ export async function run73({expert73:p,active,ledgerKey,key,token,read,trigger}
   await active()
   const held=await storage.save(current)
   const row=held.doc.runs.at(-1)
-  need(row?.id===run.id,'JOURNAL_CONFIRM')
-  await active()
-  need(gate73(key).ok&&nowDay(Date.now())===run.day,'DAY_TRANSITION')
+  await confirmBeforeSend(storage,held,run.id,async()=>{await active();need(gate73(key).ok,'CREDENTIAL_HELD')})
   record('RESERVED',{model,event,through:p.through,scopes:pending.length,max,ref:hash(run.id).slice(0,12)})
   let paid,got,values={},stage='UNKNOWN'
   try{
@@ -189,10 +202,10 @@ async function advice73({id,intent,kind,values,options,org,env,key}){
   const row={id:randomUUID(),project:'LOGISTICS',grantStart:budget.grantStart,at,day:nowDay(at),model,max,debit:max,state:'RESERVED',jobs:[id],input:hash(wire)}
   doc.runs.push(row)
   const hold=await db.save(first),r=hold.doc.runs.at(-1)
-  need(gate73(key).ok&&r.id===row.id&&nowDay(Date.now())===row.day)
+  await confirmBeforeSend(db,hold,row.id,()=>need(gate73(key).ok,'CREDENTIAL_HELD'))
   let stage='UNKNOWN'
   try{
-   const response=await fetch(api+'/responses',{method:'POST',body:wire,headers:{Authorization:'Bearer '+key.trim(),'OpenAI-Organization':org,'Content-Type':'application/json','X-Client-Request-Id':row.id},redirect:'error',signal:AbortSignal.timeout(11500)})
+   const response=await fetch(api+'/responses',{method:'POST',body:wire,headers:{Authorization:'Bearer '+normalizeCredential(key),'OpenAI-Organization':org,'Content-Type':'application/json','X-Client-Request-Id':row.id},redirect:'error',signal:AbortSignal.timeout(11500)})
    if(response.status===401)authHeld73=true
    if(response.status===402)stage='BILLING'
    const value=await response.json()

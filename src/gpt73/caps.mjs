@@ -24,7 +24,7 @@ export function reserve73(doc,now,maximum,project='REPORT',active=current73(now)
  must(today73(now)===today73(now+150000),'DAY_TRANSITION')
  must(!doc.stop&&Array.isArray(doc.runs)&&!doc.runs.some(r=>['RESERVED','UNKNOWN','COST_HELD','BILLING','HTTP_HELD'].includes(r.state)),'PENDING_OR_STOPPED')
  const [daily,cycle]=budgets[project]
- let projectDay=0,projectCycle=0,organization=0,afterCheck=0
+ let projectDay=0,projectCycle=0,organization=0,afterCheck=0,reportCycle=0
  for(const r of doc.runs){
   const kind=r.project??'REPORT'
   must(typeof kind==='string'&&Object.hasOwn(budgets,kind)&&r.max>0&&r.at<=now&&money(r.debit)&&money(r.max)&&r.debit<=r.max&&money(r.at)&&typeof r.day==='string','BUDGET_SCHEMA')
@@ -32,6 +32,7 @@ export function reserve73(doc,now,maximum,project='REPORT',active=current73(now)
   if(r.at<active.from)continue
   must(r.at<active.until&&(!r.grantStart||r.grantStart===active.from),'BUDGET_SCHEMA')
   if(kind===project)projectCycle+=r.debit
+  if(kind==='REPORT')reportCycle+=r.debit
   organization+=r.debit
   if(r.at>=active.checkedAt||r.finished>=active.checkedAt)afterCheck+=r.debit
  }
@@ -41,5 +42,9 @@ export function reserve73(doc,now,maximum,project='REPORT',active=current73(now)
  const carried=active.remaining==null?0:active.free-active.remaining
  const effective=Math.max(organization,carried+afterCheck)
  must(effective+maximum<=active.limit&&effective+maximum<=active.free-5*dollars,'GRANT_LIMIT')
- return {project,grantStart:active.from,available:Math.min(daily*dollars-projectDay,cycle*dollars-projectCycle,active.limit-effective,active.free-5*dollars-effective)}
+ // Preserve the next close's daily budget across all projects, bounded by the remaining report cycle.
+ const priority=project==='REPORT'?0:Math.max(0,Math.min(budgets.REPORT[0]*dollars,budgets.REPORT[1]*dollars-reportCycle))
+ const available=Math.min(daily*dollars-projectDay,cycle*dollars-projectCycle,active.limit-effective-priority,active.free-5*dollars-effective-priority)
+ must(maximum<=available,'CLOSE_PRIORITY')
+ return {project,grantStart:active.from,available}
 }
