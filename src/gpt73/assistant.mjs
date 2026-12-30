@@ -14,7 +14,7 @@ export function wire73(secret){
    return Buffer.concat([iv,e.getAuthTag(),bytes]).toString('base64')
   },
   open(label,value){
-   require73(typeof value==='string'&&value.length<2800)
+   require73(typeof value==='string'&&value.length<(label==='ask'?37500:2800))
    const b=Buffer.from(value,'base64'),d=createDecipheriv('aes-256-gcm',key,b.subarray(0,12))
    d.setAAD(aad(label));d.setAuthTag(b.subarray(12,28))
    return JSON.parse(Buffer.concat([d.update(b.subarray(28)),d.final()]))

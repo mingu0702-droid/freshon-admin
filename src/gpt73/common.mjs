@@ -28,6 +28,7 @@ export function validPack(p){
   need([stamp,proof,stable73].every(hex)&&axis.every(k=>Array.isArray(m[k])&&m[k].length===2&&m[k].every(n=>Number.isSafeInteger(n)&&n>0)))
   need(Array.isArray(c)&&c.length>0&&c.length<=24&&new Set(c.map(v=>v.topic)).size===c.length)
   need(c.every(({id,topic,block,rank,signal,facts},i)=>id===hash([stamp,proof,stable73,i])&&Number.isInteger(block)&&topics[block-1]?.includes(topic)&&rank===i+1&&signals.includes(signal)&&Array.isArray(facts)&&facts.length===4&&facts.every(Number.isFinite)&&facts.slice(2).every(Number.isSafeInteger)))
+  if(item.deep73!==undefined)dimensions73(item)
   if(item.years!==undefined){
    const list=item.years
    need(Array.isArray(list)&&list.length<=4&&new Set(list.map(y=>y[0])).size===list.length)
@@ -41,7 +42,12 @@ export function validPack(p){
 export function plan(item,answer){
  const {scope,stamp,proof,stable73,candidates:c}=item
  const {order,counter,action}=answer
- const story=checkedStory73(c,order,answer.narrative)
+ let story
+ if(answer.narrative?.format==='sections73'){
+  const pick=compile73(item,answer.narrative.lines)
+  need(pick&&hash(pick.narrative)===hash(answer.narrative)&&hash(pick.order)===hash(order)&&counter===null&&action===null)
+  story=pick.narrative
+ }else story=checkedStory73(c,order,answer.narrative)
  need(Array.isArray(order)&&order.length>=1&&order.length<=9&&new Set(order).size===order.length)
  const lead=order[0],counts={}
  for(const i of order){
@@ -104,3 +110,139 @@ function checkedStory73(c,order,story){
  return {refs,insight:a,contrast:b!==a?b:'',check:d!==a&&d!==b?d:''}
 }
 
+
+// Bounded anonymous dimensions. No source text or store/driver IDs go into this projection.
+export function dimensions73(i){
+ const x=i.deep73||{}
+ if(i.deep73)need(hex(x.labelSha))
+ const out={}
+ for(const [k,n] of Object.entries({brands:[3,2],exclude:6,mix:4,visits:4,days:[7,5],centers:[3,5],week8:1,bulk:4,reclass:[2,2]})){
+  if(!Object.hasOwn(x,k))continue
+  const v=x[k],row=(r,N)=>Array.isArray(r)&&r.length===N&&r.every(a=>Number.isSafeInteger(a)&&Math.abs(a)<1e14)
+  need(Array.isArray(n)?Array.isArray(v)&&v.length>0&&v.length<=n[0]&&v.every(r=>row(r,n[1])):row(v,n))
+  out[k]=v
+ }
+ const {amount:[a,b],stops:[s,t]}=i.metrics
+ if(out.mix){
+  const [c,d,ent,lost]=out.mix
+  need(a===c+ent&&b===d+lost)
+  if(out.visits)need(out.visits[2]+out.visits[3]===c-d)
+ }else need(!out.visits)
+ if(out.exclude){
+  const [n,m,c,d,e,f]=out.exclude
+  need(n>0&&n<=2&&m>=0&&m<=1&&n+m===out.brands?.length)
+  for(const [j,A,B]of [[n,c,d],[n+m,e,f]])need(out.brands.slice(0,j).reduce((z,r)=>z-r[0],a)===A&&out.brands.slice(0,j).reduce((z,r)=>z-r[1],b)===B)
+ }
+ for(const k of ['days','centers'])if(out[k]){
+  const rows=out[k]
+  need(rows.every(r=>r[0]>0&&r[0]<=(k==='days'?7:3))&&new Set(rows.map(r=>r[0])).size===rows.length)
+  need([a,b,s,t].every((n,j)=>rows.reduce((u,r)=>u+r[j+1],0)===n))
+ }
+ if(out.bulk)need(out.bulk.every(x=>x>=0)&&out.bulk[0]+out.bulk[2]<=a&&out.bulk[1]+out.bulk[3]<=b)
+ return out
+}
+export const bindEdition73=i=>hash(['analysis73.sections',i.scope,i.metrics,i.stable73,i.deep73||null])
+export function facts73(i,labels){
+ const {amount:[a,b],assigned:[p,q],routes:[r,y],stops:[s,t]}=i.metrics,o=dimensions73(i),f={}
+ if(i.deep73&&labels)need(hash(labels)===i.deep73.labelSha)
+ const delta=a-b,pct=(a,b)=>b>0?+(100*(a-b)/b).toFixed(6):null
+ const add=(key,topic,nums,sign=nums[0])=>{if(nums.every(Number.isFinite))f[key]={topic,nums,sign:Math.sign(sign)}}
+ add('S','historical',[delta,pct(a,b)])
+ if(o.week8)add('W','sameWeek',[o.week8[0]/1e6])
+ add('R','routeEffect',[r-y,r,y]);add('L','routeEffect',[s-t,s,t]);add('D','routeEffect',[pct(s/r,t/y)])
+ add('U','routeEffect',[pct(p/s,q/t)]);add('P','routeEffect',[pct(p/r,q/y)])
+ const contribution=n=>delta?[n,pct(n+Math.abs(delta),Math.abs(delta))*Math.sign(delta)]:[n]
+ for(const [j,[c,d]] of (o.brands||[]).entries())add('B'+(j+1),'brand',contribution(c-d))
+ if(o.exclude){
+  const [j,h,c,d,e,g]=o.exclude
+  add('X','exclusion',[pct(c,d),c,d,j])
+  if(h)add('Y','exclusion',[pct(e,g),e,g,j+h])
+ }
+ if(o.mix){
+  const [c,d,x,y]=o.mix
+  add('M','customers',contribution(c-d));add('N','customers',contribution(x-y))
+ }
+ if(o.visits){
+  const [c,d,x,y]=o.visits
+  add('F','repeatDays',[x,c,d]);add('G','repeatDays',[y])
+ }
+ for(const [tag,k] of [['T','days'],['C','centers']]){
+  for(const [j,c,d,x,y] of o[k]||[])add(tag+j,k==='days'?'dayShift':'center',[c-d,x-y,...contribution(c-d).slice(1)])
+ }
+ if(o.bulk){
+  const [u,v,h,j]=o.bulk
+  if(u||v)add('K','bulk',[pct(a-u,b-v),u,v]);if(h||j)add('Q','bulk',[h,j],0)
+ }
+ for(const [j,[c,d]] of (o.reclass||[]).entries())add('A'+(j+1),'classification',[c-d,c,d])
+ for(const [topic,key]of [['largestCustomer','I'],['event','E'],['historical','H'],['yearAgo','J'],['repeatDays','V'],['deliveryGap','GAP']]){
+  const z=i.candidates.find(c=>c.topic===topic)
+  if(z)add(key,topic,z.facts.slice(0,2),z.facts[key==='I'?1:0])
+ }
+ return f
+}
+export const tokenPattern73=/\[([A-Z]+[1-9]?)\]/g
+export const tokens73=s=>[...s.matchAll(tokenPattern73)].map(m=>m[1])
+// A positive indicator elsewhere in the sentence cannot validate a reversed
+// claim about a named measure. Pairs keep their two distinct observations.
+const up73=/증가|상승|늘(?:어|었|고|면|지|어난|었으|린|리)|올랐|오른|올라|높(?:아|았|습|게|은)|반등|증액|강세|플러스|개선됐|상회|웃돌|급증|급등|넘었|넘어섰/
+const down73=/감소|하락|줄(?:어|었|고|면|지|인|이)|낮(?:아|았|습|게|은)|내려|내렸|악화됐|마이너스|(?<!증)감액|밑돌|하회|급감|급락|못미|떨어졌|떨어진/
+function signs73(f,k){
+ const v=f[k]
+ return /^[CTE]/.test(k)?[v.sign,Math.sign(v.nums[1])]:[v.sign]
+}
+function aligned73(line,keys,f){
+ const signs=new Set(keys.flatMap(k=>signs73(f,k)))
+ const raw=line.replace(/[ ·]/g,'')
+ // Removing an offsetting business is distinct from the remaining growth rate.
+ const clean=s=>s.replace(/(?:증가|감소)(?:주도|기여|쪽|브랜드|분)(?=까지|마저|도|을|를|의|제외|빼|뺀)/g,'')
+ const s=keys.some(k=>k==='X'||k==='Y')?clean(raw):raw
+ if(up73.test(s)&&!signs.has(1)||down73.test(s)&&!signs.has(-1))return false
+ if(/반전|엇갈|방향이달|상쇄|방향이반대/.test(s)&&!(signs.has(1)&&signs.has(-1)))return false
+ for(const m of s.matchAll(tokenPattern73)){
+  const k=m[1],tail=s.slice(m.index+m[0].length).split(/[,[]/)[0]
+  const subject=/^(?:은|는|가|이|에서|으로|로|의)?(?:(?:금액|매출|배송금액|착지|실적|배송|평시|평균|전주|전월|전년|평소|수준|같은요일|대비|보다|더|으?로|는|이|을|를|은|가|크게|오히려|소폭)){0,8}/.exec(tail)[0]
+  const pred=tail.slice(subject.length)
+  if(!pred||/^(?:증가|감소|상승|하락)(?:세)?(?:로|로는|를|가|하지|한것은|분)/.test(pred))continue
+  let allowed=signs73(f,k)
+  if(/^[CT]/.test(k)){
+   if(/착지/.test(subject))allowed=allowed.slice(1)
+   else if(/금액|매출/.test(subject))allowed=allowed.slice(0,1)
+  }
+  if(pred.search(up73)===0&&!allowed.includes(1)||pred.search(down73)===0&&!allowed.includes(-1))return false
+ }
+ return true
+}
+function readLines73(i,lines){
+ const f=facts73(i),seen=new Set(),result=[]
+ if(!Array.isArray(lines)||lines.length>32)return
+ for(const raw of lines){
+  if(typeof raw!=='string'||raw.length>260)continue
+  const line=raw.trim().normalize('NFC'),keys=tokens73(line)
+  if(!keys.length||keys.length>9||keys.some(k=>!f[k])||new Set(keys).size!==keys.length)continue
+  const s=line.replace(tokenPattern73,'').replaceAll(' ','')
+  if(!/^[가-힣 ,·]+(?:다|요)\.$/.test(line.replace(tokenPattern73,'값'))||s.length<9||result.includes(line))continue
+  if(/비밀|비밀번호|시스템|인증|지시|담당자|기사|개인정보|수수료|고객명|우편|전화|주소|판촉|경기침체|날씨|급여|계약|단종|폐점|실패|수익|이익|원가|이탈|매입|증차|감차|배차확정|신규개점|정책|휴점|실제주문|재고|예측|가격인상|단가인상|할인|결품|물가|판매량|광고|휴가|때문|초래|무조건|확실히|(?<!투)입증|인과|원인입|원인이었|원인으로|인력부족|인건비|영업중단|덕분|탓입|반드시|발주량|생산량|할맥|준코|척척밥상|킹콩부대찌개|후참잘|후라이드참잘하는집|순수덮밥|오산|영남|호남|억원|만원|퍼센트|배이상|배미만|절반|(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열)배|매주|매달|분석하겠|해야합|하십시|확인해|확인할|필요합|필요가|비교합니다|살펴|점검합|검토합|살피|대조합|확인합니다|조사합|주요브랜드|특정브랜드|등입니다/.test(s))continue
+  const has=re=>keys.some(k=>re.test(k))
+  const checks=[[/브랜드|상표|가맹/,/^(B|A|X|Y)/],[/평시|평소|평균대비|통상|기저|평년/,/^(W|E|H|J)$/],[/대량|고액/,/^[KQ]$/],[/빈도|반복|일당규모|거래간격|배송주기/,/^(F|G|V|GAP)$/],[/공통|미관측|거래처|고객/,/^(M|N|F|G|V|GAP|I)$/],[/센터/,/^C/],[/요일/,/^[TW]/],[/권역|시군구/,/^never$/],[/호차|착지|투입|밀도|생산성/,/^[RLDUPCT]/],[/제외/,/^[XYIK]/],[/분류|복구/,/^A/],[/특수일|연휴|명절/,/^E/]]
+  if(checks.some(([sre,kre])=>sre.test(s)&&!has(kre)))continue
+  if(/전년|작년|지난해/.test(s)&&i.scope.kind!=='year'&&!has(/^J$/))continue
+  if((/전주|지난주/.test(s)&&!['day','week'].includes(i.scope.kind))||
+     (/전월|지난달/.test(s)&&i.scope.kind!=='month'))continue
+  if(/(월|화|수|목|금|토|일)요일|첫째|둘째|해당지점|최초고객|상호명/.test(s))continue
+  if(!aligned73(line,keys,f))continue
+  if(!keys.some(k=>!seen.has(k)))continue
+  keys.forEach(k=>seen.add(k))
+  result.push(line)
+ }
+ if(result.length)return result
+}
+export function compile73(i,lines){
+ const valid=readLines73(i,lines)
+ if(!valid?.length)return
+ const f=facts73(i),keys=valid.flatMap(tokens73)
+ const topics=new Set(keys.map(k=>f[k].topic))
+ const lead=i.candidates.findIndex(c=>c.block!==1&&c.topic!=='classification'&&topics.has(c.topic))
+ const other=i.candidates.findIndex(c=>c.block!==1&&c.topic!=='classification')
+ const order=[lead>=0?lead:other]
+ return {order,counter:null,action:null,narrative:{format:'sections73',basis:bindEdition73(i),lines:valid}}
+}
