@@ -18,12 +18,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'60a7c7f5d5f6d7a64b1af6e4d416d2f721b42b21',frontBlob:'e7adfae10014fbd710dfed6d22157e15a18ff822',
+ runtimeBlob:'cfec27c60e979e077b69dd51b317792d7a476ce9',frontBlob:'90ab100d019b8c094dafce01b7b5286fd28b519f',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'e19b524126a2568e1783c41ab78bdd1c8741a1e7',
+ commit:'3d2ff40287ef47139444b3c839de2df8d3ca83ce',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'6f281ac8233971e42469f7d9cb987ca7d53639589f6559b4cdf485236ae2754e',
- front:'168c6c14f0d0e3e9942c25b0ec436fa7d1d4c04183cdf458b3e7dc98fd838f6d',
+ sha:'07d8b2fafb74574fd796b575efb9a8a38a92a40b39774c04a83a22f7f125342d',
+ front:'c3ac3d6af8a76118dadf50c120dd596e216e51f091754f1690be23f62415ffc8',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -326,19 +326,19 @@ export async function restore60({root,secret,transport,disableAI,disableEdition,
  }
  let prepared
  const pinned=()=>{afterPin();if(edition62&&!prepared)prepared=installIndex67(dir,transport,timing).catch(()=>{console.warn('REPORT_67 INDEX_UNAVAILABLE')})}
- const ledger=fetchReader60({transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin:pinned}).catch(failure=>{
+ const ledger=fetchReader60({defer72:edition62,transport:catalog?.read||transport,commit,expected,secret,destination,timing,afterPin:pinned}).catch(failure=>{
   // 손상된 로컬 캐시만 별도 경로에서 다시 받는다. 원격 증빙·핀 실패는 우회하지 않는다.
   if(failure.message!=='READER60_CACHE_CORRUPT'||!edition62||destination===root)throw failure
   timing.cacheRejected=1
-  return fetchReader60({transport,commit,expected,secret,destination:root})
+  return fetchReader60({defer72:edition62,transport,commit,expected,secret,destination:root})
  })
  const [fetched,supplement64]=await Promise.all([ledger,supplement])
  await Promise.all([ready,prepared])
  const reading=performance.now()
- const opened=await openReader60({archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
+ const opened=await openReader60({skipped72:fetched.skipped72,archive:fetched.archive,root:join(root,'verified'),secret,disableAI,expected,compact62:edition62,supplement64,transport,timing})
  Object.assign(timing,{edition,importsMs:fetching-imported,fetchMs:reading-fetching,openMs:performance.now()-reading,
   files:opened.count,indexed:opened.config.trial?.segments62?.size||0,requests:fetched.requests,bytes:fetched.bytes,cacheHits:fetched.cacheHits})
- return {dir,config:opened.config,through:opened.through,timing}
+ return {late72:opened.months72?{months72:opened.months72,destination:dirname(fetched.archive)}:undefined,dir,config:opened.config,through:opened.through,timing}
  }finally{catalog?.stop()}
 }
 if(!isMainThread&&workerData?.readerMount60){
@@ -388,7 +388,7 @@ function cache62(root){
 export function bootMetrics62(timing,total){
  if(timing?.edition!==64)return
  const metrics={hostMs:Math.round(total)}
- for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','indexed','sealedHits69','sealedBytes69','badSealed69','sealedStored69']){
+ for(const key of ['runtimeDownloadMs','runtimeInstallMs','indexMs','catalogWaitMs','importsMs','fetchMs','supplementMs','metadataMs','partsMs','baseVerifyAndMountMs','fixedVerifyAndMountMs','openMs','cacheHits','requests','bytes','deferredBytes72','deferredParts72','indexed','sealedHits69','sealedBytes69','badSealed69','sealedStored69']){
   if(Number.isFinite(timing[key])&&timing[key]>=0)metrics[key]=Math.round(timing[key])
  }
  return metrics
@@ -482,6 +482,25 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base,identity71}){
    return remote.get(name)
   }}}
 }
+function loader72({months72,fetchReader60,transport,secret,destination,expected,commit,pressure}){
+ const seen=new Set(),month=/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/
+ let tail=Promise.resolve()
+ return function ensure({lo,hi}){
+  if(typeof lo!=='string'||typeof hi!=='string'||!month.test(lo)||!month.test(hi)||lo>hi||lo<'2023-01-01'||hi>'2100-12-31')throw Error('SCOPE')
+  const ids=new Set(months72.filter(([m])=>m>=lo.slice(0,7)&&m<=hi.slice(0,7)).map(x=>x[1]))
+  if(!ids.size)return
+  const p=tail.then(async()=>{
+   const only72=Array.from(ids).filter(i=>!seen.has(i))
+   if(!only72.length)return
+   if(pressure())throw Error('DEFER')
+   const result=await fetchReader60({transport,commit,expected,secret,destination,only72})
+   if(result.parts!==only72.length)throw Error('INCOMPLETE')
+   only72.forEach(i=>seen.add(i))
+  })
+  tail=p.catch(()=>{})
+  return p
+ }
+}
 export function host60(env=process.env,boot=boot60){
  if(env.SFN_REPORT60_ENABLED!=='1'||env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1')return
  const secret=Buffer.from(env.SFN_READER60_KEY||'','base64')
@@ -497,6 +516,7 @@ export function host60(env=process.env,boot=boot60){
   freed65=Date.now()
   await globalThis.gc({type:'major',execution:'async'})
  }
+ let detail72
  let root,loading,first64,blockedUntil=0,failures=0,mounted=false
  // Only sealed, content-pinned inputs. A flight never owns a session, a
  // report, an AI response or head.bin. Every mount revalidates those.
@@ -634,7 +654,7 @@ export function host60(env=process.env,boot=boot60){
  async function initialize(notify){
   const start=performance.now()
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
-  const {dir,config,timing}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
+  const {dir,config,timing,late72}=await boot({root,cacheRoot:cache62(root),token,secret,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
     if(pressure())return
     if(message.preload71){
      if(enabled65&&!env.SFN_SALES_CHANNEL62&&!mounted&&loading)preloadAt69(message.dir,message.base,message.identity71)
@@ -650,6 +670,15 @@ export function host60(env=process.env,boot=boot60){
     }).catch(()=>console.warn('REPORT_FRONT_BIND_HELD'))
   })
   await reclaim65()
+  detail72=undefined
+  if(late72){
+   const {fetchReader60}=await moduleAt(dir,'scripts/t60/restoreFetch60.mjs')
+   const transport=(url,o)=>{
+    check(url===origin||url.startsWith(origin+"/"))
+    return fetch(url,{...o,method:"GET",redirect:"error",headers:{...o.headers,Authorization:"Bearer "+token,"User-Agent":"opsmap-report-read"}})
+   }
+   detail72=loader72({...late72,fetchReader60,transport,secret,commit,expected,pressure})
+  }
   const channel=env.SFN_SALES_CHANNEL62
   if(timing?.edition===62&&config.trial&&channel&&isAbsolute(channel))config.trial.channel62=channel
   const {isolatedSales53,withEditions62}=await moduleAt(dir,'scripts/bind53.mjs')
@@ -806,6 +835,14 @@ export function host60(env=process.env,boot=boot60){
     if(!session.canView||!session.isLocalCurrent())return
     void opening68()
    })
+  }
+  if(req.method==="POST"&&req.originalUrl==="/api/opsmap/sales53/open44"){
+   const generation=loading
+   res.locals.detail72=async scope=>{
+    if(!await generation||loading!==generation||!session.isLocalCurrent())throw Error("STALE")
+    await detail72?.(scope)
+    if(loading!==generation||!session.isLocalCurrent())throw Error("STALE")
+   }
   }
   return reader.handler(req,res,session)
  }
