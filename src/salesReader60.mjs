@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'6457b703a33fbd1536cc77902a20716545fb5f2a',frontBlob:'2a06b5b63447cd98f3bd38d28c7a4b4d31cf228f',
+ runtimeBlob:'dde58828ba5488500f47cf0d7af69d57cc7ef48e',frontBlob:'7ad061ac179cfcd2e22d199d848a7ae5233dcbbc',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'9d9fec07843448f5123985c7b37b4076bcec3082',
+ commit:'b71ed5dedad1ebefb166eaeb1d612a67eebb2dd7',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'b17eabcb9e780a08aaf34d7a76a8235cc9f9515eb63010db0c069395175b7f8b',
- front:'48bd03591d6be6883fb1234340bd85a20949c1235f2efaa383e44b1d29a6363a',
+ sha:'691d079f43d4bc7f0ef6398b17961d9373d0ca5b3cc9756fc27a31a5fb4de226',
+ front:'7cf30d354fcc2db3822941b6232812453bcc4d58ef725ce06bc0b66fd0fe2c83',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -659,7 +659,20 @@ export function host60(env=process.env,boot=boot60){
     valid:()=>!!loading&&!pressure(),readAsset:readPart65})
   }).catch(()=>{})
  }
- let quickSlot,ready68,wake68,early68
+ let quickSlot,ready68,wake68,early68,latestExpires20,observed20
+ // The full worker mounts before both editions have been read. Never queue a verified
+ // provisional opening behind analysis of a different edition.
+ function discard20(){
+  clearTimeout(latestExpires20);latestExpires20=undefined
+  const stale=quickSlot;quickSlot=undefined;stale?.reader.close()
+ }
+ function watch20(id){
+  observed20=id||false
+  if(quickSlot&&quickSlot.id!==observed20)discard20()
+ }
+ const room20=()=>!pressure()&&memoryUsage.rss()<limit()-78*1048576
+ const front20=()=>quickSlot&&room20()&&(!editions?.current("latest"))&&
+    (observed20===undefined||observed20===quickSlot.id)?quickSlot:null
  // A separately authenticated management snapshot can only serve this
  // reader generation. Retire on any observed head drift or failed activation.
  const closedFast72=new WeakSet()
@@ -679,6 +692,7 @@ export function host60(env=process.env,boot=boot60){
   x.slot=undefined
  }
  function observeClosed72(id){
+  watch20(id)
   const x=closedState72
   if(!x)return
   if(!id||x.id&&x.id!==id||x.slot&&x.slot.id!==id){retireClosed72();return}
@@ -719,22 +733,23 @@ export function host60(env=process.env,boot=boot60){
   retireClosed72()
   preload69?.close();preload69=undefined;loading71=undefined
   wake68?.(null);wake68=undefined;ready68=undefined;early68=undefined
-  quickSlot?.reader.close();quickSlot=undefined
+  discard20();observed20=undefined
  }
  function opening68(){
   if(!ready68)return null
   if(!early68){
    const generation=ready68,start=performance.now()
    early68=generation.then(async meta=>{
-    const valid=()=>!!loading&&!mounted&&ready68===generation&&!pressure()
+    const valid=()=>!!loading&&ready68===generation&&observed20!==false&&!editions?.current("latest")&&room20()
     if(!meta||!valid())return
     const {quick68}=await moduleAt(meta.dir,'scripts/t68/early.mjs')
     if(loading71)await loading71
     if(!valid())return
     const x=await quick68({secret,read:token,ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readAsset:preload69?.asset||readPart65,io:preload69?.quickRead,valid,base:meta.base})
     if(!x)return
-    if(!valid()){x.reader.close();return}
+    if(!valid()||observed20!==undefined&&observed20!==x.id){x.reader.close();return}
     quickSlot=x
+    latestExpires20=setTimeout(()=>{if(quickSlot===x)discard20()},150000).unref()
     x.base68=meta.base
     fastReaders.add(x.reader)
     console.info('REPORT_FIRST_LATEST68',Math.round(performance.now()-start))
@@ -745,6 +760,7 @@ export function host60(env=process.env,boot=boot60){
  }
  function take68(head,base,alias){
   const slot=quickSlot
+  clearTimeout(latestExpires20);latestExpires20=undefined
   quickSlot=undefined;wake68?.(null);ready68=undefined;wake68=undefined;early68=undefined
   if(!slot)return
   if(slot.id===head.id&&!pressure()&&base===slot.base68&&
@@ -803,7 +819,7 @@ export function host60(env=process.env,boot=boot60){
    console.warn('REPORT_60_MEMORY_PAUSE')
   }
   function onActivity61(){
-   if(pressure()){release();throw Error('READER_BUSY')}
+   if(pressure()){discard20();release();throw Error('READER_BUSY')}
    watch??=setInterval(()=>{if(pressure())release()},200).unref()
    clearTimeout(expiry);expiry=setTimeout(()=>{clearInterval(watch);watch=undefined},timing?.edition===64?60000:150000).unref()
   }
@@ -943,10 +959,10 @@ export function host60(env=process.env,boot=boot60){
     const first=await Promise.race([openingClosed72(active72),loading.then(()=>editions?.initial68?.('closed'))])
     if(first&&active72===closedState72&&first===active72.slot&&!editions?.current('closed')&&!pressure())return first.reader
    }
-   if(mode==='latest'&&!mounted&&enabled65){
-    const staged=await Promise.race([opening68(),loading.then(()=>null)])
-    if(staged&&staged===quickSlot&&!mounted&&!pressure())return staged.reader
-   }
+   if(mode==='latest'&&enabled65&&ready68&&!editions?.current(mode)&&room20()&&!env.SFN_SALES_CHANNEL62&&env.SFN_REPORT60_AI_DISABLED!=='1'){
+     const staged=await Promise.race([opening68(),loading.then(()=>editions?.initial68?.('latest'))])
+     if(staged&&staged===front20())return staged.reader
+    }
    await loading
    if(!editions)return null
    const ready=editions.current(mode)
@@ -971,7 +987,7 @@ export function host60(env=process.env,boot=boot60){
   }
   if(!reader)return res.status(503).send('매출 자료를 확인할 수 없습니다. 잠시 후 다시 조회해 주세요.')
 
-  const closed=editions?.current('closed')||closedState72?.slot,latest=editions?.current('latest')||(!mounted?quickSlot:null)
+  const closed=editions?.current('closed')||closedState72?.slot,latest=editions?.current('latest')||front20()
   if(html&&wants72&&reader!==(mode==='closed'?closed:latest)?.reader)return res.set('Cache-Control','private, no-store').status(409).end()
   if(closedFast72.has(reader)&&(reader!==closed?.reader||pressure()))return res.status(409).end()
   if(fastReaders.has(reader)&&reader!==latest?.reader)return res.status(409).end()
