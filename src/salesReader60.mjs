@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'623e78fac1a1c743204dac7b2f9a7ef768131144',frontBlob:'fb5d0eb72550554d1702f406abccb6ce28479f39',
+ runtimeBlob:'ffd9ef873a28b807f0c314575677aa785897e8ce',frontBlob:'7e21949dd038173b368d33011e02a831cbd81ae7',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'56f380d8741b1908c6b27c9e4d645b580376b07f',
+ commit:'98ed9463e9f561752d4a302a2283f0aee3de3f8c',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'a4d3c10ed6c450cda68aa2e2f5175e9b066c17e84ad5a3ac2003279373ae5b9b',
- front:'58c2285ad8b827d286dbbc4905e0f66b2e7b973a09291d3b85f066bd4888e84a',
+ sha:'5e421790c0b5bed258ade3fc12dc003106a899167daafc3777195819e82209ab',
+ front:'61c141194906e7c6986095a216dac71e82c64048356cca985a6899dd8afb576a',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -552,6 +552,42 @@ function fixed73({brands73,fetchReader60,transport,secret,destination,expected,c
   await pending
  }
 }
+
+// Never serve a different report while the requested edition is cold.
+function warming73(res,target){
+ const closed=target==='closed',name=closed?'최근 마감':'잠정 포함',url='/opsmap/sales53?view='+(closed?'closed':'latest')
+ const js='('+poll73.toString()+')()',css='body{font:16px/1.65 system-ui;color:#172c46;margin:12vh auto;max-width:34rem;padding:1rem}a{color:#145ba5;margin-right:1em}',pin=t=>createHash('sha256').update(t,'utf8').digest('base64')
+ return res.set('Cache-Control','private, no-store').set('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'sha256-"+pin(js)+"'; style-src 'sha256-"+pin(css)+"' ; connect-src 'self'; form-action 'none'").status(202).type('html').send(
+ '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+name+' · 배송 실적</title>'+
+ '<style>'+css+'</style>'+
+ '<main><h2>'+name+' 실적</h2><p role="status">요청하신 자료를 확인하고 있습니다. 준비되면 자동으로 열립니다.</p><a id="retry" href="'+url+'">다시 확인</a><a href="/opsmap/sales53?view=fixed">기준 실적 별도 열기</a><a href="/opsmap/">지도</a></main>'+
+ '<script>'+js+'</script></html>')
+}
+async function poll73(){
+ const url=document.getElementById('retry').href, status=document.querySelector('[role=status]')
+ let stopped=false,controller
+ const stop=()=>{stopped=true;controller?.abort()}
+ addEventListener('pagehide',stop)
+ addEventListener('pageshow',e=>{if(e.persisted)status.textContent='다시 확인을 눌러 최신 실적을 열어 주세요.'})
+ document.addEventListener('click',e=>{if(e.target.closest('a')&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey)stop()})
+ const end=Date.now()+120000
+ for(let i=0;!stopped&&Date.now()<end;i++){
+  await new Promise(done=>setTimeout(done,Math.min(3000,600+i*250)))
+  if(stopped)return
+  if(document.hidden)continue
+  controller=new AbortController()
+  const timer=setTimeout(()=>controller.abort(),9500)
+  try{
+   const r=await fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error',signal:controller.signal,headers:{'X-Report-Ready':'1'}})
+   if(stopped)return
+   if([401,403].includes(r.status)){status.textContent='접근 권한을 확인할 수 없습니다. 지도에서 다시 로그인해 주세요.';return}
+   if(r.status===204&&!document.hidden){location.replace(url);return}
+   if(![202,204,503,409].includes(r.status))break
+  }catch{}finally{clearTimeout(timer)}
+ }
+ if(!stopped)status.textContent='요청한 실적을 아직 열 수 없습니다. 다시 확인해 주세요.'
+}
+
 export function host60(env=process.env,boot=boot60){
  if(env.SFN_REPORT60_ENABLED!=='1'||env.OPSMAP_PRIMARY_COLLECTOR_APPROVED==='1')return
  const secret=Buffer.from(env.SFN_READER60_KEY||'','base64')
@@ -843,7 +879,7 @@ export function host60(env=process.env,boot=boot60){
   const html=req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')
   const probe=html&&req.get?.('X-Report-Ready')==='1'
   let timer
-  const mode=html?new URL(req.originalUrl,'https://local.invalid').searchParams.get('view'):(req.get?.('X-Sales-View')||'fixed')
+  const mode=html?(new URL(req.originalUrl,'https://local.invalid').searchParams.get('view')||(enabled65&&(closedState72||editions?.current('closed'))?'closed':null)):(req.get?.('X-Sales-View')||'fixed')
   const pick=async()=>{
    if(html&&mounted&&!probe&&!pressure()){
     void editions?.refresh('closed')
@@ -871,35 +907,32 @@ export function host60(env=process.env,boot=boot60){
    return (ready||await (editions.initial68?.(mode)??editions.refresh(mode)))?.reader||null
   }
   const selected=pick()
-  let pending72=!mode&&html&&!probe&&enabled65&&closedState72&&!closedState72.slot&&!editions?.current("closed")?"closed":undefined
-  // A switch in an existing tab keeps the real previous report interactive.
-  // A direct cold URL can show only a separately authenticated, dated base.
-  const wants72=mode==="latest"||mode==="closed"
+  const wants72=mode==='latest'||mode==='closed'
   const read72=html&&(probe||wants72)
-  let reader=await (read72?Promise.race([selected,new Promise(r=>{timer=setTimeout(()=>r("wait"),probe?5800:1600)})]):selected)
+  let reader=await (read72?Promise.race([selected,new Promise(r=>{timer=setTimeout(()=>r('wait'),probe?5800:1600)})]):selected)
   clearTimeout(timer)
   if(!session.isLocalCurrent())return res.status(401).end()
-  if(reader==="wait"){
-   if(probe)return res.set("Cache-Control","private, no-store").status(await session.isCurrent()&&session.isLocalCurrent()?202:403).end()
-   const fallback=await Promise.race([selected.then(v=>({v})),Promise.resolve(first64).then(v=>({v,old:true}))])
-   reader=fallback.v
-   if(!session.isLocalCurrent())return res.status(401).end()
-   if(fallback.old&&reader)pending72=mode
+  if(reader==='wait'){
+   if(!await session.isCurrent()||!session.isLocalCurrent())return res.status(403).end()
+   if(probe)return res.set('Cache-Control','private, no-store').status(202).end()
+   return warming73(res,mode)
   }
   if(!reader&&html&&mounted&&mode){
-   if(probe)return res.status(204).end()
+   if(!await session.isCurrent()||!session.isLocalCurrent())return res.status(403).end()
+   if(probe)return res.set('Cache-Control','private, no-store').status(503).end()
    return res.status(200).type('html').send('<!doctype html><html lang="ko"><meta charset=utf-8><title>배송 실적</title><p>새 판본의 '+(mode==='closed'?'마감 근거가 아직 확인되지 않았습니다.':'3센터 원장을 확인하지 못했습니다.')+'</p><a href="/opsmap/sales53?view=fixed">기준 실적 열기</a> · <a href="/opsmap/sales53?view=latest">잠정 포함 조회</a> · <a href="/opsmap/">지도로 돌아가기</a></html>')
   }
   if(!reader)return res.status(503).send('매출 자료를 확인할 수 없습니다. 잠시 후 다시 조회해 주세요.')
-  if(probe)return res.set('Cache-Control','private, no-store').status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
+
   const closed=editions?.current('closed')||closedState72?.slot,latest=editions?.current('latest')||(!mounted?quickSlot:null)
-  if(reader===closed?.reader)pending72=undefined
+  if(html&&wants72&&reader!==(mode==='closed'?closed:latest)?.reader)return res.set('Cache-Control','private, no-store').status(409).end()
   if(closedFast72.has(reader)&&(reader!==closed?.reader||pressure()))return res.status(409).end()
   if(fastReaders.has(reader)&&reader!==latest?.reader)return res.status(409).end()
+  if(probe)return res.set('Cache-Control','private, no-store').status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
   const active=reader===latest?.reader?latest:reader===closed?.reader?closed:null
   const key=active?active.sync+'-'+approved62.sha+'-'+(active.gpt73?.digest?active.gpt73.digest+'-':'')+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
   res.locals.fixedAllowed72=!!active&&!active.verified&&env.SFN_REPORT60_AI_DISABLED!=='1'&&env.SFN_DISABLE_TOOBI61!=='1'
-  res.locals.edition65={stamp:key,...(pending72?{pending72}:{}),closed:closed?.status.through,latest:latest?.status.through}
+  res.locals.edition65={stamp:key,closed:closed?.status.through,latest:latest?.status.through}
 
   if(active?.status&&active.sync){
    const mode73=active===closed?'closed':'latest',s73=active.status
