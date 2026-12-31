@@ -5,7 +5,7 @@ const money=x=>Number.isSafeInteger(x)&&x>=0
 const must=(ok,reason)=>{if(!ok)throw Error(reason)}
 export const grant=Object.freeze({from:Date.parse('2026-12-31T00:00:00+09:00'),until:Date.parse('2027-01-12T00:00:00+09:00'),org:'9f802356e1f649e4fa094ec37097f534ad4a174c392f005a6af9d05f2d120be0',free:39*dollars,limit:25*dollars})
 export const today73=t=>new Date(t+32400000).toISOString().slice(0,10)
-const budgets=Object.freeze({REPORT:[2,25],LOGISTICS:[1,15],OUTLOOK:[1,10]})
+const budgets=Object.freeze({REPORT:[2,25],LOGISTICS:[2,15],OUTLOOK:[1,10]})
 export function cycle73(now,v){
  if(!money(now)||now<grant.from)return null
  if(now<grant.until)return grant
