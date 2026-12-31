@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'c6a86fa10d55d6e0ec941dee682578a9b5f70582',frontBlob:'88c5a02af5a5ccec344dacfbace6a957074106c3',
+ runtimeBlob:'7ef15afef493976aeec6540ba4fb9e3df9d8f775',frontBlob:'ce50def4270c2e8b475f51d5bb3b348cf858d7d5',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'32101e5992944f497fccf2a339b1509be238dc6f',
+ commit:'44f0c6db6f84f80255bb44844bdf9561a824e898',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'1d432cf26dc96e7c5ec2f818695391d1333d945a23024f64cbaea6e2f5e27ca1',
- front:'5c8473129cb18b51a5f7aabc585e8f418a5dfb6cce14c98a86133b8aad1349f3',
+ sha:'aad52c1babc116211dffb0f95a8008694fbb024e673d22111eb05c6bb75dbd22',
+ front:'04b292b80abdf14cfc544424ade8c226a298bc3bd5cee715c89df9e4aef313ea',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
