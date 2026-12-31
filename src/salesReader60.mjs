@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
  quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'45c4add160b7c02e01795637ea44b4b7696d9131',frontBlob:'6f1592b4e229ec42531533478aaf6cfd5aa404ff',
+ runtimeBlob:'f9a6b20b3da33abe8f547a64cc79af736c561aa1',frontBlob:'94ebcfbf184572e0de988c4f6f85a8ce8b00cd68',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'2a2ba2becc7a898d6b0f0555ea13d9da83a8e756',
+ commit:'931ee89f86b64391e9878c279ed6c827ee13df43',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'6a6b5b8d13a2a093b8ae69f51ffb77ecd5d53386112856e0d517123e78b6dfeb',
- front:'960951c5f26dd355e6660cc496854f0cc115d11517164066284a3dadb5720ff1',
+ sha:'290dfa868d699d4891ac234df00485213666a6142355ecace42ec0bf99ecb527',
+ front:'4c5b6fcd491370ae95d2db4e712261cc767a7b45510dbeaa08e260af8108756c',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -806,7 +806,8 @@ export function host60(env=process.env,boot=boot60){
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
     const sync=()=>{if(!pressure()){void editions.refresh('latest');void editions.refresh('closed')}}
-    sync()
+    if(demand73==='closed'&&!pressure()){void editions.refresh('closed');void editions.refresh('latest')}else sync()
+    demand73=''
     if(!settings.disableAI)void editions.fixedBrief().then(value=>{
       if(value){settings.trial.reader65.mode='verified';settings.trial.reader65.verified=value;reader.drain65?.();reader.hasBrief65=true}
     }).catch(()=>console.warn('REPORT_65_BRIEF_HELD'))
@@ -826,6 +827,7 @@ export function host60(env=process.env,boot=boot60){
   }catch{}
   return reader
  }
+ let demand73=''
  const initializeSignal=()=>{
   if(Date.now()<blockedUntil||pressure())return
   if(!loading){
@@ -993,7 +995,12 @@ export function host60(env=process.env,boot=boot60){
    if(dataBusy73||Date.now()<blockedUntil||pressure())return busy()
    dataBusy73=true
    try{
+    if(!loading&&mode==='closed')demand73=mode
     const generation=initializeSignal()
+    if(generation&&q.productivityRank73===true&&q.intent==='query73'&&!q.epoch&&!editions?.current(mode)){
+     const cold=await Promise.race([generation.then(()=>!!editions?.current(mode)),new Promise(r=>setTimeout(()=>r(false),400))])
+     if(!cold&&loading===generation&&!pressure()&&!editions?.current(mode))return no('WARMING73','마감 원장을 준비 중입니다.')
+    }
     if(!generation||!await generation||!editions)return wait()
     const owner=editions
     const x=owner.current(mode)||await owner.initial68(mode)
@@ -1025,9 +1032,9 @@ export function host60(env=process.env,boot=boot60){
     if(!await allowed())return denied()
     if(!valid())return stale()
     if(!result?.answer||!Array.isArray(result.evidence))return wait()
-    if(!result.unavailable&&session.sessionKey&&!(q.intent==='query73'&&(q.pins||q.axis==='store'))&&JSON.stringify(result).length<12000){
+    if(!result.unavailable&&session.sessionKey&&!(q.intent==='query73'&&(q.pins||q.axis==='store'))&&JSON.stringify(result).length<(q.productivityRank73===true?28000:12000)){
      if(cache73.size>=24)cache73.delete(cache73.keys().next().value)
-     cache73.set(key,{result,until:Math.min(session.expiresAt,now+180000)})
+     cache73.set(key,{result,until:Math.min(session.expiresAt,now+(q.productivityRank73===true?600000:180000))})
     }
     return {...result,edition:id,report:'/opsmap/sales53?view='+mode,source:(mode==='closed'?'관리마감':'잠정')+' · '+x.status.through}
    }finally{dataBusy73=false}
