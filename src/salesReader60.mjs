@@ -915,12 +915,40 @@ export function host60(env=process.env,boot=boot60){
   })().catch(()=>{assistantModule73=undefined;assistantRetry73=Date.now()+30000;throw Error('ASSISTANT_HELD')})
   return assistantModule73
  }
+ // A foreground assistant-open can wake the existing processor. No question, session or API key leaves this service.
+ let prepareUntil22=0,preparing22=false
+ function prepareProcessor22(){
+  const now=Date.now(),minute=Math.floor((now+32400000)/60000)%1440
+  if(preparing22||now<prepareUntil22||minute>=345&&minute<=485||
+     env.SFN_REPORT60_AI_DISABLED==='1'||env.SFN_SALES65_HOLD==='1'||!env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)return
+  preparing22=true;prepareUntil22=now+120000
+  void (async()=>{
+   let ok=false
+   try{
+    const reply=await fetch('https://freshon-admin-stage-preview-template.onrender.com/api/health',
+      {method:'GET',redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(85000)})
+    const health=reply.status===200&&await reply.json()
+    ok=health?.ok===true&&health.scope==='collector'
+   }catch{}finally{
+    preparing22=false
+    prepareUntil22=Date.now()+(ok?600000:120000)
+    console.log('REPORT_ASSISTANT_OPEN22 '+JSON.stringify({ok,ms:Date.now()-now}))
+   }
+  })()
+ }
  const entry=async(req,res,session)=>{
   const entryStarted14=Date.now()
   if(!session.canView||!session.isLocalCurrent())return res.status(403).end()
   if(req.originalUrl==='/api/opsmap/sales53/assistant73.js'||req.originalUrl==='/api/opsmap/sales53/assistant73'){
    if(env.SFN_ASSISTANT73_DISABLED==='1'||env.SFN_DISABLE_TOOBI61==='1'||env.SFN_SALES_CHANNEL62)return res.status(404).end()
    if(pressure())return res.status(503).end()
+   if(req.method==='POST'&&req.originalUrl==='/api/opsmap/sales53/assistant73'&&req.body?.prepareMap22===true){
+    if(Object.keys(req.body).length!==1)return res.status(400).end()
+    if(!session.sessionKey||!(session.expiresAt>Date.now())||!await session.isCurrent()||!session.isLocalCurrent()||
+      !(session.expiresAt>Date.now())||res.destroyed)return res.status(403).end()
+    if(!pressure())prepareProcessor22()
+    return res.status(204).end()
+   }
    const {serve73}=await getAssistant73()
    // Opening the map assistant must not load all report editions. Authenticated data73 opens the verified sales reader on demand.
    return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),

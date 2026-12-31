@@ -32,6 +32,15 @@
       const alive=()=>assistant73===item&&!signal.aborted&&epoch===owner&&session&&salesAllowed&&!logoutRequired&&
         !document.hidden&&document.body.dataset.mapStaffState==='authenticated'&&Math.min(session.expiresAt,session.idleExpiresAt)>Date.now();
       if(!alive())return stopAssistant73();
+      // User-open only. Do not load reports, send a question or wait on availability.
+      if(!item.opening&&(!item.panel||document.getElementById('assistant73')?.hidden===true)&&
+         (item.preparedUntil22||0)<=Date.now()){
+        item.preparedUntil22=Date.now()+120000;
+        void rawFetch('/api/opsmap/sales53/assistant73',{method:'POST',credentials:'same-origin',mode:'same-origin',
+          redirect:'error',cache:'no-store',signal,headers:{'Content-Type':'application/json'},body:'{"prepareMap22":true}'})
+          .then(r=>{if(alive()&&r.status===204)item.preparedUntil22=Date.now()+600000;})
+          .catch(()=>{});
+      }
       if(item.panel)return item.panel.show();
       if(item.opening)return;
       item.opening=true;
