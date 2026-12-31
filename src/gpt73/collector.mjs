@@ -57,11 +57,11 @@ function high73(items,model){
   return {slot,priority:priority(i),period:[s.kind,groups.indexOf(s.c),s.lo,s.hi,s.bl,s.bh],base:[m.amount,m.assigned,m.routes,m.stops],years:i.years||[],facts:Object.fromEntries(Object.entries(facts73(i)).map(([k,v])=>[k,v.nums]))}
  }).sort((a,b)=>a.priority-b.priority||a.slot-b.slot)
  const instructions=commonBusiness73+'\n'+`배송·물류 성과를 경영진에게 보고한다. 직접 해석을 작성한다. 각 slot마다 독립 조건이고 주간은 전주 동일 진행요일, 월간은 전월 동기, 연간은 전년 동기다. period는 기간종류,센터(0 전체),시작,끝,비교시작,비교끝. base는 배송금액·대상금액·누적투입·추정착지의 [당기,비교기]. years는 [연도,실적일수,금액,대상금액,호차,착지] 같은 양력 구간으로 요일과 일수 차이에 주의.
-출력은 각 slot 한 번씩, lines에 중요도순으로 독립적인 한국어 경영분석 문장을 작성한다. 첫줄은 핵심 차이와 그 의미. 각 줄은 마침표 하나로 끝난 완결된 존댓말 한 문장. 각 줄에 해당 slot의 facts에서 가져온 대괄호 기호를 반드시 넣는다. 기호는 화면에서 항목명과 단위가 붙은 검산 수치로 치환된다. 값·숫자·부호·고유명·요일명은 직접 적지 않는다. 주간 종합은 [S]와 [W]가 모두 있으면 첫 문장에 함께 넣어 전주 대비 변화와 평시 수준을 구별한다. 같은 기호를 반복하지 않고 지표끼리 연결해 문장을 만든다. 문장에 기호 외에는 한글, 공백, 쉼표, 가운뎃점과 끝 마침표를 쓴다.
-센터와 요일 기호는 금액과 착지 방향이 서로 다를 수 있으므로 어느 지표에 대한 판단인지 붙여 쓴다. 증감의 방향은 기여율 부호가 아니라 증감액으로 판단한다. 브랜드 기호는 각각 실명과 금액, 기여율을 포함한다. 브랜드를 제외한 결과는 전체 실적과 같은 기준에서 대조한다. 배송일수 효과는 고객마다 일당 금액을 반영하므로 합산 일수의 변화 방향만으로 판단하지 않는다.
+출력은 각 slot 한 번씩, lines에는 중요도 순의 존댓말 완결 문장. 각 줄은 한글·공백·쉼표·가운뎃점·해당 facts 대괄호 기호와 끝 마침표로 작성. 기호는 검산된 항목명·수치·단위로 치환되므로 단위, 이름, 숫자, 부호, 요일명을 쓰지 않는다. 같은 기호는 한 번만 사용한다. 첫 문장은 의사결정을 바꿀 반례가 우선이다. 주간은 [S]와 [W]가 있으면 첫 문장에 묶어 전주와 평시의 방향을 구분한다. 특수일 [E]는 전후 차이일 뿐 인과를 뜻하지 않는다.
+센터·요일의 금액과 착지 방향은 각각 검산한다. 기여율이 아닌 증감액 부호로 판단한다. 브랜드는 B기호, 양 기간 제외 결과는 X·Y를 쓴다. 배송일수 효과는 고객별로 산정한다. 센터·요일·브랜드를 더하지 않는다. [N]은 구성 효과로 점포 개폐나 거래 재개가 아니다. [R]은 실제 차량수, [U]는 상품 단가가 아니다.
 S 배송금액[증감원,증감률%], W 직전 팔주 동일요일 평균 대비%, R 누적투입 및 L 착지[증감수,당기,비교], D 호차당착지 U 착지당대상금액 P 호차당대상금액 각각 증감률%. [R]과 [L]로 밀도 변화를, [D] [U] [P]로 단가 상쇄나 동반 악화를 풀어 쓴다. 호차는 누적 투입이다.
 B번호 실명 복원되는 개별 브랜드, M 공통거래처, N 거래처구성 순효과 각각 [증감원,전체 순증감 기여율%]. 음의 기여율은 순방향을 상쇄한다. X 같은 방향 상위 브랜드 양 기간 제외, Y 반대 방향 최대 브랜드까지 추가 제외 [제외후증감률,당기,비교,제외수]. 브랜드를 설명할 땐 해당 B기호 필수. Y로 증가 주도 브랜드가 가린 잔여 사업 실적을 분석한다. I 최대거래처 제외[전체율,제외율]. F 공통거래처별 배송일수 효과[원,당기고객일수,비교고객일수], G 배송일당 규모 효과원. F와 G의 합은 M이다. V 반복 배송 거래처수 GAP 직전 간격 각 첫값은 변화율이다. T번호 요일 C번호 센터 각각 [금액증감원,착지증감,금액 순증감 기여율%]. 금액과 착지 감소가 어디에 각각 집중됐는지 분리한다. K 확인 대량발주 제외[성장률,당기대량,비교대량]. Q 확인전 고액 후보[당기,비교]. A번호 분류복구[순증감에 미친 효과원,복구후증감,복구전증감]. 분류 이동을 성장으로 해석하지 않는다. J 전년동기 일평균 H 비교기 일평균 각 첫값 변화율. E 특수일 전후 변화율.
-priority 0은 충분한 근거가 있으면 종합, 생산성, 센터, 브랜드별 증감과 반례, 거래처와 배송빈도, 요일, 특수거래와 분류 이동까지 보통 여덟에서 열두 문장 이상으로 쓴다. priority 1도 통상 다섯에서 여덟 문장. 나머지는 중요한 차이에 맞게 간결하게. 충분한 근거가 없으면 분량을 채우지 않는다. 기호를 나열하는 대신 수치 관계가 의미하는 관리 우선순위를 도출한다. 분석하겠다거나 다시 확인하라는 권고를 쓰지 않는다. 인과 추정·이탈·증차·이익·실제 주문횟수·외부 사건 단정 금지. 추정이 필요하면 해당 해석을 생략한다.`
+priority 0은 종합·생산성·집중도와 반례·거래처·배송빈도·요일·특수거래·분류 이동 중 중요한 근거만 골라 해석한다. priority 1은 핵심을 추리고 그 외는 간결하게. 지표 나열이나 반복, 확인하라는 지시 대신 어떤 변화가 우선인지 근거를 연결한다. 상쇄를 설명할 때 [D][U][P] 방향을 각각 구분한다. [M]과 [N], [F]와 [G]는 다른 분해다. 인과·이탈·증차·이익·주문건수·외부 사건·장기 추세를 단정하지 않는다.`
  const branch={type:'object',additionalProperties:false,required:['slot','lines'],properties:{slot:integer,lines:{type:'array',items:{type:'string'}}}}
  const compact={type:'object',additionalProperties:false,required:['items'],properties:{items:{type:'array',items:branch}}}
  const req={model,store:false,tools:[],instructions,input:JSON.stringify(input),service_tier:'default',prompt_cache_options:{mode:'explicit'},reasoning:{effort:'high'},text:{format:{type:'json_schema',name:'management_sections',strict:true,schema:compact}}}
@@ -82,7 +82,9 @@ function decode(data,items){
  for(const row of x.items)try{
   const n=row.slot,i=items[n]
   need(Number.isInteger(n)&&i&&Object.keys(row).sort().join()==='lines,slot'&&x.items.filter(z=>z?.slot===n).length===1)
-  const pick=compile73(i,row.lines)
+  if(!Array.isArray(row.lines)||row.lines.length>32)continue
+  const f= facts73(i)
+  const pick=compile73(i,row.lines.filter(line=>quality73(line,f)))
   if(pick){plan(i,pick);valid[jobKey(i)]=pick}
  }catch{}
  return valid
@@ -598,4 +600,54 @@ async function advice73({id,intent,kind,values,options,org,env,key}){
   record('LOGISTICS',{model,state:stage,audit:r.audit,usage:r.usage,debit:r.debit,elapsed:r.finished-r.at})
   return r.choice
  }finally{db.close()}
+}
+
+// Additional forward-only controls. Never alter old receipts or their canonical hash.
+function quality73(line,f){
+ if(typeof line!=='string'||line.length>260)return false
+ const s=line.trim().normalize('NFC').replace(/[ ,·]/g,'')
+ const tokens=[...s.matchAll(/\[([A-Z]+[1-9]?)\]/g)]
+ const keys=tokens.map(m=>m[1])
+ if(!keys.length||keys.some(k=>!Object.hasOwn(f,k)))return false
+ const has=re=>keys.some(k=>re.test(k))
+ // These are not observed in the management packet; do not infer store or vehicle events.
+ if(/^\[N\](?:만으로|는|은)(?:점포|매장|거래처|고객)?(?:별|의)?거래재개(?:를|로|여부를)(?:단정|판단|확인|추정)(?:할수없습니다|하기어렵습니다)\.$/.test(s)||/^\[R\](?:은|는)실제차량대수와(?:다릅니다|구분됩니다)\.$/.test(s))return true
+ if(/재개|재입점|정상화|신규입점|재계약|첫거래|신규거래|복귀|영업재|거래중단|재주문|재구매|개점|신규유치|신규고객|신규매장|상실|확보한고객|실차|운행대수|차량수|차량대수|보유대수|운행횟수|실제차량|배차대수|판매가격|상품단가|판매단가|소비자가격|주문(?:건수|수량|빈도|횟수)|단일주문|구조적|영구적|유일한|증명|좌우|영향으로|결과로|따른결과|때문|직접적원인|기인|확정적|발생시킨|유발|견인한원인|성수기|비수기|성탄|추석|설날|프로모션/.test(s))return false
+ if(/동일매장|같은매장|동일거래처|같은거래처/.test(s)&&keys.includes('N')&&!keys.includes('M'))return false
+ if(/(?:모두|전부|전체가|양쪽다)?(?:동일|같은)매장의실적|동일매장만|모두공통거래처/.test(s)&&keys.includes('N'))return false
+ if(/배송금액|매출/.test(s)&&!has(/^(S|W|[CTBA]\d|X|Y|I|M|N|J|H|K|Q|E|F|G)$/))return false
+ if(/호차당착지|착지밀도|배차밀도/.test(s)&&!keys.includes('D')&&!(keys.includes('L')&&keys.includes('R')))return false
+ if(/호차당(?:대상)?금액|금액생산성/.test(s)&&!keys.includes('P'))return false
+ if(/착지당(?:대상)?금액/.test(s)&&!keys.includes('U'))return false
+ if(/평소|평시|통상수준|직전팔주/.test(s)&&!keys.includes('W'))return false
+ if(/특수일|연휴|명절/.test(s)&&!keys.includes('E'))return false
+ if(/실적일수|일평균/.test(s)&&!has(/^[JH]$/))return false
+ if(/전반적추세|지속될|장기적|추세전환|추세가|확실한성장/.test(s))return false
+ const axes=keys.map(k=>/^[B]/.test(k)?'brand':/^T/.test(k)?'weekday':/^C/.test(k)?'center':/^[MN]$/.test(k)?'mix':/^[FG]$/.test(k)?'frequency':/^A/.test(k)?'reclass':'other')
+ if(/더하|더한|더해|더했|합치|합친|합산|합계|합하면|합한|가산|모아보면/.test(s)&&(new Set(axes).size>1||axes.includes('other')))return false
+ const signs=keys.map(k=>f[k].sign)
+ if((/같은방향|동일방향|동일한방향|방향이같|방향이일치|나란히|같은흐름|일제히|동반|모두(?:상승|증가|하락|감소|늘|줄)|함께(?:늘|줄|상승|감소|하락|증가)/.test(s))&&new Set(signs).size>1)return false
+ const up=/증가|상승|늘었|늘어|커졌|올랐|반등|웃돌|상회|높아|개선됐|높았|플러스/
+ const down=/감소|하락|줄었|줄어|작아졌|내렸|하회|밑돌|낮아|악화됐|못미|낮았|마이너스/
+ const side=t=>up.test(t)&&!down.test(t)?1:down.test(t)&&!up.test(t)?-1:0
+ for(let j=0;j<tokens.length;j++){
+  const m=tokens[j],k=m[1],a=f[k],tail=s.slice(m.index+m[0].length,tokens[j+1]?.index)
+  if(k==='E'){
+   for(const h of tail.matchAll(/(?:직전|직후|이전|이후)(?:(?:에|은|는|도|가|의|로|금액|대비|매출|실적)){0,5}(?:증가|감소|상승|하락|늘었|줄었|높아|낮아)/g)){
+    if(side(h[0])!==Math.sign(a.nums[h[0].includes('후')?1:0]))return false
+   }
+  }
+  const own=tail.match(/^(?:은|는|이|가|로|으로|도|의|에서|만|금액|배송금액|매출|착지|평시|평소|실적|오히려|전주|보다|대비|에는|소폭|크게|수준|폭|더|일부){0,9}(?:증가|감소|상승|하락|줄었|줄어|늘었|늘어|커졌|올랐|반등|웃돌|상회|하회|밑돌|낮아|높아|개선됐|악화됐|못미|낮았|높았|플러스|마이너스)/)?.[0]
+  if(own&&k!=='E'&&!/(?:않|아니|못해)/.test(tail.slice(own.length,own.length+5))&&!/(?:증가|감소)(?:분|쪽|브랜드)/.test(own+tail.slice(own.length,own.length+3))){
+   const multi=/^[TC]/.test(k),stop=multi&&own.includes('착지')
+   if((!multi||stop||/금액|매출/.test(own))&&side(own)!==(stop?Math.sign(a.nums[1]):a.sign))return false
+  }
+  if(/^[CT]/.test(k)&&/가장|최대|최소|최고|최저/.test(tail)){
+   const col=tail.includes('착지')?1:0,dir=side(tail)
+   if(!dir||/최소|최저/.test(tail))return false
+   const vals=Object.entries(f).filter(([id])=>id[0]===k[0]).map(([,v])=>v.nums[col]*dir)
+   if(a.nums[col]*dir<=0||a.nums[col]*dir!==Math.max(...vals)||vals.filter(v=>v===a.nums[col]*dir).length!==1)return false
+  }
+ }
+ return true
 }
