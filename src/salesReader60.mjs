@@ -17,14 +17,14 @@ const runtime='caf030e60b5ea9404eb783a01494db8b07303379999690a49b6049f7ebb7ee6f'
 const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7cef'
 // 실제 배포 승인 후 검토한 런타임 커밋과 SHA-256을 함께 고정한다. 환경이나 응답은 핀을 정하지 않는다.
 const approved62=Object.freeze({
- closedBlob:'e023eccbd099bdb173559d186f032ef054cde2b3',
- quickBlob:'3f072a3f003dacb4e0cb77dab181672a5ae88b91',
- runtimeBlob:'f0473d5e36c3b21678ba87e15c91d798afd136b6',frontBlob:'eafd9359968291937e38013b11935070653f4e22',
+ closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
+ quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
+ runtimeBlob:'6457b703a33fbd1536cc77902a20716545fb5f2a',frontBlob:'2a06b5b63447cd98f3bd38d28c7a4b4d31cf228f',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'fd968f07eae6829d4578191285057b048109d985',
+ commit:'9d9fec07843448f5123985c7b37b4076bcec3082',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'1ce74d02ef05b37a09d9d165f9b8b3eebf64ec63d6d23f736832607dc5cfef09',
- front:'5a58d068f784d4f7da0885854e60558bb638b693b43cc3f59e41d00b2569826c',
+ sha:'b17eabcb9e780a08aaf34d7a76a8235cc9f9515eb63010db0c069395175b7f8b',
+ front:'48bd03591d6be6883fb1234340bd85a20949c1235f2efaa383e44b1d29a6363a',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -910,9 +910,15 @@ export function host60(env=process.env,boot=boot60){
    return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),
     ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1',pressure})
   }
-  if(firstSummary5&&await firstSummary5(req,res,session))return
+  // Do not substitute a retained overview for the requested live report.
   const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
   if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
+  // Record the first authorized cold report request before the restore can queue work.
+  // An explicit latest request must never be silently queued behind the default close.
+  if(!loading&&enabled65&&req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')){
+   const url15=new URL(req.originalUrl,'https://local.invalid'),mode15=url15.searchParams.get('view')||'closed'
+   if(url15.pathname==='/opsmap/sales53'&&(mode15==='closed'||mode15==='latest'))demand73=mode15
+  }
   if(!loading)initializeSignal()
   if(!loading)return res.status(503).end()
   const html=req.method==='GET'&&req.originalUrl.startsWith('/opsmap/sales53')
@@ -920,7 +926,7 @@ export function host60(env=process.env,boot=boot60){
   let timer
   const mode=html?(new URL(req.originalUrl,'https://local.invalid').searchParams.get('view')||(enabled65&&(closedState72||editions?.current('closed'))?'closed':null)):(req.get?.('X-Sales-View')||'fixed')
   // The edition queue is serial: honor a cold admin report request while restore is pending.
-  if(html&&enabled65&&!mounted&&mode==='closed')demand73='closed'
+  if(html&&enabled65&&!mounted&&!demand73&&(mode==='closed'||mode==='latest'))demand73=mode
   const pick=async()=>{
    if(html&&mounted&&!probe&&!pressure()){
     void editions?.refresh('closed')
@@ -971,6 +977,11 @@ export function host60(env=process.env,boot=boot60){
   if(fastReaders.has(reader)&&reader!==latest?.reader)return res.status(409).end()
   if(probe)return res.set('Cache-Control','private, no-store').status(await session.isCurrent()&&session.isLocalCurrent()?204:403).end()
   const active=reader===latest?.reader?latest:reader===closed?.reader?closed:null
+  if(active?.bodyOnly15&&!html&&req.originalUrl.startsWith('/api/opsmap/sales53/saveBook')){
+   if(!await session.isCurrent()||!session.isLocalCurrent())return res.status(403).end()
+   return res.set('Cache-Control','private, no-store').status(503).json({error:'REPORT_ANALYSIS_PREPARING'})
+  }
+
   const key=active?active.sync+'-'+approved62.sha+'-'+(active.gpt73?.digest?active.gpt73.digest+'-':'')+(active.verified?.responseSha||'server'):reader.hasBrief65?'direct-'+approved62.sha:'fixed-'+approved62.front
   res.locals.fixedAllowed72=!!active&&!active.verified&&env.SFN_REPORT60_AI_DISABLED!=='1'&&env.SFN_DISABLE_TOOBI61!=='1'
   res.locals.edition65={stamp:key,closed:closed?.status.through,latest:latest?.status.through}
