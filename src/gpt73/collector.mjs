@@ -349,6 +349,7 @@ for(const s of [...operationsLexicon73,'띄어쓰기','구두점','선택센터'
 // indices, masked entities and all legacy modes are preserved.
 const legacySpeechSize73=speech73.length
 for(const s of ["업무해석","차량제원","톤수","톤","차종","정규차","정규차만","용차제외","척척제외","정규호차","정규차량만","본기사","담당기사","이름","이룸","기사명","운수사","운송사","기사운수사","차량번호","연락처","전화번호","핸드폰","도크","도크번호","도크현황","배송기사","기준기사","실제기사","기사정보","등록기사","나머지지워","나머지빼","그거만","이것만","그것만","한대만","남기고","남겨줘","다지워","다빼고","이전말고","다시해","첫화면","홈화면","시트","업무시트","배송일","출고일","실출고","미확정","접수일","과거기사","재조회","재시도","대체기사","동일조건","선택행","직전순위","지도에있는","권역만","고정기사","기존결과","차량정보","기사랑","운수사도","응답설계"])if(!speech73.includes(s))speech73.push(s)
+speech73.push('지도기능연결')
 const workMarker73=speech73.indexOf('업무해석')
 need(workMarker73>=legacySpeechSize73)
 const workVersion73=(values,mode)=>mode==='compose73'&&values?.[0]===workMarker73
@@ -415,6 +416,7 @@ function workflowSpec73(args,model,doc){
  const next=mode==='resume73'
  let input,tools=ops73,instructions=args.options.at(-1)+'\n\n'+workflowRole73
  if(workVersion73(args.values,mode)){
+  if(args.values.includes(speech73.indexOf('지도기능연결')))instructions+='\n'+"운영지도 실행 규약: 번호를 지정한 호차의 일반 권역, 담당 구역, 지도 표시 요청은 90일간 들른 모든 곳이 아니다. 왼쪽 호차 선택(단일·복수)은 work_context73 goal=isolate, fields=none, display show로 요청한다. 예: ‘호차값 어디 쪽 돌아?’ → isolate+display. 직전 선택에 더하기·빼기·교체는 inherit=route, 정규·용·척 구분을 유지한다. 기간·요일·실제 배차·겹침을 명시했을 때만 dispatch confirmed로 이력을 대조한다. 차량 동선, 길찾기, 기사 연락처는 권역이 아니다. 표시 개수·지역·핀은 기존 지도의 선택 결과만 사용한다. 지점과 주소는 lookup, 한 지점 확인은 display detail, 도로 경로는 요청 시에만 directions drive, 직선은 straight. 화면 열기는 open_view: 매장·권역 지도 map, 일자별 운행 dispatch, 배차 참조 wms, 프랜차이즈 franchise, 음영권역 shadow, 신규권역 일괄조회 newArea, 관리자 리포트 report. 권한·저장·전송·인쇄 실행을 요청하지 않는다. 실행 전 성공을 단정하지 않는다."
   const render7=args.values[1]===speech73.indexOf('응답설계')
   tools=[...ops73,render7?workReplyTool7:workTool73];instructions+=' '+workRole73+(render7?' '+answerRole7:'')
  }
