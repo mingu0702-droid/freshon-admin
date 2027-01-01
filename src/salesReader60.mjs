@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'9df5ea2594e7143781072161c083f37408a9bc95',frontBlob:'db5dc549e5529368aaabe096b35113da9cb9627a',
+ runtimeBlob:'a906fe3ef761ae465fd769237c2010bd61b799a2',frontBlob:'ee3e635c58dd5dc09545049fd150165300b3d8bc',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'a0b8a632da593c37491871904faf239906162d42',
+ commit:'79bd13a4483146d71cea8c0f1b29fb647d4a5916',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'0560bed84386e58ff2fa5a4ab97f0b17ca2d824c57d3854fd9641a13080485e9',
- front:'099ae9bd02fe9dd52a8c3e02638ad6645788fc2e471bb41d4ffd0606cf9d5c93',
+ sha:'7711e3f48a5b099da88aaf097db70f999e201394daca601d6028c1c2846aab75',
+ front:'2bba2f7ed7d1ba35979906b102f21fc4946063d8e3f812f1304bca683450ae7d',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -884,6 +884,16 @@ export function host60(env=process.env,boot=boot60){
   return reader
  }
  const getMorning74=overview74(env)
+ // Match the probe's active readers. Otherwise 204 -> reload -> same saved summary.
+ const usable74=target=>editions?.current(target)||(target==='closed'?closedState72?.slot:front20())
+ async function saved74(req,res,session,target,start){
+  if(pressure()||usable74(target))return false
+  const overview=await getMorning74().catch(()=>null)
+  if(!overview||pressure()||usable74(target)||res.destroyed)return false
+  const sent=await serveMorning74(req,res,session,overview,target).catch(()=>{console.warn('REPORT_74 OVERVIEW_HELD');return res.headersSent})
+  if(sent&&res.statusCode===200)console.info('REPORT_74 OVERVIEW',target,overview[target].day.hi,Date.now()-start)
+  return sent
+ }
  let summary14Cipher,firstSummary5,closedCache74,views74
  if(enabled65&&!env.SFN_SALES_CHANNEL62&&summaryPin14)try{
   firstSummary5=previousClose({
@@ -991,7 +1001,10 @@ export function host60(env=process.env,boot=boot60){
    return serve73(req,res,session,{sales:q=>entry.data73(q,session,{stamp:q.epoch||'',checked:inner73}),
     ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,allowAI:env.SFN_REPORT60_AI_DISABLED!=='1',pressure})
   }
-  // Do not substitute a retained overview for the requested live report.
+  // An authenticated saved summary is independent of ledger restoration backoff.
+  const savedMode74=enabled65&&!env.SFN_SALES_CHANNEL62&&req.method==='GET'&&
+   !req.get?.('X-Report-Ready')&&(previousClose.reqValid(req)?'closed':req.originalUrl==='/opsmap/sales53?view=latest'?'latest':null)
+  if(savedMode74&&Date.now()<blockedUntil&&await saved74(req,res,session,savedMode74,entryStarted14))return
   const passive=mounted&&req.method==='GET'&&req.originalUrl==='/api/opsmap/sales53/session'
   if(!passive&&(Date.now()<blockedUntil||pressure()))return res.status(503).send('매출 자료 연결을 재확인하고 있습니다. 잠시 후 다시 조회해 주세요.')
   // Record the first authorized cold report request before the restore can queue work.
@@ -1008,15 +1021,7 @@ export function host60(env=process.env,boot=boot60){
   const mode=html?(new URL(req.originalUrl,'https://local.invalid').searchParams.get('view')||(enabled65&&(closedState72||editions?.current('closed'))?'closed':null)):(req.get?.('X-Sales-View')||'fixed')
   // The edition queue is serial: honor a cold admin report request while restore is pending.
   if(html&&enabled65&&!mounted&&!demand73&&(mode==='closed'||mode==='latest'))demand73=mode
-  if(html&&!probe&&enabled65&&!env.SFN_SALES_CHANNEL62&&!editions?.current(mode||'closed')&&!pressure()&&
-    (previousClose.reqValid(req)||req.originalUrl==='/opsmap/sales53?view=latest')){
-   const target=mode==='latest'?'latest':'closed'
-   const overview=await getMorning74().catch(()=>null)
-   if(overview&&!editions?.current(target)&&!pressure()){
-    const sent=await serveMorning74(req,res,session,overview,target).catch(()=>{console.warn("REPORT_74 OVERVIEW_HELD");return res.headersSent})
-    if(sent){console.info('REPORT_74 OVERVIEW',target,overview[target].day.hi,Date.now()-entryStarted14);return}
-   }
-  }
+  if(savedMode74&&await saved74(req,res,session,savedMode74,entryStarted14))return
   if(html&&mode==='closed'&&!probe&&firstSummary5&&!editions?.current('closed')&&!closedState72?.slot){
    if(await firstSummary5(req,res,session))return
   }
@@ -1028,7 +1033,7 @@ export function host60(env=process.env,boot=boot60){
     void editions?.refresh(preferred==='latest'?'closed':'latest')
    }
    if(!mode&&(editions?.current('closed')||closedState72?.slot))return (editions?.current('closed')||closedState72.slot).reader
-   if(html&&mounted&&!mode&&!probe)void editions?.refresh('closed')
+   // The preferred edition was already requested above.
    if(mode!=='latest'&&mode!=='closed'){
     if(mode==='verified'||(html&&mounted&&(await loading)?.hasBrief65))return loading
     return first64
@@ -1366,8 +1371,12 @@ function verified74(envelope){
  }
  return async()=>{
   if(Date.now()<validUntil)return last
-  if(!flight)flight=get().then(x=>{last=x;validUntil=Date.now()+60000;return x},()=>{validUntil=Date.now()+20000;return last}).finally(()=>{flight=null})
-  return flight
+  if(!flight)flight=get().then(x=>{
+   check65(!last||x.confirmed>=last.confirmed&&x.through>=last.through&&Date.parse(x.created)>=Date.parse(last.created))
+   last=x;validUntil=Date.now()+60000;return x
+  }).catch(()=>{validUntil=Date.now()+20000;return last}).finally(()=>{flight=null})
+  // Show an explicitly dated verified copy during a single-flight refresh.
+  return last||flight
  }
 }
 
