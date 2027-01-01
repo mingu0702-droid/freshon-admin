@@ -1009,11 +1009,11 @@ export function host60(env=process.env,boot=boot60){
   // The edition queue is serial: honor a cold admin report request while restore is pending.
   if(html&&enabled65&&!mounted&&!demand73&&(mode==='closed'||mode==='latest'))demand73=mode
   if(html&&!probe&&enabled65&&!env.SFN_SALES_CHANNEL62&&!editions?.current(mode||'closed')&&!pressure()&&
-    (reqValid(req)||req.originalUrl==='/opsmap/sales53?view=latest')){
+    (previousClose.reqValid(req)||req.originalUrl==='/opsmap/sales53?view=latest')){
    const target=mode==='latest'?'latest':'closed'
-   const overview=await getMorning74()
+   const overview=await getMorning74().catch(()=>null)
    if(overview&&!editions?.current(target)&&!pressure()){
-    const sent=await serveMorning74(req,res,session,overview,target)
+    const sent=await serveMorning74(req,res,session,overview,target).catch(()=>{console.warn("REPORT_74 OVERVIEW_HELD");return res.headersSent})
     if(sent){console.info('REPORT_74 OVERVIEW',target,overview[target].day.hi,Date.now()-entryStarted14);return}
    }
   }
@@ -1292,7 +1292,7 @@ async function poll(){
  if(!document.hidden&&suspended){await check();return}
  if(document.hidden)document.addEventListener('visibilitychange',async()=>{if(!document.hidden&&!stopped)await check()},{once:true})
 }
-return previousClose
+return Object.assign(previousClose,{safe,poll,reqValid})
 })()
 
 const summaryPin14=Object.freeze({"sync":"4ae80149da0e52b7f2d43314760044d8cdf3edc696f35c297bc5616918bec10f","classification":"81980ad203361f8cb359eafadef41d7e9340dd56eeee26ed5b691aa92d2d8839","release":"ea79523e6cea406fd0c891024e802041f62a4964ea3dd8b44fdc095eb828c8c6","proof":"441636222be134703a4be2aced24c6bde5ff633a2e6064f49ee9f588fb1fb168","through":"2026-12-31","collectedAt":"2027-01-01T06:23:11+09:00","cipherSha":"480a63d2d7ee10b0d87504ce2f3939f8805f97b3b2b386ad78c28974a2dfe5ba","plainSha":"519269bc7bd43b996863e5a44f0ed8ad47af906ec315ea82e3dd403c417559d2","size":1212})
@@ -1372,6 +1372,7 @@ function verified74(envelope){
 }
 
 async function serveMorning74(req,res,session,x,mode){
+ const {safe,poll}=previousClose
  const until14=Math.min(session.expiresAt,session.idleExpiresAt??session.expiresAt,res.locals?.staffSession?.idleExpiresAt??session.expiresAt)
  const latest=mode==='latest',panel=x[mode],label=latest&&x.through!==x.confirmed?'잠정':'관리마감'
  const fmt=n=>n.toLocaleString('ko-KR')
