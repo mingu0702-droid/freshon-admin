@@ -522,18 +522,26 @@ function prefetch69({api,ledgerKey,read,readAsset,valid,base,identity71}){
 function loader72({months72,fetchReader60,transport,secret,destination,expected,commit,pressure}){
  const seen=new Set(),month=/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/
  let tail=Promise.resolve()
+ const jobs74=new Map()
  return function ensure({lo,hi}){
   if(typeof lo!=='string'||typeof hi!=='string'||!month.test(lo)||!month.test(hi)||lo>hi||lo<'2023-01-01'||hi>'2100-12-31')throw Error('SCOPE')
   const ids=new Set(months72.filter(([m])=>m>=lo.slice(0,7)&&m<=hi.slice(0,7)).map(x=>x[1]))
-  if(!ids.size)return
+  if(!ids.size||Array.from(ids).every(i=>seen.has(i)))return
+  // Keep writes serial, but never queue fully verified cache hits behind unrelated downloads.
+  const signature=JSON.stringify([...ids])
+  if(jobs74.has(signature))return jobs74.get(signature)
+  const queued=performance.now()
   const p=tail.then(async()=>{
+   const started=performance.now()
    const only72=Array.from(ids).filter(i=>!seen.has(i))
    if(!only72.length)return
    if(pressure())throw Error('DEFER')
    const result=await fetchReader60({transport,commit,expected,secret,destination,only72})
    if(result.parts!==only72.length)throw Error('INCOMPLETE')
    only72.forEach(i=>seen.add(i))
-  })
+   console.info('REPORT_DETAIL74',JSON.stringify({parts:only72.length,queueMs:Math.round(started-queued),loadMs:Math.round(performance.now()-started)}))
+  }).finally(()=>jobs74.delete(signature))
+  jobs74.set(signature,p)
   tail=p.catch(()=>{})
   return p
  }
@@ -916,13 +924,17 @@ export function host60(env=process.env,boot=boot60){
   return assistantModule73
  }
  // A foreground assistant-open can wake the existing processor. No question, session or API key leaves this service.
- let prepareUntil22=0,preparing22=false
+ // Only collector health. Never infer sales edition readiness or GPT availability from this probe.
+ let prepareUntil22=0,preparing22=null,healthy74=false
  function prepareProcessor22(){
   const now=Date.now(),minute=Math.floor((now+32400000)/60000)%1440
-  if(preparing22||now<prepareUntil22||minute>=345&&minute<=485||
-     env.SFN_REPORT60_AI_DISABLED==='1'||env.SFN_SALES65_HOLD==='1'||!env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)return
-  preparing22=true;prepareUntil22=now+120000
-  void (async()=>{
+  if(minute>=345&&minute<=485)return {state:'POLICY',retryMs:Math.min(120000,(486-minute)*60000-(now%60000))}
+  if(env.SFN_REPORT60_AI_DISABLED==='1'||env.SFN_SALES65_HOLD==='1'||!env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)
+   return {state:'POLICY',retryMs:120000}
+  if(preparing22)return {state:'PENDING',task:preparing22}
+  const cached=()=>({state:healthy74?'READY':'FAILED',retryMs:Math.max(0,prepareUntil22-Date.now())})
+  if(now<prepareUntil22)return cached()
+  preparing22=Promise.resolve().then(async()=>{
    let ok=false
    try{
     const reply=await fetch('https://freshon-admin-stage-preview-template.onrender.com/api/health',
@@ -930,11 +942,13 @@ export function host60(env=process.env,boot=boot60){
     const health=reply.status===200&&await reply.json()
     ok=health?.ok===true&&health.scope==='collector'
    }catch{}finally{
-    preparing22=false
-    prepareUntil22=Date.now()+(ok?600000:120000)
+    healthy74=ok;prepareUntil22=Date.now()+(ok?600000:120000)
+    preparing22=null
     console.log('REPORT_ASSISTANT_OPEN22 '+JSON.stringify({ok,ms:Date.now()-now}))
    }
-  })()
+   return cached()
+  })
+  return {state:'PENDING',task:preparing22}
  }
  const entry=async(req,res,session)=>{
   const entryStarted14=Date.now()
@@ -946,8 +960,17 @@ export function host60(env=process.env,boot=boot60){
     if(Object.keys(req.body).length!==1)return res.status(400).end()
     if(!session.sessionKey||!(session.expiresAt>Date.now())||!await session.isCurrent()||!session.isLocalCurrent()||
       !(session.expiresAt>Date.now())||res.destroyed)return res.status(403).end()
-    if(!pressure())prepareProcessor22()
-    return res.status(204).end()
+    if(pressure())return res.status(503).end()
+    const warm74=prepareProcessor22()
+    // Authenticated foreground open requests can join the same health promise without blocking panel import.
+    const joining=warm74.state==='PENDING'&&req.get?.('X-Assistant-Ready')==='wait'
+    const result=joining?await warm74.task:warm74
+    if(res.destroyed)return
+    if(joining&&(!(session.expiresAt>Date.now())||!session.isLocalCurrent()||!await session.isCurrent()||!session.isLocalCurrent()||
+        !(session.expiresAt>Date.now())||res.destroyed))return res.status(403).end()
+    res.set('X-Assistant-Processor',result.state)
+    if(result.retryMs!=null)res.set('X-Assistant-Cache-Ms',String(result.retryMs))
+    return res.status(result.state==='READY'?204:result.state==='FAILED'?503:202).end()
    }
    const {serve73}=await getAssistant73()
    // Opening the map assistant must not load all report editions. Authenticated data73 opens the verified sales reader on demand.

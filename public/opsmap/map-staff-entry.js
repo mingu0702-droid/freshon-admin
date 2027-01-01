@@ -36,10 +36,20 @@
       if(!item.opening&&(!item.panel||document.getElementById('assistant73')?.hidden===true)&&
          (item.preparedUntil22||0)<=Date.now()){
         item.preparedUntil22=Date.now()+120000;
+        item.processor74='PENDING';
         void rawFetch('/api/opsmap/sales53/assistant73',{method:'POST',credentials:'same-origin',mode:'same-origin',
-          redirect:'error',cache:'no-store',signal,headers:{'Content-Type':'application/json'},body:'{"prepareMap22":true}'})
-          .then(r=>{if(alive()&&r.status===204)item.preparedUntil22=Date.now()+600000;})
-          .catch(()=>{});
+          redirect:'error',cache:'no-store',signal,headers:{'Content-Type':'application/json','X-Assistant-Ready':'wait'},body:'{"prepareMap22":true}'})
+          .then(r=>{
+            if(!alive())return;
+            const state=r.headers.get('X-Assistant-Processor');
+            item.processor74=[401,403].includes(r.status)?'AUTH':
+              r.status===204&&state==='READY'?'READY':
+              r.status===202&&['PENDING','POLICY'].includes(state)?state:'FAILED';
+            const ttl=Number(r.headers.get('X-Assistant-Cache-Ms'));
+            const cap=item.processor74==='READY'?600000:120000;
+            item.preparedUntil22=Date.now()+(Number.isSafeInteger(ttl)&&ttl>0?Math.min(ttl,cap):Math.min(30000,cap));
+          })
+          .catch(()=>{if(alive())item.processor74='FAILED';});
       }
       if(item.panel)return item.panel.show();
       if(item.opening)return;
