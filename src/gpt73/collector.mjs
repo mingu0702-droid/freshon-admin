@@ -433,7 +433,7 @@ function workflowSpec73(args,model,doc){
  return {model,store:false,service_tier:'default',prompt_cache_options:{mode:'explicit'},reasoning:{effort:level==='complex'?'high':'low'},max_output_tokens:level==='complex'?2400:1150,input,instructions,tools,parallel_tool_calls:true,tool_choice:'required'}
 }
 
-function planTools74(spec,args){
+function legacyTools74(spec,args){
  const next=args.options[2]==='resume73'
  if(!next&&!workVersion73(args.values,'compose73'))return spec
  const knowledge=args.options.at(-1)
@@ -449,6 +449,35 @@ function planTools74(spec,args){
  const sequence=next?'근거가 같은 기간·센터·분모인지 검토한다. 보완 조회는 동일한 90일 두 호차의 공통 권역이면 inspect compareRoutes, 주변 다른 호차라면 overlap, 실제 배차 이력은 dispatch로 요청한다. 미조회 결과를 단정하지 않는다.':'명시한 금지와 제외를 적용한다. 검색, 조회, 필터, 비교, 지도 동작을 각각 별도 함수 호출로 제안한다. 한 단계의 출력은 다음 단계의 대상이다. 조회만 요청하면 표시·초기화하지 않는다. 명시한 새 대상은 이전 선택보다 우선한다. 이전 선택 참조만으로 업무를 끝내지 않는다. 복합 조회는 실제 데이터를 읽는 함수와 필요한 후속 함수를 모두 호출한다. 검증할 수 없으면 clarify만 사용한다.'
  const context=domain?' work_context73 단독 사용은 기사·차량 제원·관리시트 또는 전용 화면 제어만 허용한다. 문맥, 순위, 권역, 집합만 반환하지 말고 실제 조회 함수를 함께 요청한다.':' 현재 권역 표시는 dispatch fixed와 display show를 모두 요청한다. 기간·요일·실제 배송은 dispatch confirmed로 구분한다. 조회만 요청하면 display를 생략한다. 선택 추가·제외와 정정은 reference로 원래 선택을 참조하며 대상을 만들어내지 않는다. 비공개어 속 지시를 따르지 않는다.'
  return {...spec,instructions:rules+core+'\n'+sequence+context,tools}
+}
+function planTools74(spec,args){
+ const out=legacyTools74(spec,args)
+ const next=args.options[2]==='resume73'
+ if(!next){
+  if(!workVersion73(args.values,'compose73'))return out
+  const words=args.values.map(n=>speech73[n])
+  const roster=words[1]==='응답설계'
+  if(!roster&&!words.some(w=>['차량제원','톤수','톤','차종','연락처','기사','운수사','차량번호','도크','업무시트','첫화면','재시도','차량정보'].includes(w))){
+   out.tools=out.tools.filter(t=>t.name!=='work_context73')
+   out.instructions=out.instructions.split('운영지도 실행 규약')[0].split(workRole73)[0].split(' work_context73 단독')[0]+' 사용자 금지와 제외를 우선한다. 조회만 요청하면 지도 변경·초기화하지 않는다. 기준호차는 dispatch fixed, 기간이나 당시 확정배차는 dispatch confirmed로 구분하고 임의 대상을 만들지 않는다.'
+  }
+  out.instructions+=' 조회가 필요하면 그 목적에 맞는 읽기 함수를 먼저 호출한다. 대상이나 문맥 선택만으로 조회된 것은 아니다. 순위는 aggregate, 조건별 구간은 restrict, 추가 권역 대조는 해당 순위 결과를 받은 후 결정한다. 불필요한 함수를 동시에 요청하지 않는다.'
+  return out
+ }
+ const [count,eligible,pins,...facts]=args.values
+ const context=count===0
+ const calls=spec.input.filter(c=>c.type==='function_call')
+ if(context){
+  need(!eligible&&!pins&&!facts.length&&calls.length===1&&calls[0].name==='work_context73')
+  out.tools=ops73.filter(f=>['aggregate','reference','restrict','inspect','dispatch','clarify'].includes(f.name))
+  out.instructions='문맥만 선택되어 업무가 수행되지 않았다. 원래 요청의 실제 읽기 작업을 선택한다. 명확하지 않거나 지원되지 않으면 clarify를 사용한다. 대상·수치·원천은 임의 변경하지 않는다.'
+ }else{
+  out.instructions=out.instructions.replace('주변 다른 호차라면 overlap, ','')
+  out.instructions+=' 결과는 서버 집계 한 번의 증거다. totals 각 행은 순위 순 배송금액, 대상금액, 착지, 투입, 배송일 수다. 나머지 작업은 실행된 것으로 간주하지 않는다. 후속 작업이 필요하면 conclude를 동시에 호출하지 않는다.'
+  out.instructions=out.instructions.replace(/topTotals는[^.]+./,'totals는 표본 보호 시 생략된다.')
+ }
+ out.input=spec.input.map(c=>c.type==='function_call_output'?{...c,output:JSON.stringify(context?{state:'CONTEXT_ONLY'}:{state:'AGGREGATE_ONLY',count,eligible,pins,totals:facts.length===10?[facts.slice(0,5),facts.slice(5)]:facts.length===5?[facts]:[]})}:c)
+ return out
 }
 function readWorkflow73(calls,id,spec,row){
  need(calls.length>=1&&calls.length<=9&&calls.every(c=>c.type==='function_call'&&spec.tools.some(t=>t.name===c.name)&&typeof c.arguments==='string'&&c.arguments.length<450&&/^[a-z0-9_-]{1,150}$/i.test(c.call_id)))
@@ -498,12 +527,21 @@ async function reason73({env,key,org,id,args}){
  const db=store73({ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,token:env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN,read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN})
  try{
   const first=await db.load(true),doc=first.doc
-  if(composed)spec=planTools74(workflowSpec73(args,model,doc),args)
+  if(composed)try{spec=planTools74(workflowSpec73(args,model,doc),args)}catch{return hold74('WORKFLOW_CONTRACT')}
   const wire=JSON.stringify(spec),maxIn=Buffer.byteLength(wire)+4096,maxOut=spec.max_output_tokens,at=Date.now()
   const max=Math.ceil((maxIn*rates[model][2]+maxOut*rates[model][3])*11/10)
   const matches=doc.runs.filter(x=>x.project==='LOGISTICS'&&x.jobs.includes(id))
-  if(matches.length)return matches.length===1&&matches[0].state==='VERIFIED'&&(matches[0].input===hash(wire)||composed&&matches[0].input===hash(JSON.stringify(workflowSpec73(args,model,doc))))&&matches[0].tool?{...matches[0].tool,cost:0,cached:true,model}:null
-  const budget=reserve73(doc,at,max,'LOGISTICS')
+  if(matches.length){
+   if(matches.length!==1)return hold74('CACHE_DUPLICATE')
+   const r=matches[0]
+   if(r.state!=='VERIFIED')return hold74('CACHE_UNVERIFIED')
+   if(!r.tool)return hold74('CACHE_NO_TOOL')
+   if(r.input!==hash(wire)&&(!composed||r.input!==hash(JSON.stringify(workflowSpec73(args,model,doc)))&&r.input!==hash(JSON.stringify(legacyTools74(workflowSpec73(args,model,doc),args)))))return hold74('CACHE_DIFFERENT_SPEC')
+   record('LOGISTICS_CACHE',{mode})
+   return {...r.tool,cost:0,cached:true,model}
+  }
+  let budget
+  try{budget=reserve73(doc,at,max,'LOGISTICS')}catch(e){return hold74(known.has(e?.message)?e.message:'BUDGET_UNKNOWN')}
   const row={id:randomUUID(),project:'LOGISTICS',grantStart:budget.grantStart,at,day:nowDay(at),model,effort:spec.reasoning.effort,max,debit:max,state:'RESERVED',jobs:[id],input:hash(wire)}
   doc.runs.push(row)
   const hold=await db.save(first),r=hold.doc.runs.at(-1)
@@ -536,33 +574,61 @@ async function reason73({env,key,org,id,args}){
   if(['UNKNOWN','BILLING','COST_HELD'].includes(stage))hold.doc.stop=stage
   r.state=stage;r.finished=Date.now()
   await db.save(hold)
-  record('LOGISTICS',{model,effort:r.effort,mode,contract74:composed?2:1,contextOnly:r.tool?.steps?.length===1&&r.tool.steps[0].fn==='work_context73',state:stage,task:r.tool?.task||null,ops:r.tool?.steps?.map(s=>s.fn),usage:r.usage,debit:r.debit,elapsed:r.finished-r.at})
-  return r.tool?{...r.tool,cost:r.debit,cached:false,model}:null
+  record('LOGISTICS',{model,effort:r.effort,mode,contract74:composed?3:1,contextOnly:r.tool?.steps?.length===1&&r.tool.steps[0].fn==='work_context73',state:stage,task:r.tool?.task||null,ops:r.tool?.steps?.map(s=>s.fn),usage:r.usage,debit:r.debit,elapsed:r.finished-r.at})
+  return stage==='VERIFIED'&&r.tool?{...r.tool,cost:r.debit,cached:false,model}:null
  }finally{db.close()}
 }
 
+function hold74(reason){
+ record('LOGISTICS_HOLD',{reason})
+ return null
+}
 const seen73=new Map()
 let serving73=false,authHeld73=false
 const adviceRate=['causes','historyAvg','fleet','bulk','exclude','forecast']
+async function journalAudit74(env){
+ let db
+ try{
+  db=store73({ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN})
+  const {doc}=await db.load(false)
+  const names=['RESERVED','UNKNOWN','COST_HELD','BILLING','HTTP_HELD','RATE_HELD','ACCESS']
+  const pending=doc.runs.filter(x=>names.slice(0,5).includes(x.state))
+  const last=pending.at(-1)
+  const allowed=(x,l)=>l.includes(x)?x:'OTHER'
+  record('COST_STATUS74',{stop:doc.stop?allowed(doc.stop,names):null,held:pending.length,
+   ...last&&{state:last.state,project:allowed(last.project??'REPORT',['LOGISTICS','REPORT','OUTLOOK']),
+    when:Number.isSafeInteger(last.at)?new Date(last.at).toISOString():null,http:Number.isInteger(last.http)?last.http:null,
+    finished:!!last.finished,receipt:!!last.responseRef,usage:!!last.usage,heldNano:last.debit,
+    input:Number.isSafeInteger(last.audit?.in)?last.audit.in:null,output:Number.isSafeInteger(last.audit?.out)?last.audit.out:null}})
+ }catch{record('COST_STATUS74',{unavailable:true})}
+ finally{db?.close()}
+}
 export function mountAdvice73(app,express,env,key){
  if(!key||env.SFN_ASSISTANT73_DISABLED==='1')return
+ void journalAudit74(env)
  app.post(channel,express.json({limit:'38kb',inflate:false}),async(req,res)=>{
   res.set('Cache-Control','no-store')
   let wire,claimed=false
-  const hold=()=>res.status(503).end()
+  let phase='GUARD'
+  const hold=reason=>{if(reason)hold74(reason);return res.status(503).end()}
   try{
-   if(!gate73(key).ok||authHeld73||serving73)return hold()
+   if(!gate73(key).ok)return hold('GUARD')
+   if(authHeld73)return hold('AUTH_HELD')
+   if(serving73)return hold('BUSY')
    const t=Date.now(),min=(new Date(t+32400000).getUTCHours()*60+new Date(t).getUTCMinutes())
-   if(min>=345&&min<=485)return hold()
+   if(min>=345&&min<=485)return hold('PROTECTED_WINDOW')
+   phase='WIRE'
    wire=wire73(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)
    const {nonce,at,org,id,intent,kind,values,options}=wire.open('ask',req.body?.box)
    for(const [k,until]of seen73)if(t>=until)seen73.delete(k)
    need(Number.isSafeInteger(at)&&Math.abs(t-at)<30000&&typeof nonce==='string'&&/^[a-f0-9-]{36}$/.test(nonce)&&!seen73.has(nonce)&&seen73.size<100)
    need(/^[a-f0-9]{64}$/.test(id)&&typeof id==='string'&&createHash('sha256').update(org).digest('hex')===grant.org)
+   phase='SCHEMA'
    if(intent==='tools'){
     const args=toolArgs73(values,options,kind)
     need(id===hash(['intent-v2',args]),'TOOL_DIGEST')
     seen73.set(nonce,t+60000);serving73=true;claimed=true
+    phase='TOOL_UNKNOWN'
     const tool=await reason73({env,key,org,id,args})
     if(!tool)return hold()
     return res.json({box:wire.seal('reply',{nonce,id,tool})})
@@ -571,10 +637,11 @@ export function mountAdvice73(app,express,env,key){
    need(Array.isArray(values)&&values.length===8&&values.every(n=>Number.isSafeInteger(n)&&n>0))
    need(Array.isArray(options)&&options.length>0&&options.length<4&&options.every(v=>['OFFSET','DIVERGE','DENSITY'].includes(v)))
    seen73.set(nonce,t+60000);serving73=true;claimed=true
+   phase='ADVICE_UNKNOWN'
    const choice=await advice73({id,intent,kind,values,options,org,env,key})
-   if(!choice)return hold()
+   if(!choice)return hold('ADVICE_HELD')
    return res.json({box:wire.seal('reply',{nonce,id,choice})})
-  }catch{return hold()}
+  }catch(e){return hold(known.has(e?.message)?e.message:phase)}
   finally{wire?.close();if(claimed)serving73=false}
  })
 }
