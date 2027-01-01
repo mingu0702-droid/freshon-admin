@@ -139,6 +139,15 @@ async function asyncNotice65(env,source){
   }
   void afterClosed73(env,source,head.id,doc,verified.expert73).catch(()=>say('GPT73_HELD'))
   const trace=await deliverReady65({env,doc,codec,active})
+  if(doc.conditions===16&&doc.supplement&&verified.expert73)void (async()=>{
+   const {inputSha,closureSha,supplement,supplementSha,through}=doc
+   const {organization,...expert73}=verified.expert73
+   check65(checkedExpert73(expert73,doc)?.items?.length===16,'EXPERT')
+   const x={policy:'analysis-v1',head:head.id,through,inputSha,closureSha,supplement,supplementSha,expert73}
+   check65(Buffer.byteLength(JSON.stringify(x))<256000,'SIZE')
+   const res=await morning74(env,x)
+   say('ANALYSIS_CACHE74',{through,result:res.state,size:res.size})
+  })().catch(()=>say('ANALYSIS_CACHE_HELD74'))
   say('READY_READBACK',{source,day,conditions:doc.conditions,inputSha:doc.inputSha,extra:!!doc.supplementSha,...trace,ms:Date.now()-at,autoRuns:0})
   return true
  }finally{codec.close()}
@@ -225,9 +234,9 @@ async function afterClosed73(env,source,head,doc,packet){
 }
 
 import {createHash as hashMorning74} from 'node:crypto'
-async function morning74(env){
+async function morning74(env,bundle=null){
  const createHash=hashMorning74
- const file74=prefix65+'report74/verified.bin'
+ const file74=prefix65+(bundle?'report74/analysis-v1.bin':'report74/verified.bin')
 const policy74='daily-route-stop-74.1'
 const sha74=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex')
 const fields74=['amount','assigned','vehicles','stops']
@@ -290,6 +299,10 @@ async function build74(db,head,old){
 }
 function verified74(envelope){
  const x=envelope?.doc
+ if(bundle){
+  check65(x?.policy==='analysis-v1'&&hash65(x)===envelope.digest&&x.expert73?.items?.length===16&&x.expert73.through===x.through&&hash65(x.supplement)===x.supplementSha&&x.supplement.basis.inputSha===x.inputSha&&x.supplement.basis.closureSha===x.closureSha,'ANALYSIS')
+  return x
+ }
  check65(x?.policy===policy74&&hash65(x)===envelope.digest&&x.confirmed<=x.through&&Date.parse(x.created)<=Date.now()+60000,'VERSION')
  for(const [d,rows] of Object.entries(x.days)){
   check65(rows.length===3&&rows.every(r=>/^[0-9a-f]{64}$/.test(r.page)&&r.v.length===4&&r.v.every(n=>Number.isSafeInteger(n)&&n>=0)&&r.v[0]>=r.v[1]),'VALUES')
@@ -324,8 +337,9 @@ async function snapshot74(env,publish=false,http=fetch){
   const repo=await get('')
   check65(repo.private&&repo.full_name===repo65&&!repo.archived&&repo.default_branch!==ref65,'PRIVATE')
   const db=ledger65(remote65({read,fetchImpl:http}),codec),head=await db.head()
-  if(old.doc?.head===head.id)return {state:'REUSED',size:old.size}
-  const {doc,read:reads,carried}=await build74(db,head,old.doc)
+  if(bundle)check65(bundle.head===head.id&&(!old.doc||old.doc.through<=bundle.through),'CHANGED')
+  if(old.doc?.head===head.id&&(!bundle||hash65(old.doc)===hash65(bundle)))return {state:'REUSED',size:old.size}
+  const {doc,read:reads,carried}=bundle?{doc:bundle}:await build74(db,head,old.doc)
   const body={doc,digest:hash65(doc)}
   verified74(body)
   const bytes=codec.seal(file74,body)
