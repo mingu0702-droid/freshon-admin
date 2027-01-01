@@ -176,7 +176,7 @@ if (tabs && sidebar && bridge) {
 
   tabs.addEventListener('click',event=>{
     const target=event.target.closest('button');
-    if (target&&target!==tab) close(target.id!=='modeDaily'&&target.id!=='modePeriod');
+    if (target&&target!==tab) close(target.id==='modePeriod'?!!previous?.includes(target):target.id!=='modeDaily');
   },true);
   workspace.addEventListener('keydown',event=>{
     if (event.key!=='Escape'||!event.target.closest('.dispatch-controls,.dispatch-details')) return;
