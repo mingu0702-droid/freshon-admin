@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'e2ce2bfa917d427e8cf27f929a078c15c6d661e3',frontBlob:'09d4e06ba0a63179431b29923c2fb6db522c87b2',
+ runtimeBlob:'43260871d1978827f9f32ddd3963da15e98c0ef5',frontBlob:'85260a85b17c9c2f17d09a65cb3f694704495ca0',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'12d6c4c8dfc41d8d9eb3654b01e7a1d971ae56b2',
+ commit:'4b3b1262f538020b1c815e1345b03c14b9991fb4',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'55657401b4d844656ffe91104285f8e7a038d18910d489896acdbf210ecab861',
- front:'a349a2267a9fe7d2e8097ee4b9833178c08cb3027839815201f63e3ccd1a2505',
+ sha:'799b173ca1cc741e4cd48a71041aa0fcd3f2941561a7ee086baf42ddb361b944',
+ front:'4e40e8b22a01b7c3e53a4859f743ce1899c0959948b3c39d79380ce8d36e0b06',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -798,6 +798,7 @@ export function host60(env=process.env,boot=boot60){
      return
     }
     const frontSummary14=message.front?.closedSummary14
+    views74=message.front?.views74
     closedCache74=message.front?.closedCache74
    if(firstSummary5&&typeof frontSummary14==='string'&&frontSummary14.length===4*Math.ceil(summaryPin14.size/3)&&/^[A-Za-z0-9+/]*={0,2}$/.test(frontSummary14)){
     const candidate14=Buffer.from(frontSummary14,'base64')
@@ -857,7 +858,7 @@ export function host60(env=process.env,boot=boot60){
      check(createHash('sha256').update(master).digest('hex')===approved62.master)
      return {alias,master}
     }
-    editions=editions65({settings:{...settings,closedCache74},root,take68,acceptClosed72,observeClosed72,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
+    editions=editions65({settings:{...settings,closedCache74,views74},root,take68,acceptClosed72,observeClosed72,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
     const sync=()=>{if(!pressure()){void editions.refresh('latest');void editions.refresh('closed')}}
@@ -882,7 +883,7 @@ export function host60(env=process.env,boot=boot60){
   }catch{}
   return reader
  }
- let summary14Cipher,firstSummary5,closedCache74
+ let summary14Cipher,firstSummary5,closedCache74,views74
  if(enabled65&&!env.SFN_SALES_CHANNEL62&&summaryPin14)try{
   firstSummary5=previousClose({
    pin:summaryPin14,
