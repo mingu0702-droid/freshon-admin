@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'026fbfbe87c5f5e748f3c9a3dac754a311483f91',frontBlob:'6b0f2b13fe6155193c32c09bc686605f64d3114c',
+ runtimeBlob:'86fc90f157ed791113e86a97c4d152e87de79774',frontBlob:'10c879ea9e9bb830ff59655f7331ce1686fc16d7',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'fe64f4be8ff6d2de8c1d13c8084d0001b35e13a1',
+ commit:'c12c898c335521ed86a9738947e4d0ac0b13ded8',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'7f024840bc051fa4b27e983d6de1a370ffafa75a0c9d3cab3e859894308c004b',
- front:'21fb03b4d30ff50551b1c0d496e71ac3280227307e36f8017833ee1ebe08786a',
+ sha:'85548672bbf44570f13dbe9980dac24b1b71c24e7d18da97192404c550d52936',
+ front:'5d6f6e7bc87cadfc0418e1c4003882284e57ae046841e20d6b5b6c48f9f24f9a',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -1114,12 +1114,19 @@ export function host60(env=process.env,boot=boot60){
    try{
     if(!loading&&mode==='closed')demand73=mode
     const generation=initializeSignal()
-    if(generation&&q.productivityRank73===true&&q.intent==='query73'&&!q.epoch&&!editions?.current(mode)){
+    if(generation&&(q.productivityRank73===true||q.waitForEdition74===true)&&q.intent==='query73'&&!q.epoch&&!editions?.current(mode)){
      const cold=await Promise.race([generation.then(()=>!!editions?.current(mode)),new Promise(r=>setTimeout(()=>r(false),400))])
      if(!cold&&loading===generation&&!pressure()&&!editions?.current(mode))return no('WARMING73','마감 원장을 준비 중입니다.')
     }
     if(!generation||!await generation||!editions)return wait()
     const owner=editions
+    if(q.waitForEdition74===true){
+     q={...q};delete q.waitForEdition74
+     if(!owner.current(mode)){
+      void Promise.resolve(owner.initial68(mode)).catch(()=>{})
+      return no('WARMING73','조회 원장을 준비 중입니다.')
+     }
+    }
     const x=owner.current(mode)||await owner.initial68(mode)
     if(!x?.reader?.prepared68||!x.sync||!x.status?.release||!x.status.classificationSha||mode==='closed'&&
       (x.status.state!=='MANAGEMENT'||x.status.confirmed!==x.status.through)||mode==='latest'&&x.status.state!=='PROVISIONAL')return wait()

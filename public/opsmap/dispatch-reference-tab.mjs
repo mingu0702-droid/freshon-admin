@@ -13,7 +13,8 @@ if (tabs && sidebar && bridge) {
   tab.setAttribute('aria-pressed','false');
   tab.setAttribute('aria-controls','dispatchReference');
 
-  let feature,opening,previous,stylesheet;
+  let feature,opening,previous,stylesheet,returnCamera74;
+  const scope74=()=>JSON.stringify([bridge.state.centerFilter,bridge.state.selectedVehicles])
   const session=()=>window.MapStaffEntry?.session();
   async function read(path,params,signal,wait=15_000) {
     const timeout=AbortSignal.timeout(wait);
@@ -120,6 +121,28 @@ if (tabs && sidebar && bridge) {
     document.body.classList.remove('dispatch-reference-open');
     delete document.body.dataset.dispatchReview;
     feature.close({restoreView});
+    const camera=returnCamera74
+    returnCamera74=null
+    if(restoreView&&camera&&camera.period&&camera.map===bridge.state.map){
+      const controller=new AbortController()
+      const cancel=()=>controller.abort()
+      for(const event of ['pointerdown','wheel','keydown','change','map-dispatch-reference-open','pagehide'])window.addEventListener(event,cancel,{capture:true,signal:controller.signal})
+      const restore=()=>{
+        if(controller.signal.aborted||previous||!session()||bridge.state.map!==camera.map||bridge.state.mode!=='BASE_60D'||camera.scope!==scope74()||!document.querySelector('#modePeriod[aria-pressed="true"]'))return cancel()
+        const map=camera.map
+        const center=map.getCenter()
+        if(center.equals?.(camera.center)&&map.getLevel()===camera.level)return
+        bridge.moveDispatchReferenceMap(()=>{
+          if(controller.signal.aborted||previous||!session()||camera.map!==bridge.state.map)return
+          map.relayout()
+          map.setLevel(camera.level,{animate:false})
+          map.setCenter(camera.center)
+        })
+      }
+      setTimeout(restore,160)
+      setTimeout(restore,650)
+      setTimeout(cancel,900)
+    }
     requestAnimationFrame(()=>{if (!previous && session()) bridge.state.map?.relayout();});
   }
 
@@ -154,6 +177,8 @@ if (tabs && sidebar && bridge) {
         feature=mountDispatchReference({workspace,sidebar,bridge,readDay,readPeriod,readOutline,screenReview,
           ...(requestedReview==='compare'?{}:{readOverlaps})});
       }
+      const map=bridge.state.map
+      returnCamera74=map&&bridge.moveDispatchReferenceMap?{map,center:map.getCenter(),level:map.getLevel(),period:!!tabs.querySelector('#modePeriod[aria-pressed="true"]'),scope:scope74()}:null
       window.dispatchEvent(new Event('map-dispatch-reference-open'));
       previous=[...tabs.querySelectorAll('button[aria-pressed="true"]')];
       for (const button of previous) button.setAttribute('aria-pressed','false');
