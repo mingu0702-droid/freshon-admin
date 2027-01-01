@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'43260871d1978827f9f32ddd3963da15e98c0ef5',frontBlob:'85260a85b17c9c2f17d09a65cb3f694704495ca0',
+ runtimeBlob:'060b3acc894b4ff181ee6bd5210931d2deda003c',frontBlob:'238d67f47efcbc7e2a2bdcd1b3224499ecc865e7',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'4b3b1262f538020b1c815e1345b03c14b9991fb4',
+ commit:'13b0e82264c36e56b5044f87dee1d9fd79c0d365',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'799b173ca1cc741e4cd48a71041aa0fcd3f2941561a7ee086baf42ddb361b944',
- front:'4e40e8b22a01b7c3e53a4859f743ce1899c0959948b3c39d79380ce8d36e0b06',
+ sha:'173d755c291b26e8e77fb7aad69c9e427cec475259d095f867986000357dfc1c',
+ front:'373dfa60c650b5e2c7f77b00bbffac904e748fb8e6dfd8c6ceca11cde0c632a6',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -883,6 +883,7 @@ export function host60(env=process.env,boot=boot60){
   }catch{}
   return reader
  }
+ const getMorning74=overview74(env)
  let summary14Cipher,firstSummary5,closedCache74,views74
  if(enabled65&&!env.SFN_SALES_CHANNEL62&&summaryPin14)try{
   firstSummary5=previousClose({
@@ -1007,6 +1008,15 @@ export function host60(env=process.env,boot=boot60){
   const mode=html?(new URL(req.originalUrl,'https://local.invalid').searchParams.get('view')||(enabled65&&(closedState72||editions?.current('closed'))?'closed':null)):(req.get?.('X-Sales-View')||'fixed')
   // The edition queue is serial: honor a cold admin report request while restore is pending.
   if(html&&enabled65&&!mounted&&!demand73&&(mode==='closed'||mode==='latest'))demand73=mode
+  if(html&&!probe&&enabled65&&!env.SFN_SALES_CHANNEL62&&!editions?.current(mode||'closed')&&!pressure()&&
+    (reqValid(req)||req.originalUrl==='/opsmap/sales53?view=latest')){
+   const target=mode==='latest'?'latest':'closed'
+   const overview=await getMorning74()
+   if(overview&&!editions?.current(target)&&!pressure()){
+    const sent=await serveMorning74(req,res,session,overview,target)
+    if(sent){console.info('REPORT_74 OVERVIEW',target,overview[target].day.hi,Date.now()-entryStarted14);return}
+   }
+  }
   if(html&&mode==='closed'&&!probe&&firstSummary5&&!editions?.current('closed')&&!closedState72?.slot){
    if(await firstSummary5(req,res,session))return
   }
@@ -1294,4 +1304,91 @@ function openSummary14(cipher,secret){
   a.setAAD(Buffer.from('verified-management-summary-14'))
   return Buffer.concat([a.update(cipher.subarray(28)),a.final()])
  }finally{key.fill(0)}
+}
+
+function overview74(env){
+ const token74=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN
+ const repo65='mingu0702-droid/freshon-cache',ref65='review/manager-history-data',prefix65='manager-history/v1/integrated65/'
+ const hash65=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
+ const day65=(d,n)=>new Date(Date.parse(d)+n*86400000).toISOString().slice(0,10)
+ const check65=v=>{if(!v)throw Error('REPORT_OVERVIEW')}
+ const file74=prefix65+'report74/verified.bin'
+const policy74='daily-route-stop-74.1'
+const sha74=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex')
+const fields74=['amount','assigned','vehicles','stops']
+const sum74=xs=>fields74.map((_,i)=>xs.reduce((s,x)=>s+x[i],0))
+function periods74(days,through){
+ const week=day65(through,-((new Date(through).getUTCDay()+6)%7))
+ const out={}
+ for(const [kind,lo] of Object.entries({day:through,week,month:through.slice(0,7)+'-01',year:through.slice(0,4)+'-01-01',priorDay:day65(through,-7),priorWeek:day65(week,-7)})){
+  const hi=kind.startsWith('prior')?day65(through,-7):through
+  if(!days[lo])continue
+  const groups=[[],[],[]]
+  for(let d=lo;d<=hi;d=day65(d,1)){
+   check65(!!days[d],'GAP')
+   for(let i=0;i<3;i++)groups[i].push(days[d][i].v)
+  }
+  const c=groups.map(sum74)
+  out[kind]={lo,hi,values:[sum74(c),...c]}
+ }
+ return out
+}
+function verified74(envelope){
+ const x=envelope?.doc
+ check65(x?.policy===policy74&&hash65(x)===envelope.digest&&x.confirmed<=x.through&&Date.parse(x.created)<=Date.now()+60000,'VERSION')
+ for(const [d,rows] of Object.entries(x.days)){
+  check65(rows.length===3&&rows.every(r=>/^[0-9a-f]{64}$/.test(r.page)&&r.v.length===4&&r.v.every(n=>Number.isSafeInteger(n)&&n>=0)&&r.v[0]>=r.v[1]),'VALUES')
+ }
+ for(const [key,date] of [['closed',x.confirmed],['latest',x.through]])check65(hash65(periods74(x.days,date))===hash65(x[key])&&x[key].day.hi===date,'RECONCILE')
+ return x
+}
+
+ let flight,validUntil=0,last
+ async function get(){
+  const url='https://api.github.com/repos/'+repo65+'/contents/'+file74+'?ref='+encodeURIComponent(ref65)
+  const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(2200),headers:{Authorization:'Bearer '+token74,'User-Agent':'opsmap-report'}})
+  check65(r.ok&&r.url===url&&!r.redirected)
+  const chunks=[];let n=0
+  for await(const b of r.body){n+=b.length;check65(n<900000);chunks.push(b)}
+  const item=JSON.parse(Buffer.concat(chunks)),blob=Buffer.from(item.content,'base64')
+  check65(item.type==='file'&&item.path===file74&&blob.length===item.size&&item.size<500000&&sha74(blob)===item.sha)
+  const b64=env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64
+   const raw=Buffer.from(b64||'','base64')
+ check65(raw.length===32&&raw.toString('base64')===b64,'CONFIG')
+ const key=Buffer.from(hkdfSync('sha256',raw,'opsmap/primary/manager-history/v1','sfn-sales65/ledger/pages-v1',32))
+ raw.fill(0)
+
+  try{
+   const d=createDecipheriv('aes-256-gcm',key,blob.subarray(0,12))
+   d.setAAD(Buffer.from(prefix65+file74));d.setAuthTag(blob.subarray(12,28))
+   return verified74(JSON.parse(gunzipSync(Buffer.concat([d.update(blob.subarray(28)),d.final()]),{maxOutputLength:2000000})))
+  }finally{key.fill(0)}
+ }
+ return async()=>{
+  if(Date.now()<validUntil)return last
+  if(!flight)flight=get().then(x=>{last=x;validUntil=Date.now()+60000;return x},()=>{validUntil=Date.now()+20000;return last}).finally(()=>{flight=null})
+  return flight
+ }
+}
+
+async function serveMorning74(req,res,session,x,mode){
+ const until14=Math.min(session.expiresAt,session.idleExpiresAt??session.expiresAt,res.locals?.staffSession?.idleExpiresAt??session.expiresAt)
+ const latest=mode==='latest',panel=x[mode],label=latest&&x.through!==x.confirmed?'잠정':'관리마감'
+ const fmt=n=>n.toLocaleString('ko-KR')
+ if(!session.canView||!session.isLocalCurrent()||!await session.isCurrent()||!session.isLocalCurrent()||!(until14>Date.now())){res.status(403).end();return true}
+ const list=[]
+ for(const [k,name] of [['week','주간'],['day','일간'],['month','월간'],['year','연간']]){
+  const s=panel[k];if(!s)continue
+  const p=panel[k==='week'?'priorWeek':k==='day'?'priorDay':'none']
+  list.push('<tr><th colspan="2">'+name+' · '+safe(s.lo)+' ~ '+safe(s.hi)+(p?' / 비교 '+safe(p.lo)+' ~ '+safe(p.hi):'')+'</th></tr>')
+  s.values.forEach(([a,b,v,n],i)=>{
+   const delta=p?a-p.values[i][0]:0
+   list.push('<tr><th>'+['전체','오산','영남','호남'][i]+'</th><td>'+fmt(a)+'원'+(p?' ('+(delta>0?'+':'')+fmt(delta)+'원)':'')+'<br>'+fmt(v)+'호차 · '+fmt(n)+'착'+(v?' · '+(n/v).toFixed(2)+'착/호차 · '+fmt(Math.round(b/v))+'원/호차':'')+'</td></tr>')
+  })
+ }
+ const body='<main data-expires="'+String(until14)+'"><h1>'+label+' 실적 요약</h1><p><strong>기준일 '+safe(panel.day.hi)+'</strong> · 전체 판매유형 · 저장본 '+safe(new Date(Date.parse(x.created)+32400000).toISOString().slice(0,16).replace('T',' '))+' KST</p><p role="status">저장된 실적입니다. 최신 판본을 확인한 뒤 전체 리포트로 자동 전환합니다.</p><p><a id="retry" href="/opsmap/sales53?view='+mode+'">전체 리포트 열기</a> · <a href="/opsmap/sales53?view='+(latest?'closed':'latest')+'">'+(latest?'관리마감':'잠정 포함')+'</a> · <a href="/opsmap/">지도</a></p><table><tbody>'+list.join('')+'</tbody></table></main>'
+  const js='('+poll.toString()+')()',css='body{background:#f3f6fb;font:15px/1.65 system-ui,sans-serif;color:#162e4c;max-width:48rem;margin:7vh auto;padding:16px;word-break:keep-all}main{background:white;border:1px solid #dde5f0;border-radius:18px;padding:clamp(18px,4vw,36px)}h1{font-size:24px;margin:0}p{color:#506682}strong{color:#152d50}p[role=status]{background:#eff5ff;color:#24489d;padding:12px;border-radius:10px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:15px 0;border-bottom:1px solid #dee6f1}th{text-align:left}td{text-align:right;font-weight:600}a{color:#184ab4}p:last-child{margin-bottom:0}@media(max-width:560px){body{margin:0 auto}th,td{display:block;text-align:left;padding:6px 0}th{border:0;padding-top:15px}td{padding-bottom:15px}}',hash=x=>createHash('sha256').update(x).digest('base64')
+  res.set('Cache-Control','private, no-store').set('Content-Security-Policy',"default-src 'none';base-uri 'none';frame-ancestors 'none';script-src 'sha256-"+hash(js)+"';style-src 'sha256-"+hash(css)+"';connect-src 'self';form-action 'none'").status(200).type('html').send('<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>배송·생산성 리포트</title><style>'+css+'</style>'+body+'<script>'+js+'</script></html>')
+
+ return true
 }
