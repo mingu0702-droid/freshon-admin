@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'ac4099cfe9538dffecc7bcf8c83ce079be6880bf',frontBlob:'6cde8b2469af9765e777b80d0f7233430b1c3e25',
+ runtimeBlob:'e2ce2bfa917d427e8cf27f929a078c15c6d661e3',frontBlob:'09d4e06ba0a63179431b29923c2fb6db522c87b2',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'20c5fd9da7a7199cb1624e414e608b2bbc520982',
+ commit:'12d6c4c8dfc41d8d9eb3654b01e7a1d971ae56b2',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'a61f1c42da96387d889dc567e768a1b394243471f3c08c611186652ad4f7c94b',
- front:'c9e9bc7a56b48227d8555f0130631e7e519e0ec40abfbeb1755a4815353f8cc8',
+ sha:'55657401b4d844656ffe91104285f8e7a038d18910d489896acdbf210ecab861',
+ front:'a349a2267a9fe7d2e8097ee4b9833178c08cb3027839815201f63e3ccd1a2505',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -578,10 +578,19 @@ async function poll73(){
  addEventListener('pagehide',stop)
  addEventListener('pageshow',e=>{if(e.persisted)status.textContent='다시 확인을 눌러 최신 실적을 열어 주세요.'})
  document.addEventListener('click',e=>{if(e.target.closest('a')&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey)stop()})
- const start=Date.now(),end=start+120000
+ const start=Date.now()
  let suspended=document.hidden
  document.addEventListener('visibilitychange',()=>{if(document.hidden)suspended=true})
  const waiting='요청한 실적을 아직 열 수 없습니다. 다시 확인해 주세요.'
+ let errors74=0,stale74=0,stage74='',tries74=0
+ const hard74=Date.now()+420000
+ const record74=r=>{
+   if(!r||[429,500,502,503,504].includes(r.status))return ++errors74>=6
+   errors74=0
+   const stage=r.headers.get('X-Report-Stage')||'build'
+   if(stage!==stage74){stage74=stage;stale74=0}
+   return ++stale74>=40
+ }
  const check=async()=>{
   controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),9500)
@@ -590,16 +599,18 @@ async function poll73(){
    if(stopped)return true
    if([401,403].includes(r.status)){status.textContent='접근 권한을 확인할 수 없습니다. 지도에서 다시 로그인해 주세요.';return true}
    if(r.status===204&&!document.hidden){location.replace(url);return true}
-   if(![202,204,503,409].includes(r.status)){status.textContent=waiting;return true}
-  }catch{}finally{clearTimeout(timer)}
+   if(record74(r))return 'exhausted'
+   if(![202,204,409,429,500,502,503,504].includes(r.status)){status.textContent=waiting;return true}
+  }catch{if(record74(null))return 'exhausted'}finally{clearTimeout(timer)}
  }
- for(let i=0;!stopped&&Date.now()<end;i++){
-  await new Promise(done=>setTimeout(done,Math.min(3000,600+i*250)))
+ for(;!stopped&&Date.now()<hard74&&tries74<64;){
+  await new Promise(done=>setTimeout(done,Math.min(6500,600+stale74*450+errors74*1200)))
   if(stopped)return
   if(document.hidden)continue
-  if(Date.now()>=end)break
+  if(Date.now()>=hard74)break
+  tries74++
   status.textContent='실적을 검증하고 있습니다. 준비되면 자동으로 열립니다. ('+Math.floor((Date.now()-start)/1000)+'초 경과)'
-  if(await check())return
+  const result74=await check();if(result74==='exhausted')break;if(result74)return
  }
  if(stopped)return
  status.textContent=waiting
@@ -787,6 +798,7 @@ export function host60(env=process.env,boot=boot60){
      return
     }
     const frontSummary14=message.front?.closedSummary14
+    closedCache74=message.front?.closedCache74
    if(firstSummary5&&typeof frontSummary14==='string'&&frontSummary14.length===4*Math.ceil(summaryPin14.size/3)&&/^[A-Za-z0-9+/]*={0,2}$/.test(frontSummary14)){
     const candidate14=Buffer.from(frontSummary14,'base64')
     if(candidate14.length===summaryPin14.size&&createHash('sha256').update(candidate14).digest('hex')===summaryPin14.cipherSha)summary14Cipher=candidate14
@@ -845,7 +857,7 @@ export function host60(env=process.env,boot=boot60){
      check(createHash('sha256').update(master).digest('hex')===approved62.master)
      return {alias,master}
     }
-    editions=editions65({settings,root,take68,acceptClosed72,observeClosed72,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
+    editions=editions65({settings:{...settings,closedCache74},root,take68,acceptClosed72,observeClosed72,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
     const sync=()=>{if(!pressure()){void editions.refresh('latest');void editions.refresh('closed')}}
@@ -870,7 +882,7 @@ export function host60(env=process.env,boot=boot60){
   }catch{}
   return reader
  }
- let summary14Cipher,firstSummary5
+ let summary14Cipher,firstSummary5,closedCache74
  if(enabled65&&!env.SFN_SALES_CHANNEL62&&summaryPin14)try{
   firstSummary5=previousClose({
    pin:summaryPin14,
@@ -994,10 +1006,15 @@ export function host60(env=process.env,boot=boot60){
   const mode=html?(new URL(req.originalUrl,'https://local.invalid').searchParams.get('view')||(enabled65&&(closedState72||editions?.current('closed'))?'closed':null)):(req.get?.('X-Sales-View')||'fixed')
   // The edition queue is serial: honor a cold admin report request while restore is pending.
   if(html&&enabled65&&!mounted&&!demand73&&(mode==='closed'||mode==='latest'))demand73=mode
+  if(html&&mode==='closed'&&!probe&&firstSummary5&&!editions?.current('closed')&&!closedState72?.slot){
+   if(await firstSummary5(req,res,session))return
+  }
+  if(probe)res.set('X-Report-Stage',!mounted?'restore':editions?.current(mode)?'ready':editions?.current(mode==='closed'?'latest':'closed')?'peer':'build')
   const pick=async()=>{
    if(html&&mounted&&!probe&&!pressure()){
-    void editions?.refresh('closed')
-    void editions?.refresh('latest')
+    const preferred=mode==='latest'?'latest':'closed'
+    void editions?.refresh(preferred)
+    void editions?.refresh(preferred==='latest'?'closed':'latest')
    }
    if(!mode&&(editions?.current('closed')||closedState72?.slot))return (editions?.current('closed')||closedState72.slot).reader
    if(html&&mounted&&!mode&&!probe)void editions?.refresh('closed')
@@ -1017,7 +1034,7 @@ export function host60(env=process.env,boot=boot60){
    await loading
    if(!editions)return null
    const ready=editions.current(mode)
-   if(html&&!probe)void editions.refresh(mode)
+   // Refresh requested above.
    return (ready||await (editions.initial68?.(mode)??editions.refresh(mode)))?.reader||null
   }
   const selected=pick()
@@ -1230,23 +1247,34 @@ async function poll(){
  if(document.hidden){hide();return}
  let suspended=document.hidden
  document.addEventListener('visibilitychange',()=>{if(document.hidden)suspended=true})
- const end=Date.now()+120000
+ const cutoff74=expiry
+ let errors74=0,stale74=0,stage74='',tries74=0
+ const hard74=Date.now()+420000
+ const record74=r=>{
+   if(!r||[429,500,502,503,504].includes(r.status))return ++errors74>=6
+   errors74=0
+   const stage=r.headers.get('X-Report-Stage')||'build'
+   if(stage!==stage74){stage74=stage;stale74=0}
+   return ++stale74>=40
+ }
  const check=async()=>{
   ctrl=new AbortController()
   const id=setTimeout(()=>ctrl.abort(),9500)
   try{
    const r=await fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error',signal:ctrl.signal,headers:{'X-Report-Ready':'1'}})
    if(stopped)return true
-   if([401,403].includes(r.status)){document.querySelector('main').textContent='접근 권한을 다시 확인해 주세요.';return true}
+   if([401,403].includes(r.status)){main.textContent='세션이 만료되었거나 접근 권한이 없습니다. 지도에서 다시 로그인해 주세요.';return true}
    if(r.status===204&&!document.hidden){location.replace(url);return true}
-   if(![202,204,503,409].includes(r.status))return true
-  }catch{}finally{clearTimeout(id)}
+   if(record74(r))return 'exhausted'
+   if(![202,204,409,429,500,502,503,504].includes(r.status))return true
+  }catch{if(record74(null))return 'exhausted'}finally{clearTimeout(id)}
  }
- for(let i=0;!stopped&&Date.now()<end;i++){
-  await new Promise(r=>setTimeout(r,Math.min(5000,1000+i*700)))
-  if(stopped||Date.now()>=end)break
+ for(;!stopped&&Date.now()<Math.min(hard74,cutoff74)&&tries74<64;){
+  await new Promise(r=>setTimeout(r,Math.min(6500,700+stale74*450+errors74*1200)))
+  if(stopped||Date.now()>=Math.min(hard74,cutoff74))break
+  tries74++
   if(document.hidden)continue
-  if(await check())return
+  const result74=await check();if(result74==='exhausted')break;if(result74)return
  }
  if(stopped)return
  status.textContent='최신 판본을 아직 확인하지 못했습니다. 기준일은 그대로입니다. 최신 리포트를 다시 확인해 주세요.'
@@ -1256,7 +1284,7 @@ async function poll(){
 return previousClose
 })()
 
-const summaryPin14=Object.freeze({"sync":"04996b03c9b3c58646ea6e50907219c3e602d63817a92f8be1aa340c783d083f","classification":"81980ad203361f8cb359eafadef41d7e9340dd56eeee26ed5b691aa92d2d8839","release":"2b62b9a19aa767e29b08d2db97bbfb7bdcbdd975e8ba3af04a1733924e1416e5","proof":"f158f774dd22f91d869f286fcd8f811534a058dc1c79822d0d1652a2897d1abb","through":"2026-12-30","collectedAt":"2026-12-31T06:23:03+09:00","cipherSha":"4a048c08deb0f1d63aabcdce46692e58891d3a6d804728d55633d61ca18b7c7d","plainSha":"8ab20e83ce9b2a98f4f9f74f7f218e09458fcb99be15b37c5bd0b94d4becd1a5","size":810})
+const summaryPin14=Object.freeze({"sync":"4ae80149da0e52b7f2d43314760044d8cdf3edc696f35c297bc5616918bec10f","classification":"81980ad203361f8cb359eafadef41d7e9340dd56eeee26ed5b691aa92d2d8839","release":"ea79523e6cea406fd0c891024e802041f62a4964ea3dd8b44fdc095eb828c8c6","proof":"441636222be134703a4be2aced24c6bde5ff633a2e6064f49ee9f588fb1fb168","through":"2026-12-31","collectedAt":"2027-01-01T06:23:11+09:00","cipherSha":"480a63d2d7ee10b0d87504ce2f3939f8805f97b3b2b386ad78c28974a2dfe5ba","plainSha":"519269bc7bd43b996863e5a44f0ed8ad47af906ec315ea82e3dd403c417559d2","size":1212})
 function openSummary14(cipher,secret){
  const key=Buffer.from(hkdfSync('sha256',secret,'reader60.1','verified-management-summary-14',32))
  try{
