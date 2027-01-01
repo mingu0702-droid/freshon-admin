@@ -117,6 +117,7 @@ export function notify65(env,source){
 }
 async function asyncNotice65(env,source){
  check65(opsmapPrimaryCollector(env)&&opsmapArchiveWriteApproved(env)&&env.SFN_SALES65_PAUSE!=='1','SCOPE')
+ if(source==='CLOSE_06'||source==='CLOCK_0715')void morning74(env).then(info=>say('REPORT_SNAPSHOT74',info),()=>say('REPORT_SNAPSHOT_HELD74'))
  const codec=codec65(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64),initial=source==='INITIAL_CHECK',date=initial?'2026-12-30':today65(),at=Date.now()
  try{
   const ledger=ledger65(remote65({read:env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN}),codec)
@@ -221,4 +222,202 @@ async function afterClosed73(env,source,head,doc,packet){
   return true
  }catch{say('GPT73_HELD');return false}
  finally{codec?.close()}
+}
+
+import {createHash as hashMorning74} from 'node:crypto'
+async function morning74(env){
+ const createHash=hashMorning74
+ const file74=prefix65+'report74/verified.bin'
+const policy74='daily-route-stop-74.1'
+const sha74=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex')
+const fields74=['amount','assigned','vehicles','stops']
+function daily74(e,i){
+ if(e.noDispatch){
+  check65(e.noDispatch.verified&&e.noDispatch.proof?.state==='ZERO_VERIFIED'&&e.noDispatch.proof.centerKey===['osan','yeongnam','honam'][i],'ZERO')
+  return [0,0,0,0]
+ }
+ if(e.proof){check65(proofOK(e.proof,e.date,e.center,e.version)&&!e.payload,'ZERO_PROOF');return [0,0,0,0]}
+ const x=parseHistoryPage(e.payload,e.date,e.center,id=>id)
+ check65(x?.rows.length,'EMPTY')
+ const routes=new Set(),pairs=new Set(),seen=new Set()
+ let b=0,a=0
+ for(const row of x.rows){
+  const [id,r,v]=row,key=JSON.stringify(row)
+  check65(!seen.has(key),'DUPLICATE');seen.add(key);a+=v
+  if(classify(r,e.center)[1]!=='assigned')continue
+  b+=v;routes.add(r);pairs.add(id+'/'+r)
+ }
+ check65(a===x.amount&&b<=a&&routes.size<4096,'TOTAL')
+ return [a,b,routes.size,pairs.size]
+}
+const sum74=xs=>fields74.map((_,i)=>xs.reduce((s,x)=>s+x[i],0))
+function periods74(days,through){
+ const week=day65(through,-((new Date(through).getUTCDay()+6)%7))
+ const out={}
+ for(const [kind,lo] of Object.entries({day:through,week,month:through.slice(0,7)+'-01',year:through.slice(0,4)+'-01-01',priorDay:day65(through,-7),priorWeek:day65(week,-7)})){
+  const hi=kind.startsWith('prior')?day65(through,-7):through
+  if(!days[lo])continue
+  const groups=[[],[],[]]
+  for(let d=lo;d<=hi;d=day65(d,1)){
+   check65(!!days[d],'GAP')
+   for(let i=0;i<3;i++)groups[i].push(days[d][i].v)
+  }
+  const c=groups.map(sum74)
+  out[kind]={lo,hi,values:[sum74(c),...c]}
+ }
+ return out
+}
+async function build74(db,head,old){
+ const days={},v=head.value;let confirmed,through,read=0,carried=0,open=false
+ for(const d of Object.keys(v.days).filter(d=>d>'2026-12-26').sort()){
+  if(d!==day65(through||'2026-12-26',1)||!centers65.every(c=>v.days[d][c]))break
+  const refs=v.days[d]
+  open||=!centers65.every(c=>closed65(v,d,refs[c]))
+  if(!open)confirmed=d
+  through=d;days[d]=[]
+  for(const [i,c] of centers65.entries()){
+   const r=refs[c],last=old?.days?.[d]?.[i]
+   if(last?.page===r.page&&old.policy===policy74){days[d].push(last);carried++;continue}
+   check65(process.memoryUsage.rss()<370*1048576,'RSS')
+   const e=await db.page(d,c,r)
+   check65(hash65(e)===r.page&&e.observedAt===r.at&&e.version===r.version,'SOURCE')
+   days[d].push({page:r.page,at:r.at,v:daily74(e,i)});read++
+  }
+ }
+ check65(through&&confirmed&&(!old||old.confirmed<=confirmed&&old.through<=through),'NO_REGRESSION')
+ const doc={policy:policy74,classification:'all-types-unfiltered',head:head.id,ledger:hash65(v),through,confirmed,days,created:new Date().toISOString(),closed:periods74(days,confirmed),latest:periods74(days,through)}
+ return {doc,read,carried}
+}
+function verified74(envelope){
+ const x=envelope?.doc
+ check65(x?.policy===policy74&&hash65(x)===envelope.digest&&x.confirmed<=x.through&&Date.parse(x.created)<=Date.now()+60000,'VERSION')
+ for(const [d,rows] of Object.entries(x.days)){
+  check65(rows.length===3&&rows.every(r=>/^[0-9a-f]{64}$/.test(r.page)&&r.v.length===4&&r.v.every(n=>Number.isSafeInteger(n)&&n>=0)&&r.v[0]>=r.v[1]),'VALUES')
+ }
+ for(const [key,date] of [['closed',x.confirmed],['latest',x.through]])check65(hash65(periods74(x.days,date))===hash65(x[key])&&x[key].day.hi===date,'RECONCILE')
+ return x
+}
+async function snapshot74(env,publish=false,http=fetch){
+ const start=Date.now(),codec=codec65(env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64)
+ const read=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN,write=publish&&env.OPSMAP_PRIMARY_ARCHIVE_WRITE_TOKEN
+ const get=async(path,body)=>{
+  const url='https://api.github.com/repos/'+repo65+path
+  const r=await http(url,{redirect:'error',method:body?'PUT':'GET',signal:AbortSignal.timeout(body?12000:publish?8500:2200),headers:{Authorization:'Bearer '+(body?write:read),'User-Agent':'opsmap-report','Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})})
+  if(!body&&path&&r.status===404)return null
+  check65(r.ok&&(!r.url||r.url===url)&&!r.redirected,'REMOTE')
+  let n=0;const parts=[]
+  for await(const b of r.body){n+=b.length;check65(n<900000,'LIMIT');parts.push(b)}
+  return JSON.parse(Buffer.concat(parts))
+ }
+ const path='/contents/'+file74
+ async function current(){
+  const item=await get(path+'?ref='+encodeURIComponent(ref65))
+  if(!item)return {}
+  const bytes=Buffer.from(item.content,'base64')
+  check65(item.type==='file'&&item.path===file74&&bytes.length===item.size&&item.size<500000&&sha74(bytes)===item.sha,'FILE')
+  return {doc:verified74(codec.open(file74,bytes)),sha:item.sha,size:bytes.length}
+ }
+ try{
+  check65(read&&(!publish||write&&read!==write),'ROLE')
+  const old=await current()
+  if(!publish)return old.doc
+  const repo=await get('')
+  check65(repo.private&&repo.full_name===repo65&&!repo.archived&&repo.default_branch!==ref65,'PRIVATE')
+  const db=ledger65(remote65({read,fetchImpl:http}),codec),head=await db.head()
+  if(old.doc?.head===head.id)return {state:'REUSED',size:old.size}
+  const {doc,read:reads,carried}=await build74(db,head,old.doc)
+  const body={doc,digest:hash65(doc)}
+  verified74(body)
+  const bytes=codec.seal(file74,body)
+  check65(bytes.length<500000&&hash65(verified74(codec.open(file74,bytes)))===body.digest&&(await db.head()).id===head.id,'CHANGED')
+  await get(path,{message:'Persist verified report overview '+doc.through,branch:ref65,content:bytes.toString('base64'),...(old.sha?{sha:old.sha}:{})})
+  const saved=await current()
+  check65(saved.sha===sha74(bytes)&&hash65(saved.doc)===body.digest,'READBACK')
+  return {state:'SAVED',reads,carried,size:bytes.length,through:doc.through,confirmed:doc.confirmed,ms:Date.now()-start}
+ }finally{codec.close()}
+}
+
+
+
+ // Private MIS review. Route spelling is evidence, not an inclusion decision.
+const fail=code=>{throw Object.assign(Error(code),{reviewCode:code})}
+const n=v=>{
+ if(!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.0+)?$/.test(String(v??'').trim()))fail('NUMBER')
+ const x=Number(String(v).replaceAll(',',''))
+ if(!Number.isSafeInteger(x))fail('NUMBER')
+ return x
+}
+const clean=s=>String(s??'').trim()
+
+const provinces={서울:'서울특별시',경기:'경기도',인천:'인천광역시',부산:'부산광역시',대구:'대구광역시',대전:'대전광역시',세종:'세종특별자치시',광주:'광주광역시',울산:'울산광역시',강원:'강원특별자치도',충북:'충청북도',충남:'충청남도',전북:'전북특별자치도',전남:'전라남도',경북:'경상북도',경남:'경상남도',제주:'제주특별자치도'}
+function region(address){
+ const [a,b,c]=clean(address).split(/\s+/)
+ const p=provinces[a]||Object.values(provinces).find(x=>a===x)||({'강원도':provinces.강원,'전라북도':provinces.전북})[a]
+ if(!p)return ['미분류','미분류']
+ const d=/^[가-힣]{1,8}[시군구]$/.test(b)?p+' '+b+(b.endsWith('시')&&/^[가-힣]{1,8}구$/.test(c)?' '+c:''):'미분류'
+ return [p,d]
+}
+function parseHistoryPage(payload,date,center,alias){
+ if(!Array.isArray(payload?.data)||payload.data.length>=3000||[payload.status,payload.statusCode].some(x=>x!=null&&String(x)!=='200'))fail('PAGE')
+ const totals=[payload.totalCnt,payload.totalCount,payload.totalElements,payload.recordsTotal].filter(v=>v!=null).map(n)
+ if(!payload.data.length){if(totals.some(v=>v!==0))fail('COUNT');return null}
+ const rows=[],groups=new Set()
+ let group,declared,amount=0,deliveries=0
+ for(const x of payload.data){
+  if(!x||!['false',false].includes(x.isSum)||clean(x.logCd)&&Number(x.logCd)!==Number(center)||clean(x.baecha)&&clean(x.baecha)!=='2')fail('SCOPE')
+  const route=clean(x.confirmCarSeq).replace(/호(?:차)?$/,'').trim()||'미배정'
+  if(!clean(x.stockDate)){
+   if(clean(x.estCd)||!group||n(x.totalCnt)!==0||n(x.maechul)!==group.amount||n(x.baesongCnt)!==group.loads||clean(x.confirmCarSeq)&&!['-','소계',group.route].includes(route))fail('SUBTOTAL')
+   groups.add(group.route);group=null;continue
+  }
+  if(clean(x.stockDate).replace(/[-.]/g,'')!==date.replaceAll('-',''))fail('DATE')
+  if(!/^[A-Z]\d{1,20}$/i.test(clean(x.estCd)))fail('CUSTOMER')
+  if(!Object.hasOwn(x,'confirmCarSeq')||!/^[가-힣A-Za-z0-9 ._()-]{1,24}$/.test(route)||/\d{9}/.test(route)||['-','소계','합계'].includes(route))fail('ROUTE')
+  const v=n(x.maechul),loads=n(x.baesongCnt)
+  if(v<0||loads<1)fail('VALUE')
+  declared??=n(x.totalCnt)
+  if(n(x.totalCnt)!==declared)fail('COUNT')
+  if(groups.has(route)||group&&group.route!==route)fail('GROUP')
+  group??={route,amount:0,loads:0}
+  group.amount+=v;group.loads+=loads;amount+=v;deliveries+=loads
+  rows.push([alias(clean(x.estCd).toUpperCase(),x.estName),route,v,loads,...region(x.address)])
+ }
+ if(totals.some(v=>v!==rows.length))fail('COUNT')
+ if(group||!rows.length||rows.length!==declared||!Number.isSafeInteger(amount))fail('INCOMPLETE')
+ return {rows,amount,deliveries}
+}
+
+// Applies only to the MIS delivery report. Never changes operational dispatch eligibility.
+function classify(value,center,mode,nonFleet=false){
+ const v=String(value??'').trim()
+ const label=v.toUpperCase().replace(/[\s_.()\-]/g,'')
+ if(!label||['미배정','미배차','미지정'].includes(label))return ['미배정','pending']
+ if(/택배|^CJ(?:대한통운|배송|[0-9]|$)|^씨제이|^대한통운/.test(label)||/택배/.test(mode||''))return ['택배','excluded']
+ if(/간선|픽업|PICKUP/.test(label)||/간선|픽업/.test(mode||''))return [label.includes('간선')||mode==='간선'?'간선':'픽업','excluded']
+ if(nonFleet===true||['직송','자체배송'].includes(label)||['직송','자체배송'].includes(mode))return ['비대상','excluded']
+ if(['011','오산','오산센터','osan'].includes(center)&&v.startsWith('중앙'))return ['중앙냉동','assigned']
+ if(/신규|폐점/.test(label))return [label.includes('신규')?'신규':'폐점','assigned']
+ const type=/^\d+$/.test(v)?'숫자':/\d+-\d+/.test(v)?'분할표기':
+  v.match(/^(용인|용|HY|임시|척척|척|퀵|가평|C|주|예비|제주)/)?.[0]||'기타'
+ return [type,'assigned']
+}
+
+const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
+const need=(ok,code='INVALID_LEDGER')=>{if(!ok)throw Error('SALES62_'+code)}
+const iso=x=>typeof x==='string'&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString()===x
+const day=x=>typeof x==='string'&&/^20\d\d-\d\d-\d\d$/.test(x)&&iso(x+'T00:00:00.000Z')
+const kst=t=>new Date(t+32400000).toISOString().slice(0,10)
+const safe=Number.isSafeInteger
+const proofOK=(x,date,center,version)=>{
+ if(!Array.isArray(x)||sha(x)!==version||x[0]!==date||x[1]!==center||!hex(x[2]))return false
+ if(x.length===5)return center==='011'&&new Date(date).getUTCDay()===0&&(x[3]===null||hex(x[3]))&&
+  typeof x[4]==='string'&&/^[a-f0-9]{64}:(?:[a-f0-9]{64})?$/.test(x[4])
+ return (x.length===6||x.length===7&&hex(x[6])&&new Date(date).getUTCDay()===0&&
+  Date.parse(date)-Date.parse(x[4])===86400000)&&hex(x[3])&&day(x[4])&&x[4]!==date&&
+  Math.abs(Date.parse(x[4])-Date.parse(date))<=4*86400000&&safe(x[5])&&x[5]>0&&x[5]<3000
+}
+
+
+ return snapshot74(env,true)
 }
