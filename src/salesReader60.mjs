@@ -19,12 +19,12 @@ const oldRuntime='f3854d21684af2081e50222d914292f8a55f8fc534ad96abd48e55e4011e7c
 const approved62=Object.freeze({
  closedBlob:'f16c6f93cba7f8da098558ca71378576797c9af6',
  quickBlob:'8e74cc5f58574c83efbab336e7fb5175babc27d9',
- runtimeBlob:'a906fe3ef761ae465fd769237c2010bd61b799a2',frontBlob:'ee3e635c58dd5dc09545049fd150165300b3d8bc',
+ runtimeBlob:'857224c9a3e716795370a09a1913e3c297396205',frontBlob:'e0bfe6b87cb9ca90d57861ac5d94b0da90664609',
  master:'4ebc52af745b67b891100788d6ac54278bc2fb9e9e562bc2c09826e93e37d9f7',
- commit:'79bd13a4483146d71cea8c0f1b29fb647d4a5916',
+ commit:'3434515896494d2aeb647c7bdd52c776939adc6a',
  fold:'817d650c1dc512a72daa6b4c437ecaa08d38fc63b30afc483aa6480cca4a5c3b',foldBlob:'d8b8fe0d1090a2eaf4cfa39b8ae220bf0d6779cf',foldLength:10492161,
- sha:'7711e3f48a5b099da88aaf097db70f999e201394daca601d6028c1c2846aab75',
- front:'2bba2f7ed7d1ba35979906b102f21fc4946063d8e3f812f1304bca683450ae7d',
+ sha:'0cb208c06f8e90dae86111808d9558609e39184e24822ec61fd0f1f31a222503',
+ front:'50c75932a004c607464dc5894efa5547891fef43c083e682a653e7c8482a9361',
  supplementSha:'edf3c7184adb5f0d1195d20c04110ae3091a64467a94b1b4f70bb92d703aa695'
 })
 const origin='https://api.github.com/repos/mingu0702-droid/freshon-cache'
@@ -788,6 +788,8 @@ export function host60(env=process.env,boot=boot60){
  }
 
  async function initialize(notify){
+  let remoteClosed74
+  if(enabled65&&!env.SFN_SALES_CHANNEL62&&!pressure())void overview74(env,true)().then(x=>{if(x)remoteClosed74=x}).catch(()=>{})
   const start=performance.now()
   root??=mkdtempSync(join(process.cwd(),'.report60-'))
   const {dir,config,timing,late72}=await boot({root,cacheRoot:cache62(root),token,secret,deferBrands73:enabled65&&!env.SFN_SALES_CHANNEL62,disableAI:env.SFN_REPORT60_AI_DISABLED==='1',disableEdition:env.SFN_DISABLE_TOOBI61==='1'},message=>{
@@ -858,7 +860,7 @@ export function host60(env=process.env,boot=boot60){
      check(createHash('sha256').update(master).digest('hex')===approved62.master)
      return {alias,master}
     }
-    editions=editions65({settings:{...settings,closedCache74,views74},root,take68,acceptClosed72,observeClosed72,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
+    editions=editions65({settings:{...settings,closedCache74,views74,remoteClosed74},root,take68,acceptClosed72,observeClosed72,prefetched69:preload69,create:isolatedSales53,onActivity:onActivity61,token,
      ledgerKey:env.OPSMAP_SHADOW_POSTAL_ASSET_KEY_B64,readBrief:env.SFN_SALES65_BRIEF_READ_TOKEN||token,
      secret,readAlias,drain:async()=>{await reader.drain65?.();await reclaim65()},pressure:()=>memoryUsage.rss()>limit()-70*1048576})
     const sync=()=>{if(!pressure()){void editions.refresh('latest');void editions.refresh('closed')}}
@@ -1311,13 +1313,13 @@ function openSummary14(cipher,secret){
  }finally{key.fill(0)}
 }
 
-function overview74(env){
+function overview74(env,analysis=false){
  const token74=env.OPSMAP_PRIMARY_ARCHIVE_READ_TOKEN
  const repo65='mingu0702-droid/freshon-cache',ref65='review/manager-history-data',prefix65='manager-history/v1/integrated65/'
  const hash65=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
  const day65=(d,n)=>new Date(Date.parse(d)+n*86400000).toISOString().slice(0,10)
  const check65=v=>{if(!v)throw Error('REPORT_OVERVIEW')}
- const file74=prefix65+'report74/verified.bin'
+ const file74=prefix65+(analysis?'report74/analysis-v1.bin':'report74/verified.bin')
 const policy74='daily-route-stop-74.1'
 const sha74=b=>createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex')
 const fields74=['amount','assigned','vehicles','stops']
@@ -1340,6 +1342,10 @@ function periods74(days,through){
 }
 function verified74(envelope){
  const x=envelope?.doc
+ if(analysis){
+  check65(x?.policy==='analysis-v1'&&hash65(x)===envelope.digest&&x.expert73?.items?.length===16&&x.through===x.expert73.through&&hash65(x.supplement)===x.supplementSha&&x.supplement.basis.inputSha===x.inputSha&&x.supplement.basis.closureSha===x.closureSha&&Buffer.byteLength(JSON.stringify(x))<256000)
+  return x
+ }
  check65(x?.policy===policy74&&hash65(x)===envelope.digest&&x.confirmed<=x.through&&Date.parse(x.created)<=Date.now()+60000,'VERSION')
  for(const [d,rows] of Object.entries(x.days)){
   check65(rows.length===3&&rows.every(r=>/^[0-9a-f]{64}$/.test(r.page)&&r.v.length===4&&r.v.every(n=>Number.isSafeInteger(n)&&n>=0)&&r.v[0]>=r.v[1]),'VALUES')
